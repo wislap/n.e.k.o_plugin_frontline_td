@@ -2,16 +2,31 @@
 // resupply, ordered damage with a single death event, cleanup-phase death
 // readers (goal release, footprint free), symmetry and save/restore.
 import { describe, expect, it } from 'vitest';
-import { MILLI } from '../../../core/index';
+import { MILLI, snapshotFactionStat, toFactionId } from '../../../core/index';
 import type { EntityHandle, EntityId } from '../../../core/index';
-import { Faction, InWorld, defineModifier, restoreSimulation } from '../../../kernel/index';
+import {
+  Faction,
+  InWorld,
+  SubjectTags,
+  defineModifier,
+  restoreSimulation,
+} from '../../../kernel/index';
 import type { SimModule } from '../../../kernel/index';
 import { CargoStore, EnergyEmptyModifier, PowerOutModifier } from '../../logistics/sim/index';
 import { MoveCommand, MoveTarget } from '../../movement/sim/index';
 import { StructuresChannel } from '../../construction/protocol';
 import type { ConstructionStructures } from '../../construction/protocol';
 import { FireRate, Health } from './index';
-import { CombatDied, CombatShot, DamageIntent } from '../protocol';
+import {
+  AttackDamage,
+  CombatDied,
+  CombatShot,
+  DamageIntent,
+  DamageTaken,
+  MaxHealth,
+  WeaponRange,
+  WeaponShotCost,
+} from '../protocol';
 import {
   AMMO,
   BASE,
@@ -388,7 +403,7 @@ describe('power blackout and FireRate modifier pipeline (ADR 0066)', () => {
   });
 
   it('scales weapon cooldown deterministically through FireRate modifiers', () => {
-    const DoubleRate = defineModifier('frontline_td:test.double_fire_rate', FireRate, 'mul_bp');
+    const DoubleRate = defineModifier('frontline_td:test.double_fire_rate', FireRate, 'rate_bp');
     const boostModule: SimModule = {
       id: 'frontline_td:test.fire_rate_boost',
       install(builder) {
@@ -433,5 +448,331 @@ describe('power blackout and FireRate modifier pipeline (ADR 0066)', () => {
     const shotsBase = baseTarget.events(SHOT).length;
     const shotsFast = fast.events(SHOT).length;
     expect(shotsFast).toBeGreaterThan(shotsBase);
+  });
+
+  it('keeps PowerOutModifier (-10000 mult_bp) at 0 shots even with +50000 rate_bp FireRate buff', () => {
+    const MassiveRate = defineModifier(
+      'frontline_td:test.massive_fire_rate_buff',
+      FireRate,
+      'rate_bp',
+    );
+    const mod: SimModule = {
+      id: 'frontline_td:test.power_out_vs_buff',
+      install(builder) {
+        const buffW = builder.claimWriter(MassiveRate);
+        builder.system({
+          id: 'frontline_td:test.apply_massive_rate',
+          phase: 'orders',
+          run(ctx) {
+            for (const ent of ctx.query([Health])) {
+              const eid = ent as EntityId;
+              const h = ctx.handleOf(eid);
+              if (h !== null && !ctx.has(MassiveRate, eid)) {
+                ctx.addComponent(buffW, h, { value: 50000 });
+              }
+            }
+          },
+        });
+      },
+    };
+    const spawnHostileTick1: SimModule = {
+      id: 'frontline_td:test.spawn_hostile_blackout',
+      install(builder) {
+        builder.system({
+          id: 'frontline_td:test.spawn_hostile_blackout.sys',
+          phase: 'command',
+          run(ctx) {
+            if (ctx.tick === 1) {
+              ctx.spawn([[Faction, { id: 2 }], [InWorld], ...robotInit(ROBOT, 14, 10)]);
+            }
+          },
+        });
+      },
+    };
+    const w = makeWorld({
+      rows: FLAT,
+      factions: [1, 2],
+      entities: [{ parts: structureInit(TURRET, 10, 10, ammo(40_000, 0)) }],
+      extraModules: [mod, spawnHostileTick1],
+    });
+    run(w, CYCLE * 2);
+    const turretShots = w
+      .events(SHOT)
+      .filter((p) => (p as { from: number }).from === Number(w.handles[0]));
+    expect(turretShots).toHaveLength(0);
+    const inspect = w.sim.inspect(F1, w.handles[0] ?? (0 as EntityHandle));
+    const powerOut = inspect?.modifiers.find((m) => m.source === PowerOutModifier.id);
+    expect(powerOut?.op).toBe('mult_bp');
+    expect(powerOut?.value).toBe(-10000);
+  });
+});
+
+describe('ADR 0067 combat stats and MaxHealth epoch sync', () => {
+  it('syncs MaxHealth on epoch changes (adds delta on buff, clamps hp on debuff), guards baseMax=0, and matches on restore', () => {
+    const F2 = toFactionId(2);
+    const domainMod: SimModule = {
+      id: 'frontline_td:test.max_health_domain',
+      install(builder) {
+        const domain = builder.claimModifierDomain('frontline_td:test.max_hp');
+        builder.onStart((ctx) => {
+          // Raw [Health, { hp, max }] without baseMax must not collapse max to 1.
+          ctx.spawn([[Faction, { id: 2 }], [InWorld], [Health, { hp: 20_000, max: 20_000 }]]);
+        });
+        builder.system({
+          id: 'frontline_td:test.max_hp_toggle',
+          phase: 'orders',
+          run(ctx) {
+            if (ctx.tick === 0) {
+              ctx.setModifierDomain(domain, F1, [
+                {
+                  stat: MaxHealth.id,
+                  op: 'rate_bp',
+                  value: 5000,
+                  source: 'frontline_td:test.hp_buff',
+                },
+              ]);
+              ctx.setModifierDomain(domain, F2, [
+                {
+                  stat: MaxHealth.id,
+                  op: 'rate_bp',
+                  value: 5000,
+                  source: 'frontline_td:test.hp_buff',
+                },
+              ]);
+            } else if (ctx.tick === 3) {
+              ctx.setModifierDomain(domain, F1, [
+                {
+                  stat: MaxHealth.id,
+                  op: 'rate_bp',
+                  value: -5000,
+                  source: 'frontline_td:test.hp_debuff',
+                },
+              ]);
+            } else if (ctx.tick === 5) {
+              ctx.clearModifierDomain(domain, F2);
+            }
+          },
+        });
+        builder.probe('frontline_td:test.raw_max', (ctx) => {
+          for (const id of ctx.query([Health])) {
+            if (ctx.read(Faction).id[id] === 2) {
+              return ctx.read(Health).max[id] ?? 0;
+            }
+          }
+          return 0;
+        });
+      },
+    };
+
+    const opts = {
+      rows: FLAT,
+      factions: [1, 2],
+      entities: [{ parts: robotInit(ROBOT, 5, 5) }],
+      extraModules: [domainMod],
+    };
+    const w = makeWorld(opts);
+    run(w, 2);
+    // Robot baseMax = 50_000 -> +5000 rate_bp => 75_000 (delta +25_000 added to hp).
+    expect(w.inspect(0, 'frontline_td:combat')).toMatchObject({ hp: 75_000, max: 75_000 });
+    // Raw entity (baseMax omitted at spawn) scaled 20_000 -> 30_000.
+    expect(w.sim.probes()['frontline_td:test.raw_max']).toBe(30_000);
+
+    // Save/restore mid-run preserves hash and hp/max identically across debuff.
+    const saved = w.sim.serialize();
+    const restored = buildWorld(opts);
+    restored.attach(restoreSimulation(restored.config, restored.modules, saved));
+
+    run(w, 4);
+    run(restored, 4);
+    expect(restored.sim.hash()).toBe(w.sim.hash());
+    // At tick 3, F1 switched to -5000 rate_bp => 25_000 max; hp clamps from 75_000 to 25_000.
+    expect(w.inspect(0, 'frontline_td:combat')).toMatchObject({ hp: 25_000, max: 25_000 });
+    const h0 = w.handles[0];
+    expect(h0).toBeDefined();
+    if (h0 !== undefined) {
+      expect(restored.sim.inspect(F1, h0)?.sections['frontline_td:combat']).toMatchObject({
+        hp: 25_000,
+        max: 25_000,
+      });
+    }
+    // At tick 5, F2 modifier cleared => raw entity restores to original 20_000 (not 30_000!).
+    expect(w.sim.probes()['frontline_td:test.raw_max']).toBe(20_000);
+  });
+
+  it('scales AttackDamage linearly and DamageTaken hyperbolically', () => {
+    const mod: SimModule = {
+      id: 'frontline_td:test.damage_pipeline',
+      install(builder) {
+        const domain = builder.claimModifierDomain('frontline_td:test.dmg');
+        builder.onStart((ctx) => {
+          // F1 AttackDamage +5000 rate_bp => 1.5x (turret 6000 -> 9000).
+          ctx.setModifierDomain(domain, F1, [
+            {
+              stat: AttackDamage.id,
+              op: 'rate_bp',
+              value: 5000,
+              source: 'frontline_td:test.atk',
+            },
+          ]);
+          // F2 DamageTaken +30000 rate_bp with hyperbolic capBp=20000, halfAtBp=10000:
+          // gain = floor(20000*30000 / 40000) = 15000 => 2.5x damage taken (9000 * 2.5 = 22500).
+          ctx.setModifierDomain(domain, toFactionId(2), [
+            {
+              stat: DamageTaken.id,
+              op: 'rate_bp',
+              value: 30000,
+              source: 'frontline_td:test.vuln',
+            },
+          ]);
+        });
+      },
+    };
+    const w = makeWorld({
+      rows: FLAT,
+      factions: [1, 2],
+      entities: [
+        { parts: structureInit(TURRET, 10, 10, ammo(40_000)) },
+        { parts: structureInit(BASE, 14, 10), faction: 2 },
+      ],
+      extraModules: [mod],
+    });
+    run(w, 1);
+    const baseMaxHp = (BASE.hp ?? 0) * MILLI;
+    expect(baseMaxHp).toBeGreaterThan(0);
+    expect(w.hp(1)).toBe(baseMaxHp - 22_500);
+
+    // Negative rate_bp on DamageTaken is reciprocal-symmetric: -10000 => 0.5x damage taken.
+    const armorMod: SimModule = {
+      id: 'frontline_td:test.armor',
+      install(builder) {
+        const domain = builder.claimModifierDomain('frontline_td:test.armor_dom');
+        builder.onStart((ctx) => {
+          ctx.setModifierDomain(domain, toFactionId(2), [
+            {
+              stat: DamageTaken.id,
+              op: 'rate_bp',
+              value: -10000,
+              source: 'frontline_td:test.armor',
+            },
+          ]);
+        });
+      },
+    };
+    const armored = makeWorld({
+      rows: FLAT,
+      factions: [1, 2],
+      entities: [
+        { parts: structureInit(TURRET, 10, 10, ammo(40_000)) },
+        { parts: structureInit(BASE, 14, 10), faction: 2 },
+      ],
+      extraModules: [armorMod],
+    });
+    run(armored, 1);
+    // Turret base damage 6000 * 0.5 = 3000.
+    expect(armored.hp(1)).toBe(baseMaxHp - 3_000);
+  });
+
+  it('scales WeaponShotCost hyperbolically before affordability check and ConsumeIntent', () => {
+    const discountMod: SimModule = {
+      id: 'frontline_td:test.shot_cost_discount',
+      install(builder) {
+        const domain = builder.claimModifierDomain('frontline_td:test.cost_dom');
+        builder.onStart((ctx) => {
+          // -10000 rate_bp => gain=10000 => reciprocal 5000 bp (0.5x): 1000 -> 500 ammo/shot.
+          ctx.setModifierDomain(domain, F1, [
+            {
+              stat: WeaponShotCost.id,
+              op: 'rate_bp',
+              value: -10000,
+              source: 'frontline_td:test.efficiency',
+            },
+          ]);
+        });
+      },
+    };
+    // With 1000 ammo, baseline allows 1 shot; 0.5x cost allows 2 shots.
+    const w = makeWorld({
+      rows: FLAT,
+      factions: [1, 2],
+      entities: [
+        { parts: structureInit(TURRET, 10, 10, ammo(1_000)) },
+        { parts: structureInit(BASE, 14, 10), faction: 2 },
+      ],
+      extraModules: [discountMod],
+    });
+    run(w, 20);
+    expect(w.events(SHOT)).toHaveLength(2);
+    expect(w.storeAmount(0, AMMO)).toBe(0);
+  });
+
+  it('applies WeaponRange log curve consistently across weaponRange, inWeaponReach, combat.fire, and snapshotFactionStat', () => {
+    let observedRange = 0;
+    let observedInReach = false;
+    const baseRange = TURRET.weapon?.range ?? 0;
+    expect(baseRange).toBeGreaterThan(0);
+
+    const rangeMod = (withBuff: boolean): SimModule => ({
+      id: 'frontline_td:test.range_mod',
+      install(builder) {
+        const domain = builder.claimModifierDomain('frontline_td:test.range_dom');
+        builder.onStart((ctx) => {
+          if (withBuff) {
+            ctx.setModifierDomain(domain, F1, [
+              {
+                stat: WeaponRange.id,
+                op: 'rate_bp',
+                value: 10000,
+                source: 'frontline_td:test.optics',
+                tags: ['frontline_td:role.turret'],
+              },
+            ]);
+          }
+          ctx.spawn([
+            [Faction, { id: 1 }],
+            [InWorld],
+            [SubjectTags, { id: ctx.internTags(TURRET.tags) }],
+            ...structureInit(TURRET, 10, 10, ammo(40_000)),
+          ]);
+          ctx.spawn([[Faction, { id: 2 }], [InWorld], ...robotInit(ROBOT, 20, 10)]);
+        });
+        builder.system({
+          id: 'frontline_td:test.range_probe',
+          phase: 'orders',
+          run(ctx) {
+            if (ctx.tick === 0) {
+              for (const id of ctx.query([Faction])) {
+                if (ctx.read(Faction).id[id] === 1) {
+                  observedRange = w.combat.weaponRange(ctx, id as EntityId);
+                  observedInReach = w.combat.inWeaponReach(ctx, id as EntityId);
+                }
+              }
+            }
+          },
+        });
+      },
+    });
+
+    // Distance from turret (10,10) to robot (20.5, 10.5) minus radius (0.4) is ~9.71 > base 8, < buffed ~10.77.
+    const baseW = makeWorld({ rows: FLAT, factions: [1, 2], extraModules: [rangeMod(false)] });
+    let w = baseW;
+    run(baseW, 5);
+    expect(observedRange).toBe(baseRange);
+    expect(observedInReach).toBe(false);
+    expect(baseW.events(SHOT)).toHaveLength(0);
+
+    const buffedW = makeWorld({ rows: FLAT, factions: [1, 2], extraModules: [rangeMod(true)] });
+    w = buffedW;
+    run(buffedW, 5);
+    const snapRange = snapshotFactionStat(
+      buffedW.sim.snapshot(F1),
+      F1,
+      WeaponRange,
+      baseRange,
+      TURRET.tags,
+    );
+    expect(observedRange).toBeGreaterThan(10);
+    expect(observedRange).toBe(snapRange);
+    expect(observedInReach).toBe(true);
+    expect(buffedW.events(SHOT).length).toBeGreaterThan(0);
   });
 });

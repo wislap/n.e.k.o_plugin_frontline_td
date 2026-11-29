@@ -8,8 +8,10 @@ import type { SystemContext } from '../../../kernel/index';
 import { Faction, OPERATIONAL_EXCLUDE } from '../../../kernel/index';
 import { Mover, Position } from '../../movement/sim/index';
 import {
+  LogisticsLoad,
   SLOT_EXPORT,
   SLOT_FROM_RESERVE,
+  SupplyUpkeep,
   UNMET_DISCONNECTED,
   UNMET_INTERCEPTED,
   UNMET_NONE,
@@ -73,7 +75,10 @@ function applySlotRates(ctx: SystemContext, store: CargoView, faction: number, t
       sset(store, 'flags', i, id, sget(store, 'flags', i, id) & ~SLOT_FROM_RESERVE);
       const cap = sget(store, 'cap', i, id);
       const amt = sget(store, 'amt', i, id);
-      const next = Math.min(cap, Math.max(0, amt + sget(store, 'rate', i, id)));
+      const baseRate = sget(store, 'rate', i, id);
+      const rate =
+        baseRate < 0 ? -ctx.stat(SupplyUpkeep, id as EntityId, Math.abs(baseRate)) : baseRate;
+      const next = Math.min(cap, Math.max(0, amt + rate));
       sset(store, 'amt', i, id, next);
       // since = first drop below full, encoded tick + 1 (0 = none).
       if (amt >= cap && next < cap) {
@@ -132,6 +137,7 @@ function allocateOutbound(
   outF: DirFlow,
   capOut: readonly number[],
   red: readonly number[],
+  vehicleLoadMilli: number,
   faction: number,
 ): void {
   const pos = ctx.read(Position);
@@ -190,6 +196,7 @@ function allocateOutbound(
       outF,
       capOut,
       red,
+      vehicleLoadMilli,
       d,
       attaches,
       floorAmt,
@@ -217,6 +224,7 @@ function allocateOutbound(
       outF,
       capOut,
       red,
+      vehicleLoadMilli,
       d,
       attaches,
       cap,
@@ -245,6 +253,7 @@ function allocateOutbound(
       outF,
       capOut,
       red,
+      vehicleLoadMilli,
       d,
       attaches,
       cap,
@@ -264,9 +273,10 @@ function allocateInbound(
   inF: DirFlow,
   capIn: readonly number[],
   red: readonly number[],
+  vehicleLoadMilli: number,
   faction: number,
 ): void {
-  const { cfg, dirt } = env;
+  const { dirt } = env;
   const pos = ctx.read(Position);
   for (const e of collectExports(ctx, store, faction)) {
     const attaches = ctx.has(Position, e.id as EntityId)
@@ -321,7 +331,7 @@ function allocateInbound(
           red,
           path,
           attach,
-          cfg.vehicleLoadMilli,
+          vehicleLoadMilli,
           dirt,
         );
         const q = Math.min(sget(store, 'amt', e.slot, e.id), capQ);
@@ -340,14 +350,10 @@ function allocateInbound(
           if (l === undefined) {
             continue;
           }
-          chargeLink(inF, fullB, payer, link, travelCost(l.cost, q, cfg.vehicleLoadMilli, l.m), q);
+          chargeLink(inF, fullB, payer, link, travelCost(l.cost, q, vehicleLoadMilli, l.m), q);
         }
         if (attach.lastMile > 0) {
-          chargeLastMile(
-            inF,
-            attach.node,
-            travelCost(attach.lastMile, q, cfg.vehicleLoadMilli, dirt),
-          );
+          chargeLastMile(inF, attach.node, travelCost(attach.lastMile, q, vehicleLoadMilli, dirt));
         }
       }
     }
@@ -458,11 +464,41 @@ export function runCycle(env: LogisticsEnv, ctx: SystemContext, faction: number)
   const full = fullTree(topo);
   // Corridor interception: per-link quota reduction in bp this cycle.
   const red = interceptReductions(env, ctx, topo, faction as FactionId);
-  const capOut = linkVolumeCaps(topo, full, fullB, red, cfg.vehicleLoadMilli, false);
-  const capIn = linkVolumeCaps(topo, full, fullB, red, cfg.vehicleLoadMilli, true);
+  const vehicleLoadMilli = Math.max(
+    1,
+    ctx.factionStat(faction as FactionId, LogisticsLoad, cfg.vehicleLoadMilli),
+  );
+  const capOut = linkVolumeCaps(topo, full, fullB, red, vehicleLoadMilli, false);
+  const capIn = linkVolumeCaps(topo, full, fullB, red, vehicleLoadMilli, true);
 
-  allocateOutbound(env, ctx, store, topo, state, full, fullB, outF, capOut, red, faction);
-  allocateInbound(env, ctx, store, topo, state, full, fullB, inF, capIn, red, faction);
+  allocateOutbound(
+    env,
+    ctx,
+    store,
+    topo,
+    state,
+    full,
+    fullB,
+    outF,
+    capOut,
+    red,
+    vehicleLoadMilli,
+    faction,
+  );
+  allocateInbound(
+    env,
+    ctx,
+    store,
+    topo,
+    state,
+    full,
+    fullB,
+    inF,
+    capIn,
+    red,
+    vehicleLoadMilli,
+    faction,
+  );
   syncEnergyModifiers(env, ctx, store, faction);
 
   // Link utilization bookkeeping.

@@ -4,7 +4,7 @@
 // contagion, then blend the previous velocity toward it (inertia).
 import type { EntityId } from '../../../core/index';
 import type { ComponentWriter, SystemContext, WriteView } from '../../../kernel/index';
-import { defineStat } from '../../../kernel/index';
+import { MoveSpeed } from '../protocol';
 import type { PathingApi } from '../../pathing/sim/index';
 import { clearanceTierForRadius, type ClearanceTier } from '../../terrain/rules/index';
 import type { TerrainApi } from '../../terrain/sim/index';
@@ -22,9 +22,8 @@ import type { makeSeparate } from './separate';
 
 type SeparateApi = ReturnType<typeof makeSeparate>;
 
-// The movement speed stat: logistics' energy modifiers multiply it (ADR
-// 0025). With no modifiers stat() returns the base unchanged.
-export const MoveSpeed = defineStat('frontline_td:movement.speed');
+// Re-exported from ../protocol for backwards compatibility (ADR 0025 / ADR 0067).
+export { MoveSpeed };
 
 // Arrival hysteresis thresholds (ADR 0053): moving units enter hold inside
 // ARRIVAL_ENTER_DIST and only steer back when pushed beyond HOLD_DEADBAND_DIST.

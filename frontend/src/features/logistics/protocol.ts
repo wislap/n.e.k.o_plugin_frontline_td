@@ -1,7 +1,34 @@
 // Logistics protocol (ADR 0025): the intents other features emit, the
 // set_priorities command, the per-observer network snapshot channel, and
 // the shared cargo-class / unmet-reason codes.
-import { defineCommand, defineIntent, defineSnapshotChannel, s } from '../../core/index';
+import {
+  defineCommand,
+  defineIntent,
+  defineSnapshotChannel,
+  defineStat,
+  s,
+} from '../../core/index';
+
+// Vehicle cargo load per logistics trip in milli (linear response, floor-quantized, min 1; ADR 0067).
+export const LogisticsLoad = defineStat('frontline_td:logistics.vehicle_load', {
+  curve: { kind: 'linear' },
+  min: 1,
+  quantize: 'floor',
+});
+
+// Passive per-cycle slot consumption magnitude in milli (hyperbolic response, floor-quantized, min 0; ADR 0067).
+export const SupplyUpkeep = defineStat('frontline_td:logistics.supply_upkeep', {
+  curve: { kind: 'hyperbolic', capBp: 20000, halfAtBp: 10000 },
+  min: 0,
+  quantize: 'floor',
+});
+
+// Cargo store slot capacity in milli (linear response, floor-quantized, min 1; ADR 0067).
+export const CargoCapacity = defineStat('frontline_td:logistics.cargo_capacity', {
+  curve: { kind: 'linear' },
+  min: 1,
+  quantize: 'floor',
+});
 
 // Cargo slot class codes (CargoStore.cls{i}).
 export const CARGO_CONSTRUCTION = 1;

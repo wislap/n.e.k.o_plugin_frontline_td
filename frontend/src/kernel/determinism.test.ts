@@ -56,9 +56,9 @@ describe('determinism (architecture §10)', () => {
       ticks: TICKS,
     });
     // Golden hash: update this literal only for intentional state changes.
-    // Changed for controllerStates: the save now carries per-controller
-    // serialized state (keyed by faction), so the hashed shape grew.
-    expect(result.hash).toBe('3463df842f13de07');
+    // Changed for ADR 0067: serializeState now persists tagSets, modifierEpoch,
+    // unlockEpoch, modifierDomains, and unlockDomains.
+    expect(result.hash).toBe('17c6405f37e2fe7d');
   });
 
   it('same scenario twice produces identical hash and command log', () => {

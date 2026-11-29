@@ -3,6 +3,7 @@
 // handles are skipped and an all-invalid batch rejects 'no_targets'.
 import type { ContentDb, ResolvedStructure } from '../../../content/index';
 import type { EntityHandle } from '../../../core/index';
+import { MILLI } from '../../../core/index';
 import type { SimBuilder } from '../../../kernel/index';
 import { Faction, InWorld } from '../../../kernel/index';
 import { ActivateCommand, CancelCommand, PlaceCommand } from '../protocol';
@@ -30,6 +31,10 @@ export function registerConstructionCommands(
     const kind = db.structures.byId(payload.kind);
     if (kind === undefined || kind.build === undefined) {
       ctx.reject('not_buildable');
+      return;
+    }
+    if (!ctx.isUnlocked(issuer, kind.requiresUnlock)) {
+      ctx.reject('locked');
       return;
     }
     const rule = placementRule(kind);
@@ -145,9 +150,10 @@ export function registerConstructionCommands(
     for (const t of demolish) {
       env.pendingDemolish.add(t.id);
       ctx.addComponent(env.ucW, t.handle);
+      const demolishTicks = Math.max(1, t.kind.build?.demolishTicks ?? 1);
       ctx.addComponent(env.constructionW, t.handle, {
         progress: 0,
-        total: t.kind.build?.demolishTicks ?? 1,
+        total: demolishTicks * MILLI,
         mode: MODE_DEMOLISH,
       });
     }

@@ -12,13 +12,14 @@ import {
   type Snapshot,
 } from '../../../core/index';
 import { loadContent } from '../../../content/index';
-import { COMBAT_INSPECTOR_ID } from '../../combat/protocol';
+import { COMBAT_INSPECTOR_ID, DamageTaken, FireRate } from '../../combat/protocol';
 import {
   STATE_OPERATIONAL,
   StructuresChannel,
   type ConstructionStructures,
 } from '../../construction/protocol';
 import { LOGISTICS_INSPECTOR_ID } from '../../logistics/protocol';
+import { ModifiersSection } from '../../../ui/inspector/index';
 import { DenseUnitsChannel, type DenseUnits } from '../protocol';
 import type { HostileUnitView, MultiOwnView, OwnUnitView } from './inspector';
 
@@ -130,7 +131,7 @@ describe('units inspector subjects', () => {
     const snap = makeSnapshot({ [DenseUnitsChannel.id]: units });
     const ownInspection: Inspection = {
       handle: packHandle(1, 0),
-      modifiers: [{ stat: 'speed', source: 'energy_low', op: 'mul_bp', value: 5000 }],
+      modifiers: [{ stat: 'speed', source: 'energy_low', op: 'mult_bp', value: -7500 }],
       sections: {
         [COMBAT_INSPECTOR_ID]: { hp: 75000, max: 100000, readyIn: 0 },
         [LOGISTICS_INSPECTOR_ID]: {
@@ -161,7 +162,7 @@ describe('units inspector subjects', () => {
       energyBp: 5000,
       hasInspection: true,
       combat: { hp: 75000, max: 100000, readyIn: 0 },
-      modifiers: [{ stat: 'speed', source: 'energy_low', op: 'mul_bp', value: 5000 }],
+      modifiers: [{ stat: 'speed', source: 'energy_low', op: 'mult_bp', value: -7500 }],
     });
 
     const noInspectionView = def('own_unit').resolve({
@@ -186,7 +187,7 @@ describe('units inspector subjects', () => {
     // never exposes it.
     const hostileInspection: Inspection = {
       handle: packHandle(2, 0),
-      modifiers: [{ stat: 'speed', source: 'secret', op: 'mul_bp', value: 1 }],
+      modifiers: [{ stat: 'speed', source: 'secret', op: 'mult_bp', value: 1 }],
       sections: { [COMBAT_INSPECTOR_ID]: { hp: 90, max: 100 } },
     };
     const hostileView = def('hostile_unit').resolve({
@@ -276,5 +277,116 @@ describe('units inspector subjects', () => {
     expect(logisticsHtml).toContain('59/60');
     expect(logisticsHtml).not.toContain('inspector.energy_label');
     expect(logisticsHtml).not.toContain('99%');
+  });
+
+  it('formats add, rate_bp, and mult_bp modifiers with beneficial vs detrimental tones, faction scope, and nonlinear curve summary', () => {
+    const OwnUnitViewComponent = def('own_unit').View as ComponentType<{
+      readonly view: OwnUnitView;
+      readonly ctx: unknown;
+    }>;
+    const dummyCtx = {
+      db,
+      actions: {
+        canActivate: false,
+        canDemolish: false,
+        activate: () => undefined,
+        demolish: () => undefined,
+      },
+    };
+    const unitView: OwnUnitView = {
+      kind: 'own_unit',
+      handle: 1,
+      contentId: ROBOT.id,
+      faction: OBSERVER,
+      moving: false,
+      hpBp: 10000,
+      energyBp: null,
+      unit: ROBOT,
+      combat: { hp: 50_000, max: 50_000, readyIn: 0 },
+      logistics: null,
+      modifiers: [
+        {
+          stat: FireRate.id,
+          source: 'frontline_td:tech.rapid_fire',
+          op: 'rate_bp',
+          value: 5000,
+          scope: 'faction',
+        },
+        {
+          stat: FireRate.id,
+          source: 'frontline_td:logistics.power_out',
+          op: 'mult_bp',
+          value: -10000,
+          scope: 'entity',
+        },
+        {
+          stat: DamageTaken.id,
+          source: 'frontline_td:tech.reactive_armor',
+          op: 'rate_bp',
+          value: -10000,
+          scope: 'faction',
+        },
+        {
+          stat: 'frontline_td:combat.attack_damage',
+          source: 'frontline_td:tech.heavy_shells',
+          op: 'add',
+          value: 1500,
+          scope: 'faction',
+        },
+      ],
+      hasInspection: true,
+    };
+
+    const html = renderToStaticMarkup(<OwnUnitViewComponent view={unitView} ctx={dummyCtx} />);
+
+    // Stat group labels & faction scope indicator
+    expect(html).toContain('stat.combat.fire_rate');
+    expect(html).toContain('stat.combat.damage_taken');
+    expect(html).toContain('stat.combat.attack_damage');
+    expect(html).toContain('mod_scope.faction');
+
+    // Op formatting: rate_bp (+50%, -100%), mult_bp (×0%), add (+1500)
+    expect(html).toContain('+50%');
+    expect(html).toContain('×0%');
+    expect(html).toContain('-100%');
+    expect(html).toContain('+1500');
+
+    // Nonlinear hyperbolic curve badge & effective multiplier on DamageTaken (-10000 bp -> ×50%)
+    expect(html).toContain('mod_curve.hyperbolic');
+    expect(html).toContain('×50%');
+
+    // Tone classes: tagOk for beneficial (+50% fire_rate, -100% damage_taken, +1500 attack_damage),
+    // tagWarn for detrimental (×0% power_out)
+    expect(html).toMatch(/class="[^"]*tagOk[^"]*"[^>]*>[^<]*\+50%/);
+    expect(html).toMatch(/class="[^"]*tagWarn[^"]*"[^>]*>[^<]*×0%/);
+    expect(html).toMatch(/class="[^"]*tagOk[^"]*"[^>]*>[^<]*-100%/);
+    expect(html).toMatch(/class="[^"]*tagOk[^"]*"[^>]*>[^<]*×50%/);
+    expect(html).toMatch(/class="[^"]*tagOk[^"]*"[^>]*>[^<]*\+1500/);
+
+    // Positive damage_taken (inverse stat) must be classified detrimental (tagWarn),
+    // and fractional rate_bp formats with 1 decimal.
+    const inverseBadHtml = renderToStaticMarkup(
+      <ModifiersSection
+        modifiers={[
+          {
+            stat: DamageTaken.id,
+            source: 'frontline_td:tech.fragile',
+            op: 'rate_bp',
+            value: 10000,
+            scope: 'faction',
+          },
+          {
+            stat: FireRate.id,
+            source: 'frontline_td:tech.tune',
+            op: 'rate_bp',
+            value: 1250,
+          },
+        ]}
+      />,
+    );
+    expect(inverseBadHtml).toContain('×200%');
+    expect(inverseBadHtml).toContain('+12.5%');
+    expect(inverseBadHtml).toMatch(/class="[^"]*tagWarn[^"]*"[^>]*>[^<]*×200%/);
+    expect(inverseBadHtml).toMatch(/class="[^"]*tagOk[^"]*"[^>]*>[^<]*\+12\.5%/);
   });
 });

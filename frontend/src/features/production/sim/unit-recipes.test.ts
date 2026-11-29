@@ -3,8 +3,9 @@
 // function on match ticks, no-input recipes need no attachment or
 // energy, and completion emits units.spawn at the bottom edge.
 import { describe, expect, it } from 'vitest';
-import { loadContent } from '../../../content/index';
-import { restoreSimulation } from '../../../kernel/index';
+import { loadContent, type ContentDb } from '../../../content/index';
+import { contentId, toFactionId } from '../../../core/index';
+import { restoreSimulation, type SimModule } from '../../../kernel/index';
 import { CargoStore } from '../../logistics/sim/index';
 import { ENERGY, F1, makeWorld, MATERIAL, run, structureInit } from './test-world';
 import type { BuiltWorld } from './test-world';
@@ -121,5 +122,57 @@ describe('unit recipes', () => {
     expect(unitCount(w)).toBe(0);
     const section = w.inspect(0, 'frontline_td:production') as { state?: string };
     expect(section.state).toBe('waiting_inputs');
+  });
+
+  it('gates unit recipes by requiresUnlock before consuming inputs and resumes once unlocked', () => {
+    const baseRobot = DB.units.byId('frontline_td:robot');
+    if (baseRobot === undefined) {
+      throw new Error('robot missing');
+    }
+    const ROBOT_UNLOCK = contentId('frontline_td:unlock.robot_tier');
+    const gatedRobot = { ...baseRobot, requiresUnlock: ROBOT_UNLOCK };
+    const gatedDb: ContentDb = {
+      ...DB,
+      units: {
+        ...DB.units,
+        byId: (id: string) => (id === gatedRobot.id ? gatedRobot : DB.units.byId(id)),
+        byIndex: (index: number) =>
+          index === gatedRobot.index ? gatedRobot : DB.units.byIndex(index),
+      },
+    };
+    const unlockAtTick10: SimModule = {
+      id: 'frontline_td:test.unlock_robot',
+      install(builder) {
+        const writer = builder.claimUnlockDomain('test:unlocks');
+        builder.system({
+          id: 'frontline_td:test.unlock_robot.step',
+          phase: 'command',
+          run(ctx) {
+            if (ctx.tick === 10) {
+              ctx.setUnlockDomain(writer, toFactionId(1), [ROBOT_UNLOCK]);
+            }
+          },
+        });
+      },
+    };
+
+    const w = makeWorld({
+      rows: FLAT,
+      db: gatedDb,
+      entities: [{ parts: structureInit(ROBOT_FACTORY, 10, 10, stocked(10000, 10000)) }],
+      withUnits: true,
+      extraModules: [unlockAtTick10],
+    });
+    // Locked for ticks 1..9: no inputs consumed, no progress started.
+    run(w, 9);
+    expect(w.storeAmount(0, MATERIAL)).toBe(10000);
+    expect(w.storeAmount(0, ENERGY)).toBe(10000);
+    expect(unitCount(w)).toBe(0);
+
+    // Tick 10 unlocks; production starts on tick 10 and finishes 240 ticks later (tick 250).
+    run(w, 241);
+    expect(w.storeAmount(0, MATERIAL)).toBe(0);
+    expect(w.storeAmount(0, ENERGY)).toBe(0);
+    expect(unitCount(w)).toBe(1);
   });
 });

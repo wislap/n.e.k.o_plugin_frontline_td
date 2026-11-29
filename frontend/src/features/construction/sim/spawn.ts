@@ -3,9 +3,9 @@
 // a start and to report a waiting reason.
 import type { ResolvedStructure } from '../../../content/index';
 import type { EntityHandle, EntityId, FactionId } from '../../../core/index';
-import { floorDiv, handleId } from '../../../core/index';
+import { MILLI, floorDiv, handleId } from '../../../core/index';
 import type { SpawnInit, SystemContext } from '../../../kernel/index';
-import { Faction, InWorld, UnderConstruction } from '../../../kernel/index';
+import { Faction, InWorld, SubjectTags, UnderConstruction } from '../../../kernel/index';
 import {
   CARGO_SLOTS,
   CargoStore,
@@ -15,6 +15,7 @@ import {
 } from '../../logistics/sim/index';
 import { SLOT_SITE } from '../../logistics/protocol';
 import { Mover, Position } from '../../movement/sim/index';
+import { BuildCost } from '../protocol';
 import { Blueprint, Construction, Core, MODE_BUILD, Ruin, Salvage, Structure } from './components';
 import type { ConstructionEnv } from './env';
 import {
@@ -43,19 +44,22 @@ export function spawnStructure(
   // because the structure has no build cost (time-only progress).
   totalTicks?: number,
 ): EntityHandle {
+  const paidCostBp =
+    phase === 'site'
+      ? Math.min(65535, Math.max(0, ctx.factionStat(faction, BuildCost, 10000, kind.tags)))
+      : 10000;
+  const siteTicks = Math.max(1, totalTicks ?? kind.build?.timeTicks ?? 1);
   const init: SpawnInit = [
     [Faction, { id: faction }],
     [InWorld],
-    [Structure, { kind: kind.index, x, y }],
-    ...env.parts.flatMap((p) => p(kind, x, y, phase, ctx.tick)),
+    [SubjectTags, { id: ctx.internTags(kind.tags) }],
+    [Structure, { kind: kind.index, x, y, paidCostBp }],
+    ...env.parts.flatMap((p) => p(kind, x, y, phase, ctx.tick, paidCostBp)),
     ...(phase === 'complete' && kind.core === true ? ([[Core]] as const) : []),
     ...(phase === 'site'
       ? ([
           [UnderConstruction],
-          [
-            Construction,
-            { progress: 0, total: totalTicks ?? kind.build?.timeTicks ?? 1, mode: MODE_BUILD },
-          ],
+          [Construction, { progress: 0, total: siteTicks * MILLI, mode: MODE_BUILD }],
         ] as const)
       : []),
   ];
@@ -77,7 +81,7 @@ export function spawnRuin(
 ): EntityHandle {
   return ctx.spawn([
     [InWorld],
-    [Structure, { kind: kind.index, x, y }],
+    [Structure, { kind: kind.index, x, y, paidCostBp: 0 }],
     [Ruin],
     [Position, { x: x + kind.footprint.w / 2, y: y + kind.footprint.h / 2 }],
     ...env.ruinParts.flatMap((p) => p(kind, x, y)),

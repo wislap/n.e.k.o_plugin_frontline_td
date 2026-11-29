@@ -16,7 +16,7 @@ import type { ResolvedUnit } from '../../../content/index';
 import { structureStateOf, Structure } from '../../construction/sim/index';
 import type { StructurePartsFn } from '../../construction/sim/index';
 import { Position } from '../../movement/sim/index';
-import { VISION_STATE_LAYER_ID, VisionMemoryChannel } from '../protocol';
+import { VISION_STATE_LAYER_ID, VisionMemoryChannel, VisionRange } from '../protocol';
 import type { VisionMemory } from '../protocol';
 import { Vision } from './components';
 
@@ -210,11 +210,16 @@ export function createVisionModule(
               if (ctx.has(UnderConstruction, id as EntityId)) {
                 continue;
               }
+              const baseRadius = vis.radius[id] ?? 0;
+              if (baseRadius <= 0) {
+                continue;
+              }
+              const r = ctx.stat(VisionRange, id as EntityId, baseRadius);
               sources.push({
                 f: fac.id[id] ?? 0,
                 cx: ctx.has(Position, id as EntityId) ? (pos.x[id] ?? 0) : (vis.x[id] ?? 0),
                 cy: ctx.has(Position, id as EntityId) ? (pos.y[id] ?? 0) : (vis.y[id] ?? 0),
-                r: vis.radius[id] ?? 0,
+                r,
               });
             }
             for (const f of factions) {

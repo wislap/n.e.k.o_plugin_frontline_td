@@ -94,11 +94,12 @@ export function deliverDemandToTarget(
   outF: DirFlow,
   capOut: readonly number[],
   red: readonly number[],
+  vehicleLoadMilli: number,
   d: Demand,
   attaches: readonly Attach[],
   targetAmt: number,
 ): DeliveryFailure {
-  const { cfg, dirt } = env;
+  const { dirt } = env;
   let failure: DeliveryFailure = { unmet: UNMET_NONE, bottleneckId: 0 };
   let need = targetAmt - sget(store, 'amt', d.slot, d.id);
   if (need <= 0) {
@@ -156,7 +157,7 @@ export function deliverDemandToTarget(
         red,
         path,
         attach,
-        cfg.vehicleLoadMilli,
+        vehicleLoadMilli,
         dirt,
       );
       const q = Math.min(need, capQ, state.stock[d.cargo] ?? 0);
@@ -176,14 +177,10 @@ export function deliverDemandToTarget(
         if (l === undefined) {
           continue;
         }
-        chargeLink(outF, fullB, payer, link, travelCost(l.cost, q, cfg.vehicleLoadMilli, l.m), q);
+        chargeLink(outF, fullB, payer, link, travelCost(l.cost, q, vehicleLoadMilli, l.m), q);
       }
       if (attach.lastMile > 0) {
-        chargeLastMile(
-          outF,
-          attach.node,
-          travelCost(attach.lastMile, q, cfg.vehicleLoadMilli, dirt),
-        );
+        chargeLastMile(outF, attach.node, travelCost(attach.lastMile, q, vehicleLoadMilli, dirt));
       }
     }
   }
@@ -213,7 +210,7 @@ export function deliverDemandToTarget(
       }
       const qm =
         attach.lastMile > 0
-          ? qMax(outF.budgets[attach.node] ?? 0, attach.lastMile, cfg.vehicleLoadMilli, dirt)
+          ? qMax(outF.budgets[attach.node] ?? 0, attach.lastMile, vehicleLoadMilli, dirt)
           : INF;
       const q2 = Math.min(need, avail, qm);
       if (q2 <= 0) {
@@ -224,11 +221,7 @@ export function deliverDemandToTarget(
       sset(store, 'amt', d.slot, d.id, sget(store, 'amt', d.slot, d.id) + q2);
       sset(store, 'flags', d.slot, d.id, sget(store, 'flags', d.slot, d.id) | SLOT_FROM_RESERVE);
       if (attach.lastMile > 0) {
-        chargeLastMile(
-          outF,
-          attach.node,
-          travelCost(attach.lastMile, q2, cfg.vehicleLoadMilli, dirt),
-        );
+        chargeLastMile(outF, attach.node, travelCost(attach.lastMile, q2, vehicleLoadMilli, dirt));
       }
       need -= q2;
     }

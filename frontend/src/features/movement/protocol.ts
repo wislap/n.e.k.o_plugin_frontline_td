@@ -2,7 +2,13 @@
 // handler and the client (render/input may import this file but never
 // sim/). The intent carries the same payload as the command and is
 // resolved by the movement module at the start of the movement phase.
-import { defineCommand, defineEvent, defineIntent, s } from '../../core/index';
+import { defineCommand, defineEvent, defineIntent, defineStat, s } from '../../core/index';
+
+// Unit movement speed stat in cells/tick (tanh diminishing returns on rate_bp, min 0; ADR 0067).
+export const MoveSpeed = defineStat('frontline_td:movement.speed', {
+  curve: { kind: 'tanh', maxGainBp: 10000, slopeBp: 10000 },
+  min: 0,
+});
 
 export const MoveCommand = defineCommand(
   'frontline_td:movement.move',

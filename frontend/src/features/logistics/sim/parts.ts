@@ -2,6 +2,7 @@
 // get their store profile (e.g. the robot's lifeline battery) and the
 // construction site/complete phases get node + store components.
 import type { ResolvedStoreProfile, ResolvedStructure, ResolvedUnit } from '../../../content/index';
+import { floorDiv } from '../../../core/index';
 import type { ComponentRef, SpawnInit } from '../../../kernel/index';
 import { Position } from '../../movement/sim/index';
 import { CARGO_CONSTRUCTION, SLOT_EXPORT, SLOT_SITE } from '../protocol';
@@ -26,15 +27,17 @@ function cargoStoreInit(
   for (let i = 0; i < CARGO_SLOTS; i++) {
     const p = profiles[i];
     const isExport = p?.export === true;
-    const amt = opts.filled ? (p?.capacityMilli ?? 0) : 0;
+    const baseCap = p?.capacityMilli ?? 0;
+    const amt = opts.filled ? baseCap : 0;
     values[`cargo${i}`] = p === undefined ? EMPTY_CARGO : p.cargo;
-    values[`cap${i}`] = p?.capacityMilli ?? 0;
+    values[`baseCap${i}`] = baseCap;
+    values[`cap${i}`] = baseCap;
     values[`amt${i}`] = amt;
     values[`cls${i}`] = p?.cls ?? 0;
     values[`flags${i}`] = (isExport ? SLOT_EXPORT : 0) | (opts.site ? SLOT_SITE : 0);
     // since = tick + 1 (0 = none): every slot spawned non-full is an open
     // demand from birth, except export buffers which carry no demand.
-    values[`since${i}`] = p !== undefined && !isExport && amt < p.capacityMilli ? opts.tick + 1 : 0;
+    values[`since${i}`] = p !== undefined && !isExport && amt < baseCap ? opts.tick + 1 : 0;
     values[`rate${i}`] = p?.rateMilliPerCycle ?? 0;
     values[`unmet${i}`] = 0;
   }
@@ -59,17 +62,24 @@ export function unitParts(unit: ResolvedUnit): SpawnInit {
 
 // Site-phase store init: one empty slot per build-cost cargo, class
 // construction so it competes with other construction demands.
-function siteStoreInit(kind: ResolvedStructure, tick: number): Record<string, number> {
+// baseCap is 0 so CargoCapacity epoch sync never alters build-site slots.
+function siteStoreInit(
+  kind: ResolvedStructure,
+  tick: number,
+  costScaleBp = 10000,
+): Record<string, number> {
   const cost = kind.build?.cost ?? [];
   const values: Record<string, number> = { bottleneck: 0 };
   for (let i = 0; i < CARGO_SLOTS; i++) {
     const c = cost[i];
+    const cap = c === undefined ? 0 : Math.max(0, floorDiv(c.milli * costScaleBp, 10000));
     values[`cargo${i}`] = c === undefined ? EMPTY_CARGO : c.cargo;
-    values[`cap${i}`] = c?.milli ?? 0;
+    values[`baseCap${i}`] = 0;
+    values[`cap${i}`] = cap;
     values[`amt${i}`] = 0;
     values[`cls${i}`] = c === undefined ? 0 : CARGO_CONSTRUCTION;
     values[`flags${i}`] = c === undefined ? 0 : SLOT_SITE;
-    values[`since${i}`] = c === undefined ? 0 : tick + 1;
+    values[`since${i}`] = cap > 0 ? tick + 1 : 0;
     values[`rate${i}`] = 0;
     values[`unmet${i}`] = 0;
   }
@@ -79,6 +89,7 @@ function siteStoreInit(kind: ResolvedStructure, tick: number): Record<string, nu
 // A CargoStore whose filled slots are pure export buffers (cargo, amt =
 // cap = refund, export flag, since = tick + 1). Used by construction's
 // salvage piles so the store layout stays logistics-owned.
+// baseCap is 0 so CargoCapacity epoch sync never alters salvage piles.
 export function exportStoreInit(
   refunds: readonly { cargo: number; milli: number }[],
   tick: number,
@@ -87,6 +98,7 @@ export function exportStoreInit(
   for (let i = 0; i < CARGO_SLOTS; i++) {
     const r = refunds[i];
     values[`cargo${i}`] = r === undefined ? EMPTY_CARGO : r.cargo;
+    values[`baseCap${i}`] = 0;
     values[`cap${i}`] = r?.milli ?? 0;
     values[`amt${i}`] = r?.milli ?? 0;
     values[`cls${i}`] = 0;
@@ -107,6 +119,7 @@ export function structureParts(
   y: number,
   phase: 'site' | 'complete',
   tick: number,
+  costScaleBp = 10000,
 ): SpawnInit {
   const init: Part[] = [[Position, { x: x + kind.footprint.w / 2, y: y + kind.footprint.h / 2 }]];
   if (kind.node !== undefined) {
@@ -125,7 +138,7 @@ export function structureParts(
   init.push([
     CargoStore,
     phase === 'site'
-      ? siteStoreInit(kind, tick)
+      ? siteStoreInit(kind, tick, costScaleBp)
       : cargoStoreInit(kind.stores ?? [], { filled: false, site: false, tick }),
   ]);
   if (phase === 'site') {
@@ -146,6 +159,7 @@ export function roadSegmentParts(
   for (let i = 0; i < CARGO_SLOTS; i++) {
     const c = desc.cost[i];
     values[`cargo${i}`] = c === undefined ? EMPTY_CARGO : c.cargo;
+    values[`baseCap${i}`] = 0;
     values[`cap${i}`] = c?.milli ?? 0;
     values[`amt${i}`] = 0;
     values[`cls${i}`] = c === undefined ? 0 : CARGO_CONSTRUCTION;

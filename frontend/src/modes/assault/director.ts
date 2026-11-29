@@ -16,10 +16,11 @@
 // 'garrison:<x>,<y>', 'wave:<n>' — never by heuristics. All mutable
 // state lives in save()/load() so save/restore mid-match stays
 // deterministic.
-import { TICKS_PER_SECOND, readChannel } from '../../core/index';
+import { TICKS_PER_SECOND, readChannel, snapshotFactionStat } from '../../core/index';
 import type { ContentDb } from '../../content/index';
 import type { FactionId, Snapshot } from '../../core/index';
 import { garrisonTag, nearest, scanStructures } from './director-scan';
+import { DirectorBreather, DirectorWaveCap } from './protocol';
 import { DenseUnitsChannel } from '../../features/units/protocol';
 import { SquadsChannel } from '../../features/squads/protocol';
 import type { SquadView } from '../../features/squads/protocol';
@@ -298,8 +299,12 @@ export function createDirectorController(options: DirectorOptions): Controller {
           if (pool.length === 0) {
             return;
           }
-          const cap = Math.min(WAVE_CAP_BASE + WAVE_CAP_STEP * wavesDone, WAVE_CAP_MAX);
-          input.issue(SquadsCreate.type, { units: pool, strength: cap, tag: waveTag() });
+          const rawCap = Math.min(WAVE_CAP_BASE + WAVE_CAP_STEP * wavesDone, WAVE_CAP_MAX);
+          const waveCap = Math.min(
+            64,
+            snapshotFactionStat(input.snapshot, Number(faction), DirectorWaveCap, rawCap),
+          );
+          input.issue(SquadsCreate.type, { units: pool, strength: waveCap, tag: waveTag() });
           return;
         }
         if (wave.order.kind === 'idle') {
@@ -331,7 +336,13 @@ export function createDirectorController(options: DirectorOptions): Controller {
           // Squad died out: wave complete, breather before next gather.
           wavesDone += 1;
           phase = 'breather';
-          gatherStart = input.tick + BREATHER_TICKS;
+          const breatherTicks = snapshotFactionStat(
+            input.snapshot,
+            Number(faction),
+            DirectorBreather,
+            BREATHER_TICKS,
+          );
+          gatherStart = input.tick + breatherTicks;
           return;
         }
         if (wave.order.kind === 'advance' || wave.order.kind === 'guard') {
@@ -344,7 +355,13 @@ export function createDirectorController(options: DirectorOptions): Controller {
           if (input.tick >= launchTick + WAVE_TIMEOUT_TICKS) {
             wavesDone += 1;
             phase = 'breather';
-            gatherStart = input.tick + BREATHER_TICKS;
+            const breatherTicks = snapshotFactionStat(
+              input.snapshot,
+              Number(faction),
+              DirectorBreather,
+              BREATHER_TICKS,
+            );
+            gatherStart = input.tick + breatherTicks;
           }
         }
         return;

@@ -2,16 +2,27 @@ import type {
   CommandEnvelope,
   EventVisibility,
   FactionId,
+  FactionModifierEntry,
+  FactionModifiersSnapshot,
+  FactionUnlocksSnapshot,
   Serializable,
   Snapshot,
 } from '../core/index';
-import { COMMAND_REJECTED, hashCanonical, s, toTick, validate } from '../core/index';
+import {
+  COMMAND_REJECTED,
+  FactionModifiersChannel,
+  FactionUnlocksChannel,
+  hashCanonical,
+  s,
+  toTick,
+  validate,
+} from '../core/index';
 import { createBuilder, finalizeBuilder } from './builder';
 import { createContext, emitChannel, structuralDeps } from './context';
 import type { ChannelState, SimInternals, SystemRecord } from './internals';
 import { createInternals, layerArray, resolve } from './internals';
 import { PHASES, phaseIndex } from './phases';
-import { Faction, InWorld, UnderConstruction } from './contracts';
+import { Faction, InWorld, SubjectTags, UnderConstruction } from './contracts';
 import { restoreState, serializeState } from './serialize';
 import { applyStructural } from './structural';
 import type { SimConfig, SimManifest, SimModule, Simulation, SystemContext } from './types';
@@ -202,6 +213,77 @@ function visibilityAllows(
   return false;
 }
 
+function buildFactionModifiersSnapshot(
+  i: SimInternals,
+  observer: FactionId,
+): FactionModifiersSnapshot {
+  const cached = i.factionModifiersSnapshotCache.get(observer);
+  if (cached !== undefined && cached.epoch === i.modifierEpoch) {
+    return cached.value;
+  }
+  const isOmniscient = i.omniscientFactions.has(observer);
+  const byFaction: Record<number, FactionModifierEntry[]> = {};
+  for (const faction of i.factionList) {
+    const collected: FactionModifierEntry[] = [];
+    for (const domainId of [...i.modifierDomains.keys()].sort()) {
+      const entries = i.modifierDomains.get(domainId)?.get(faction);
+      if (entries === undefined) {
+        continue;
+      }
+      for (const entry of entries) {
+        if (faction === observer || isOmniscient || entry.visibility !== 'faction') {
+          collected.push(entry);
+        }
+      }
+    }
+    collected.sort((a, b) =>
+      a.domain < b.domain
+        ? -1
+        : a.domain > b.domain
+          ? 1
+          : a.stat < b.stat
+            ? -1
+            : a.stat > b.stat
+              ? 1
+              : a.source < b.source
+                ? -1
+                : a.source > b.source
+                  ? 1
+                  : a.op < b.op
+                    ? -1
+                    : a.op > b.op
+                      ? 1
+                      : a.value - b.value,
+    );
+    byFaction[faction] = collected;
+  }
+  const value: FactionModifiersSnapshot = { epoch: i.modifierEpoch, byFaction };
+  i.factionModifiersSnapshotCache.set(observer, { epoch: i.modifierEpoch, value });
+  return value;
+}
+
+function buildFactionUnlocksSnapshot(i: SimInternals, observer: FactionId): FactionUnlocksSnapshot {
+  const cached = i.factionUnlocksSnapshotCache.get(observer);
+  if (cached !== undefined && cached.epoch === i.unlockEpoch) {
+    return cached.value;
+  }
+  const set = new Set<string>();
+  for (const domainMap of i.unlockDomains.values()) {
+    const ids = domainMap.get(observer);
+    if (ids !== undefined) {
+      for (const id of ids) {
+        set.add(id);
+      }
+    }
+  }
+  const value: FactionUnlocksSnapshot = {
+    epoch: i.unlockEpoch,
+    unlocks: [...set].sort(),
+  };
+  i.factionUnlocksSnapshotCache.set(observer, { epoch: i.unlockEpoch, value });
+  return value;
+}
+
 function snapshotFor(i: SimInternals, ctx: SystemContext, observer: FactionId): Snapshot {
   const cached = i.snapshotCache.byObserver.get(observer);
   if (cached !== undefined) {
@@ -211,6 +293,8 @@ function snapshotFor(i: SimInternals, ctx: SystemContext, observer: FactionId): 
   for (const [id, channel] of i.snapshotChannels) {
     channels[id] = channel.build(ctx, observer);
   }
+  channels[FactionModifiersChannel.id] = buildFactionModifiersSnapshot(i, observer);
+  channels[FactionUnlocksChannel.id] = buildFactionUnlocksSnapshot(i, observer);
   const events = i.tickEvents
     .filter(
       (event) =>
@@ -273,7 +357,7 @@ function stepOnce(i: SimInternals, ctx: SystemContext): void {
 
 // Kernel-owned contract components report writer 'kernel' when no
 // module claimed them (UnderConstruction is claimed by construction).
-const KERNEL_COMPONENTS = new Set([Faction, InWorld, UnderConstruction]);
+const KERNEL_COMPONENTS = new Set([Faction, InWorld, UnderConstruction, SubjectTags]);
 
 function describeManifest(i: SimInternals): SimManifest {
   // 'kernel' is appended as a synthetic module so kernel-owned probes
@@ -312,6 +396,8 @@ function describeManifest(i: SimInternals): SimManifest {
       states: pick(i.moduleStates, (v) => v.moduleId),
       inspectors: pick(i.inspectors, (v) => v.moduleId),
       probes: pick(i.probes, (v) => v.moduleId),
+      modifierDomains: pick(i.modifierDomainOwners, (owner) => owner),
+      unlockDomains: pick(i.unlockDomainOwners, (owner) => owner),
     };
   });
   const components: SimManifest['components'] = [...i.componentDefs.values()]

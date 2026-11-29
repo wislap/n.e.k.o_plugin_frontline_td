@@ -3,13 +3,21 @@
 import { describe, expect, it } from 'vitest';
 import { toTick, toFactionId } from '../../../core/index';
 import type { EntityHandle } from '../../../core/index';
-import { UnderConstruction } from '../../../kernel/index';
-import { restoreSimulation } from '../../../kernel/index';
-import type { SimModule } from '../../../kernel/index';
-import { SetPrioritiesCommand } from '../protocol';
-import { structureParts } from './parts';
-import { CARGO_PRODUCTION, CARGO_RESERVE, SLOT_EXPORT } from '../protocol';
-import { EnergyEmptyModifier, EnergyLowModifier, PowerOutModifier } from './index';
+import { restoreSimulation, UnderConstruction } from '../../../kernel/index';
+import type { ModifierDomainWriter, SimModule } from '../../../kernel/index';
+import { MoveCommand, MoveSpeed, Position } from '../../movement/sim/index';
+import {
+  CARGO_CONSTRUCTION,
+  CARGO_PRODUCTION,
+  CARGO_RESERVE,
+  CargoCapacity,
+  LogisticsLoad,
+  SLOT_EXPORT,
+  SetPrioritiesCommand,
+  SupplyUpkeep,
+} from '../protocol';
+import { exportStoreInit, roadSegmentParts, structureParts } from './parts';
+import { CargoStore, EnergyEmptyModifier, EnergyLowModifier, PowerOutModifier } from './index';
 import {
   CYCLE,
   DB,
@@ -19,12 +27,11 @@ import {
   consumerParts,
   demandSlot,
   makeWorld,
+  moverParts,
   nodeParts,
   run,
   storeInit,
 } from './test-world';
-import { CARGO_CONSTRUCTION } from '../protocol';
-import { moverParts } from './test-world';
 
 const W = 80;
 const H = 40;
@@ -254,5 +261,320 @@ describe('logistics state', () => {
     expect(n1.nodes.handles.length).toBe(n2.nodes.handles.length);
     expect(n1.links.a.length).toBe(n2.links.a.length);
     expect(w.inspect(2)?.slots[0]?.amount).toBe(w.inspect(5, 2)?.slots[0]?.amount);
+  });
+
+  it('energy modifiers use mult_bp (Stage 3) so additive rate_bp speed buffs cannot dilute blackout', () => {
+    expect(EnergyLowModifier.op).toBe('mult_bp');
+    expect(EnergyEmptyModifier.op).toBe('mult_bp');
+    expect(PowerOutModifier.op).toBe('mult_bp');
+
+    const posProbe = (handles: readonly EntityHandle[]): SimModule => ({
+      id: 'frontline_td:test.pos_probe',
+      install(builder) {
+        builder.probe('frontline_td:test.mover_x', (ctx) => {
+          const id = ctx.resolve(handles[1] ?? (0 as EntityHandle));
+          return id === null ? 0 : (ctx.read(Position).x[id] ?? 0);
+        });
+      },
+    });
+    const wBase = buildWorld({
+      rows: FLAT,
+      entities: [
+        { parts: nodeParts(4, 4, WAREHOUSE) },
+        { parts: moverParts(6, 6, storeInit([{ cargo: ENERGY, cap: 60000, amt: 60000, cls: 0 }])) },
+      ],
+      factionModifiers: new Map([
+        [
+          1,
+          [
+            {
+              stat: MoveSpeed.id,
+              op: 'rate_bp',
+              value: 50000,
+              source: 'frontline_td:test.speed_buff',
+            },
+          ],
+        ],
+      ]),
+    });
+    wBase.modules.push(posProbe(wBase.handles));
+    wBase.open();
+
+    const wEmpty = buildWorld({
+      rows: FLAT,
+      entities: [
+        { parts: nodeParts(4, 4, WAREHOUSE) },
+        { parts: moverParts(6, 6, storeInit([{ cargo: ENERGY, cap: 60000, amt: 0, cls: 0 }])) },
+      ],
+      factionModifiers: new Map([
+        [
+          1,
+          [
+            {
+              stat: MoveSpeed.id,
+              op: 'rate_bp',
+              value: 50000,
+              source: 'frontline_td:test.speed_buff',
+            },
+          ],
+        ],
+      ]),
+    });
+    wEmpty.modules.push(posProbe(wEmpty.handles));
+    wEmpty.open();
+
+    run(wBase.sim, CYCLE);
+    run(wEmpty.sim, CYCLE);
+    const outEmpty = wEmpty.sim.inspect(F1, wEmpty.handles[1] ?? (0 as EntityHandle));
+    expect(outEmpty?.modifiers.find((m) => m.source === EnergyEmptyModifier.id)?.op).toBe(
+      'mult_bp',
+    );
+
+    wBase.sim.submit({
+      tick: toTick(wBase.sim.tick + 1),
+      issuer: F1,
+      type: MoveCommand.type,
+      payload: { units: [wBase.handles[1] ?? (0 as EntityHandle)], x: 40, y: 6 },
+    });
+    wEmpty.sim.submit({
+      tick: toTick(wEmpty.sim.tick + 1),
+      issuer: F1,
+      type: MoveCommand.type,
+      payload: { units: [wEmpty.handles[1] ?? (0 as EntityHandle)], x: 40, y: 6 },
+    });
+    const startXBase = wBase.sim.probes()['frontline_td:test.mover_x'] ?? 0;
+    const startXEmpty = wEmpty.sim.probes()['frontline_td:test.mover_x'] ?? 0;
+    run(wBase.sim, 10);
+    run(wEmpty.sim, 10);
+    const distBase = (wBase.sim.probes()['frontline_td:test.mover_x'] ?? 0) - startXBase;
+    const distEmpty = (wEmpty.sim.probes()['frontline_td:test.mover_x'] ?? 0) - startXEmpty;
+    // -9000 mult_bp leaves 10% speed regardless of +50000 rate_bp buff.
+    expect(distBase).toBeGreaterThan(1.0);
+    expect(distEmpty).toBeCloseTo(distBase * 0.1, 2);
+  });
+
+  it('LogisticsLoad scales vehicleLoadMilli per faction', () => {
+    const w = makeWorld({
+      rows: FLAT,
+      factions: [1, 2],
+      entities: [
+        { parts: nodeParts(4, 4, WAREHOUSE), faction: 1 },
+        { parts: nodeParts(30, 4, { connect: 400, service: 30, vehicles: 8 }), faction: 1 },
+        {
+          parts: consumerParts(50, 4, storeInit([demandSlot(ENERGY, 20000, CARGO_CONSTRUCTION)])),
+          faction: 1,
+        },
+        { parts: nodeParts(75, 4, WAREHOUSE), faction: 2 },
+        { parts: nodeParts(49, 4, { connect: 400, service: 30, vehicles: 8 }), faction: 2 },
+        {
+          parts: consumerParts(29, 4, storeInit([demandSlot(ENERGY, 20000, CARGO_CONSTRUCTION)])),
+          faction: 2,
+        },
+      ],
+      starts: [
+        { faction: F1, stock: new Map([[ENERGY, 100]]) },
+        { faction: toFactionId(2), stock: new Map([[ENERGY, 100]]) },
+      ],
+      factionModifiers: new Map([
+        [
+          1,
+          [
+            {
+              stat: LogisticsLoad.id,
+              op: 'rate_bp',
+              value: 10000,
+              source: 'frontline_td:test.load_boost',
+            },
+          ],
+        ],
+      ]),
+    });
+    run(w.sim, CYCLE);
+    // Faction 1 (+10000 rate_bp -> 2x load): 10000 milli/cycle vs baseline 5000 milli/cycle.
+    expect(w.inspect(2, 1)?.slots[0]?.amount).toBe(10000);
+    expect(w.inspect(5, 2)?.slots[0]?.amount).toBe(5000);
+  });
+
+  it('SupplyUpkeep scales negative drain via hyperbolic curve without altering positive generation', () => {
+    const mk = (rateBp: number) =>
+      makeWorld({
+        rows: FLAT,
+        entities: [
+          { parts: nodeParts(4, 4, WAREHOUSE) },
+          {
+            parts: consumerParts(
+              6,
+              4,
+              storeInit([
+                { cargo: ENERGY, cap: 10000, amt: 10000, cls: 0, rate: -1000 },
+                {
+                  cargo: ENERGY,
+                  cap: 10000,
+                  amt: 0,
+                  cls: CARGO_RESERVE,
+                  flags: SLOT_EXPORT,
+                  rate: 2000,
+                },
+              ]),
+            ),
+          },
+        ],
+        ...(rateBp === 0
+          ? {}
+          : {
+              factionModifiers: new Map([
+                [
+                  1,
+                  [
+                    {
+                      stat: SupplyUpkeep.id,
+                      op: 'rate_bp',
+                      value: rateBp,
+                      source: 'frontline_td:test.upkeep',
+                    },
+                  ],
+                ],
+              ]),
+            }),
+      });
+
+    // -5000 rate_bp on hyperbolic(cap=20000, half=10000) => 6000 bp => drain 600.
+    const reduced = mk(-5000);
+    run(reduced.sim, CYCLE);
+    expect(reduced.inspect(1)?.slots[0]?.amount).toBe(9400);
+    expect(reduced.network().stock[ENERGY]).toBe(2000);
+
+    // +10000 rate_bp on hyperbolic(cap=20000, half=10000) => 20000 bp => drain 2000.
+    const increased = mk(10000);
+    run(increased.sim, CYCLE);
+    expect(increased.inspect(1)?.slots[0]?.amount).toBe(8000);
+    expect(increased.network().stock[ENERGY]).toBe(2000);
+  });
+
+  it('CargoCapacity epoch sync updates capacities, clamps amounts, skips baseCap=0 slots, and survives save/restore', () => {
+    const depot = DB.structures.byId('frontline_td:supply_depot');
+    if (depot === undefined) {
+      throw new Error('supply_depot missing');
+    }
+    let domainW!: ModifierDomainWriter;
+    let pendingRateBp: number | null = null;
+    const setEpochMod = (rateBp: number) => {
+      pendingRateBp = rateBp;
+    };
+    const exportParts = [
+      [Position, { x: 12.5, y: 4.5 }] as const,
+      [CargoStore, exportStoreInit([{ cargo: ENERGY, milli: 12000 }], 0)] as const,
+    ];
+    const w = buildWorld({
+      rows: FLAT,
+      entities: [
+        { parts: nodeParts(4, 4, WAREHOUSE) },
+        { parts: moverParts(6, 4, storeInit([{ cargo: ENERGY, cap: 60000, amt: 60000, cls: 0 }])) },
+        { parts: [...structureParts(depot, 20, 4, 'site', 0, 5000), [UnderConstruction]] },
+        { parts: exportParts },
+        {
+          parts: roadSegmentParts(
+            { cost: [{ cargo: ENERGY, milli: 8000 }], node: 0, lastMile: 0 },
+            0,
+          ),
+        },
+      ],
+      starts: [{ faction: F1, stock: new Map([[ENERGY, 1000]]) }],
+    });
+    w.modules.push({
+      id: 'frontline_td:test.cap_domain',
+      install(builder) {
+        domainW = builder.claimModifierDomain('frontline_td:test.cap_domain');
+        builder.system({
+          id: 'frontline_td:test.cap_domain_apply',
+          phase: 'command',
+          run(ctx) {
+            if (pendingRateBp !== null) {
+              ctx.setModifierDomain(domainW, F1, [
+                {
+                  stat: CargoCapacity.id,
+                  op: 'rate_bp',
+                  value: pendingRateBp,
+                  source: 'frontline_td:test.cap_boost',
+                },
+              ]);
+              pendingRateBp = null;
+            }
+          },
+        });
+        builder.probe('frontline_td:test.site_base0', (ctx) => {
+          const id = ctx.resolve(w.handles[2] ?? (0 as EntityHandle));
+          return id === null ? -1 : (ctx.read(CargoStore).baseCap0[id] ?? -1);
+        });
+        builder.probe('frontline_td:test.export_base0', (ctx) => {
+          const id = ctx.resolve(w.handles[3] ?? (0 as EntityHandle));
+          return id === null ? -1 : (ctx.read(CargoStore).baseCap0[id] ?? -1);
+        });
+        builder.probe('frontline_td:test.road_base0', (ctx) => {
+          const id = ctx.resolve(w.handles[4] ?? (0 as EntityHandle));
+          return id === null ? -1 : (ctx.read(CargoStore).baseCap0[id] ?? -1);
+        });
+      },
+    });
+    w.open();
+    run(w.sim, 2);
+
+    // Site costScaleBp = 5000 scaled depot build cost to half.
+    const probes = w.sim.probes();
+    const siteCap0 = w.inspect(2)?.slots[0]?.capacity;
+    expect(probes['frontline_td:test.site_base0']).toBe(0);
+    expect(siteCap0).toBe(Math.floor(((depot.build?.cost[0]?.milli ?? 0) * 5000) / 10000));
+    expect(probes['frontline_td:test.export_base0']).toBe(0);
+    expect(probes['frontline_td:test.road_base0']).toBe(0);
+
+    // Expand CargoCapacity by +50% -> unit battery grows 60000 -> 90000 and refills on next cycle.
+    setEpochMod(5000);
+    run(w.sim, CYCLE);
+    expect(w.inspect(1)?.slots[0]?.capacity).toBe(90000);
+    expect(w.inspect(1)?.slots[0]?.amount).toBe(90000);
+    // Site, salvage export, and road segment slots with baseCap=0 are immune.
+    expect(w.inspect(2)?.slots[0]?.capacity).toBe(siteCap0);
+    expect(w.inspect(3)?.slots[0]?.capacity).toBe(12000);
+    expect(w.inspect(4)?.slots[0]?.capacity).toBe(8000);
+
+    // Shrink CargoCapacity to 50% -> unit battery shrinks 60000 -> 30000 and clamps amt to 30000.
+    setEpochMod(-5000);
+    run(w.sim, 2);
+    expect(w.inspect(1)?.slots[0]?.capacity).toBe(30000);
+    expect(w.inspect(1)?.slots[0]?.amount).toBe(30000);
+
+    // Save / restore preserves exact capacities and deterministic hash.
+    const saved = w.sim.serialize();
+    const b = buildWorld({
+      rows: FLAT,
+      entities: [
+        { parts: nodeParts(4, 4, WAREHOUSE) },
+        { parts: moverParts(6, 4, storeInit([{ cargo: ENERGY, cap: 60000, amt: 60000, cls: 0 }])) },
+        { parts: [...structureParts(depot, 20, 4, 'site', 0, 5000), [UnderConstruction]] },
+        { parts: exportParts },
+        {
+          parts: roadSegmentParts(
+            { cost: [{ cargo: ENERGY, milli: 8000 }], node: 0, lastMile: 0 },
+            0,
+          ),
+        },
+      ],
+      starts: [{ faction: F1, stock: new Map([[ENERGY, 1000]]) }],
+    });
+    b.modules.push({
+      id: 'frontline_td:test.cap_domain',
+      install(builder) {
+        builder.claimModifierDomain('frontline_td:test.cap_domain');
+        builder.system({ id: 'frontline_td:test.cap_domain_apply', phase: 'command', run() {} });
+      },
+    });
+    const restored = restoreSimulation(b.config, b.modules, saved);
+    b.attach(restored);
+    b.handles.push(...w.handles);
+    run(w.sim, CYCLE);
+    run(restored, CYCLE);
+    expect(restored.hash()).toBe(w.sim.hash());
+    expect(b.inspect(1)?.slots[0]?.capacity).toBe(30000);
+    expect(b.inspect(2)?.slots[0]?.capacity).toBe(siteCap0);
   });
 });

@@ -349,6 +349,8 @@ interface ManifestLike {
     states: string[];
     inspectors: string[];
     probes: string[];
+    modifierDomains: string[];
+    unlockDomains: string[];
   }[];
   components: {
     id: string;
@@ -436,6 +438,8 @@ function renderContracts(manifest: ManifestLike): string {
     list('模块状态', module.states);
     list('检查器', module.inspectors);
     list('探针', module.probes);
+    list('修饰域', module.modifierDomains);
+    list('解锁域', module.unlockDomains);
   }
 
   out.push('', '## 组件', '', '| 组件 | 字段 | 所属 | 写者 |', '|---|---|---|---|');

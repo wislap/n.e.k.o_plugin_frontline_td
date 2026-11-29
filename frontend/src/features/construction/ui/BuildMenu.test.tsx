@@ -1,8 +1,23 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IntentContext, type IntentRouter } from '../../../client/intent';
-import { loadContent } from '../../../content/index';
+import type { SimClient, SnapshotPair } from '../../../client/sim-client';
+import { loadContent, type ContentDb } from '../../../content/index';
+import {
+  FactionModifiersChannel,
+  FactionUnlocksChannel,
+  MILLI,
+  TICKS_PER_SECOND,
+  contentId,
+  evaluateStat,
+  floorDiv,
+  toFactionId,
+  toTick,
+  type FactionModifierEntry,
+  type Snapshot,
+} from '../../../core/index';
 import type { HudContext } from '../../../ui/hud-panels';
+import { BuildCost, BuildSpeed } from '../protocol';
 
 vi.mock('zustand', async () => {
   const { createStore } = await import('zustand/vanilla');
@@ -169,5 +184,123 @@ describe('BuildMenu markup', () => {
     expect(html).toContain('structure.turret');
     expect(html).toContain('src="data:image/png;base64,thumb"');
     expect(html).not.toContain('structure.depot');
+  });
+
+  it('filters requiresUnlock structures via FactionUnlocksChannel and scales cost/time via BuildCost & BuildSpeed', () => {
+    const turret = db.structures.byId('frontline_td:turret');
+    if (turret === undefined) {
+      throw new Error('turret missing');
+    }
+    const gatedTurret = {
+      ...turret,
+      requiresUnlock: contentId('frontline_td:unlock.turret'),
+    };
+    const gatedDb: ContentDb = {
+      ...db,
+      structures: {
+        ...db.structures,
+        list: db.structures.list.map((s) => (s.id === turret.id ? gatedTurret : s)),
+        byId: (id) => (id === turret.id ? gatedTurret : db.structures.byId(id)),
+        byIndex: (idx) => (idx === turret.index ? gatedTurret : db.structures.byIndex(idx)),
+      },
+    };
+
+    const modifiers: FactionModifierEntry[] = [
+      {
+        domain: 'test',
+        stat: BuildCost.id,
+        op: 'rate_bp',
+        value: -5000,
+        source: 'test.discount',
+        tags: ['frontline_td:kind.structure'],
+        visibility: 'faction',
+      },
+      {
+        domain: 'test',
+        stat: BuildSpeed.id,
+        op: 'rate_bp',
+        value: 10000,
+        source: 'test.speedup',
+        tags: ['frontline_td:role.turret'],
+        visibility: 'faction',
+      },
+    ];
+
+    const lockedSnap: Snapshot = {
+      tick: toTick(1),
+      observer: toFactionId(1),
+      channels: {
+        [FactionModifiersChannel.id]: { epoch: 1, byFaction: { 1: modifiers } },
+        [FactionUnlocksChannel.id]: { epoch: 1, unlocks: [] },
+      },
+      events: [],
+      layers: {},
+      changedLayers: [],
+    };
+    const unlockedSnap: Snapshot = {
+      ...lockedSnap,
+      channels: {
+        [FactionModifiersChannel.id]: { epoch: 1, byFaction: { 1: modifiers } },
+        [FactionUnlocksChannel.id]: { epoch: 2, unlocks: ['frontline_td:unlock.turret'] },
+      },
+    };
+
+    const lockedHtml = renderToStaticMarkup(
+      <BuildMenuView
+        db={gatedDb}
+        category="military"
+        onCategoryChange={() => undefined}
+        tool={{ kind: 'none' }}
+        thumbs={null}
+        dispatch={() => undefined}
+        snapshot={lockedSnap}
+      />,
+    );
+    expect(lockedHtml).not.toContain('structure.turret');
+
+    const unlockedHtml = renderToStaticMarkup(
+      <BuildMenuView
+        db={gatedDb}
+        category="military"
+        onCategoryChange={() => undefined}
+        tool={{ kind: 'none' }}
+        thumbs={null}
+        dispatch={() => undefined}
+        snapshot={unlockedSnap}
+      />,
+    );
+    expect(unlockedHtml).toContain('structure.turret');
+
+    const baseCostMilli = turret.build?.cost[0]?.milli ?? 0;
+    const expectedCostUnits = floorDiv(evaluateStat(BuildCost, baseCostMilli, 0, -5000, []), MILLI);
+    const baseTicks = turret.build?.timeTicks ?? 1;
+    const speedMilli = evaluateStat(BuildSpeed, MILLI, 0, 10000, []);
+    const expectedSec = floorDiv(baseTicks * MILLI, speedMilli) / TICKS_PER_SECOND;
+    const expectedSecStr = Number.isInteger(expectedSec)
+      ? String(expectedSec)
+      : expectedSec.toFixed(1);
+
+    expect(unlockedHtml).toContain(`${expectedCostUnits} cargo.`);
+    expect(unlockedHtml).toContain(`build.time_sec:s=${expectedSecStr}`);
+
+    // Also verify createBuildMenuPanel reads snapshot from ctx.client via useSnapshotValue.
+    const pair: SnapshotPair = {
+      previous: null,
+      latest: unlockedSnap,
+      receivedAt: 0,
+      intervalMs: 0,
+    };
+    const fakeClient = {
+      snapshots: () => pair,
+      subscribe: () => () => undefined,
+    } as unknown as SimClient;
+    useInteractionStore.getState().setMode('build');
+    const panelHtml = renderToStaticMarkup(
+      <IntentContext.Provider value={noopRouter}>
+        <Panel ctx={{ db: gatedDb, client: fakeClient, map: null, isHostile: () => false }} />
+      </IntentContext.Provider>,
+    );
+    expect(panelHtml).toContain('structure.turret');
+    expect(panelHtml).toContain(`build.time_sec:s=${expectedSecStr}`);
   });
 });

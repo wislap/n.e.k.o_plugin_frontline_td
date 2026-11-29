@@ -3,7 +3,7 @@
 // only be inspected by the owner.
 import type { ContentDb } from '../../../content/index';
 import type { EntityId, FactionId } from '../../../core/index';
-import { floorDiv } from '../../../core/index';
+import { MILLI, floorDiv } from '../../../core/index';
 import type { SimBuilder, SystemContext, VisibilityQuery } from '../../../kernel/index';
 import { Faction, InWorld } from '../../../kernel/index';
 import { CARGO_SLOTS, CargoStore, sget } from '../../logistics/sim/index';
@@ -205,16 +205,17 @@ export function registerConstructionViews(
     }
     const kind = db.structures.byIndex(st.kind[id] ?? 0);
     const state = structureStateOf(ctx, id);
-    const total = cons.total[id] ?? 0;
-    const progress = cons.progress[id] ?? 0;
-    const progressBp = total > 0 ? Math.min(10000, floorDiv(progress * 10000, total)) : 10000;
+    const totalMilli = cons.total[id] ?? 0;
+    const progressMilli = cons.progress[id] ?? 0;
+    const progressBp =
+      totalMilli > 0 ? Math.min(10000, floorDiv(progressMilli * 10000, totalMilli)) : 10000;
     const base = {
       state: STATE_NAMES[state] ?? 'operational',
       kind: kind?.id ?? 'unknown',
       x: st.x[id] ?? 0,
       y: st.y[id] ?? 0,
-      progress,
-      total,
+      progress: floorDiv(progressMilli, MILLI),
+      total: floorDiv(totalMilli, MILLI),
       progressBp,
     };
     // Site: required vs delivered per build-cost cargo.

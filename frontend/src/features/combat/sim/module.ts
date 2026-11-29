@@ -8,7 +8,17 @@ import { Faction, InWorld, OPERATIONAL_EXCLUDE } from '../../../kernel/index';
 import { ConsumeIntent } from '../../logistics/protocol';
 import { CARGO_SLOTS, CargoStore, sget } from '../../logistics/sim/index';
 import { Position } from '../../movement/sim/index';
-import { COMBAT_INSPECTOR_ID, CombatDied, CombatShot, DamageIntent } from '../protocol';
+import {
+  AttackDamage,
+  COMBAT_INSPECTOR_ID,
+  CombatDied,
+  CombatShot,
+  DamageIntent,
+  DamageTaken,
+  MaxHealth,
+  WeaponRange,
+  WeaponShotCost,
+} from '../protocol';
 import type { CombatInspection, DamagePayload } from '../protocol';
 import { FREE_COST_CARGO, FireRate, Health, Targetable, Weapon } from './components';
 
@@ -65,10 +75,18 @@ export interface CombatModule extends SimModule {
   inWeaponReach(ctx: SystemContext, id: EntityId): boolean;
 }
 
+// Resolve effective weapon range via WeaponRange stat when baseRange > 0.
+function effectiveWeaponRange(ctx: SystemContext, id: EntityId, baseRange: number): number {
+  return baseRange <= 0 ? 0 : ctx.stat(WeaponRange, id, baseRange);
+}
+
+// Create the combat simulation module (fire, resolve, despawn, inspector).
 export function createCombatModule(): CombatModule {
   // Target bucket grid, reused every tick (lists are emptied in place).
   const buckets = new Map<number, number[]>();
   let builtTick = -1;
+  let lastSyncedEpoch = -1;
+  const syncedHandles: number[] = [];
 
   function rebuildBuckets(ctx: SystemContext): void {
     const pos = ctx.read(Position);
@@ -151,11 +169,17 @@ export function createCombatModule(): CombatModule {
     },
 
     weaponRange(ctx, id) {
-      return ctx.read(Weapon).range[id] ?? 0;
+      if (!ctx.has(Weapon, id)) {
+        return 0;
+      }
+      return effectiveWeaponRange(ctx, id, ctx.read(Weapon).range[id] ?? 0);
     },
 
     inWeaponReach(ctx, id) {
-      const range = ctx.read(Weapon).range[id] ?? 0;
+      if (!ctx.has(Weapon, id)) {
+        return false;
+      }
+      const range = effectiveWeaponRange(ctx, id, ctx.read(Weapon).range[id] ?? 0);
       if (range <= 0) {
         return false;
       }
@@ -178,6 +202,42 @@ export function createCombatModule(): CombatModule {
       // Targetable is spawn-only metadata (hit shape from content).
       builder.ownComponent(Targetable);
 
+      function syncMaxHealth(ctx: SystemContext): void {
+        const epoch = ctx.modifierEpoch();
+        const epochChanged = lastSyncedEpoch !== epoch;
+        const hR = ctx.read(Health);
+        const hW = ctx.write(healthW);
+        for (const id of ctx.query([Health])) {
+          const eid = id as EntityId;
+          const handleNum = Number(ctx.handleOf(eid) ?? 0);
+          if (!epochChanged && syncedHandles[id] === handleNum) {
+            continue;
+          }
+          const rawBaseMax = hR.baseMax[id] ?? 0;
+          const oldMax = hR.max[id] ?? 0;
+          const baseMax = rawBaseMax > 0 ? rawBaseMax : oldMax;
+          if (baseMax <= 0) {
+            syncedHandles[id] = handleNum;
+            continue;
+          }
+          if (rawBaseMax <= 0) {
+            hW.baseMax[id] = baseMax;
+          }
+          const newMax = Math.max(1, ctx.stat(MaxHealth, eid, baseMax));
+          if (newMax !== oldMax) {
+            const oldHp = hR.hp[id] ?? 0;
+            const newHp =
+              newMax > oldMax
+                ? Math.min(newMax, oldHp + (newMax - oldMax))
+                : Math.min(newMax, oldHp);
+            hW.max[id] = newMax;
+            hW.hp[id] = newHp;
+          }
+          syncedHandles[id] = handleNum;
+        }
+        lastSyncedEpoch = epoch;
+      }
+
       // Acquire + fire: uniform bucket grid over hostile targetables,
       // rebuilt every tick. Keeps the current target while it stays
       // valid and in range; otherwise picks the nearest (ties by id).
@@ -186,6 +246,7 @@ export function createCombatModule(): CombatModule {
         phase: 'combat_intent',
         emits: [DamageIntent, ConsumeIntent, CombatShot],
         run(ctx) {
+          syncMaxHealth(ctx);
           // Unconditionally rebuild after movement so firing uses fresh positions.
           rebuildBuckets(ctx);
           builtTick = ctx.tick;
@@ -205,7 +266,11 @@ export function createCombatModule(): CombatModule {
               continue;
             }
             const shooterFaction = (fac.id[id] ?? 0) as FactionId;
-            const range = wp.range[id] ?? 0;
+            const range = effectiveWeaponRange(ctx, id as EntityId, wp.range[id] ?? 0);
+            if (range <= 0) {
+              weapons.target[id] = 0;
+              continue;
+            }
             const inRange = (t: number): boolean =>
               shotDistance(pos, id, t, tar.radius[t] ?? 0) <= range;
             // Keep the current target while it stays valid.
@@ -236,7 +301,11 @@ export function createCombatModule(): CombatModule {
             }
             // Cost gating: one slot must hold the full shot cost.
             const costCargo = wp.costCargo[id] ?? 0;
-            const costAmount = wp.costAmount[id] ?? 0;
+            const baseCostAmount = wp.costAmount[id] ?? 0;
+            const costAmount =
+              costCargo !== FREE_COST_CARGO && baseCostAmount > 0
+                ? Math.max(0, ctx.stat(WeaponShotCost, id as EntityId, baseCostAmount))
+                : 0;
             if (costCargo !== FREE_COST_CARGO && costAmount > 0) {
               if (!ctx.has(CargoStore, id as EntityId)) {
                 continue;
@@ -259,7 +328,8 @@ export function createCombatModule(): CombatModule {
             if (self === null || to === null) {
               continue;
             }
-            ctx.emit(DamageIntent, { target: Number(to), amount: wp.damage[id] ?? 0 });
+            const shotDamage = ctx.stat(AttackDamage, id as EntityId, wp.damage[id] ?? 0);
+            ctx.emit(DamageIntent, { target: Number(to), amount: shotDamage });
             if (costCargo !== FREE_COST_CARGO && costAmount > 0) {
               ctx.emit(ConsumeIntent, {
                 handle: Number(self),
@@ -312,7 +382,9 @@ export function createCombatModule(): CombatModule {
             if (before <= 0) {
               continue;
             }
-            const after = applyDamage(before, e.p.amount);
+            const baseAmount = e.p.amount;
+            const effectiveAmount = baseAmount <= 0 ? 0 : ctx.stat(DamageTaken, e.id, baseAmount);
+            const after = applyDamage(before, effectiveAmount);
             hp.hp[e.id] = after;
             if (after <= 0 && !died.has(e.id)) {
               died.add(e.id);

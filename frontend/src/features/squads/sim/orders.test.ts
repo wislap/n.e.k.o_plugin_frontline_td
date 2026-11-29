@@ -247,7 +247,7 @@ describe('squads AI', () => {
   it('guard keeps the engaged target inside the leash and returns after it leaves', () => {
     // High-HP hostile so it survives the chase long enough to observe it.
     const tough = (c: unknown, init: Record<string, number>) =>
-      c === Health ? { ...init, hp: 10_000_000, max: 10_000_000 } : init;
+      c === Health ? { ...init, hp: 10_000_000, max: 10_000_000, baseMax: 10_000_000 } : init;
     const w = world({
       entities: [...robots(2, 4, 4), { parts: robotInit(ROBOT, 7, 4, tough), faction: 2 }],
       factions: [1, 2],
@@ -613,7 +613,7 @@ describe('squads AI', () => {
 
     // Part 2: engaging a hostile clears FormationGuide and releases raider at full 3.5 speed.
     const tough = (c: unknown, init: Record<string, number>) =>
-      c === Health ? { ...init, hp: 10_000_000, max: 10_000_000 } : init;
+      c === Health ? { ...init, hp: 10_000_000, max: 10_000_000, baseMax: 10_000_000 } : init;
     const wCombat = world({
       rows: wideRows,
       entities: [

@@ -1,5 +1,10 @@
 import { addComponent, addEntity, getEntityComponents, removeEntity } from 'bitecs';
-import type { CommandEnvelope, EntityHandle, Serializable } from '../core/index';
+import type {
+  CommandEnvelope,
+  EntityHandle,
+  FactionModifierEntry,
+  Serializable,
+} from '../core/index';
 import type { ComponentRef } from './components';
 import { COMPONENT_REGISTRY, ensureCapacity } from './components';
 import { LAYER_REGISTRY } from './layers';
@@ -10,7 +15,7 @@ import type {
   ScheduledEffect,
   SimInternals,
 } from './internals';
-import { ensureComponent, ensureLayer } from './internals';
+import { ensureComponent, ensureLayer, rebuildActiveDomainStatMask } from './internals';
 
 type Dict = Record<string, Serializable>;
 
@@ -99,10 +104,57 @@ export function serializeState(i: SimInternals): Serializable {
     }
   }
 
+  const modifierDomains: Dict = {};
+  for (const domainId of [...i.modifierDomains.keys()].sort()) {
+    const domainMap = i.modifierDomains.get(domainId);
+    if (domainMap === undefined) {
+      continue;
+    }
+    const byFaction: Dict = {};
+    for (const faction of [...domainMap.keys()].sort((a, b) => a - b)) {
+      const entries = domainMap.get(faction);
+      if (entries === undefined) {
+        continue;
+      }
+      byFaction[String(faction)] = entries.map((entry) => ({
+        domain: entry.domain,
+        stat: entry.stat,
+        op: entry.op,
+        value: entry.value,
+        source: entry.source,
+        tags: [...entry.tags],
+        visibility: entry.visibility,
+      }));
+    }
+    modifierDomains[domainId] = byFaction;
+  }
+
+  const unlockDomains: Dict = {};
+  for (const domainId of [...i.unlockDomains.keys()].sort()) {
+    const domainMap = i.unlockDomains.get(domainId);
+    if (domainMap === undefined) {
+      continue;
+    }
+    const byFaction: Dict = {};
+    for (const faction of [...domainMap.keys()].sort((a, b) => a - b)) {
+      const ids = domainMap.get(faction);
+      if (ids === undefined) {
+        continue;
+      }
+      byFaction[String(faction)] = [...ids];
+    }
+    unlockDomains[domainId] = byFaction;
+  }
+
   return {
     format: 1,
     tick: i.tick,
     entities,
+    tagSets: i.tagSets.map((tags) => [...tags]),
+    modifierEpoch: i.modifierEpoch,
+    unlockEpoch: i.unlockEpoch,
+    modifierDomains,
+    unlockDomains,
     channels,
     tickEvents: i.tickEvents.map((event) => ({
       type: event.type,
@@ -193,6 +245,11 @@ export function restoreState(i: SimInternals, raw: Serializable): void {
     format: number;
     tick: number;
     entities: EntitySave;
+    tagSets: string[][];
+    modifierEpoch: number;
+    unlockEpoch: number;
+    modifierDomains: Record<string, Record<string, FactionModifierEntry[]>>;
+    unlockDomains: Record<string, Record<string, string[]>>;
     channels: Record<
       string,
       {
@@ -219,6 +276,44 @@ export function restoreState(i: SimInternals, raw: Serializable): void {
     throw new Error(`unsupported save format ${state.format}`);
   }
   i.tick = state.tick;
+
+  i.tagSets = state.tagSets.map((tags) => [...tags]);
+  i.tagSetMap.clear();
+  for (let idx = 0; idx < i.tagSets.length; idx++) {
+    i.tagSetMap.set((i.tagSets[idx] ?? []).join('\0'), idx);
+  }
+  i.modifierEpoch = state.modifierEpoch;
+  i.unlockEpoch = state.unlockEpoch;
+  i.modifierDomains.clear();
+  for (const [domainId, byFaction] of Object.entries(state.modifierDomains)) {
+    const domainMap = new Map<number, FactionModifierEntry[]>();
+    for (const [faction, entries] of Object.entries(byFaction)) {
+      domainMap.set(
+        Number(faction),
+        entries.map((entry) => ({
+          domain: entry.domain,
+          stat: entry.stat,
+          op: entry.op,
+          value: entry.value,
+          source: entry.source,
+          tags: [...entry.tags],
+          visibility: entry.visibility,
+        })),
+      );
+    }
+    i.modifierDomains.set(domainId, domainMap);
+  }
+  i.unlockDomains.clear();
+  for (const [domainId, byFaction] of Object.entries(state.unlockDomains)) {
+    const domainMap = new Map<number, string[]>();
+    for (const [faction, ids] of Object.entries(byFaction)) {
+      domainMap.set(Number(faction), [...ids]);
+    }
+    i.unlockDomains.set(domainId, domainMap);
+  }
+  i.statBucketCache.clear();
+  i.factionModifiersSnapshotCache.clear();
+  i.factionUnlocksSnapshotCache.clear();
 
   // Reproduce bitecs entity-index recycling: allocate ids 1..maxId, then
   // remove the dead ids in REVERSE saved free-list order so each lands back
@@ -349,4 +444,5 @@ export function restoreState(i: SimInternals, raw: Serializable): void {
       controller.load?.(data);
     }
   }
+  rebuildActiveDomainStatMask(i);
 }

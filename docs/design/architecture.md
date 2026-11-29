@@ -272,16 +272,16 @@ frontend/src/
 - 修复、升级复用同一机制，物流优先级（生命线固定最高，修复、建造、生产可调）自然成立（修复与升级尚未实现，可调优先级只有建造、生产两档）。
 
 ### 6.11 修正值管线
-Rogue 奖励、前哨加成、相邻加成、补给不足减益、驻防加成等统一走「属性 = 基础值 + 修正值叠加」管线，归 kernel，叠加顺序确定。各功能不得各自实现一套。
+Rogue 奖励、前哨加成、相邻加成、补给不足减益、驻防加成、开局携带修饰与科技词条等统一走「三段式全局数值管线（`add -> curve(rate_bp) -> BigInt mult_bp`）」，核心求值在 `core/stats.ts`、管理归 kernel，叠加顺序与定量行为确定（[ADR 0067](../adr/0067-global-stat-curves-modifier-and-unlock-domains.md)）。各功能不得各自实现一套。
 
-实现（M3，约定见 [ADR 0031](../adr/0031-combat-modifiers-inspect.md)）：修正值本身就是组件——`defineModifier(id, stat, op)` 注册一个 `{value: i32}` 的 `ComponentRef`，挂在实体上即生效，由所属模块 `claimWriter` 后用常规组件操作增删写，序列化与销毁清理由组件机制保证。系统用 `ctx.stat(stat, id, base)` 读有效值：加值项求和、基点乘项合成一个钳制到 ≥0 的乘数（`combineStat` 只做倍率合成；目前只有 `MoveSpeed` 一个统计量，战斗尚未经 `ctx.stat` 读修正值，ADR 0043）。`ctx.modifiersOf(id)` 给出按（属性 ID，来源 ID）排序的生效来源。UI 的实体详情走 `Simulation.inspect`：各模块注册只读 inspector 提供分节，内核汇总修正来源与各分节，随快照发往客户端；inspect 不改变模拟状态。
+实现（M3 起见 [ADR 0031](../adr/0031-combat-modifiers-inspect.md)，全局管线与域扩展见 [ADR 0067](../adr/0067-global-stat-curves-modifier-and-unlock-domains.md)）：统计量由所属功能的 `protocol.ts` 通过 `defineStat(id, spec?)` 唯一注册；实体级修饰通过 `defineModifier(id, stat, op)` 注册为 `{value: i32}` 组件由所属模块 `claimWriter` 后增删写；阵营级定向修饰与局内解锁通过 `claimModifierDomain` / `claimUnlockDomain` 单写者域按开放 `ContentId` 能力标签（`SubjectTags` 契约组件、`O(1)` 桶缓存）注入，并通过内置通道 `FactionModifiersChannel` / `FactionUnlocksChannel` 同步给客户端与控制者实现同构求值。系统用 `ctx.stat(stat, id, base)` 汇总阵营域与实体组件并执行三段式求值与夹紧量化；`ctx.modifiersOf(id)` 与 `Simulation.inspect` 返回合并后的实体级与阵营级来源清单。
 
 ### 6.12 内容与地图格式
 - 内容用 TS 数据 + `satisfies` 做类型约束，构建时校验。
 - 所有内容属于内容包，本体是包 `frontline_td`，与将来的 mod 走同一条加载管线。内容 ID 为 `包ID:名字`，发布后不改；模拟内部用加载时分配的数字索引，以存档只存字符串 ID 为长期目标（ADR 0022）。修改其他包的内容须写显式补丁（ADR 0022）。
-- 对局启动参数 MatchSetup 是回放、存档、无头测试、将来 PVP 的统一开局描述（ADR 0022）。
+- 对局启动参数 MatchSetup 是回放、存档、无头测试、将来 PVP 的统一开局描述，支持通过 `factions[].carryIn` 注入开局 `unlocks` 与 `modifiers`（[ADR 0022](../adr/0022-match-setup-content-ids-packs.md)、[ADR 0067](../adr/0067-global-stat-curves-modifier-and-unlock-domains.md)）。
 - 地图格式是契约：地形各层、进攻轴线与出怪点、前哨、初始物流节点，带 `formatVersion`。原型的固定地图按此格式手写；将来的编辑器、生成器、外部工具导入都只是"产出此格式"的来源。
-- 局内解锁状态（"本局可用内容"）由占领模块写入，建造、小队模块读取。（存档当前保存 u16 内容索引，与内容版本绑定；包补丁、别名与局内解锁尚未实现，ADR 0014、0022 实现：部分）
+- 原型支持开放 `ContentId` 能力标签（加载期自动派生并支持显式 `tags`）与 `requiresUnlock`，由解锁域（含 `carryIn.unlocks`）写入、建造/生产/UI 消费（[ADR 0014](../adr/0014-data-driven-boundaries.md)、[ADR 0067](../adr/0067-global-stat-curves-modifier-and-unlock-domains.md)；存档当前保存 u16 内容索引，包补丁与别名尚未实现）。
 
 ### 6.13 客户端
 - 渲染层在 `useFrame` 中直接读快照缓冲、更新 InstancedMesh 与缓冲区，**不经过 React state 或 zustand**。R3F 组件只表达结构稳定的东西：地形、建筑分组、灯光、镜头、信息层。`render/` 与 `features/*/render/` 的命令式 Three.js 资源（`BufferGeometry`、`Material`、`CanvasTexture`、`DataTexture`、`LineBuffer`）遵守统一的 `.dispose()` 生命周期，在卸载或容量重建前显式释放（[ADR 0050](../adr/0050-tactical-sandbox-rendering-and-gpu-lifecycle.md)）；全图动态 `<instancedMesh>` / `<lineSegments>` 批次统一显式声明 `frustumCulled={false}` 并由 ESLint `renderCullingBlock` 守门（[ADR 0051](../adr/0051-scene-culling-depth-precision-and-decal-stack.md)）。

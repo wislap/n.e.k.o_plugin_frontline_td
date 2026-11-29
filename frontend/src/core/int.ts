@@ -70,3 +70,41 @@ export function lnMilli(valueMilli: number): number {
   const lnMicro = 2 * sum + halvings * LN2_MICRO;
   return Math.floor((lnMicro + 500) / MILLI);
 }
+
+const LN2_PICO = 693_147_180_560n; // round(ln(2) * 1e12)
+const EXP_PICO_SCALE = 1_000_000_000_000n;
+const EXP_MIN_X_MICRO = -14_000_000;
+const EXP_MAX_X_MICRO = 20_000_000;
+const EXP_MAX_RESULT = 485_165_195_409_790; // round(1e6 * e^20)
+
+function floorDivBig(a: bigint, b: bigint): bigint {
+  return a >= 0n ? a / b : -((-a + b - 1n) / b);
+}
+
+// round(1e6 * e^(xMicro / 1e6)), integer-only (no Math.exp / **).
+export function expMicro(xMicro: number): number {
+  if (import.meta.env.DEV) {
+    assertSafeInteger(xMicro);
+  }
+  if (xMicro <= EXP_MIN_X_MICRO) {
+    return 0;
+  }
+  if (xMicro >= EXP_MAX_X_MICRO) {
+    return EXP_MAX_RESULT;
+  }
+  const xPico = BigInt(xMicro) * 1_000_000n;
+  const k = Number((xPico >= 0n ? xPico + LN2_PICO / 2n : xPico - LN2_PICO / 2n) / LN2_PICO);
+  const r = xPico - BigInt(k) * LN2_PICO;
+  // 8-term integer Horner Taylor series for e^(r / 1e12) in pico units.
+  let acc = EXP_PICO_SCALE;
+  for (let n = 8n; n >= 1n; n -= 1n) {
+    acc = EXP_PICO_SCALE + floorDivBig(r * acc, n * EXP_PICO_SCALE);
+  }
+  let scale = 1n;
+  const steps = k >= 0 ? k : -k;
+  for (let i = 0; i < steps; i += 1) {
+    scale *= 2n;
+  }
+  const scaledPico = k >= 0 ? acc * scale : acc / scale;
+  return Number((scaledPico + 500_000n) / 1_000_000n);
+}

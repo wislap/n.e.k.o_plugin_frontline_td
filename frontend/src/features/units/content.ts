@@ -29,5 +29,7 @@ export const unitSchema = s.object({
       scale: s.number({ min: 0.2, max: 3 }),
     }),
   ),
+  tags: s.optional(s.array(s.contentId(), { maxLength: 32 })),
+  requiresUnlock: s.optional(s.contentId()),
 });
 export type UnitContent = Infer<typeof unitSchema>;

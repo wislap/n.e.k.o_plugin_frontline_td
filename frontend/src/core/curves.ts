@@ -1,0 +1,147 @@
+import { assertSafeInteger, BASIS_POINTS_ONE, expMicro, lnMilli, MILLI } from './int';
+
+// Curve evaluation mode: multiplicative around 10000 bp or additive offset.
+type CurveMode = 'mul' | 'offset';
+
+// Deterministic fixed-point response curve specification for a stat's rate_bp lane.
+export type CurveSpec =
+  | { readonly kind: 'linear'; readonly mode?: CurveMode; readonly scaleBp?: number }
+  | {
+      readonly kind: 'hyperbolic';
+      readonly mode?: CurveMode;
+      readonly capBp: number;
+      readonly halfAtBp: number;
+    }
+  | {
+      readonly kind: 'log';
+      readonly mode?: CurveMode;
+      readonly scaleBp: number;
+      readonly pivotBp?: number;
+    }
+  | {
+      readonly kind: 'sigmoid';
+      readonly mode?: CurveMode;
+      readonly maxGainBp: number;
+      readonly slopeBp: number;
+    }
+  | {
+      readonly kind: 'tanh';
+      readonly mode?: CurveMode;
+      readonly maxGainBp: number;
+      readonly slopeBp: number;
+    };
+
+const DEFAULT_MUL_CURVE: CurveSpec = { kind: 'linear', mode: 'mul' };
+const DEFAULT_OFFSET_CURVE: CurveSpec = { kind: 'linear', mode: 'offset' };
+
+function floorDivBig(a: bigint, b: bigint): bigint {
+  return a >= 0n ? a / b : -((-a + b - 1n) / b);
+}
+
+function assertNonNegativeInt(name: string, value: number): void {
+  assertSafeInteger(value);
+  if (value < 0) {
+    throw new RangeError(`${name} must be >= 0, got ${value}`);
+  }
+}
+
+function assertPositiveInt(name: string, value: number): void {
+  assertSafeInteger(value);
+  if (value <= 0) {
+    throw new RangeError(`${name} must be > 0, got ${value}`);
+  }
+}
+
+// Validate curve parameters at stat definition or evaluation time.
+export function validateCurveSpec(curve: CurveSpec): void {
+  switch (curve.kind) {
+    case 'linear':
+      assertNonNegativeInt('scaleBp', curve.scaleBp ?? BASIS_POINTS_ONE);
+      return;
+    case 'hyperbolic':
+      assertNonNegativeInt('capBp', curve.capBp);
+      assertPositiveInt('halfAtBp', curve.halfAtBp);
+      return;
+    case 'log':
+      assertNonNegativeInt('scaleBp', curve.scaleBp);
+      assertPositiveInt('pivotBp', curve.pivotBp ?? BASIS_POINTS_ONE);
+      return;
+    case 'sigmoid':
+    case 'tanh':
+      assertNonNegativeInt('maxGainBp', curve.maxGainBp);
+      assertPositiveInt('slopeBp', curve.slopeBp);
+      return;
+  }
+}
+
+// Non-negative curve gain in basis points for xBp >= 0 (returns 0 at xBp = 0).
+export function gainBp(curve: CurveSpec, xBp: number): number {
+  if (import.meta.env.DEV) {
+    assertNonNegativeInt('xBp', xBp);
+    validateCurveSpec(curve);
+  }
+  if (xBp === 0) {
+    return 0;
+  }
+  switch (curve.kind) {
+    case 'linear': {
+      const scaleBp = curve.scaleBp ?? BASIS_POINTS_ONE;
+      return Number((BigInt(xBp) * BigInt(scaleBp)) / BigInt(BASIS_POINTS_ONE));
+    }
+    case 'hyperbolic':
+      return Number((BigInt(curve.capBp) * BigInt(xBp)) / (BigInt(curve.halfAtBp) + BigInt(xBp)));
+    case 'log': {
+      const pivot = curve.pivotBp ?? BASIS_POINTS_ONE;
+      const valueMilli = MILLI + Number((BigInt(xBp) * BigInt(MILLI)) / BigInt(pivot));
+      return Number((BigInt(curve.scaleBp) * BigInt(lnMilli(valueMilli))) / BigInt(MILLI));
+    }
+    case 'sigmoid': {
+      const uMicroBig = (BigInt(xBp) * 1_000_000n) / BigInt(curve.slopeBp);
+      const e = uMicroBig >= 14_000_000n ? 0 : expMicro(-Number(uMicroBig));
+      return Number((BigInt(curve.maxGainBp) * BigInt(1_000_000 - e)) / BigInt(1_000_000 + e));
+    }
+    case 'tanh': {
+      const uMicroBig = (2n * BigInt(xBp) * 1_000_000n) / BigInt(curve.slopeBp);
+      const e = uMicroBig >= 14_000_000n ? 0 : expMicro(-Number(uMicroBig));
+      return Number((BigInt(curve.maxGainBp) * BigInt(1_000_000 - e)) / BigInt(1_000_000 + e));
+    }
+  }
+}
+
+// Evaluate a multiplicative curve in basis points (10000 = 1.0x).
+export function evaluateCurveMulBp(curve: CurveSpec | undefined, rateBp: number): number {
+  const c = curve ?? DEFAULT_MUL_CURVE;
+  if (import.meta.env.DEV) {
+    assertSafeInteger(rateBp);
+    validateCurveSpec(c);
+  }
+  if (rateBp === 0) {
+    return BASIS_POINTS_ONE;
+  }
+  if (c.kind === 'linear') {
+    const scaleBp = c.scaleBp ?? BASIS_POINTS_ONE;
+    const delta = Number(floorDivBig(BigInt(rateBp) * BigInt(scaleBp), BigInt(BASIS_POINTS_ONE)));
+    return Math.max(0, BASIS_POINTS_ONE + delta);
+  }
+  if (rateBp > 0) {
+    return BASIS_POINTS_ONE + gainBp(c, rateBp);
+  }
+  return Number(100_000_000n / (BigInt(BASIS_POINTS_ONE) + BigInt(gainBp(c, -rateBp))));
+}
+
+// Evaluate an additive offset curve (0 at rateBp = 0, anti-symmetric around 0).
+export function evaluateCurveOffset(curve: CurveSpec | undefined, rateBp: number): number {
+  const c = curve ?? DEFAULT_OFFSET_CURVE;
+  if (import.meta.env.DEV) {
+    assertSafeInteger(rateBp);
+    validateCurveSpec(c);
+  }
+  if (rateBp === 0) {
+    return 0;
+  }
+  if (rateBp > 0) {
+    return gainBp(c, rateBp);
+  }
+  const neg = gainBp(c, -rateBp);
+  return neg === 0 ? 0 : -neg;
+}

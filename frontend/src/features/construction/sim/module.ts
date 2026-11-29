@@ -4,6 +4,7 @@
 // UnderConstruction writer — operational systems exclude those entities.
 import type { ContentDb } from '../../../content/index';
 import type { EntityHandle, EntityId, FactionId } from '../../../core/index';
+import { MILLI } from '../../../core/index';
 import type { SimModule, SystemContext, VisibilityQuery } from '../../../kernel/index';
 import { Faction, UnderConstruction } from '../../../kernel/index';
 import { CaptureCompleted } from '../../capture/protocol';
@@ -11,7 +12,7 @@ import { CombatDied } from '../../combat/protocol';
 import { CARGO_SLOTS, CargoStore, sget } from '../../logistics/sim/index';
 import type { TerrainApi } from '../../terrain/sim/index';
 import type { FactionStart } from '../../units/sim/index';
-import { ConstructionCompleted } from '../protocol';
+import { BuildSpeed, ConstructionCompleted } from '../protocol';
 import {
   Blueprint,
   Construction,
@@ -120,7 +121,7 @@ export function createConstructionModule(
       });
 
       // Every tick: build progress capped by delivered materials;
-      // demolition progress flat.
+      // demolition and build work rate scale via BuildSpeed (1000/tick baseline).
       builder.system({
         id: 'frontline_td:construction.progress',
         phase: 'construction',
@@ -129,14 +130,15 @@ export function createConstructionModule(
           const cons = ctx.write(env.constructionW);
           const consR = ctx.read(Construction);
           for (const id of ctx.query([Construction, Structure])) {
-            const total = consR.total[id] ?? 1;
+            const total = consR.total[id] ?? MILLI;
             const handle = ctx.handleOf(id as EntityId);
             if (handle === null) {
               continue;
             }
+            const stepWork = ctx.stat(BuildSpeed, id as EntityId, MILLI);
             if ((consR.mode[id] ?? 0) === MODE_BUILD) {
               const allowed = deliveredAllowed(ctx, id, total);
-              const next = Math.min((consR.progress[id] ?? 0) + 1, allowed);
+              const next = Math.min((consR.progress[id] ?? 0) + stepWork, allowed);
               cons.progress[id] = next;
               if (next >= total) {
                 ctx.removeComponent(env.ucW, handle);
@@ -154,7 +156,7 @@ export function createConstructionModule(
                 });
               }
             } else {
-              const next = (consR.progress[id] ?? 0) + 1;
+              const next = (consR.progress[id] ?? 0) + stepWork;
               cons.progress[id] = next;
               if (next >= total) {
                 finishDemolition(env, db, ctx, id, handle);

@@ -2,6 +2,8 @@
 // passability property, command rejections, goal release, determinism.
 import { describe, expect, it } from 'vitest';
 import type { EntityHandle } from '../../../core/index';
+import { MoveSpeed as ProtocolMoveSpeed } from '../protocol';
+import { MoveSpeed } from './index';
 import { F1, makeWorld, move, rejections, run } from './test-world';
 import type { SpawnUnit } from './test-world';
 
@@ -390,5 +392,10 @@ describe('movement', () => {
     run(world, 20);
     const steadyPerTick = (world.pos(0).x - steadyStart) / 20;
     expect(steadyPerTick).toBeLessThan(0.09);
+  });
+
+  it('MoveSpeed uses protocol StatDef with tanh diminishing returns and sim re-export parity', () => {
+    expect(MoveSpeed).toBe(ProtocolMoveSpeed);
+    expect(MoveSpeed.curve.kind).toBe('tanh');
   });
 });

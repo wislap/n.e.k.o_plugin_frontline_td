@@ -6,18 +6,48 @@ import type { ContentDb } from '../../../content/index';
 import type { EntityHandle, EntityId } from '../../../core/index';
 import type { SimBuilder } from '../../../kernel/index';
 import { UnderConstruction } from '../../../kernel/index';
-import { ConsumeIntent, DepositIntent, SLOT_EXPORT, UNMET_NONE } from '../protocol';
+import { CargoCapacity, ConsumeIntent, DepositIntent, SLOT_EXPORT, UNMET_NONE } from '../protocol';
 import { CARGO_SLOTS, CargoStore, EMPTY_CARGO, SiteStore } from './components';
 import type { LogisticsEnv } from './env';
 import { sget, sset } from './slots';
 
 export function registerResolve(builder: SimBuilder, env: LogisticsEnv, db: ContentDb): void {
+  let lastSyncedEpoch = -1;
   builder.system({
     id: 'frontline_td:logistics.resolve',
     phase: 'logistics',
     reads: [ConsumeIntent, DepositIntent],
     run(ctx) {
       const store = ctx.write(env.cargoW);
+      const epoch = ctx.modifierEpoch();
+      if (lastSyncedEpoch !== epoch) {
+        for (const id of ctx.query([CargoStore])) {
+          for (let i = 0; i < CARGO_SLOTS; i++) {
+            const baseCap = sget(store, 'baseCap', i, id);
+            if (baseCap <= 0) {
+              continue;
+            }
+            const newCap = Math.max(1, ctx.stat(CargoCapacity, id as EntityId, baseCap));
+            const oldCap = sget(store, 'cap', i, id);
+            if (newCap === oldCap) {
+              continue;
+            }
+            const amt = Math.min(sget(store, 'amt', i, id), newCap);
+            const isExport = (sget(store, 'flags', i, id) & SLOT_EXPORT) !== 0;
+            const since = sget(store, 'since', i, id);
+            sset(store, 'cap', i, id, newCap);
+            sset(store, 'amt', i, id, amt);
+            if (!isExport) {
+              if (amt < newCap && since === 0) {
+                sset(store, 'since', i, id, ctx.tick + 1);
+              } else if (amt >= newCap) {
+                sset(store, 'since', i, id, 0);
+              }
+            }
+          }
+        }
+        lastSyncedEpoch = epoch;
+      }
       for (const p of ctx.read(ConsumeIntent)) {
         const id = ctx.resolve(p.handle as EntityHandle);
         if (id === null || !ctx.has(CargoStore, id)) {
@@ -63,12 +93,16 @@ export function registerResolve(builder: SimBuilder, env: LogisticsEnv, db: Cont
         const profiles = structure.stores ?? [];
         for (let i = 0; i < CARGO_SLOTS; i++) {
           const p = profiles[i];
+          const baseCap = p?.capacityMilli ?? 0;
+          const cap =
+            baseCap > 0 ? Math.max(1, ctx.stat(CargoCapacity, id as EntityId, baseCap)) : 0;
           sset(store, 'cargo', i, id, p === undefined ? EMPTY_CARGO : p.cargo);
-          sset(store, 'cap', i, id, p?.capacityMilli ?? 0);
+          sset(store, 'baseCap', i, id, baseCap);
+          sset(store, 'cap', i, id, cap);
           sset(store, 'amt', i, id, 0);
           sset(store, 'cls', i, id, p?.cls ?? 0);
           sset(store, 'flags', i, id, p?.export === true ? SLOT_EXPORT : 0);
-          sset(store, 'since', i, id, p !== undefined && !p.export ? ctx.tick + 1 : 0);
+          sset(store, 'since', i, id, p !== undefined && !p.export && cap > 0 ? ctx.tick + 1 : 0);
           sset(store, 'rate', i, id, p?.rateMilliPerCycle ?? 0);
           sset(store, 'unmet', i, id, UNMET_NONE);
         }

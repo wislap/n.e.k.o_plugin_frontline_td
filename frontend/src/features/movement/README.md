@@ -8,9 +8,10 @@
 ## 公开接口
 - `sim/index.ts`：`createMovementModule(terrain, pathing)`；
   `MoveCommand`；`moverComponents`（部件工厂，经 `app/` 注入）、
-  `MoveSpeed`（目前唯一的修正值统计量，ADR 0013）；组件
+  `MoveSpeed`（自 `protocol.ts` 兼容重导出）；组件
   `Position` / `Mover` / `MoveTarget`。
-- `protocol.ts`：`MoveIntent`（可带显式 `slots`）/`StopIntent`/
+- `protocol.ts`：`MoveSpeed`（`tanh` 响应曲线，ADR 0067）；
+  `MoveIntent`（可带显式 `slots`）/`StopIntent`/
   `FormationGuideIntent`（小队标量速度上限）/`MoveOrdered` 事件。
   AI 与小队只能经这些意图驱动单位，意图与 `MoveCommand` 共用同一
   结算函数；`MoveIntent` 对不可通行目标做面向来向的可达格吸附，
@@ -48,4 +49,5 @@
   [ADR 0052](../../../../docs/adr/0052-terrain-clearance-tiers-and-smooth-flow-gradients.md)、
   [ADR 0053](../../../../docs/adr/0053-damped-asymmetric-avoidance-arrival-hysteresis-and-wall-margins.md)、
   [ADR 0056](../../../../docs/adr/0056-watershed-proof-corridor-chains-command-snap-and-rear-yielding.md)、
-  [ADR 0059](../../../../docs/adr/0059-damped-aperture-locomotion-mixed-cohesion-and-surround-arcs.md)。
+  [ADR 0059](../../../../docs/adr/0059-damped-aperture-locomotion-mixed-cohesion-and-surround-arcs.md)、
+  [ADR 0067](../../../../docs/adr/0067-global-stat-curves-modifier-and-unlock-domains.md)。

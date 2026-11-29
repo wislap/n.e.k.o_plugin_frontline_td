@@ -152,20 +152,24 @@
 
 - 探针：`frontline_td:kernel.entities`、`frontline_td:kernel.tick`
 
+- 修饰域：`frontline_td:kernel.carry_in`
+
+- 解锁域：`frontline_td:kernel.carry_in`
+
 ## 组件
 
 | 组件 | 字段 | 所属 | 写者 |
 |---|---|---|---|
 | `frontline_td:blueprint` | kind: u16、x: u16、y: u16、activated: u8、orderTick: u32 | frontline_td:construction | frontline_td:construction |
 | `frontline_td:capture` | owner: u16、progress: u32、done: u8、kind: u16、x: u16、y: u16、leader: u16、contested: u8 | frontline_td:capture | frontline_td:capture |
-| `frontline_td:combat.health` | hp: i32、max: i32 | frontline_td:combat | frontline_td:combat |
+| `frontline_td:combat.health` | hp: i32、max: i32、baseMax: i32 | frontline_td:combat | frontline_td:combat |
 | `frontline_td:combat.targetable` | radius: f64 | frontline_td:combat | — |
 | `frontline_td:combat.weapon` | range: f64、damage: i32、cooldown: u32、readyAt: u32、costCargo: u16、costAmount: i32、target: f64 | frontline_td:combat | frontline_td:combat |
 | `frontline_td:construction_progress` | progress: u32、total: u32、mode: u8 | frontline_td:construction | frontline_td:construction |
 | `frontline_td:core` | — | frontline_td:construction | frontline_td:construction |
 | `frontline_td:faction` | id: u16 | kernel | kernel |
 | `frontline_td:in_world` | — | kernel | kernel |
-| `frontline_td:logistics.cargo_store` | cargo0: u16、cap0: i32、amt0: i32、cls0: u8、flags0: u8、since0: u32、rate0: i32、unmet0: u8、cargo1: u16、cap1: i32、amt1: i32、cls1: u8、flags1: u8、since1: u32、rate1: i32、unmet1: u8、cargo2: u16、cap2: i32、amt2: i32、cls2: u8、flags2: u8、since2: u32、rate2: i32、unmet2: u8、cargo3: u16、cap3: i32、amt3: i32、cls3: u8、flags3: u8、since3: u32、rate3: i32、unmet3: u8、bottleneck: f64 | frontline_td:logistics | frontline_td:logistics |
+| `frontline_td:logistics.cargo_store` | cargo0: u16、baseCap0: i32、cap0: i32、amt0: i32、cls0: u8、flags0: u8、since0: u32、rate0: i32、unmet0: u8、cargo1: u16、baseCap1: i32、cap1: i32、amt1: i32、cls1: u8、flags1: u8、since1: u32、rate1: i32、unmet1: u8、cargo2: u16、baseCap2: i32、cap2: i32、amt2: i32、cls2: u8、flags2: u8、since2: u32、rate2: i32、unmet2: u8、cargo3: u16、baseCap3: i32、cap3: i32、amt3: i32、cls3: u8、flags3: u8、since3: u32、rate3: i32、unmet3: u8、bottleneck: f64 | frontline_td:logistics | frontline_td:logistics |
 | `frontline_td:logistics.energy_empty` | value: i32 | frontline_td:logistics | frontline_td:logistics |
 | `frontline_td:logistics.energy_low` | value: i32 | frontline_td:logistics | frontline_td:logistics |
 | `frontline_td:logistics.fixed_attach` | node: u32、gen: u32、lastMile: i32 | frontline_td:logistics | — |
@@ -184,7 +188,8 @@
 | `frontline_td:ruin` | — | frontline_td:construction | — |
 | `frontline_td:salvage` | — | frontline_td:construction | — |
 | `frontline_td:squads.member` | squad: u16 | frontline_td:squads | frontline_td:squads |
-| `frontline_td:structure` | kind: u16、x: u16、y: u16 | frontline_td:construction | frontline_td:construction |
+| `frontline_td:structure` | kind: u16、x: u16、y: u16、paidCostBp: u16 | frontline_td:construction | frontline_td:construction |
+| `frontline_td:subject_tags` | id: u16 | kernel | kernel |
 | `frontline_td:under_construction` | — | kernel | frontline_td:construction |
 | `frontline_td:units.kind` | kind: u16 | frontline_td:units | — |
 | `frontline_td:vision` | radius: u16、x: f64、y: f64 | frontline_td:vision | — |

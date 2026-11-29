@@ -2,10 +2,12 @@
 // command: blueprint -> site conversion, site cancel refund and
 // demolition completion.
 import type { ContentDb } from '../../../content/index';
-import type { EntityHandle, FactionId } from '../../../core/index';
+import type { EntityHandle, EntityId, FactionId } from '../../../core/index';
+import { floorDiv } from '../../../core/index';
 import type { SystemContext } from '../../../kernel/index';
 import { Faction } from '../../../kernel/index';
 import { Position } from '../../movement/sim/index';
+import { SalvageRate } from '../protocol';
 import { Blueprint, Structure } from './components';
 import type { ConstructionEnv } from './env';
 import { setFootprintBlocked } from './env';
@@ -49,13 +51,16 @@ export function finishDemolition(
   const kind = db.structures.byIndex(st.kind[id] ?? 0);
   if (kind !== undefined) {
     setFootprintBlocked(env, kind, st.x[id] ?? 0, st.y[id] ?? 0, false);
-    spawnSalvage(
-      ctx,
-      (fac.id[id] ?? 0) as FactionId,
-      pos.x[id] ?? 0,
-      pos.y[id] ?? 0,
-      demolishRefund(kind),
-    );
+    const paidCostBp = st.paidCostBp[id] ?? 10000;
+    const origCost = new Map((kind.build?.cost ?? []).map((c) => [c.cargo, c.milli]));
+    const refunds = demolishRefund(kind)
+      .map((r) => {
+        const scaled = ctx.stat(SalvageRate, id as EntityId, r.milli);
+        const maxPaid = floorDiv((origCost.get(r.cargo) ?? 0) * paidCostBp, 10000);
+        return { cargo: r.cargo, milli: Math.min(scaled, maxPaid) };
+      })
+      .filter((r) => r.milli > 0);
+    spawnSalvage(ctx, (fac.id[id] ?? 0) as FactionId, pos.x[id] ?? 0, pos.y[id] ?? 0, refunds);
   }
   ctx.despawn(handle);
 }
