@@ -19,6 +19,7 @@ NEKO 插件。游戏本体是 `frontend/` 下的网页游戏，构建产物在 `
 
 ## 文档入口
 
+- [CONTRIBUTING.md](CONTRIBUTING.md) — 参与反馈、Issue 讨论与 PR 贡献指南（外部参与请先读）
 - [AGENTS.md](AGENTS.md) — 开发守则，动手前必读（`CLAUDE.md` 等只有一行指向它）
 - [docs/design/game_design.md](docs/design/game_design.md) — 早期玩法概念讨论归档（背景参考与选题池，不具直接约束力；现行规则以 ADR 为准）
 - [docs/design/architecture.md](docs/design/architecture.md) — 架构总览
