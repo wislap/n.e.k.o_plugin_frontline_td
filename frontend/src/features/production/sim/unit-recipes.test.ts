@@ -165,12 +165,19 @@ describe('unit recipes', () => {
       extraModules: [unlockAtTick10],
     });
     // Locked for ticks 1..9: no inputs consumed, no progress started,
-    // and inspector does not falsely report 'ready'.
+    // and inspector reports 'locked' alongside nextUnit.
     run(w, 9);
     expect(w.storeAmount(0, MATERIAL)).toBe(10000);
     expect(w.storeAmount(0, ENERGY)).toBe(10000);
     expect(unitCount(w)).toBe(0);
-    expect(w.inspect(0, PRODUCTION_INSPECTOR_ID)).toBeNull();
+    expect(w.inspect(0, PRODUCTION_INSPECTOR_ID)).toEqual({
+      state: 'locked',
+      progress: 0,
+      total: 240,
+      missing: [],
+      full: [],
+      nextUnit: 'frontline_td:robot',
+    });
 
     // Tick 10 unlocks; production starts on tick 10 and finishes 240 ticks later (tick 250).
     run(w, 5);

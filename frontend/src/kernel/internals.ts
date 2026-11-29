@@ -1,5 +1,4 @@
 import { createEntityIndex, createWorld, registerComponent } from 'bitecs';
-import type { World } from 'bitecs';
 import type {
   CommandDef,
   CommandEnvelope,
@@ -8,25 +7,22 @@ import type {
   EventDef,
   FactionId,
   FactionModifierEntry,
-  FactionModifierInput,
-  FactionModifiersSnapshot,
   FactionRelation,
-  FactionUnlocksSnapshot,
   IntentDef,
   RngState,
   Serializable,
   Snapshot,
 } from '../core/index';
-import {
-  COMMAND_REJECTED,
-  createRngState,
-  getStatDef,
-  handleGeneration,
-  handleId,
-  parseContentId,
-} from '../core/index';
+import { COMMAND_REJECTED, createRngState, handleGeneration, handleId } from '../core/index';
 import type { ComponentRef, ComponentStorage, ComponentWriter, FieldArray } from './components';
 import { createStorage } from './components';
+import type { DomainInternals } from './domains';
+import {
+  canonicalizeModifierEntries,
+  canonicalizeUnlocks,
+  isAliveEntity,
+  rebuildActiveDomainStatMask,
+} from './domains';
 import type { GridLayerRef, GridLayerWriter, LayerStorage } from './layers';
 import { createLayerStorage } from './layers';
 import { Faction, InWorld, SubjectTags, UnderConstruction } from './contracts';
@@ -98,25 +94,12 @@ export interface SystemRecord {
   run: (ctx: SystemContext) => void;
 }
 
-type EntityIndex = ReturnType<typeof createEntityIndex>;
-
-export interface StatBucket {
-  add: number;
-  rateBp: number;
-  multBp: number[];
-}
-
-export interface SimInternals {
-  world: World;
-  entityIndex: EntityIndex;
+export interface SimInternals extends DomainInternals {
   generations: Uint32Array;
   tick: number;
   config: SimConfig;
-  factionList: FactionId[];
   relations: Map<string, FactionRelation>;
 
-  componentDefs: Map<string, ComponentRef>;
-  storages: Map<ComponentRef, ComponentStorage>;
   writers: Map<ComponentRef, string>;
   // Owning module per component (ADR 0047): set by ownComponent, implied
   // by claimWriter, 'kernel' for contract components.
@@ -181,7 +164,7 @@ export interface SimInternals {
   queryCache: Map<string, Uint32Array>;
   structural: StructuralOp[];
   pendingSpawns: Set<number>;
-  cancelledSpawns: Set<number>;
+  structuralRevision: number;
 
   runState: {
     systemId: string;
@@ -195,6 +178,10 @@ export interface SimInternals {
   onStartHooks: { moduleId: string; fn: (ctx: SystemContext) => void }[];
   inOnStart: boolean;
 
+  // Post-structural sync hooks run after applyStructural in createSimulation and stepOnce.
+  afterStructuralHooks: { moduleId: string; fn: (ctx: SystemContext) => void }[];
+  inAfterStructural: boolean;
+
   // Read-only entity inspectors (Simulation.inspect); inInspector forbids
   // every mutating context method while a callback runs.
   inspectors: Map<
@@ -206,91 +193,13 @@ export interface SimInternals {
   >;
   inInspector: boolean;
 
-  omniscientFactions: Set<FactionId>;
-  modifierEpoch: number;
-  unlockEpoch: number;
-  tagSets: string[][];
-  tagSetMap: Map<string, number>;
-  modifierDomains: Map<string, Map<number, FactionModifierEntry[]>>;
   modifierDomainOwners: Map<string, string>;
   issuedModifierDomains: Set<ModifierDomainWriter>;
-  unlockDomains: Map<string, Map<number, string[]>>;
   unlockDomainOwners: Map<string, string>;
   issuedUnlockDomains: Set<UnlockDomainWriter>;
-  statBucketCache: Map<number, StatBucket>;
-  activeDomainStatMask: number[];
-  hasAnyDomainModifiers: boolean;
-  factionModifiersSnapshotCache: Map<number, { epoch: number; value: FactionModifiersSnapshot }>;
-  factionUnlocksSnapshotCache: Map<number, { epoch: number; value: FactionUnlocksSnapshot }>;
 }
 
 const DEFAULT_CAPACITY = 1024;
-
-export function compareCodeUnit(a: string, b: string): number {
-  return a < b ? -1 : a > b ? 1 : 0;
-}
-
-export function canonicalizeTags(tags: readonly string[] | undefined): string[] {
-  if (tags === undefined || tags.length === 0) {
-    return [];
-  }
-  for (const tag of tags) {
-    if (parseContentId(tag) === null) {
-      throw new Error(`invalid tag id '${tag}'`);
-    }
-  }
-  return [...new Set(tags)].sort();
-}
-
-export function canonicalizeModifierEntries(
-  domain: string,
-  entries: readonly FactionModifierInput[],
-  validateStatDefined: boolean,
-): FactionModifierEntry[] {
-  const out: FactionModifierEntry[] = [];
-  for (const entry of entries) {
-    if (parseContentId(entry.stat) === null) {
-      throw new Error(`invalid stat id '${entry.stat}'`);
-    }
-    if (validateStatDefined && getStatDef(entry.stat) === undefined) {
-      throw new Error(`unknown stat '${entry.stat}'`);
-    }
-    if (parseContentId(entry.source) === null) {
-      throw new Error(`invalid modifier source id '${entry.source}'`);
-    }
-    if (!Number.isSafeInteger(entry.value)) {
-      throw new RangeError(`modifier value must be a safe integer, got ${entry.value}`);
-    }
-    out.push({
-      domain,
-      stat: entry.stat,
-      op: entry.op,
-      value: entry.value,
-      source: entry.source,
-      tags: canonicalizeTags(entry.tags),
-      visibility: entry.visibility ?? 'all',
-    });
-  }
-  out.sort(
-    (a, b) =>
-      compareCodeUnit(a.stat, b.stat) ||
-      compareCodeUnit(a.source, b.source) ||
-      compareCodeUnit(a.op, b.op) ||
-      (a.value < b.value ? -1 : a.value > b.value ? 1 : 0) ||
-      compareCodeUnit(a.visibility, b.visibility) ||
-      compareCodeUnit(a.tags.join('\0'), b.tags.join('\0')),
-  );
-  return out;
-}
-
-export function canonicalizeUnlocks(unlockedIds: readonly string[]): string[] {
-  for (const id of unlockedIds) {
-    if (parseContentId(id) === null) {
-      throw new Error(`invalid unlock id '${id}'`);
-    }
-  }
-  return [...new Set(unlockedIds)].sort();
-}
 
 export function createInternals(config: SimConfig): SimInternals {
   const capacity = config.initialEntityCapacity ?? DEFAULT_CAPACITY;
@@ -342,10 +251,7 @@ export function createInternals(config: SimConfig): SimInternals {
       omniscientFactions.add(f.id);
     }
     if (f.modifiers !== undefined && f.modifiers.length > 0) {
-      carryInModifiers.set(
-        f.id,
-        canonicalizeModifierEntries(CARRY_IN_DOMAIN_ID, f.modifiers, true),
-      );
+      carryInModifiers.set(f.id, canonicalizeModifierEntries(CARRY_IN_DOMAIN_ID, f.modifiers));
     }
     if (f.unlocks !== undefined && f.unlocks.length > 0) {
       carryInUnlocks.set(f.id, canonicalizeUnlocks(f.unlocks));
@@ -403,9 +309,12 @@ export function createInternals(config: SimConfig): SimInternals {
     structural: [],
     pendingSpawns: new Set(),
     cancelledSpawns: new Set(),
+    structuralRevision: 0,
     runState: null,
     onStartHooks: [],
     inOnStart: false,
+    afterStructuralHooks: [],
+    inAfterStructural: false,
     inspectors: new Map(),
     inInspector: false,
     omniscientFactions,
@@ -422,6 +331,9 @@ export function createInternals(config: SimConfig): SimInternals {
     statBucketCache: new Map(),
     activeDomainStatMask: [],
     hasAnyDomainModifiers: false,
+    activeEntityModCounts: [],
+    scratchMultBp: [],
+    statBindings: new Map(),
     factionModifiersSnapshotCache: new Map(),
     factionUnlocksSnapshotCache: new Map(),
   };
@@ -436,42 +348,6 @@ export function createInternals(config: SimConfig): SimInternals {
   internals.emitDefs.set(COMMAND_REJECTED.type, COMMAND_REJECTED);
   rebuildActiveDomainStatMask(internals);
   return internals;
-}
-
-export function rebuildActiveDomainStatMask(i: SimInternals): void {
-  let hasAny = false;
-  let maxIndex = -1;
-  const activeIndices: number[] = [];
-  for (const domainMap of i.modifierDomains.values()) {
-    for (const entries of domainMap.values()) {
-      if (entries.length === 0) {
-        continue;
-      }
-      hasAny = true;
-      for (const entry of entries) {
-        const def = getStatDef(entry.stat);
-        if (def !== undefined) {
-          activeIndices.push(def.index);
-          if (def.index > maxIndex) {
-            maxIndex = def.index;
-          }
-        }
-      }
-    }
-  }
-  i.hasAnyDomainModifiers = hasAny;
-  if (maxIndex < 0) {
-    i.activeDomainStatMask = [];
-    return;
-  }
-  const mask = new Array<number>(maxIndex + 1).fill(0);
-  for (let idx = 0; idx < activeIndices.length; idx++) {
-    const statIdx = activeIndices[idx];
-    if (statIdx !== undefined) {
-      mask[statIdx] = 1;
-    }
-  }
-  i.activeDomainStatMask = mask;
 }
 
 function relationKey(a: FactionId, b: FactionId): string {
@@ -535,14 +411,7 @@ export function layerKey(ref: GridLayerRef, faction: number | undefined): string
 }
 
 export function isAlive(i: SimInternals, id: number): boolean {
-  const index = i.entityIndex;
-  const denseIndex = index.sparse[id];
-  return (
-    denseIndex !== undefined &&
-    denseIndex < index.aliveCount &&
-    index.dense[denseIndex] === id &&
-    !i.cancelledSpawns.has(id)
-  );
+  return isAliveEntity(i, id);
 }
 
 export function resolve(i: SimInternals, handle: EntityHandle): EntityId | null {

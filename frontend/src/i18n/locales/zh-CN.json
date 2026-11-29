@@ -187,7 +187,8 @@
     "capture_progress": "占领进度 {{pct}}%",
     "node_summary": "节点 连接 {{connect}} · 服务 {{service}} · 车辆 {{vehicles}}",
     "warehouse_tag": "仓库",
-    "bottleneck_at": "瓶颈 ({{x}}, {{y}})"
+    "bottleneck_at": "瓶颈 ({{x}}, {{y}})",
+    "waiting_locked": "等待：未解锁"
   },
   "surface": {
     "ground": "平地",
@@ -283,7 +284,8 @@
     "ready": "就绪",
     "producing": "生产中",
     "waiting_inputs": "等待原料",
-    "output_full": "产物已满"
+    "output_full": "产物已满",
+    "locked": "未解锁"
   },
   "class": {
     "lifeline": "生命线",

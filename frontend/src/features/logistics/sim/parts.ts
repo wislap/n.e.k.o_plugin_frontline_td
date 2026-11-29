@@ -5,7 +5,7 @@ import type { ResolvedStoreProfile, ResolvedStructure, ResolvedUnit } from '../.
 import { floorDiv } from '../../../core/index';
 import type { ComponentRef, SpawnInit } from '../../../kernel/index';
 import { Position } from '../../movement/sim/index';
-import { CARGO_CONSTRUCTION, SLOT_EXPORT, SLOT_SITE } from '../protocol';
+import { CARGO_CONSTRUCTION, SLOT_EXPORT, SLOT_SITE, SLOT_SPAWN_FILLED } from '../protocol';
 import {
   CARGO_SLOTS,
   CargoStore,
@@ -28,13 +28,17 @@ function cargoStoreInit(
     const p = profiles[i];
     const isExport = p?.export === true;
     const baseCap = p?.capacityMilli ?? 0;
+    const spawnFilled = opts.filled && p !== undefined && !isExport && baseCap > 0;
     const amt = opts.filled ? baseCap : 0;
     values[`cargo${i}`] = p === undefined ? EMPTY_CARGO : p.cargo;
     values[`baseCap${i}`] = baseCap;
     values[`cap${i}`] = baseCap;
     values[`amt${i}`] = amt;
     values[`cls${i}`] = p?.cls ?? 0;
-    values[`flags${i}`] = (isExport ? SLOT_EXPORT : 0) | (opts.site ? SLOT_SITE : 0);
+    values[`flags${i}`] =
+      (isExport ? SLOT_EXPORT : 0) |
+      (opts.site ? SLOT_SITE : 0) |
+      (spawnFilled ? SLOT_SPAWN_FILLED : 0);
     // since = tick + 1 (0 = none): every slot spawned non-full is an open
     // demand from birth, except export buffers which carry no demand.
     values[`since${i}`] = p !== undefined && !isExport && amt < baseCap ? opts.tick + 1 : 0;

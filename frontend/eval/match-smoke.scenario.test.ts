@@ -22,11 +22,9 @@ const TICKS = 6000; // 5 minutes
 const SAMPLE_EVERY = 20; // 1 s
 const RESUPPLY_LIMIT = 120 * TPS; // continuous resupplying budget
 
-// Golden hash (ADR 0067: SubjectTags/tagSets, modifier/unlock domains,
-// Health.baseMax/syncedEpoch, CargoStore.baseCap/syncedEpoch, Structure.paidCostBp,
-// and milli-work progress in construction & production):
+// Golden hash (ADR 0067 + Round 2 onAfterStructural syncedEpoch sync):
 // rule/content changes may legitimately change it — update with reason.
-const GOLDEN_HASH = 'b28c72956222d6b3';
+const GOLDEN_HASH = '6e9911340e17de9f';
 
 describe('match smoke (proto_01, balanced bot vs director)', () => {
   it('plays 5 minutes: hash golden, waves launch, sane unit state', () => {

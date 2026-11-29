@@ -8,6 +8,7 @@ import {
   Faction,
   InWorld,
   restoreSimulation,
+  SubjectTags,
   UnderConstruction,
 } from '../../../kernel/index';
 import type { ModifierDomainWriter, SimModule } from '../../../kernel/index';
@@ -22,7 +23,7 @@ import {
   SetPrioritiesCommand,
   SupplyUpkeep,
 } from '../protocol';
-import { exportStoreInit, roadSegmentParts, structureParts } from './parts';
+import { exportStoreInit, roadSegmentParts, structureParts, unitParts } from './parts';
 import { CargoStore, EnergyEmptyModifier, EnergyLowModifier, PowerOutModifier } from './index';
 import {
   CYCLE,
@@ -734,5 +735,171 @@ describe('logistics state', () => {
     expect(restored.hash()).toBe(w.sim.hash());
     expect(b.inspect(1)?.slots[0]?.capacity).toBe(30000);
     expect(b.inspect(2)?.slots[0]?.capacity).toBe(60000);
+  });
+
+  it('mid-match CargoCapacity buff conserves stored cargo amt after clearing SLOT_SPAWN_FILLED', () => {
+    const robot = DB.units.byId('frontline_td:robot');
+    if (robot === undefined) {
+      throw new Error('robot missing');
+    }
+    let domainW!: ModifierDomainWriter;
+    let pendingRateBp: number | null = null;
+    const w = buildWorld({
+      rows: FLAT,
+      entities: [{ parts: [[Position, { x: 6.5, y: 4.5 }], ...unitParts(robot)] }],
+    });
+    w.modules.push({
+      id: 'frontline_td:test.conserve_domain',
+      install(builder) {
+        domainW = builder.claimModifierDomain('frontline_td:test.conserve_domain');
+        builder.system({
+          id: 'frontline_td:test.conserve_apply',
+          phase: 'command',
+          run(ctx) {
+            if (pendingRateBp !== null) {
+              ctx.setModifierDomain(domainW, F1, [
+                {
+                  stat: CargoCapacity.id,
+                  op: 'rate_bp',
+                  value: pendingRateBp,
+                  source: 'frontline_td:test.mid_cap_boost',
+                },
+              ]);
+              pendingRateBp = null;
+            }
+          },
+        });
+      },
+    });
+    w.open();
+    // Pre-tick-0 onAfterStructural already synced and cleared SLOT_SPAWN_FILLED.
+    expect(w.inspect(0)?.slots[0]?.capacity).toBe(60000);
+    expect(w.inspect(0)?.slots[0]?.amount).toBe(60000);
+
+    // Apply +50% CargoCapacity mid-match (before next logistics cycle):
+    // tick 0 already ran one cycle's -50 upkeep drain (60000 -> 59950),
+    // and mid-match capacity expansion conserves amt at 59950 rather than refilling to 90000.
+    pendingRateBp = 5000;
+    run(w.sim, 2);
+    expect(w.inspect(0)?.slots[0]?.capacity).toBe(90000);
+    expect(w.inspect(0)?.slots[0]?.amount).toBe(59950);
+  });
+
+  it('bindStat scopes CargoCapacity, LogisticsLoad, and SupplyUpkeep in ctx.modifiersOf', () => {
+    const depot = DB.structures.byId('frontline_td:supply_depot');
+    const robot = DB.units.byId('frontline_td:robot');
+    if (depot === undefined || robot === undefined) {
+      throw new Error('content missing');
+    }
+    const w = makeWorld({
+      rows: FLAT,
+      entities: [
+        // 0: operational warehouse node (vehicles=12, no baseCap>0 slots, no negative rate).
+        { parts: nodeParts(4, 4, WAREHOUSE) },
+        // 1: operational consumer with positive-cap, non-draining slot (CargoCapacity only).
+        {
+          parts: consumerParts(
+            8,
+            4,
+            storeInit([{ cargo: ENERGY, cap: 20000, amt: 20000, cls: CARGO_PRODUCTION }]),
+          ),
+        },
+        // 2: under-construction depot site (baseCap=0, UnderConstruction -> none of the 3).
+        { parts: [...structureParts(depot, 14, 4, 'site', 0), [UnderConstruction]] },
+        // 3: robot with draining lifeline battery (CargoCapacity + SupplyUpkeep, no LogisticsLoad).
+        { parts: [[Position, { x: 10.5, y: 4.5 }], ...unitParts(robot)] },
+      ],
+      factionModifiers: new Map([
+        [
+          1,
+          [
+            {
+              stat: CargoCapacity.id,
+              op: 'rate_bp',
+              value: 2000,
+              source: 'frontline_td:test.cap',
+            },
+            {
+              stat: LogisticsLoad.id,
+              op: 'rate_bp',
+              value: 2000,
+              source: 'frontline_td:test.load',
+            },
+            {
+              stat: SupplyUpkeep.id,
+              op: 'rate_bp',
+              value: -2000,
+              source: 'frontline_td:test.upkeep',
+            },
+          ],
+        ],
+      ]),
+    });
+
+    const statsOf = (idx: number) =>
+      new Set(
+        (w.sim.inspect(F1, w.handles[idx] as EntityHandle)?.modifiers ?? []).map((m) => m.stat),
+      );
+
+    expect([...statsOf(0)].sort()).toEqual([LogisticsLoad.id]);
+    expect([...statsOf(1)].sort()).toEqual([CargoCapacity.id]);
+    expect([...statsOf(2)].sort()).toEqual([]);
+    expect([...statsOf(3)].sort()).toEqual([CargoCapacity.id, SupplyUpkeep.id].sort());
+  });
+
+  it('scales LogisticsLoad per node using SubjectTags (station-tagged relay vs untagged depot)', () => {
+    // Two independent routes from warehouse (x=4):
+    // Upper route (y=4): station relay at x=30 (tagged frontline_td:station) -> consumer A at x=50.
+    // Lower route (y=24): depot relay at x=30 (tagged frontline_td:supply_depot) -> consumer B at x=50.
+    // Relay pays for the relay->consumer link (or last-mile from relay to consumer);
+    // only the station-tagged node gets +10000 rate_bp LogisticsLoad (2x carried per cycle).
+    const stationMod = {
+      stat: LogisticsLoad.id,
+      op: 'rate_bp' as const,
+      value: 10000,
+      source: 'frontline_td:test.station_load',
+      tags: ['frontline_td:station'],
+    };
+    const w = buildWorld({
+      rows: FLAT,
+      entities: [
+        // 0: high-vehicle warehouse so trunk links never bottleneck; relays pay last mile.
+        { parts: nodeParts(4, 18, { connect: 600, service: 4, vehicles: 100, warehouse: true }) },
+        // 1: consumer A at (35, 2) covered ONLY by station relay at (15, 2) (lastMile = 200).
+        {
+          parts: consumerParts(35, 2, storeInit([demandSlot(ENERGY, 20000, CARGO_CONSTRUCTION)])),
+        },
+        // 2: consumer B at (35, 35) covered ONLY by depot relay at (15, 35) (lastMile = 200).
+        {
+          parts: consumerParts(35, 35, storeInit([demandSlot(ENERGY, 20000, CARGO_CONSTRUCTION)])),
+        },
+      ],
+      starts: [{ faction: F1, stock: new Map([[ENERGY, 200]]) }],
+      factionModifiers: new Map([[1, [stationMod]]]),
+    });
+    w.modules.push({
+      id: 'frontline_td:test.tag_relays',
+      install(builder) {
+        builder.onStart((ctx) => {
+          ctx.spawn([
+            [Faction, { id: 1 }],
+            [InWorld],
+            [SubjectTags, { id: ctx.internTags(['frontline_td:station']) }],
+            ...nodeParts(15, 2, { connect: 400, service: 22, vehicles: 4 }),
+          ]);
+          ctx.spawn([
+            [Faction, { id: 1 }],
+            [InWorld],
+            [SubjectTags, { id: ctx.internTags(['frontline_td:supply_depot']) }],
+            ...nodeParts(15, 35, { connect: 400, service: 22, vehicles: 4 }),
+          ]);
+        });
+      },
+    });
+    w.open();
+    run(w.sim, CYCLE);
+    // Station-tagged relay delivers 2x (5000 milli) vs untagged depot (2500 milli).
+    expect(w.inspect(1)?.slots[0]?.amount).toBe(5000);
+    expect(w.inspect(2)?.slots[0]?.amount).toBe(2500);
   });
 });

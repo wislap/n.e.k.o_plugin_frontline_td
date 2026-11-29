@@ -7,10 +7,12 @@ import {
   evaluateStat,
   FactionModifiersChannel,
   FactionUnlocksChannel,
+  formatModifierValue,
   getStatDef,
   isContentUnlocked,
   matchesSubjectTags,
   snapshotFactionStat,
+  summarizeStatModifiers,
 } from './stats';
 import { toTick } from './time';
 
@@ -41,7 +43,56 @@ describe('stats registry', () => {
     const a = defineStat('test:stat_a');
     expect(getStatDef('test:stat_a')).toBe(a);
     expect(getStatDef('test:missing_stat')).toBeUndefined();
-    expect(() => defineStat('test:stat_a')).toThrow(/duplicate stat id 'test:stat_a'/);
+    expect(a.lowerIsBetter).toBe(false);
+    expect(a.displayUnit).toBe('raw');
+    // Idempotent when normalized spec matches (omitted defaults === explicit defaults).
+    expect(defineStat('test:stat_a')).toBe(a);
+    expect(
+      defineStat('test:stat_a', {
+        curve: { kind: 'linear', mode: 'mul', scaleBp: 10000 },
+        quantize: 'none',
+        lowerIsBetter: false,
+        displayUnit: 'raw',
+      }),
+    ).toBe(a);
+    // Throws when any normalized spec field differs.
+    expect(() => defineStat('test:stat_a', { min: 0 })).toThrow(/duplicate stat id 'test:stat_a'/);
+    expect(() => defineStat('test:stat_a', { max: 10 })).toThrow(/duplicate stat id 'test:stat_a'/);
+    expect(() => defineStat('test:stat_a', { quantize: 'floor' })).toThrow(
+      /duplicate stat id 'test:stat_a'/,
+    );
+    expect(() => defineStat('test:stat_a', { lowerIsBetter: true })).toThrow(
+      /duplicate stat id 'test:stat_a'/,
+    );
+    expect(() => defineStat('test:stat_a', { displayUnit: 'milli' })).toThrow(
+      /duplicate stat id 'test:stat_a'/,
+    );
+    expect(() => defineStat('test:stat_a', { curve: { kind: 'linear', scaleBp: 5000 } })).toThrow(
+      /duplicate stat id 'test:stat_a'/,
+    );
+    expect(() => defineStat('test:stat_a', { curve: { kind: 'linear', mode: 'offset' } })).toThrow(
+      /duplicate stat id 'test:stat_a'/,
+    );
+
+    const logStat = defineStat('test:stat_log', {
+      curve: { kind: 'log', scaleBp: 5000 },
+      lowerIsBetter: true,
+      displayUnit: 'bp',
+    });
+    expect(
+      defineStat('test:stat_log', {
+        curve: { kind: 'log', mode: 'mul', scaleBp: 5000, pivotBp: 10000 },
+        lowerIsBetter: true,
+        displayUnit: 'bp',
+      }),
+    ).toBe(logStat);
+    expect(() =>
+      defineStat('test:stat_log', {
+        curve: { kind: 'log', scaleBp: 5000, pivotBp: 20000 },
+        lowerIsBetter: true,
+        displayUnit: 'bp',
+      }),
+    ).toThrow(/duplicate stat id 'test:stat_log'/);
 
     const ids = allStatDefs().map((s) => s.id);
     expect(ids.indexOf('test:stat_a')).toBeLessThan(ids.indexOf('test:stat_b'));
@@ -237,5 +288,113 @@ describe('matchesSubjectTags & snapshot helpers', () => {
     expect(isContentUnlocked(snap, undefined)).toBe(true);
     expect(isContentUnlocked(snap, 'frontline_td:tech.armor')).toBe(true);
     expect(isContentUnlocked(snap, 'frontline_td:tech.missiles')).toBe(false);
+  });
+});
+
+describe('formatModifierValue & summarizeStatModifiers', () => {
+  it('formats rate_bp, mult_bp, and all 5 add displayUnits', () => {
+    expect(formatModifierValue(undefined, 'rate_bp', 0)).toBe('+0%');
+    expect(formatModifierValue(undefined, 'rate_bp', 1500)).toBe('+15%');
+    expect(formatModifierValue(undefined, 'rate_bp', -125)).toBe('-1.3%');
+    expect(formatModifierValue(undefined, 'rate_bp', 3)).toBe('+0.03%');
+    expect(formatModifierValue(undefined, 'rate_bp', 0.1)).toBe('+0.1bp');
+    expect(formatModifierValue(undefined, 'mult_bp', 2000)).toBe('×120%');
+    expect(formatModifierValue(undefined, 'mult_bp', -15000)).toBe('×0%');
+
+    const rawStat = defineStat('test:fmt_raw', { displayUnit: 'raw' });
+    expect(formatModifierValue(rawStat, 'add', 2)).toBe('+2');
+    expect(formatModifierValue(rawStat, 'add', -1.5)).toBe('-1.5');
+    expect(formatModifierValue(rawStat, 'add', 0)).toBe('+0');
+    expect(formatModifierValue(undefined, 'add', -0)).toBe('+0');
+
+    const milliStat = defineStat('test:fmt_milli', { displayUnit: 'milli' });
+    expect(formatModifierValue(milliStat, 'add', 1500)).toBe('+1.5');
+    expect(formatModifierValue(milliStat, 'add', 2000)).toBe('+2');
+    expect(formatModifierValue(milliStat, 'add', -500)).toBe('-0.5');
+    expect(formatModifierValue(milliStat, 'add', 0)).toBe('+0');
+
+    const bpStat = defineStat('test:fmt_bp', { displayUnit: 'bp' });
+    expect(formatModifierValue(bpStat, 'add', 1000)).toBe('+10%');
+    expect(formatModifierValue(bpStat, 'add', -2500)).toBe('-25%');
+    expect(formatModifierValue(bpStat, 'add', 0)).toBe('+0%');
+
+    const perTickStat = defineStat('test:fmt_per_tick', { displayUnit: 'per_tick' });
+    expect(formatModifierValue(perTickStat, 'add', 0.05)).toBe('+1');
+    expect(formatModifierValue(perTickStat, 'add', -0.025)).toBe('-0.5');
+
+    const ticksStat = defineStat('test:fmt_ticks', { displayUnit: 'ticks' });
+    expect(formatModifierValue(ticksStat, 'add', -40)).toBe('-2s');
+    expect(formatModifierValue(ticksStat, 'add', 20)).toBe('+1s');
+    expect(formatModifierValue(ticksStat, 'add', 0)).toBe('+0s');
+  });
+
+  it('summarizes 3-stage modifiers in mul and offset modes with lowerIsBetter', () => {
+    const dmg = defineStat('test:sum_dmg', {
+      curve: { kind: 'hyperbolic', mode: 'mul', capBp: 20000, halfAtBp: 10000 },
+      displayUnit: 'milli',
+    });
+    expect(
+      summarizeStatModifiers(dmg, [
+        { op: 'add', value: 1500 },
+        { op: 'rate_bp', value: 10000 },
+        { op: 'mult_bp', value: 2000 },
+      ]),
+    ).toEqual({ text: '+1.5 ×240%', beneficial: 1 });
+
+    // Opposing add (+1.5) and mul (×50% -> -1) yields neutral (0); neutral mul preserves add sign.
+    expect(
+      summarizeStatModifiers(dmg, [
+        { op: 'add', value: 1500 },
+        { op: 'mult_bp', value: -5000 },
+      ]),
+    ).toEqual({ text: '+1.5 ×50%', beneficial: 0 });
+    expect(
+      summarizeStatModifiers(dmg, [
+        { op: 'add', value: 1500 },
+        { op: 'mult_bp', value: 0 },
+      ]),
+    ).toEqual({ text: '+1.5 ×100%', beneficial: 1 });
+    expect(summarizeStatModifiers(dmg, [{ op: 'add', value: 2000 }])).toEqual({
+      text: '+2',
+      beneficial: 1,
+    });
+    expect(summarizeStatModifiers(dmg, [{ op: 'mult_bp', value: -2000 }])).toEqual({
+      text: '×80%',
+      beneficial: -1,
+    });
+
+    const cost = defineStat('test:sum_cost', {
+      lowerIsBetter: true,
+      displayUnit: 'bp',
+    });
+    expect(
+      summarizeStatModifiers(cost, [
+        { op: 'add', value: -1000 },
+        { op: 'mult_bp', value: -2000 },
+      ]),
+    ).toEqual({ text: '-10% ×80%', beneficial: 1 });
+    expect(summarizeStatModifiers(cost, [{ op: 'rate_bp', value: 2500 }])).toEqual({
+      text: '×125%',
+      beneficial: -1,
+    });
+
+    const breather = defineStat('test:sum_breather', {
+      curve: { kind: 'linear', mode: 'offset' },
+      lowerIsBetter: true,
+      displayUnit: 'ticks',
+    });
+    expect(
+      summarizeStatModifiers(breather, [
+        { op: 'add', value: -20 },
+        { op: 'rate_bp', value: -20 },
+      ]),
+    ).toEqual({ text: '-2s', beneficial: 1 });
+    expect(
+      summarizeStatModifiers(breather, [
+        { op: 'add', value: 20 },
+        { op: 'rate_bp', value: -20 },
+        { op: 'mult_bp', value: 2000 },
+      ]),
+    ).toEqual({ text: '×120%', beneficial: -1 });
   });
 });

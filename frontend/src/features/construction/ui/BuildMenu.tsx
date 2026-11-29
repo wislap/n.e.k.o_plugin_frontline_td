@@ -95,6 +95,10 @@ function formatBuildSeconds(ticks: number): string {
   return Number.isInteger(sec) ? String(sec) : sec.toFixed(1);
 }
 
+function formatCargoUnits(milli: number): string {
+  return milli % MILLI === 0 ? String(milli / MILLI) : String(Number((milli / MILLI).toFixed(2)));
+}
+
 // Defers thumbnail offscreen rendering to a macrotask so entering build
 // mode paints immediately, and cancels cleanly if the panel leaves build
 // mode or unmounts before the timer fires.
@@ -193,14 +197,18 @@ export function BuildMenuView({
               const cargoId = db.cargos.byIndex(c.cargo)?.id ?? String(c.cargo);
               const cargoKey = localName(cargoId);
               const scaledMilli = floorDiv(c.milli * costBp, 10000);
-              return `${floorDiv(scaledMilli, MILLI)} ${t(`cargo.${cargoKey}`, { defaultValue: cargoKey })}`;
+              return `${formatCargoUnits(scaledMilli)} ${t(`cargo.${cargoKey}`, { defaultValue: cargoKey })}`;
             })
             .join(' · ');
           const speedMilli = snapshotFactionStat(snapshot, observer, BuildSpeed, MILLI, kind.tags);
-          const effectiveTicks = Math.max(
-            1,
-            Math.ceil((build.timeTicks * MILLI) / Math.max(1, speedMilli)),
-          );
+          const timeText =
+            speedMilli <= 0
+              ? '—'
+              : t('build.time_sec', {
+                  s: formatBuildSeconds(
+                    Math.max(1, Math.ceil((build.timeTicks * MILLI) / speedMilli)),
+                  ),
+                });
           const selected = tool.kind === 'place' && tool.structureKindId === kind.id;
           return (
             <button
@@ -228,9 +236,7 @@ export function BuildMenuView({
               </div>
               <div className={styles['meta']}>
                 <span className={styles['cost']}>{cost}</span>
-                <span className={styles['time']}>
-                  {t('build.time_sec', { s: formatBuildSeconds(effectiveTicks) })}
-                </span>
+                <span className={styles['time']}>{timeText}</span>
               </div>
             </button>
           );
@@ -240,22 +246,44 @@ export function BuildMenuView({
   );
 }
 
+function BuildMenuConnected({
+  ctx,
+  thumbs,
+}: {
+  readonly ctx: HudPanelProps['ctx'];
+  readonly thumbs: ReadonlyMap<string, string> | null;
+}) {
+  const { db, client } = ctx;
+  const router = useIntentRouter();
+  const tool = useInteractionStore((s) => s.tool);
+  const [category, setCategory] = useState<CategoryFilter>('all');
+  const safeClient = (client as SimClient | undefined) ?? NOOP_CLIENT;
+  const { snapshot } = useSnapshotValue(
+    safeClient,
+    selectBuildMenuSnapshot,
+    sameBuildMenuSnapshot,
+    100,
+  );
+
+  return (
+    <BuildMenuView
+      db={db}
+      category={category}
+      onCategoryChange={setCategory}
+      tool={tool}
+      thumbs={thumbs}
+      dispatch={router.dispatch}
+      snapshot={snapshot}
+    />
+  );
+}
+
 export function createBuildMenuPanel(
   renderThumbnails?: ThumbnailRenderer,
 ): FunctionComponent<HudPanelProps> {
   return function BuildMenu({ ctx }: HudPanelProps) {
-    const { db, client } = ctx;
-    const router = useIntentRouter();
+    const { db } = ctx;
     const mode = useInteractionStore((s) => s.mode);
-    const tool = useInteractionStore((s) => s.tool);
-    const [category, setCategory] = useState<CategoryFilter>('all');
-    const safeClient = (client as SimClient | undefined) ?? NOOP_CLIENT;
-    const { snapshot } = useSnapshotValue(
-      safeClient,
-      selectBuildMenuSnapshot,
-      sameBuildMenuSnapshot,
-      100,
-    );
 
     // Structure thumbnails render lazily on first entry into build mode
     // via the injected renderer (wired in app/hud-panels.tsx); ui/ never
@@ -279,16 +307,6 @@ export function createBuildMenuPanel(
       return null;
     }
 
-    return (
-      <BuildMenuView
-        db={db}
-        category={category}
-        onCategoryChange={setCategory}
-        tool={tool}
-        thumbs={thumbs}
-        dispatch={router.dispatch}
-        snapshot={snapshot}
-      />
-    );
+    return <BuildMenuConnected ctx={ctx} thumbs={thumbs} />;
   };
 }

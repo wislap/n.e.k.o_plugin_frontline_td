@@ -72,3 +72,8 @@ export function allModifierSources(): readonly ModifierRef[] {
   }
   return out;
 }
+
+// Kernel-internal type guard checking whether a ComponentRef is a registered ModifierRef.
+export function isModifierRef(ref: ComponentRef): ref is ModifierRef {
+  return MODIFIER_REGISTRY.get(ref.id) === ref;
+}

@@ -189,7 +189,9 @@ export function registerConstructionViews(
       const activated = (bp.activated[id] ?? 0) === 1;
       const waiting =
         activated && kind !== undefined
-          ? buildBlocker(env, ctx, observer, kind, bp.x[id] ?? 0, bp.y[id] ?? 0, id)
+          ? !ctx.isUnlocked(observer, kind.requiresUnlock)
+            ? 'locked'
+            : buildBlocker(env, ctx, observer, kind, bp.x[id] ?? 0, bp.y[id] ?? 0, id)
           : null;
       return {
         state: activated ? STATE_NAMES[STATE_WAITING] : STATE_NAMES[STATE_BLUEPRINT],

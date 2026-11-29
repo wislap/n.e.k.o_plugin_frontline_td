@@ -19,7 +19,7 @@ import type {
   RngState,
   Serializable,
 } from '../core/index';
-import { COMMAND_REJECTED, matchesSubjectTags, packHandle } from '../core/index';
+import { COMMAND_REJECTED, packHandle } from '../core/index';
 import type {
   ComponentRef,
   ComponentWriter,
@@ -27,24 +27,31 @@ import type {
   FieldMap,
   ReadonlyNumberArray,
 } from './components';
-import { Faction, SubjectTags } from './contracts';
-import type { SimInternals, StatBucket } from './internals';
+import { Faction } from './contracts';
 import {
-  canonicalizeModifierEntries,
-  canonicalizeTags,
-  canonicalizeUnlocks,
+  clearModifierDomain as clearDomainModifiers,
+  evalEntityStat,
+  evalFactionStat,
+  hasEntityModifier as hasDomainEntityModifier,
+  internTags as internDomainTags,
+  isUnlocked as isDomainUnlocked,
+  modifiersOfEntity,
+  setModifierDomain as setDomainModifiers,
+  setUnlockDomain as setDomainUnlocks,
+  tagsOf as domainTagsOf,
+} from './domains';
+import type { SimInternals } from './internals';
+import {
   ensureComponent,
   ensureLayer,
   isAlive,
   isValid,
   layerArray,
   layerKey,
-  rebuildActiveDomainStatMask,
   relationOf,
   resolve,
 } from './internals';
 import type { GridLayerRef, GridLayerWriter } from './layers';
-import { allModifierSources, evaluateStat, statSources } from './stats';
 import type { ModifierSource, StatRef } from './stats';
 import { queueDespawn, queueSpawn } from './structural';
 import type {
@@ -136,6 +143,12 @@ function requireNotInspector(i: SimInternals, op: string): void {
   }
 }
 
+function requireNotAfterStructural(i: SimInternals, op: string): void {
+  if (i.inAfterStructural) {
+    throw new Error(`ctx.${op} is not available inside an onAfterStructural hook`);
+  }
+}
+
 function requireIssuedModifierDomain(i: SimInternals, writer: ModifierDomainWriter): void {
   if (!i.issuedModifierDomains.has(writer)) {
     throw new Error(
@@ -156,74 +169,6 @@ function requireKnownFaction(i: SimInternals, faction: FactionId): void {
   }
 }
 
-const EMPTY_NUMBERS: readonly number[] = [];
-const scratchMultBp: number[] = [];
-const STAT_BASIS_POINTS_ONE = 10000;
-
-function clampSafeInt(value: number): number {
-  if (value > Number.MAX_SAFE_INTEGER) {
-    return Number.MAX_SAFE_INTEGER;
-  }
-  if (value < -Number.MAX_SAFE_INTEGER) {
-    return -Number.MAX_SAFE_INTEGER;
-  }
-  return value;
-}
-
-function computeStatBucket(
-  i: SimInternals,
-  faction: number,
-  statId: string,
-  subjectTags: readonly string[],
-): StatBucket {
-  let add = 0;
-  let rateBp = 0;
-  const multBp: number[] = [];
-  for (const domainMap of i.modifierDomains.values()) {
-    const entries = domainMap.get(faction);
-    if (entries === undefined) {
-      continue;
-    }
-    for (const entry of entries) {
-      if (entry.stat !== statId) {
-        continue;
-      }
-      if (!matchesSubjectTags(entry.tags, subjectTags)) {
-        continue;
-      }
-      if (entry.op === 'add') {
-        add += entry.value;
-      } else if (entry.op === 'rate_bp') {
-        rateBp += entry.value;
-      } else {
-        multBp.push(entry.value);
-      }
-    }
-  }
-  return { add, rateBp: clampSafeInt(rateBp), multBp };
-}
-
-function getStatBucket(
-  i: SimInternals,
-  faction: number,
-  stat: StatRef,
-  rawId: number,
-  subjectTags: readonly string[],
-): StatBucket {
-  if (faction >>> 0 >= 65536) {
-    return computeStatBucket(i, faction, stat.id, subjectTags);
-  }
-  const tagSetId = rawId >= 0 && rawId < i.tagSets.length ? rawId : 0;
-  const key = (stat.index * 65536 + tagSetId) * 65536 + faction;
-  const cached = i.statBucketCache.get(key);
-  if (cached !== undefined) {
-    return cached;
-  }
-  const bucket = computeStatBucket(i, faction, stat.id, subjectTags);
-  i.statBucketCache.set(key, bucket);
-  return bucket;
-}
-
 export function createContext(i: SimInternals): SystemContext {
   function read<F extends FieldMap>(ref: ComponentRef<F>): ReadView<F>;
   function read<P extends Serializable>(def: EventDef<P> | IntentDef<P>): P[];
@@ -232,6 +177,7 @@ export function createContext(i: SimInternals): SystemContext {
     const candidate = arg as { kind?: string; type?: string };
     if (candidate.kind === 'event' || candidate.kind === 'intent') {
       requireNotInspector(i, 'read');
+      requireNotAfterStructural(i, 'read');
       return readChannel(i, candidate.type ?? '');
     }
     const ref = arg as ComponentRef;
@@ -275,11 +221,13 @@ export function createContext(i: SimInternals): SystemContext {
 
     spawn(init: SpawnInit): EntityHandle {
       requireNotInspector(i, 'spawn');
+      requireNotAfterStructural(i, 'spawn');
       return queueSpawn(i, init, () => addEntity(i.world));
     },
 
     despawn(handle: EntityHandle): void {
       requireNotInspector(i, 'despawn');
+      requireNotAfterStructural(i, 'despawn');
       queueDespawn(i, handle);
     },
 
@@ -289,12 +237,14 @@ export function createContext(i: SimInternals): SystemContext {
       values?: Partial<FieldValues<F>>,
     ): void {
       requireNotInspector(i, 'addComponent');
+      requireNotAfterStructural(i, 'addComponent');
       requireIssuedWriter(i, writer);
       i.structural.push({ kind: 'add', writer, handle, values });
     },
 
     removeComponent<F extends FieldMap>(writer: ComponentWriter<F>, handle: EntityHandle): void {
       requireNotInspector(i, 'removeComponent');
+      requireNotAfterStructural(i, 'removeComponent');
       requireIssuedWriter(i, writer);
       i.structural.push({ kind: 'remove', writer, handle });
     },
@@ -337,6 +287,7 @@ export function createContext(i: SimInternals): SystemContext {
     emit<P extends Serializable>(def: EventDef<P> | IntentDef<P>, payload: P): void {
       requireNotOnStart(i, 'emit');
       requireNotInspector(i, 'emit');
+      requireNotAfterStructural(i, 'emit');
       const state = assertRunning(i);
       if (!state.allowedEmits.has(def.type) || i.emitDefs.get(def.type) !== def) {
         throw new Error(
@@ -354,6 +305,7 @@ export function createContext(i: SimInternals): SystemContext {
     ): void {
       requireNotOnStart(i, 'schedule');
       requireNotInspector(i, 'schedule');
+      requireNotAfterStructural(i, 'schedule');
       if (!i.effects.has(type)) {
         throw new Error(`no effect handler registered for '${type}'`);
       }
@@ -411,6 +363,7 @@ export function createContext(i: SimInternals): SystemContext {
     reject(reason: string): void {
       requireNotOnStart(i, 'reject');
       requireNotInspector(i, 'reject');
+      requireNotAfterStructural(i, 'reject');
       const issuer = i.commandIssuer;
       if (issuer === undefined) {
         throw new Error('ctx.reject is only available inside a command handler');
@@ -440,31 +393,11 @@ export function createContext(i: SimInternals): SystemContext {
 
     internTags(tags: readonly string[]): number {
       requireNotInspector(i, 'internTags');
-      const canonical = canonicalizeTags(tags);
-      if (canonical.length === 0) {
-        return 0;
-      }
-      const key = canonical.join('\0');
-      const existing = i.tagSetMap.get(key);
-      if (existing !== undefined) {
-        return existing;
-      }
-      const id = i.tagSets.length;
-      if (id >= 65536) {
-        throw new RangeError('tag set table capacity exceeded (u16 max 65535)');
-      }
-      i.tagSets.push(canonical);
-      i.tagSetMap.set(key, id);
-      return id;
+      return internDomainTags(i, tags);
     },
 
     tagsOf(id: EntityId): readonly string[] {
-      const storage = i.storages.get(SubjectTags);
-      if (storage === undefined || !hasComponent(i.world, id, SubjectTags)) {
-        return i.tagSets[0] ?? [];
-      }
-      const tagSetId = storage.fields['id']?.[id] ?? 0;
-      return i.tagSets[tagSetId] ?? i.tagSets[0] ?? [];
+      return domainTagsOf(i, id);
     },
 
     setModifierDomain(
@@ -473,49 +406,20 @@ export function createContext(i: SimInternals): SystemContext {
       entries: readonly FactionModifierInput[],
     ): void {
       requireNotInspector(i, 'setModifierDomain');
+      requireNotAfterStructural(i, 'setModifierDomain');
       requireIssuedModifierDomain(i, writer);
       requireKnownFaction(i, faction);
-      const canonical = canonicalizeModifierEntries(writer.id, entries, true);
-      let domainMap = i.modifierDomains.get(writer.id);
-      if (canonical.length === 0) {
-        if (domainMap !== undefined) {
-          domainMap.delete(faction);
-          if (domainMap.size === 0) {
-            i.modifierDomains.delete(writer.id);
-          }
-        }
-      } else {
-        if (domainMap === undefined) {
-          domainMap = new Map();
-          i.modifierDomains.set(writer.id, domainMap);
-        }
-        domainMap.set(faction, canonical);
-      }
-      i.modifierEpoch += 1;
-      i.statBucketCache.clear();
-      rebuildActiveDomainStatMask(i);
-      i.factionModifiersSnapshotCache.clear();
+      setDomainModifiers(i, writer, faction, entries);
     },
 
     clearModifierDomain(writer: ModifierDomainWriter, faction?: FactionId): void {
       requireNotInspector(i, 'clearModifierDomain');
+      requireNotAfterStructural(i, 'clearModifierDomain');
       requireIssuedModifierDomain(i, writer);
       if (faction !== undefined) {
         requireKnownFaction(i, faction);
-        const domainMap = i.modifierDomains.get(writer.id);
-        if (domainMap !== undefined) {
-          domainMap.delete(faction);
-          if (domainMap.size === 0) {
-            i.modifierDomains.delete(writer.id);
-          }
-        }
-      } else {
-        i.modifierDomains.delete(writer.id);
       }
-      i.modifierEpoch += 1;
-      i.statBucketCache.clear();
-      rebuildActiveDomainStatMask(i);
-      i.factionModifiersSnapshotCache.clear();
+      clearDomainModifiers(i, writer, faction);
     },
 
     setUnlockDomain(
@@ -524,219 +428,44 @@ export function createContext(i: SimInternals): SystemContext {
       unlockedIds: readonly string[],
     ): void {
       requireNotInspector(i, 'setUnlockDomain');
+      requireNotAfterStructural(i, 'setUnlockDomain');
       requireIssuedUnlockDomain(i, writer);
       requireKnownFaction(i, faction);
-      const canonical = canonicalizeUnlocks(unlockedIds);
-      let domainMap = i.unlockDomains.get(writer.id);
-      if (canonical.length === 0) {
-        if (domainMap !== undefined) {
-          domainMap.delete(faction);
-          if (domainMap.size === 0) {
-            i.unlockDomains.delete(writer.id);
-          }
-        }
-      } else {
-        if (domainMap === undefined) {
-          domainMap = new Map();
-          i.unlockDomains.set(writer.id, domainMap);
-        }
-        domainMap.set(faction, canonical);
-      }
-      i.unlockEpoch += 1;
-      i.factionUnlocksSnapshotCache.clear();
+      setDomainUnlocks(i, writer, faction, unlockedIds);
     },
 
     isUnlocked(faction: FactionId, unlockId: string | undefined): boolean {
-      if (unlockId === undefined) {
-        return true;
-      }
-      for (const domainMap of i.unlockDomains.values()) {
-        const ids = domainMap.get(faction);
-        if (ids !== undefined && ids.includes(unlockId)) {
-          return true;
-        }
-      }
-      return false;
+      return isDomainUnlocked(i, faction, unlockId);
     },
 
     modifierEpoch(): number {
       return i.modifierEpoch;
     },
 
+    entityModifierCount(stat: StatRef): number {
+      return i.activeEntityModCounts[stat.index] ?? 0;
+    },
+
+    structuralRevision(): number {
+      return i.structuralRevision;
+    },
+
     factionStat(faction: FactionId, stat: StatRef, base: number, tags?: readonly string[]): number {
-      const canonical = canonicalizeTags(tags);
-      if (canonical.length === 0) {
-        const bucket = getStatBucket(i, faction, stat, 0, i.tagSets[0] ?? []);
-        return evaluateStat(stat, base, bucket.add, bucket.rateBp, bucket.multBp);
-      }
-      const tagSetId = i.tagSetMap.get(canonical.join('\0'));
-      const bucket =
-        tagSetId !== undefined
-          ? getStatBucket(i, faction, stat, tagSetId, i.tagSets[tagSetId] ?? canonical)
-          : computeStatBucket(i, faction, stat.id, canonical);
-      return evaluateStat(stat, base, bucket.add, bucket.rateBp, bucket.multBp);
+      return evalFactionStat(i, faction, stat, base, tags);
     },
 
     stat(stat: StatRef, id: EntityId, base: number): number {
       requireNotOnStart(i, 'stat');
-      let add = 0;
-      let rateBp = 0;
-      let bucketMultBp: readonly number[] = EMPTY_NUMBERS;
-      if (i.hasAnyDomainModifiers && i.activeDomainStatMask[stat.index] === 1) {
-        const factionStorage = i.storages.get(Faction);
-        const hasFaction = factionStorage !== undefined && hasComponent(i.world, id, Faction);
-        const faction = hasFaction ? (factionStorage.fields['id']?.[id] ?? -1) : -1;
-        if (hasFaction && faction >= 0) {
-          const tagStorage = i.storages.get(SubjectTags);
-          const tagSetId =
-            tagStorage !== undefined && hasComponent(i.world, id, SubjectTags)
-              ? (tagStorage.fields['id']?.[id] ?? 0)
-              : 0;
-          const subjectTags = i.tagSets[tagSetId] ?? i.tagSets[0] ?? [];
-          const bucket = getStatBucket(i, faction, stat, tagSetId, subjectTags);
-          add = bucket.add;
-          rateBp = bucket.rateBp;
-          if (bucket.multBp.length > 0) {
-            bucketMultBp = bucket.multBp;
-          }
-        }
-      }
-      let multBp: readonly number[] = bucketMultBp;
-      const sources = statSources(stat);
-      for (let k = 0; k < sources.length; k++) {
-        const source = sources[k];
-        if (source === undefined) {
-          continue;
-        }
-        const storage = i.storages.get(source);
-        if (storage === undefined || !hasComponent(i.world, id, source)) {
-          continue;
-        }
-        const value = storage.fields['value']?.[id] ?? 0;
-        if (source.op === 'add') {
-          add += value;
-        } else if (source.op === 'rate_bp') {
-          rateBp += value;
-        } else {
-          if (multBp === bucketMultBp) {
-            scratchMultBp.length = 0;
-            for (let m = 0; m < bucketMultBp.length; m++) {
-              const mv = bucketMultBp[m];
-              if (mv !== undefined) {
-                scratchMultBp.push(mv);
-              }
-            }
-            multBp = scratchMultBp;
-          }
-          scratchMultBp.push(value);
-        }
-      }
-      rateBp = clampSafeInt(rateBp);
-      if (add === 0 && rateBp === 0 && multBp.length === 0 && stat.quantize === 'none') {
-        let clamped =
-          (stat.curve.mode ?? 'mul') === 'mul' && !Number.isSafeInteger(base)
-            ? (base * STAT_BASIS_POINTS_ONE) / STAT_BASIS_POINTS_ONE
-            : base;
-        if (stat.min !== undefined && clamped < stat.min) {
-          clamped = stat.min;
-        }
-        if (stat.max !== undefined && clamped > stat.max) {
-          clamped = stat.max;
-        }
-        return clamped === 0 ? 0 : clamped;
-      }
-      const result = evaluateStat(stat, base, add, rateBp, multBp);
-      if (multBp === scratchMultBp) {
-        scratchMultBp.length = 0;
-      }
-      return result;
+      return evalEntityStat(i, stat, id, base);
     },
 
     hasEntityModifier(stat: StatRef, id: EntityId): boolean {
-      if (!isAlive(i, id)) {
-        return false;
-      }
-      const refs = statSources(stat);
-      if (refs.length === 0) {
-        return false;
-      }
-      for (let k = 0; k < refs.length; k++) {
-        const ref = refs[k];
-        if (ref === undefined) {
-          continue;
-        }
-        const storage = i.storages.get(ref);
-        if (storage !== undefined && hasComponent(i.world, id, ref)) {
-          return true;
-        }
-      }
-      return false;
+      return hasDomainEntityModifier(i, stat, id);
     },
 
     modifiersOf(id: EntityId): readonly ModifierSource[] {
       requireNotOnStart(i, 'modifiersOf');
-      const out: ModifierSource[] = [];
-      for (const source of allModifierSources()) {
-        const storage = i.storages.get(source);
-        if (storage === undefined || !hasComponent(i.world, id, source)) {
-          continue;
-        }
-        out.push({
-          stat: source.stat.id,
-          source: source.id,
-          op: source.op,
-          value: storage.fields['value']?.[id] ?? 0,
-          scope: 'entity',
-        });
-      }
-      const factionStorage = i.storages.get(Faction);
-      if (factionStorage !== undefined && hasComponent(i.world, id, Faction)) {
-        const faction = factionStorage.fields['id']?.[id] ?? -1;
-        const tagStorage = i.storages.get(SubjectTags);
-        const tagSetId =
-          tagStorage !== undefined && hasComponent(i.world, id, SubjectTags)
-            ? (tagStorage.fields['id']?.[id] ?? 0)
-            : 0;
-        const subjectTags = i.tagSets[tagSetId] ?? i.tagSets[0] ?? [];
-        for (const domainMap of i.modifierDomains.values()) {
-          const entries = domainMap.get(faction);
-          if (entries === undefined) {
-            continue;
-          }
-          for (const entry of entries) {
-            if (!matchesSubjectTags(entry.tags, subjectTags)) {
-              continue;
-            }
-            out.push({
-              stat: entry.stat,
-              source: entry.source,
-              op: entry.op,
-              value: entry.value,
-              scope: 'faction',
-            });
-          }
-        }
-      }
-      out.sort((a, b) =>
-        a.stat < b.stat
-          ? -1
-          : a.stat > b.stat
-            ? 1
-            : a.source < b.source
-              ? -1
-              : a.source > b.source
-                ? 1
-                : (a.scope ?? '') < (b.scope ?? '')
-                  ? -1
-                  : (a.scope ?? '') > (b.scope ?? '')
-                    ? 1
-                    : a.op < b.op
-                      ? -1
-                      : a.op > b.op
-                        ? 1
-                        : a.value - b.value,
-      );
-      return out;
+      return modifiersOfEntity(i, ctx, id);
     },
   };
   return ctx;

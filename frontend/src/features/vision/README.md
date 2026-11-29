@@ -6,11 +6,10 @@
 过滤一律走注入的 `VisibilityQuery`，本模块不进入被过滤的功能模块。
 
 ## 公开接口
-- `content.ts`：单位与结构上的 `vision` 视野半径（格，默认 6 / 4）；
+- `content.ts`：单位与结构上的 `vision` 视野半径（格）；
   `visionLandmark` 把结构在首个视野 tick 种入所有阵营的记忆
   （outpost、hive）。
-- `protocol.ts`：`VisionRange`（`frontline_td:vision.range`，对数曲线
-  `scaleBp: 5000 / pivotBp: 10000`，`min: 1`，`quantize: 'floor'`）；
+- `protocol.ts`：`VisionRange`（`log` 对数响应曲线，ADR 0067）；
   `VISION_STATE_LAYER_ID`（`frontline_td:vision.state` 按阵营分层）与
   `VisionMemoryChannel`（`frontline_td:vision.memory`：记住的非己方结构，
   6 列：handles、kind、x、y、faction、state——废墟 faction 记 0；

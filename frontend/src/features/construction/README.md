@@ -9,7 +9,8 @@
 - `sim/index.ts`：`createConstructionModule(db, terrain, logistics, opts)`
   （`opts` 注入 `structureParts`/`starts` 与可选 `segmentParts`/`healthBp`/
   `ruinParts`/`visible`）；`structureStateOf` 读工地/废墟状态；`Structure`/`Core`。
-- `protocol.ts`：`BuildSpeed`/`BuildCost`/`SalvageRate` 数值定义、
+- `protocol.ts`：三项 `StatDef`——`BuildSpeed`（`linear`）、
+  `BuildCost`（`hyperbolic`）、`SalvageRate`（`sigmoid`）（ADR 0067）；
   `PlaceCommand`/`ActivateCommand`/`CancelCommand`/`UpgradeLinksCommand`、
   `ConstructionCompleted`（issuer 可见）、`StructuresChannel`/`SalvageChannel`/
   `RoadWorksChannel`、`CONSTRUCTION_INSPECTOR_ID` 与状态码。
@@ -21,16 +22,16 @@
 - `render/index.ts`：`constructionSceneLayers`（ADR 0062 场景层：Structures、
   结构 HP、RoadWorks、道路段 HP、Ghost 含 `WeaponRange` 缩放、Exclusion）、
   `renderStructureThumbnails`（BuildMenu 离线 3D 缩略图，由 `app/` 注入）。
-- `ui/index.tsx`：`createConstructionHudPanels`（ADR 0062：BuildMenu 按解锁过滤，
-  `BuildCost` `base = 10000` 缩放且耗时向上取整，频道引用比对）、
-  `constructionInspectorSubjects`、`constructionCanvasIntents`（前置校验
-  `requiresUnlock`）、`constructionMinimapMarks`/`subscribeGhostSync`（未解锁标 `'locked'`）。
+- `ui/index.tsx`：`createConstructionHudPanels`（ADR 0062：BuildMenu 按解锁过滤并
+  经 `BuildCost` 缩放需求、频道引用比对）、`constructionInspectorSubjects`、
+  `constructionCanvasIntents`（前置校验 `requiresUnlock`）、
+  `constructionMinimapMarks`/`subscribeGhostSync`（未解锁标 `'locked'`）。
 - 导出全表见 [exports.md](../../../../docs/generated/exports.md) 与
   [contracts.md](../../../../docs/generated/contracts.md)。
 
 ## 拥有的组件
-- `Structure`（含 `paidCostBp: 'u32'` 锁定拆除返还上限）、`Construction`（milli-work
-  `1000/tick`）、`Blueprint`、`Core`（只标在运营建筑上）：本模块 `claimWriter`。
+- `Structure`（含 `paidCostBp: 'u32'` 锁定拆除返还上限）、`Construction`（以毫工
+  累加建造/拆除进度）、`Blueprint`、`Core`（只标在运营建筑上）：本模块 `claimWriter`。
 - `Salvage`/`Ruin`/`RoadSegment`：spawn 挂载、经 `ownComponent` 声明归属
   本模块、无字段写者（ADR 0047）。
 - kernel 契约 `UnderConstruction` 的写者与 `SubjectTags` 写入方（建筑/蓝图标签与
@@ -39,17 +40,17 @@
   `frontline_td:construction.road_projects`。
 
 ## 不变量
-- 所有命令先完整校验再改动，`PlaceCommand` 校验 `requiresUnlock`（未解锁拒绝
-  `locked`）；非法或他阵营句柄跳过，`CancelCommand` 对同 tick 已排队实体跳过。
+- 所有命令先完整校验再改动，`PlaceCommand` 与蓝图激活边界均重验 `requiresUnlock`
+  （未解锁拒绝/阻塞 `locked`）；非法或他阵营句柄跳过，`CancelCommand` 对同 tick 已排队实体跳过。
 - 占地校验顺序：边界 → 地形/坡道 → 等高 → 动态占用 → 自身预订 → 需求矿床；
   节点建筑另要求连通己方完工网络。
-- 蓝图放置只验占地并写预订，延后 `checkRange` 至激活排期时校验；占格单位使
-  直接放置拒绝 `units_in_way` 并使激活保持等待（`not_covered`/`not_connected`/
-  `hostile_zone`/`occupied`/`reserved`/`units_in_way`/`terrain`）。
-- 建造/拆除/道路段进度按 `1000/tick` milli-work 经 `BuildSpeed` 推进，建造受
-  已交付材料封顶；工地/道路/BuildMenu 需求统一以 `base = 10000` 经 `BuildCost`
-  缩放，拆除返还按 `floorDiv(actualPaid * salvageBp, 10000)` 经 `SalvageRate`
-  缩放并硬性钳制 `<= actualPaid`（封堵折扣套利）。
+- 蓝图放置只验占地并写预订，延后 `checkRange` 与重验 `requiresUnlock` 至激活排期；
+  占格单位使直接放置拒绝 `units_in_way` 并使激活保持等待（`not_covered`/
+  `not_connected`/`hostile_zone`/`occupied`/`reserved`/`units_in_way`/`terrain`/`locked`）。
+- 建造/拆除/道路段进度按毫工基准经 `BuildSpeed` 推进，建造受已交付材料封顶；
+  工地、道路段（`frontline_td:kind.road_segment`）与 `BuildMenu` 统一以基点比例
+  经 `BuildCost` 缩放材料需求，拆除返还按 `paidCostBp` 还原实付额再经 `SalvageRate`
+  缩放并硬性钳制不超过实付额（封堵折扣套利，ADR 0067）。
 - 取消工地按已交付量退款、拆除生成废料 export 槽；`salvage`/
   `frontline_td:construction.roadworks` 仅观察者己方可见，`structures` 经注入
   `VisibilityQuery` 过滤（ADR 0039）。
@@ -69,5 +70,4 @@
   [ADR 0062](../../../../docs/adr/0062-client-contribution-registry.md)、
   [ADR 0063](../../../../docs/adr/0063-field-visual-pipeline-hud-and-camera-evolution.md)、
   [ADR 0067](../../../../docs/adr/0067-global-stat-curves-modifier-and-unlock-domains.md)。
-- [architecture.md §6.10](../../../../docs/design/architecture.md#610-建造)、
-  [game_design.md §4.8](../../../../docs/design/game_design.md#48-防御建筑)。
+- [architecture.md §6.10](../../../../docs/design/architecture.md#610-建造)。

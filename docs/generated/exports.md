@@ -48,12 +48,10 @@
 | `defineEvent` | function |  |
 | `defineIntent` | function |  |
 | `defineSnapshotChannel` | function |  |
-| `defineStat` | function | Register a stat definition; throws on invalid or duplicate stat id. |
+| `defineStat` | function | Register a stat definition; idempotent on identical normalized spec, throws on conflict. |
 | `distance` | function | Math.sqrt is IEEE correctly-rounded and therefore deterministic (ADR 0006). |
 | `EntityHandle` | type |  |
 | `EntityId` | type |  |
-| `evaluateCurveMulBp` | function | Evaluate a multiplicative curve in basis points (10000 = 1.0x). |
-| `evaluateCurveOffset` | function | Evaluate an additive offset curve (0 at rateBp = 0, anti-symmetric around 0). |
 | `evaluateStat` | function | Evaluate a stat through the 4-stage pipeline: add -> curve(rateBp) -> BigInt mult_bp -> clamp/quantize. |
 | `EventDef` | interface |  |
 | `EventVisibility` | type |  |
@@ -66,6 +64,7 @@
 | `FactionUnlocksChannel` | channel def | Built-in kernel snapshot channel carrying unlocked content ids for the observer faction. |
 | `FactionUnlocksSnapshot` | interface | Observer-scoped faction unlock snapshot channel payload. |
 | `floorDiv` | function | True floor division (rounds toward -Infinity, unlike Math.trunc division). |
+| `formatModifierValue` | function | Format a single modifier contribution according to its op and the stat's displayUnit. |
 | `getStatDef` | function | Look up a registered stat definition by id. |
 | `handleGeneration` | function |  |
 | `handleId` | function |  |
@@ -94,7 +93,8 @@
 | `SnapshotChannelDef` | interface |  |
 | `SnapshotEventEntry` | interface |  |
 | `snapshotFactionStat` | function | Evaluate a faction's stat from a snapshot's FactionModifiersChannel, matching optional subjectTags. |
-| `StatDef` | interface | Registered immutable stat definition with curve, clamp bounds, and quantize mode. |
+| `StatDef` | interface | Registered immutable stat definition with curve, clamp bounds, and display metadata. |
+| `summarizeStatModifiers` | function | Summarize a stat's grouped modifiers across the 3-stage pipeline and net direction. |
 | `Tick` | type |  |
 | `TICK_MS` | const |  |
 | `TICKS_PER_SECOND` | const |  |
@@ -218,6 +218,7 @@
 | `ConstructionStateName` | type | String state names corresponding to StructuresChannel row states. |
 | `ConstructionStructures` | interface | Per-observer structures snapshot table covering blueprints, sites, operational structures, and ruins. |
 | `PlaceCommand` | command def | construction.place: kind is a structure content id; blueprint spawns a reservation instead of a site. |
+| `ROAD_SEGMENT_TAGS` | const | Subject tags assigned to road-segment build entities and matched by RoadPanel previews. |
 | `RoadSegmentDesc` | interface | Data handed to the injected road-segment parts factories (logistics contributes site slots + FixedAttach, combat Health + Targetable). |
 | `RoadWorks` | interface | Per-observer road-works snapshot: live segments plus planned projects. |
 | `RoadWorksChannel` | channel def | Snapshot channel carrying live road-build segments and planned road projects per observer. |
@@ -249,7 +250,6 @@
 | `checkFootprint` | function | One pass per check category so the reason precedence is the code order above, independent of which cell fails first. |
 | `checkRange` | function |  |
 | `classifyCancelSelection` | function | Classify selected handles into cancellable targets, operational buildings that require demolition confirmation, and aggregated demolition refunds. |
-| `demolishRefund` | function | Refund slots for a demolished building: build cost x salvageBp. |
 | `FOOTPRINT_CODES` | const |  |
 | `makePlacementView` | function |  |
 | `PlacementRule` | interface |  |
@@ -318,6 +318,7 @@
 | `SLOT_EXPORT` | const | CargoStore slot flag bits. |
 | `SLOT_FROM_RESERVE` | const |  |
 | `SLOT_SITE` | const |  |
+| `SLOT_SPAWN_FILLED` | const |  |
 | `StoreTransferPayload` | type | Other features only emit these; logistics is the sole reader/resolver. |
 | `SupplyUpkeep` | stat def | Passive per-cycle slot consumption magnitude in milli (hyperbolic response, floor-quantized, min 0; ADR 0067). |
 | `UNMET_DISCONNECTED` | const |  |
@@ -655,7 +656,7 @@
 | `defineComponent` | function | Components are static, module-level constants. |
 | `defineGridLayer` | function |  |
 | `defineModifier` | function | Registers an entity-level modifier component ({ value: 'i32' }) under a stat and op. |
-| `defineStat` | function | Register a stat definition; throws on invalid or duplicate stat id. |
+| `defineStat` | function | Register a stat definition; idempotent on identical normalized spec, throws on conflict. |
 | `evaluateStat` | function | Evaluate a stat through the 4-stage pipeline: add -> curve(rateBp) -> BigInt mult_bp -> clamp/quantize. |
 | `Faction` | component def | Kernel contract components (ADR 0019/0021). |
 | `getStatDef` | function | Look up a registered stat definition by id. |
@@ -701,7 +702,7 @@
 | `AssaultEnded` | event def | Event emitted once when the assault match ends; winner is the surviving faction id, -1 for a draw. |
 | `AssaultState` | interface | Per-observer assault match state payload. |
 | `DirectorBreather` | stat def | Breather delay in ticks between assault waves (hyperbolic diminishing returns, floor-quantized, min 20). |
-| `DirectorWaveCap` | stat def | Maximum monster count per assault wave squad (linear response, floor-quantized, min 1). |
+| `DirectorWaveCap` | stat def | Maximum monster count per assault wave squad (linear response, floor-quantized, min 1, max 64). |
 
 ## src/protocol/index.ts
 

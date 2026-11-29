@@ -12,7 +12,7 @@ import { CombatDied } from '../../combat/protocol';
 import { CARGO_SLOTS, CargoStore, sget } from '../../logistics/sim/index';
 import type { TerrainApi } from '../../terrain/sim/index';
 import type { FactionStart } from '../../units/sim/index';
-import { BuildSpeed, ConstructionCompleted } from '../protocol';
+import { BuildCost, BuildSpeed, ConstructionCompleted, SalvageRate } from '../protocol';
 import {
   Blueprint,
   Construction,
@@ -87,6 +87,12 @@ export function createConstructionModule(
       builder.ownComponent(Salvage);
       builder.ownComponent(Ruin);
       builder.ownComponent(RoadSegment);
+      builder.bindStat(BuildSpeed, (ctx, id) => ctx.has(Construction, id));
+      builder.bindStat(BuildCost, (ctx, id) => ctx.has(Blueprint, id));
+      builder.bindStat(
+        SalvageRate,
+        (ctx, id) => ctx.has(Structure, id) && !ctx.has(UnderConstruction, id),
+      );
 
       // Per-tick bookkeeping: commands run before systems in the command
       // phase, so this clear lands after the tick's commands and the set
@@ -184,15 +190,11 @@ export function createConstructionModule(
               continue;
             }
             const fac = ctx.read(Faction);
-            const blocker = buildBlocker(
-              env,
-              ctx,
-              (fac.id[id] ?? 0) as FactionId,
-              kind,
-              bp.x[id] ?? 0,
-              bp.y[id] ?? 0,
-              id,
-            );
+            const faction = (fac.id[id] ?? 0) as FactionId;
+            if (!ctx.isUnlocked(faction, kind.requiresUnlock)) {
+              continue;
+            }
+            const blocker = buildBlocker(env, ctx, faction, kind, bp.x[id] ?? 0, bp.y[id] ?? 0, id);
             if (blocker === null) {
               startSite(env, db, ctx, id, handle);
             }

@@ -84,7 +84,7 @@ const EXP_MIN_X_MICRO = -14_000_000;
 const EXP_MAX_X_MICRO = 20_000_000;
 const EXP_MAX_RESULT = 485_165_195_409_790; // round(1e6 * e^20)
 
-function floorDivBig(a: bigint, b: bigint): bigint {
+export function floorDivBig(a: bigint, b: bigint): bigint {
   return a >= 0n ? a / b : -((-a + b - 1n) / b);
 }
 

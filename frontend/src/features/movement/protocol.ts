@@ -8,6 +8,7 @@ import { defineCommand, defineEvent, defineIntent, defineStat, s } from '../../c
 export const MoveSpeed = defineStat('frontline_td:movement.speed', {
   curve: { kind: 'tanh', maxGainBp: 10000, slopeBp: 10000 },
   min: 0,
+  displayUnit: 'per_tick',
 });
 
 export const MoveCommand = defineCommand(

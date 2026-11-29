@@ -8,6 +8,7 @@ import {
   Faction,
   InWorld,
   SubjectTags,
+  UnderConstruction,
   defineModifier,
   restoreSimulation,
 } from '../../../kernel/index';
@@ -41,6 +42,11 @@ import {
   run,
   structureInit,
 } from './test-world';
+import { loadContent } from '../../../content/index';
+import { must } from '../../../testing/index';
+import { COMBAT_INSPECTOR_ID } from '../protocol';
+
+const CRAWLER = must(loadContent().units.byId('frontline_td:crawler'), 'crawler');
 
 const W = 40;
 const H = 20;
@@ -177,7 +183,7 @@ describe('cost gating', () => {
   it('robot laser drains its battery and stops firing at zero', () => {
     // One shot costs 200 milli of energy; a 400-milli battery allows two.
     const smallBattery = (comp: unknown, init: Record<string, number>) =>
-      comp === CargoStore ? { ...init, cap0: 400, amt0: 400, rate0: 0 } : init;
+      comp === CargoStore ? { ...init, baseCap0: 400, cap0: 400, amt0: 400, rate0: 0 } : init;
     const w = makeWorld({
       rows: FLAT,
       factions: [1, 2],
@@ -940,5 +946,75 @@ describe('ADR 0067 combat stats and MaxHealth epoch sync', () => {
     });
     expect(b.sim.probes()['frontline_td:test.total_hp']).toBe(120_000);
     expect(b.sim.probes()['frontline_td:test.total_max']).toBe(120_000);
+  });
+
+  it('syncs MaxHealth pre-tick-0 via onAfterStructural and scopes combat stats via bindStat', () => {
+    const w = buildWorld({
+      rows: FLAT,
+      factions: [1],
+      entities: [
+        // 0: operational turret (Health + Weapon with costAmount > 0 -> all 6 combat stats).
+        { parts: structureInit(TURRET, 10, 10) },
+        // 1: under-construction turret (Health + UnderConstruction -> MaxHealth & DamageTaken only).
+        { parts: [...structureInit(TURRET, 14, 10), [UnderConstruction]] },
+        // 2: crawler (Health + Weapon with costAmount === 0 -> all combat stats except WeaponShotCost).
+        { parts: robotInit(CRAWLER, 18, 10) },
+        // 3: main_base (Health only, no Weapon -> MaxHealth & DamageTaken only).
+        { parts: structureInit(BASE, 2, 2) },
+      ],
+    });
+    w.modules.push({
+      id: 'frontline_td:test.combat_bindstat',
+      install(builder) {
+        const domainW = builder.claimModifierDomain('frontline_td:test.combat_bindstat');
+        builder.onStart((ctx) => {
+          ctx.setModifierDomain(domainW, F1, [
+            { stat: MaxHealth.id, op: 'rate_bp', value: 5000, source: 'frontline_td:test.hp' },
+            { stat: DamageTaken.id, op: 'rate_bp', value: -2000, source: 'frontline_td:test.dt' },
+            { stat: FireRate.id, op: 'rate_bp', value: 2000, source: 'frontline_td:test.fr' },
+            { stat: AttackDamage.id, op: 'rate_bp', value: 2000, source: 'frontline_td:test.ad' },
+            { stat: WeaponRange.id, op: 'rate_bp', value: 2000, source: 'frontline_td:test.wr' },
+            {
+              stat: WeaponShotCost.id,
+              op: 'rate_bp',
+              value: -2000,
+              source: 'frontline_td:test.sc',
+            },
+          ]);
+        });
+      },
+    });
+    w.open();
+
+    // Pre-tick-0 inspection (0 steps) already sees +50% MaxHealth on hp & max.
+    expect(w.inspect(0, COMBAT_INSPECTOR_ID)).toMatchObject({
+      hp: Math.floor((TURRET.hp ?? 150) * 1.5 * MILLI),
+      max: Math.floor((TURRET.hp ?? 150) * 1.5 * MILLI),
+    });
+    expect(w.inspect(2, COMBAT_INSPECTOR_ID)).toMatchObject({
+      hp: Math.floor(CRAWLER.hp * 1.5 * MILLI),
+      max: Math.floor(CRAWLER.hp * 1.5 * MILLI),
+    });
+
+    const statsOf = (idx: number) =>
+      new Set(
+        (w.sim.inspect(F1, w.handles[idx] as EntityHandle)?.modifiers ?? []).map((m) => m.stat),
+      );
+
+    expect([...statsOf(0)].sort()).toEqual(
+      [
+        MaxHealth.id,
+        DamageTaken.id,
+        FireRate.id,
+        AttackDamage.id,
+        WeaponRange.id,
+        WeaponShotCost.id,
+      ].sort(),
+    );
+    expect([...statsOf(1)].sort()).toEqual([MaxHealth.id, DamageTaken.id].sort());
+    expect([...statsOf(2)].sort()).toEqual(
+      [MaxHealth.id, DamageTaken.id, FireRate.id, AttackDamage.id, WeaponRange.id].sort(),
+    );
+    expect([...statsOf(3)].sort()).toEqual([MaxHealth.id, DamageTaken.id].sort());
   });
 });

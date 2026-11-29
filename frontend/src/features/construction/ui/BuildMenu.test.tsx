@@ -142,9 +142,38 @@ describe('BuildMenu markup', () => {
     );
   }
 
-  it('renders nothing outside build mode', () => {
+  it('renders nothing and reads zero snapshots outside build mode', () => {
+    const snapshots = vi.fn<() => SnapshotPair>(() => ({
+      previous: null,
+      latest: null,
+      receivedAt: 0,
+      intervalMs: 0,
+    }));
+    const spyClient = {
+      snapshots,
+      subscribe: vi.fn(() => () => undefined),
+    } as unknown as SimClient;
+    const spyCtx = { db, client: spyClient, map: null, isHostile: () => false } as HudContext;
+
     expect(useInteractionStore.getState().mode).toBe('command');
-    expect(renderPanel()).toBe('');
+    expect(
+      renderToStaticMarkup(
+        <IntentContext.Provider value={noopRouter}>
+          <Panel ctx={spyCtx} />
+        </IntentContext.Provider>,
+      ),
+    ).toBe('');
+    expect(snapshots).not.toHaveBeenCalled();
+
+    useInteractionStore.getState().setMode('logistics');
+    expect(
+      renderToStaticMarkup(
+        <IntentContext.Provider value={noopRouter}>
+          <Panel ctx={spyCtx} />
+        </IntentContext.Provider>,
+      ),
+    ).toBe('');
+    expect(snapshots).not.toHaveBeenCalled();
   });
 
   it('renders categories, demolish button, and buildable structure cards in build mode', () => {
@@ -278,7 +307,11 @@ describe('BuildMenu markup', () => {
 
     const baseCostMilli = turret.build?.cost[0]?.milli ?? 0;
     const costBp = evaluateStat(BuildCost, 10000, 0, -5000, []);
-    const expectedCostUnits = floorDiv(floorDiv(baseCostMilli * costBp, 10000), MILLI);
+    const scaledMilli = floorDiv(baseCostMilli * costBp, 10000);
+    const expectedCostStr =
+      scaledMilli % MILLI === 0
+        ? String(scaledMilli / MILLI)
+        : String(Number((scaledMilli / MILLI).toFixed(2)));
     const baseTicks = turret.build?.timeTicks ?? 1;
     const speedMilli = evaluateStat(BuildSpeed, MILLI, 0, 10000, []);
     const expectedSec =
@@ -287,7 +320,7 @@ describe('BuildMenu markup', () => {
       ? String(expectedSec)
       : expectedSec.toFixed(1);
 
-    expect(unlockedHtml).toContain(`${expectedCostUnits} cargo.`);
+    expect(unlockedHtml).toContain(`${expectedCostStr} cargo.`);
     expect(unlockedHtml).toContain(`build.time_sec:s=${expectedSecStr}`);
 
     // Also verify createBuildMenuPanel reads snapshot from ctx.client via useSnapshotValue.
@@ -360,11 +393,69 @@ describe('BuildMenu markup', () => {
         snapshot={snapA}
       />,
     );
-    const expectedHalfUnits = floorDiv(floorDiv(baseCostMilli * 5000, 10000), MILLI);
-    expect(html).toContain(`${expectedHalfUnits} cargo.`);
+    const expectedHalfMilli = floorDiv(baseCostMilli * 5000, 10000);
+    const expectedHalfStr =
+      expectedHalfMilli % MILLI === 0
+        ? String(expectedHalfMilli / MILLI)
+        : String(Number((expectedHalfMilli / MILLI).toFixed(2)));
+    expect(html).toContain(`${expectedHalfStr} cargo.`);
     // Hyper-boosted speed still takes at least 1 tick (0.1s), never 0s.
     expect(html).toContain(`build.time_sec:s=${(1 / TICKS_PER_SECOND).toFixed(1)}`);
     expect(html).not.toContain('build.time_sec:s=0<');
+
+    // Fractional 500 milli renders 0.5 (not 0), and speedMilli <= 0 renders '—' (not 5000s).
+    const fractionalTurret = {
+      ...turret,
+      build: {
+        ...turret.build,
+        cost: [{ cargo: turret.build.cost[0].cargo, milli: 500 }],
+      },
+    };
+    const fractionalDb: ContentDb = {
+      ...db,
+      structures: {
+        ...db.structures,
+        list: db.structures.list.map((s) => (s.id === turret.id ? fractionalTurret : s)),
+        byId: (id) => (id === turret.id ? fractionalTurret : db.structures.byId(id)),
+        byIndex: (idx) => (idx === turret.index ? fractionalTurret : db.structures.byIndex(idx)),
+      },
+    };
+    const zeroSpeedSnap: Snapshot = {
+      ...snapA,
+      channels: {
+        [FactionModifiersChannel.id]: {
+          epoch: 1,
+          byFaction: {
+            1: [
+              {
+                domain: 'test',
+                stat: BuildSpeed.id,
+                op: 'mult_bp',
+                value: -10000,
+                source: 'test.stalled',
+                tags: ['frontline_td:role.turret'],
+                visibility: 'faction',
+              },
+            ],
+          },
+        },
+        [FactionUnlocksChannel.id]: { epoch: 1, unlocks: [] },
+      },
+    };
+    const stalledHtml = renderToStaticMarkup(
+      <BuildMenuView
+        db={fractionalDb}
+        category="military"
+        onCategoryChange={() => undefined}
+        tool={{ kind: 'none' }}
+        thumbs={null}
+        dispatch={() => undefined}
+        snapshot={zeroSpeedSnap}
+      />,
+    );
+    expect(stalledHtml).toContain('0.5 cargo.');
+    expect(stalledHtml).toContain('>—<');
+    expect(stalledHtml).not.toContain('5000');
 
     // Rapid restart resetting epoch to 1 must invalidate slice when channel reference changes.
     const snapB: Snapshot = {

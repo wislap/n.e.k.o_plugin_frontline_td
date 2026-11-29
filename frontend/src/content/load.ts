@@ -4,7 +4,7 @@
 // Every problem is collected and reported in ONE error; the db is returned
 // to the caller — module-level caching is not allowed.
 import type { ContentId } from '../core/index';
-import { MILLI, TICKS_PER_SECOND, contentId, floorDiv } from '../core/index';
+import { MILLI, TICKS_PER_SECOND, contentId, floorDiv, parseContentId } from '../core/index';
 import { s } from '../core/index';
 import type { AnySchema, Infer } from '../core/index';
 import { cargoSchema, logisticsConfigSchema } from '../features/logistics/content';
@@ -341,7 +341,9 @@ export function loadContent(source: ContentSource = BASE_PACK_CONTENT): ContentD
     const tags = canonicalTags([
       entry.id,
       TAG_KIND_UNIT,
-      contentId(`frontline_td:move.${localName(entry.movementClass)}`),
+      contentId(
+        `frontline_td:move.${parseContentId(entry.movementClass)?.name ?? entry.movementClass}`,
+      ),
       ...(weapon !== undefined ? [TAG_ROLE_COMBAT] : []),
       ...(entry.interceptor !== undefined ? [TAG_ROLE_INTERCEPTOR] : []),
       ...(entry.tags ?? []),

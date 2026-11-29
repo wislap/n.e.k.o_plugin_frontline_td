@@ -4,41 +4,62 @@
 // once UnderConstruction is gone.
 import type { ContentDb } from '../../../content/index';
 import type { EntityHandle, EntityId } from '../../../core/index';
-import type { SimBuilder } from '../../../kernel/index';
+import type { SimBuilder, SystemContext } from '../../../kernel/index';
 import { UnderConstruction } from '../../../kernel/index';
-import { CargoCapacity, ConsumeIntent, DepositIntent, SLOT_EXPORT, UNMET_NONE } from '../protocol';
+import {
+  CargoCapacity,
+  ConsumeIntent,
+  DepositIntent,
+  SLOT_EXPORT,
+  SLOT_SPAWN_FILLED,
+  UNMET_NONE,
+} from '../protocol';
 import { CARGO_SLOTS, CargoStore, EMPTY_CARGO, SiteStore } from './components';
 import type { LogisticsEnv } from './env';
 import { sget, sset } from './slots';
 
 export function registerResolve(builder: SimBuilder, env: LogisticsEnv, db: ContentDb): void {
-  builder.system({
-    id: 'frontline_td:logistics.resolve',
-    phase: 'logistics',
-    reads: [ConsumeIntent, DepositIntent],
-    run(ctx) {
-      const store = ctx.write(env.cargoW);
-      const targetSync = ctx.modifierEpoch() + 1;
-      for (const id of ctx.query([CargoStore])) {
-        const eid = id as EntityId;
-        const hasEntityMod = ctx.hasEntityModifier(CargoCapacity, eid);
-        if ((store.syncedEpoch[id] ?? 0) === targetSync && !hasEntityMod) {
+  let lastSyncedTarget = -1;
+  let lastStructuralRev = -1;
+
+  function syncCargoCapacities(ctx: SystemContext, targetEnv: LogisticsEnv): void {
+    const targetSync = ctx.modifierEpoch() + 1;
+    const structRev = ctx.structuralRevision();
+    const hasAnyEntityMod = ctx.entityModifierCount(CargoCapacity) > 0;
+    if (!hasAnyEntityMod && lastSyncedTarget === targetSync && lastStructuralRev === structRev) {
+      return;
+    }
+    const store = ctx.write(targetEnv.cargoW);
+    for (const id of ctx.query([CargoStore])) {
+      const eid = id as EntityId;
+      const hasEntityMod = hasAnyEntityMod && ctx.hasEntityModifier(CargoCapacity, eid);
+      if ((store.syncedEpoch[id] ?? 0) === targetSync && !hasEntityMod) {
+        continue;
+      }
+      for (let i = 0; i < CARGO_SLOTS; i++) {
+        const baseCap = sget(store, 'baseCap', i, id);
+        if (baseCap <= 0) {
           continue;
         }
-        for (let i = 0; i < CARGO_SLOTS; i++) {
-          const baseCap = sget(store, 'baseCap', i, id);
-          if (baseCap <= 0) {
-            continue;
-          }
-          const newCap = Math.max(1, ctx.stat(CargoCapacity, eid, baseCap));
-          const oldCap = sget(store, 'cap', i, id);
-          if (newCap === oldCap) {
-            continue;
-          }
+        const flags = sget(store, 'flags', i, id);
+        const spawnFilled = (flags & SLOT_SPAWN_FILLED) !== 0;
+        if (spawnFilled) {
+          sset(store, 'flags', i, id, flags & ~SLOT_SPAWN_FILLED);
+        }
+        const newCap = Math.max(1, ctx.stat(CargoCapacity, eid, baseCap));
+        const oldCap = sget(store, 'cap', i, id);
+        if (newCap === oldCap) {
+          continue;
+        }
+        const isExport = (flags & SLOT_EXPORT) !== 0;
+        sset(store, 'cap', i, id, newCap);
+        if (spawnFilled) {
+          sset(store, 'amt', i, id, newCap);
+          sset(store, 'since', i, id, 0);
+          sset(store, 'unmet', i, id, UNMET_NONE);
+        } else {
           const amt = Math.min(sget(store, 'amt', i, id), newCap);
-          const isExport = (sget(store, 'flags', i, id) & SLOT_EXPORT) !== 0;
           const since = sget(store, 'since', i, id);
-          sset(store, 'cap', i, id, newCap);
           sset(store, 'amt', i, id, amt);
           if (!isExport) {
             if (amt < newCap && since === 0) {
@@ -49,8 +70,25 @@ export function registerResolve(builder: SimBuilder, env: LogisticsEnv, db: Cont
             }
           }
         }
-        store.syncedEpoch[id] = hasEntityMod ? 0 : targetSync;
       }
+      store.syncedEpoch[id] = hasEntityMod ? 0 : targetSync;
+    }
+    lastSyncedTarget = targetSync;
+    lastStructuralRev = structRev;
+  }
+
+  builder.onAfterStructural((ctx) => {
+    syncCargoCapacities(ctx, env);
+  });
+
+  builder.system({
+    id: 'frontline_td:logistics.resolve',
+    phase: 'logistics',
+    reads: [ConsumeIntent, DepositIntent],
+    run(ctx) {
+      syncCargoCapacities(ctx, env);
+      const store = ctx.write(env.cargoW);
+      const targetSync = ctx.modifierEpoch() + 1;
       for (const p of ctx.read(ConsumeIntent)) {
         const id = ctx.resolve(p.handle as EntityHandle);
         if (id === null || !ctx.has(CargoStore, id)) {

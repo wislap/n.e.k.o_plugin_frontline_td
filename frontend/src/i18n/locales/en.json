@@ -187,7 +187,8 @@
     "capture_progress": "Capture {{pct}}%",
     "node_summary": "Node connect {{connect}} · service {{service}} · vehicles {{vehicles}}",
     "warehouse_tag": "Warehouse",
-    "bottleneck_at": "Bottleneck ({{x}}, {{y}})"
+    "bottleneck_at": "Bottleneck ({{x}}, {{y}})",
+    "waiting_locked": "Waiting: locked"
   },
   "surface": {
     "ground": "Ground",
@@ -283,7 +284,8 @@
     "ready": "ready",
     "producing": "producing",
     "waiting_inputs": "waiting for inputs",
-    "output_full": "output full"
+    "output_full": "output full",
+    "locked": "not unlocked"
   },
   "class": {
     "lifeline": "lifeline",

@@ -10,7 +10,7 @@
   `MoveCommand`；`moverComponents`（部件工厂，经 `app/` 注入）、
   `MoveSpeed`（自 `protocol.ts` 兼容重导出）；组件
   `Position` / `Mover` / `MoveTarget`。
-- `protocol.ts`：`MoveSpeed`（`tanh` 响应曲线，ADR 0067）；
+- `protocol.ts`：`MoveSpeed`（`tanh` 饱和响应曲线，ADR 0067）；
   `MoveIntent`（可带显式 `slots`）/`StopIntent`/
   `FormationGuideIntent`（小队标量速度上限）/`MoveOrdered` 事件。
   AI 与小队只能经这些意图驱动单位，意图与 `MoveCommand` 共用同一

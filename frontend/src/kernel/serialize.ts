@@ -5,8 +5,10 @@ import type {
   FactionModifierEntry,
   Serializable,
 } from '../core/index';
+import { getStatDef } from '../core/index';
 import type { ComponentRef } from './components';
 import { COMPONENT_REGISTRY, ensureCapacity } from './components';
+import { rebuildActiveDomainStatMask, rebuildActiveEntityModCounts } from './domains';
 import { LAYER_REGISTRY } from './layers';
 import type {
   ChannelState,
@@ -15,7 +17,7 @@ import type {
   ScheduledEffect,
   SimInternals,
 } from './internals';
-import { ensureComponent, ensureLayer, rebuildActiveDomainStatMask } from './internals';
+import { ensureComponent, ensureLayer } from './internals';
 
 type Dict = Record<string, Serializable>;
 
@@ -284,12 +286,50 @@ export function restoreState(i: SimInternals, raw: Serializable): void {
   }
   i.modifierEpoch = state.modifierEpoch;
   i.unlockEpoch = state.unlockEpoch;
+  const knownFactions = new Set<number>(i.factionList);
   i.modifierDomains.clear();
   for (const [domainId, byFaction] of Object.entries(state.modifierDomains)) {
+    if (!i.modifierDomainOwners.has(domainId)) {
+      throw new Error(`save references unknown modifier domain '${domainId}'`);
+    }
     const domainMap = new Map<number, FactionModifierEntry[]>();
     for (const [faction, entries] of Object.entries(byFaction)) {
+      const factionId = Number(faction);
+      if (
+        !Number.isInteger(factionId) ||
+        String(factionId) !== faction ||
+        !knownFactions.has(factionId)
+      ) {
+        throw new Error(
+          `save modifier domain '${domainId}' references unknown faction '${faction}'`,
+        );
+      }
+      if (!Array.isArray(entries)) {
+        throw new Error(`save modifier domain '${domainId}' entries must be an array`);
+      }
+      for (const entry of entries) {
+        if (getStatDef(entry.stat) === undefined) {
+          throw new Error(
+            `save modifier domain '${domainId}' references unknown stat '${entry.stat}'`,
+          );
+        }
+        const op: string = entry.op;
+        if (op !== 'add' && op !== 'rate_bp' && op !== 'mult_bp') {
+          throw new Error(`save modifier domain '${domainId}' has invalid op '${op}'`);
+        }
+        const tags: unknown = entry.tags;
+        if (!Array.isArray(tags) || tags.some((tag) => typeof tag !== 'string')) {
+          throw new Error(`save modifier domain '${domainId}' has invalid tags`);
+        }
+        const visibility: string = entry.visibility;
+        if (visibility !== 'all' && visibility !== 'faction') {
+          throw new Error(
+            `save modifier domain '${domainId}' has invalid visibility '${visibility}'`,
+          );
+        }
+      }
       domainMap.set(
-        Number(faction),
+        factionId,
         entries.map((entry) => ({
           domain: entry.domain,
           stat: entry.stat,
@@ -308,9 +348,24 @@ export function restoreState(i: SimInternals, raw: Serializable): void {
   rebuildActiveDomainStatMask(i);
   i.unlockDomains.clear();
   for (const [domainId, byFaction] of Object.entries(state.unlockDomains)) {
+    if (!i.unlockDomainOwners.has(domainId)) {
+      throw new Error(`save references unknown unlock domain '${domainId}'`);
+    }
     const domainMap = new Map<number, string[]>();
     for (const [faction, ids] of Object.entries(byFaction)) {
-      domainMap.set(Number(faction), [...ids]);
+      const factionId = Number(faction);
+      if (
+        !Number.isInteger(factionId) ||
+        String(factionId) !== faction ||
+        !knownFactions.has(factionId)
+      ) {
+        throw new Error(`save unlock domain '${domainId}' references unknown faction '${faction}'`);
+      }
+      const rawIds: unknown = ids;
+      if (!Array.isArray(rawIds) || rawIds.some((id) => typeof id !== 'string')) {
+        throw new Error(`save unlock domain '${domainId}' unlock ids must be a string array`);
+      }
+      domainMap.set(factionId, [...ids]);
     }
     i.unlockDomains.set(domainId, domainMap);
   }
@@ -365,6 +420,7 @@ export function restoreState(i: SimInternals, raw: Serializable): void {
       }
     }
   }
+  rebuildActiveEntityModCounts(i);
 
   for (const [type, saved_channel] of Object.entries(state.channels)) {
     const channel: ChannelState = {

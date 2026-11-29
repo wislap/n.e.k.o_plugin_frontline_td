@@ -11,6 +11,7 @@ export const VisionRange = defineStat('frontline_td:vision.range', {
   min: 1,
   max: 256,
   quantize: 'floor',
+  displayUnit: 'raw',
 });
 
 // Per-faction fog grid layer id.

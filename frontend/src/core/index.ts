@@ -5,7 +5,6 @@ export type { FactionId, FactionRelation } from './faction';
 export { NULL_HANDLE, packHandle, handleId, handleGeneration } from './handle';
 export type { EntityId, EntityHandle } from './handle';
 export { MILLI, floorDiv, lnMilli } from './int';
-export { evaluateCurveMulBp, evaluateCurveOffset } from './curves';
 export {
   FactionModifiersChannel,
   FactionUnlocksChannel,
@@ -16,6 +15,8 @@ export {
   matchesSubjectTags,
   snapshotFactionStat,
   isContentUnlocked,
+  formatModifierValue,
+  summarizeStatModifiers,
 } from './stats';
 export type {
   ModifierOp,

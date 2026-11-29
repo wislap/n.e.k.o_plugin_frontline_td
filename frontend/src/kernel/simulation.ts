@@ -2,9 +2,6 @@ import type {
   CommandEnvelope,
   EventVisibility,
   FactionId,
-  FactionModifierEntry,
-  FactionModifiersSnapshot,
-  FactionUnlocksSnapshot,
   Serializable,
   Snapshot,
 } from '../core/index';
@@ -19,8 +16,9 @@ import {
 } from '../core/index';
 import { createBuilder, finalizeBuilder } from './builder';
 import { createContext, emitChannel, structuralDeps } from './context';
+import { buildFactionModifiersSnapshot, buildFactionUnlocksSnapshot } from './domains';
 import type { ChannelState, SimInternals, SystemRecord } from './internals';
-import { compareCodeUnit, createInternals, layerArray, resolve } from './internals';
+import { createInternals, layerArray, resolve } from './internals';
 import { PHASES, phaseIndex } from './phases';
 import { Faction, InWorld, SubjectTags, UnderConstruction } from './contracts';
 import { restoreState, serializeState } from './serialize';
@@ -213,68 +211,6 @@ function visibilityAllows(
   return false;
 }
 
-function buildFactionModifiersSnapshot(
-  i: SimInternals,
-  observer: FactionId,
-): FactionModifiersSnapshot {
-  const cached = i.factionModifiersSnapshotCache.get(observer);
-  if (cached !== undefined && cached.epoch === i.modifierEpoch) {
-    return cached.value;
-  }
-  const isOmniscient = i.omniscientFactions.has(observer);
-  const byFaction: Record<number, FactionModifierEntry[]> = {};
-  for (const faction of i.factionList) {
-    const collected: FactionModifierEntry[] = [];
-    for (const domainId of [...i.modifierDomains.keys()].sort()) {
-      const entries = i.modifierDomains.get(domainId)?.get(faction);
-      if (entries === undefined) {
-        continue;
-      }
-      for (const entry of entries) {
-        if (faction === observer || isOmniscient || entry.visibility !== 'faction') {
-          collected.push(entry);
-        }
-      }
-    }
-    collected.sort(
-      (a, b) =>
-        compareCodeUnit(a.domain, b.domain) ||
-        compareCodeUnit(a.stat, b.stat) ||
-        compareCodeUnit(a.source, b.source) ||
-        compareCodeUnit(a.op, b.op) ||
-        (a.value < b.value ? -1 : a.value > b.value ? 1 : 0) ||
-        compareCodeUnit(a.visibility, b.visibility) ||
-        compareCodeUnit(a.tags.join('\0'), b.tags.join('\0')),
-    );
-    byFaction[faction] = collected;
-  }
-  const value: FactionModifiersSnapshot = { epoch: i.modifierEpoch, byFaction };
-  i.factionModifiersSnapshotCache.set(observer, { epoch: i.modifierEpoch, value });
-  return value;
-}
-
-function buildFactionUnlocksSnapshot(i: SimInternals, observer: FactionId): FactionUnlocksSnapshot {
-  const cached = i.factionUnlocksSnapshotCache.get(observer);
-  if (cached !== undefined && cached.epoch === i.unlockEpoch) {
-    return cached.value;
-  }
-  const set = new Set<string>();
-  for (const domainMap of i.unlockDomains.values()) {
-    const ids = domainMap.get(observer);
-    if (ids !== undefined) {
-      for (const id of ids) {
-        set.add(id);
-      }
-    }
-  }
-  const value: FactionUnlocksSnapshot = {
-    epoch: i.unlockEpoch,
-    unlocks: [...set].sort(),
-  };
-  i.factionUnlocksSnapshotCache.set(observer, { epoch: i.unlockEpoch, value });
-  return value;
-}
-
 function snapshotFor(i: SimInternals, ctx: SystemContext, observer: FactionId): Snapshot {
   const cached = i.snapshotCache.byObserver.get(observer);
   if (cached !== undefined) {
@@ -316,6 +252,20 @@ function snapshotFor(i: SimInternals, ctx: SystemContext, observer: FactionId): 
   return snapshot;
 }
 
+function runAfterStructuralHooks(i: SimInternals, ctx: SystemContext): void {
+  if (i.afterStructuralHooks.length === 0) {
+    return;
+  }
+  i.inAfterStructural = true;
+  try {
+    for (const hook of i.afterStructuralHooks) {
+      hook.fn(ctx);
+    }
+  } finally {
+    i.inAfterStructural = false;
+  }
+}
+
 function stepOnce(i: SimInternals, ctx: SystemContext): void {
   // Keep only events that still feed the cached (last completed) tick's
   // snapshots or the tick about to run.
@@ -339,6 +289,7 @@ function stepOnce(i: SimInternals, ctx: SystemContext): void {
   }
 
   applyStructural(i, structuralDeps(i));
+  runAfterStructuralHooks(i, ctx);
   trimChannels(i);
   i.lastChangedLayers = i.changedLayers;
   i.changedLayers = new Set();
@@ -528,6 +479,7 @@ export function createSimulation(config: SimConfig, modules: readonly SimModule[
   }
   i.inOnStart = false;
   applyStructural(i, structuralDeps(i));
+  runAfterStructuralHooks(i, startCtx);
   const sim = createSimulationFrom(i);
   // The initial (pre-tick-0) snapshot represents state before any step.
   i.snapshotCache = { tick: 0, byObserver: new Map() };

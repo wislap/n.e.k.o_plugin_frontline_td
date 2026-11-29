@@ -108,6 +108,10 @@ export interface SystemContext {
   isUnlocked(faction: FactionId, unlockId: string | undefined): boolean;
   // Monotonic counter incremented whenever any modifier domain changes.
   modifierEpoch(): number;
+  // Count of live entity-level ModifierRef components currently attached for `stat`.
+  entityModifierCount(stat: StatRef): number;
+  // Monotonic counter incremented when any live structural change applies.
+  structuralRevision(): number;
   // Effective stat for a faction from `base` using active faction domain modifiers matching `tags`.
   factionStat(faction: FactionId, stat: StatRef, base: number, tags?: readonly string[]): number;
   // Effective stat for an entity: combines matching faction domain modifiers
@@ -197,6 +201,13 @@ export interface SimBuilder {
   // onStart entities exist before tick 0. emit/read/schedule/reject throw
   // inside a hook. Hooks run in registration order.
   onStart(fn: (ctx: SystemContext) => void): void;
+  // Runs right after structural ops apply in createSimulation and at the end
+  // of every tick (not on restoreSimulation). Write-enabled for components;
+  // structural ops, message channels, and domain writes throw inside it.
+  onAfterStructural(fn: (ctx: SystemContext) => void): void;
+  // Binds an applicability predicate for `stat` so ctx.modifiersOf includes
+  // faction modifiers for `stat` only when at least one bound predicate holds.
+  bindStat(stat: StatRef, applicability: (ctx: SystemContext, id: EntityId) => boolean): void;
   // Contributes a section to Simulation.inspect for entities this module
   // explains (returns null to omit). Runs read-only: emit/read/schedule/
   // reject/write/spawn/despawn/add/remove throw inside the callback.

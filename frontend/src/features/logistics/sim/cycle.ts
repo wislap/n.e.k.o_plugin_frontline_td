@@ -99,14 +99,14 @@ function linkVolumeCaps(
   full: BudgetTree,
   fullB: readonly number[],
   red: readonly number[],
-  vehicleLoadMilli: number,
+  nodeLoads: readonly number[],
   inbound: boolean,
 ): number[] {
   return topo.links.map((l, i) => {
     const nearerIsA = (full.dist[l.a] ?? INF) <= (full.dist[l.b] ?? INF);
     const payer = inbound ? (nearerIsA ? l.b : l.a) : nearerIsA ? l.a : l.b;
     const factor = Math.max(0, 10000 - (red[i] ?? 0));
-    return floorDiv(qMax(fullB[payer] ?? 0, l.cost, vehicleLoadMilli, l.m) * factor, 10000);
+    return floorDiv(qMax(fullB[payer] ?? 0, l.cost, nodeLoads[payer] ?? 1, l.m) * factor, 10000);
   });
 }
 
@@ -137,7 +137,7 @@ function allocateOutbound(
   outF: DirFlow,
   capOut: readonly number[],
   red: readonly number[],
-  vehicleLoadMilli: number,
+  nodeLoads: readonly number[],
   faction: number,
 ): void {
   const pos = ctx.read(Position);
@@ -196,7 +196,7 @@ function allocateOutbound(
       outF,
       capOut,
       red,
-      vehicleLoadMilli,
+      nodeLoads,
       d,
       attaches,
       floorAmt,
@@ -224,7 +224,7 @@ function allocateOutbound(
       outF,
       capOut,
       red,
-      vehicleLoadMilli,
+      nodeLoads,
       d,
       attaches,
       cap,
@@ -253,7 +253,7 @@ function allocateOutbound(
       outF,
       capOut,
       red,
-      vehicleLoadMilli,
+      nodeLoads,
       d,
       attaches,
       cap,
@@ -273,7 +273,7 @@ function allocateInbound(
   inF: DirFlow,
   capIn: readonly number[],
   red: readonly number[],
-  vehicleLoadMilli: number,
+  nodeLoads: readonly number[],
   faction: number,
 ): void {
   const { dirt } = env;
@@ -331,7 +331,7 @@ function allocateInbound(
           red,
           path,
           attach,
-          vehicleLoadMilli,
+          nodeLoads,
           dirt,
         );
         const q = Math.min(sget(store, 'amt', e.slot, e.id), capQ);
@@ -350,10 +350,14 @@ function allocateInbound(
           if (l === undefined) {
             continue;
           }
-          chargeLink(inF, fullB, payer, link, travelCost(l.cost, q, vehicleLoadMilli, l.m), q);
+          chargeLink(inF, fullB, payer, link, travelCost(l.cost, q, nodeLoads[payer] ?? 1, l.m), q);
         }
         if (attach.lastMile > 0) {
-          chargeLastMile(inF, attach.node, travelCost(attach.lastMile, q, vehicleLoadMilli, dirt));
+          chargeLastMile(
+            inF,
+            attach.node,
+            travelCost(attach.lastMile, q, nodeLoads[attach.node] ?? 1, dirt),
+          );
         }
       }
     }
@@ -464,12 +468,11 @@ export function runCycle(env: LogisticsEnv, ctx: SystemContext, faction: number)
   const full = fullTree(topo);
   // Corridor interception: per-link quota reduction in bp this cycle.
   const red = interceptReductions(env, ctx, topo, faction as FactionId);
-  const vehicleLoadMilli = Math.max(
-    1,
-    ctx.factionStat(faction as FactionId, LogisticsLoad, cfg.vehicleLoadMilli),
+  const nodeLoads = topo.nodes.map((n) =>
+    Math.max(1, ctx.stat(LogisticsLoad, n.id as EntityId, cfg.vehicleLoadMilli)),
   );
-  const capOut = linkVolumeCaps(topo, full, fullB, red, vehicleLoadMilli, false);
-  const capIn = linkVolumeCaps(topo, full, fullB, red, vehicleLoadMilli, true);
+  const capOut = linkVolumeCaps(topo, full, fullB, red, nodeLoads, false);
+  const capIn = linkVolumeCaps(topo, full, fullB, red, nodeLoads, true);
 
   allocateOutbound(
     env,
@@ -482,23 +485,10 @@ export function runCycle(env: LogisticsEnv, ctx: SystemContext, faction: number)
     outF,
     capOut,
     red,
-    vehicleLoadMilli,
+    nodeLoads,
     faction,
   );
-  allocateInbound(
-    env,
-    ctx,
-    store,
-    topo,
-    state,
-    full,
-    fullB,
-    inF,
-    capIn,
-    red,
-    vehicleLoadMilli,
-    faction,
-  );
+  allocateInbound(env, ctx, store, topo, state, full, fullB, inF, capIn, red, nodeLoads, faction);
   syncEnergyModifiers(env, ctx, store, faction);
 
   // Link utilization bookkeeping.

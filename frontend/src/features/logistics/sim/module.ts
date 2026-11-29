@@ -6,7 +6,7 @@
 import type { ContentDb } from '../../../content/index';
 import type { EntityId, FactionId, Serializable } from '../../../core/index';
 import { MILLI, floorDiv } from '../../../core/index';
-import { defineGridLayer } from '../../../kernel/index';
+import { defineGridLayer, UnderConstruction } from '../../../kernel/index';
 import type {
   ComponentWriter,
   GridLayerWriter,
@@ -16,10 +16,13 @@ import type {
 import type { TerrainApi } from '../../terrain/sim/index';
 import {
   ADJUSTABLE_CLASSES,
+  CargoCapacity,
   LOGISTICS_INSPECTOR_ID,
+  LogisticsLoad,
   LogisticsNetworkChannel,
   SERVICE_LAYER_ID,
   SetPrioritiesCommand,
+  SupplyUpkeep,
   UNMET_REASONS,
   cargoClassCode,
 } from '../protocol';
@@ -269,6 +272,37 @@ export function createLogisticsModule(
       builder.ownComponent(FixedAttach);
       builder.ownComponent(LogisticsNode);
       builder.ownComponent(Interceptor);
+      builder.bindStat(
+        LogisticsLoad,
+        (ctx, id) =>
+          ctx.has(LogisticsNode, id) &&
+          !ctx.has(UnderConstruction, id) &&
+          (ctx.read(LogisticsNode).vehicles[id] ?? 0) > 0,
+      );
+      builder.bindStat(CargoCapacity, (ctx, id) => {
+        if (!ctx.has(CargoStore, id) || ctx.has(UnderConstruction, id)) {
+          return false;
+        }
+        const s = ctx.read(CargoStore);
+        for (let k = 0; k < CARGO_SLOTS; k++) {
+          if (sget(s, 'baseCap', k, id) > 0) {
+            return true;
+          }
+        }
+        return false;
+      });
+      builder.bindStat(SupplyUpkeep, (ctx, id) => {
+        if (!ctx.has(CargoStore, id)) {
+          return false;
+        }
+        const s = ctx.read(CargoStore);
+        for (let k = 0; k < CARGO_SLOTS; k++) {
+          if (sget(s, 'rate', k, id) < 0) {
+            return true;
+          }
+        }
+        return false;
+      });
 
       env = {
         db,

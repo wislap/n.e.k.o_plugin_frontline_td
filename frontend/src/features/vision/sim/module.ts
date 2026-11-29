@@ -157,6 +157,10 @@ export function createVisionModule(
         const visionW = builder.claimLayerWriter(VisionLayer);
         // Vision fields are baked at spawn (radius/x/y from content).
         builder.ownComponent(Vision);
+        builder.bindStat(
+          VisionRange,
+          (ctx, id) => ctx.has(Vision, id) && !ctx.has(UnderConstruction, id),
+        );
 
         builder.state('frontline_td:vision', {
           save(): Serializable {

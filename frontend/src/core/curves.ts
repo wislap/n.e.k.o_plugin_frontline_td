@@ -1,4 +1,11 @@
-import { assertSafeInteger, BASIS_POINTS_ONE, expMicro, lnMilliBig, MILLI } from './int';
+import {
+  assertSafeInteger,
+  BASIS_POINTS_ONE,
+  expMicro,
+  floorDivBig,
+  lnMilliBig,
+  MILLI,
+} from './int';
 
 // Curve evaluation mode: multiplicative around 10000 bp or additive offset.
 type CurveMode = 'mul' | 'offset';
@@ -33,10 +40,6 @@ export type CurveSpec =
 
 const DEFAULT_MUL_CURVE: CurveSpec = { kind: 'linear', mode: 'mul' };
 const DEFAULT_OFFSET_CURVE: CurveSpec = { kind: 'linear', mode: 'offset' };
-
-function floorDivBig(a: bigint, b: bigint): bigint {
-  return a >= 0n ? a / b : -((-a + b - 1n) / b);
-}
 
 function assertNonNegativeInt(name: string, value: number): void {
   assertSafeInteger(value);

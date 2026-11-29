@@ -4,7 +4,7 @@
 import type { EntityHandle, EntityId, FactionId } from '../../../core/index';
 import { floorDiv } from '../../../core/index';
 import type { ReadonlyNumberArray, SimModule, SystemContext } from '../../../kernel/index';
-import { Faction, InWorld, OPERATIONAL_EXCLUDE } from '../../../kernel/index';
+import { Faction, InWorld, OPERATIONAL_EXCLUDE, UnderConstruction } from '../../../kernel/index';
 import { ConsumeIntent } from '../../logistics/protocol';
 import { CARGO_SLOTS, CargoStore, sget } from '../../logistics/sim/index';
 import { Position } from '../../movement/sim/index';
@@ -223,13 +223,37 @@ export function createCombatModule(): CombatModule {
       // Targetable is spawn-only metadata (hit shape from content).
       builder.ownComponent(Targetable);
 
+      const isOperationalWeapon = (ctx: SystemContext, id: EntityId): boolean =>
+        ctx.has(Weapon, id) && !ctx.has(UnderConstruction, id);
+      builder.bindStat(FireRate, isOperationalWeapon);
+      builder.bindStat(AttackDamage, isOperationalWeapon);
+      builder.bindStat(WeaponRange, isOperationalWeapon);
+      builder.bindStat(
+        WeaponShotCost,
+        (ctx, id) => isOperationalWeapon(ctx, id) && (ctx.read(Weapon).costAmount[id] ?? 0) > 0,
+      );
+      builder.bindStat(MaxHealth, (ctx, id) => ctx.has(Health, id));
+      builder.bindStat(DamageTaken, (ctx, id) => ctx.has(Health, id));
+
+      let lastSyncedTarget = -1;
+      let lastStructuralRev = -1;
+
       function syncMaxHealth(ctx: SystemContext): void {
         const targetSync = ctx.modifierEpoch() + 1;
+        const structRev = ctx.structuralRevision();
+        const hasAnyEntityMod = ctx.entityModifierCount(MaxHealth) > 0;
+        if (
+          !hasAnyEntityMod &&
+          lastSyncedTarget === targetSync &&
+          lastStructuralRev === structRev
+        ) {
+          return;
+        }
         const hR = ctx.read(Health);
         const hW = ctx.write(healthW);
         for (const id of ctx.query([Health])) {
           const eid = id as EntityId;
-          const hasEntityMod = ctx.hasEntityModifier(MaxHealth, eid);
+          const hasEntityMod = hasAnyEntityMod && ctx.hasEntityModifier(MaxHealth, eid);
           if ((hR.syncedEpoch[id] ?? 0) === targetSync && !hasEntityMod) {
             continue;
           }
@@ -260,7 +284,11 @@ export function createCombatModule(): CombatModule {
           }
           hW.syncedEpoch[id] = hasEntityMod ? 0 : targetSync;
         }
+        lastSyncedTarget = targetSync;
+        lastStructuralRev = structRev;
       }
+
+      builder.onAfterStructural(syncMaxHealth);
 
       // Acquire + fire: uniform bucket grid over hostile targetables,
       // rebuilt every tick. Keeps the current target while it stays

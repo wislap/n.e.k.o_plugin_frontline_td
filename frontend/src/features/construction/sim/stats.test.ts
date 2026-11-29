@@ -8,6 +8,7 @@ import { MILLI, contentId, evaluateStat, floorDiv } from '../../../core/index';
 import type { SimModule } from '../../../kernel/index';
 import { CARGO_SLOTS, CargoStore, roadSegmentParts, sget } from '../../logistics/sim/index';
 import {
+  ActivateCommand,
   BuildCost,
   BuildSpeed,
   CancelCommand,
@@ -315,9 +316,10 @@ describe('construction stats and milli-work', () => {
     const baseSegCost = (lvl?.cost?.[0]?.milli ?? 0) * segCells;
     const expectedCostBp = evaluateStat(BuildCost, 10000, 0, -5000, []);
     const expectedSegCost = floorDiv(baseSegCost * expectedCostBp, 10000);
-    // Road segment inspection modifiers include the road_segment-scoped modifiers.
+    // Road segment inspection includes road_segment-scoped BuildSpeed (Construction),
+    // while BuildCost (bound to Blueprint) does not apply once the segment is spawned.
     const insp = w.sim.inspect(F1, segHandle as unknown as EntityHandle);
-    expect(insp?.modifiers.some((m) => m.stat === BuildCost.id)).toBe(true);
+    expect(insp?.modifiers.some((m) => m.stat === BuildCost.id)).toBe(false);
     expect(insp?.modifiers.some((m) => m.stat === BuildSpeed.id)).toBe(true);
     expect(expectedSegCost).toBeLessThan(baseSegCost);
     expect(w.sim.probes()['frontline_td:test.road_cap0']).toBe(expectedSegCost);
@@ -493,5 +495,110 @@ describe('construction stats and milli-work', () => {
     expect(bpInsp?.modifiers.some((m) => m.stat === BuildCost.id && m.value === -2000)).toBe(true);
     // 2_000_000_000 * 5_000_000 = 1e16 (> MAX_SAFE_INTEGER), divided by 10_000_000 = 1_000_000_000.
     expect(bigDeliveredResult).toBe(1_000_000_000);
+  });
+
+  it('SalvageRate add modifier refunds on salvageBp: 0 structures up to maxPaid', () => {
+    const zeroSalvageStation = {
+      ...STATION,
+      build: {
+        cost: STATION.build?.cost ?? [{ cargo: MATERIAL, milli: 20_000 }],
+        timeTicks: STATION.build?.timeTicks ?? 120,
+        demolishTicks: 1,
+        salvageBp: 0,
+        category: 'logistics' as const,
+      },
+    };
+    const customDb: ContentDb = {
+      ...DB,
+      structures: {
+        list: DB.structures.list.map((s) => (s.id === STATION.id ? zeroSalvageStation : s)),
+        byId: (id) => (id === STATION.id ? zeroSalvageStation : DB.structures.byId(id)),
+        byIndex: (idx) => (idx === STATION.index ? zeroSalvageStation : DB.structures.byIndex(idx)),
+      },
+    };
+    const driver = createDomainDriver([
+      {
+        stat: SalvageRate.id,
+        op: 'add',
+        value: 5000,
+        source: 'frontline_td:test.salvage_add_zero_bp',
+      },
+    ]);
+    const w = makeWorld({
+      db: customDb,
+      rows: FLAT,
+      entities: [{ parts: structureInit(zeroSalvageStation, 10, 10) }],
+      extraModules: [driver.module],
+    });
+    w.issue(CancelCommand.type, { targets: [Number(w.handles[0])] });
+    run(w, 4);
+    expect(w.sim.probes()['frontline_td:test.salvage_milli']).toBe(5000);
+  });
+
+  it('blueprint unlock revocation rejects ActivateCommand, reports waiting: locked, and blocks activation until re-unlocked', () => {
+    const turret = DB.structures.byId('frontline_td:turret');
+    if (turret === undefined) {
+      throw new Error('turret missing');
+    }
+    const gatedTurret = {
+      ...turret,
+      requiresUnlock: contentId('frontline_td:unlock.turret'),
+    };
+    const gatedDb: ContentDb = {
+      ...DB,
+      structures: {
+        list: DB.structures.list.map((s) => (s.id === turret.id ? gatedTurret : s)),
+        byId: (id) => (id === turret.id ? gatedTurret : DB.structures.byId(id)),
+        byIndex: (idx) => (idx === turret.index ? gatedTurret : DB.structures.byIndex(idx)),
+      },
+    };
+    const driver = createDomainDriver([], ['frontline_td:unlock.turret']);
+    const w = makeWorld({
+      db: gatedDb,
+      rows: FLAT,
+      starts: [baseStart(200)],
+      extraModules: [driver.module],
+    });
+
+    // Place two blueprints while unlocked: one activated (out-of-coverage at (18,10) so it waits), one unactivated.
+    w.issue(PlaceCommand.type, { kind: turret.id, x: 18, y: 10, blueprint: true });
+    w.issue(PlaceCommand.type, { kind: turret.id, x: 10, y: 10, blueprint: true });
+    run(w, 2);
+    const waitingBp = Number(w.structures().handles[1]);
+    const unactivatedBp = Number(w.structures().handles[2]);
+    w.issue(ActivateCommand.type, { blueprints: [waitingBp] });
+    run(w, 2);
+    expect(w.rejections()).toEqual([]);
+
+    // Revoke unlock before activation / site start.
+    driver.setUnlocks([]);
+    run(w, 2);
+
+    // ActivateCommand rejects 'locked' on the unactivated locked blueprint.
+    w.issue(ActivateCommand.type, { blueprints: [unactivatedBp] });
+    run(w, 2);
+    expect(w.rejections()).toEqual(['locked']);
+    expect(w.structures().state[2]).toBe(0); // stays unactivated blueprint
+
+    // Activated blueprint reports waiting: 'locked' and stays blocked even once coverage arrives.
+    expect(w.inspect(waitingBp)?.waiting).toBe('locked');
+    // Build a station at (15, 10) (connected to BASE at (2,2), service=4 covers (18,10)) and wait until operational (state === 3).
+    w.issue(PlaceCommand.type, { kind: STATION.id, x: 15, y: 10, blueprint: false });
+    run(w, 2);
+    for (let t = 0; t < CYCLE * 20 && w.structures().state[3] !== 3; t++) {
+      w.sim.step();
+    }
+    expect(w.structures().state[3]).toBe(3); // station is operational and covers (18, 10)
+    run(w, CYCLE * 2);
+    expect(w.structures().state[1]).toBe(1); // still waiting, not converted to site while locked
+    expect(w.inspect(waitingBp)?.waiting).toBe('locked');
+
+    // Re-unlocking allows the waiting blueprint to convert to a site on the next cycle.
+    driver.setUnlocks(['frontline_td:unlock.turret']);
+    run(w, CYCLE + 2);
+    const chAfter = w.structures();
+    const convertedIdx = chAfter.x.findIndex((x, i) => x === 18 && chAfter.y[i] === 10);
+    expect(convertedIdx).toBeGreaterThanOrEqual(0);
+    expect(chAfter.state[convertedIdx]).toBe(2); // STATE_SITE
   });
 });

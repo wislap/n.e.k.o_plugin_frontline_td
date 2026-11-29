@@ -138,7 +138,6 @@ const TAG_ROLE_COMBAT = contentId('frontline_td:role.combat');
 const TAG_ROLE_TURRET = contentId('frontline_td:role.turret');
 const TAG_ROLE_LOGISTICS = contentId('frontline_td:role.logistics');
 const TAG_ROLE_PRODUCER = contentId('frontline_td:role.producer');
-const TAG_ROLE_WALL = contentId('frontline_td:role.wall');
 const TAG_ROLE_CORE = contentId('frontline_td:role.core');
 
 export function canonicalTags(tags: readonly ContentId[]): readonly ContentId[] {
@@ -323,13 +322,6 @@ export function resolveStructures(
       ...(weapon !== undefined ? [TAG_ROLE_COMBAT, TAG_ROLE_TURRET] : []),
       ...(node !== undefined ? [TAG_ROLE_LOGISTICS] : []),
       ...(producer !== undefined ? [TAG_ROLE_PRODUCER] : []),
-      ...(build?.category === 'military' &&
-      weapon === undefined &&
-      node === undefined &&
-      producer === undefined &&
-      entry.core !== true
-        ? [TAG_ROLE_WALL]
-        : []),
       ...(entry.core === true ? [TAG_ROLE_CORE] : []),
       ...(entry.tags ?? []),
     ]);

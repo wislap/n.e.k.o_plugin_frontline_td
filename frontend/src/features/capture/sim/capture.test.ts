@@ -302,4 +302,38 @@ describe('capture tug-of-war', () => {
     }
     expect(simB.hash()).toBe(simA.hash());
   });
+
+  it('matches outpost SubjectTags on CaptureSpeed while ignoring non-matching tags', () => {
+    // 1 F1 unit (+100% CaptureSpeed tagged with 'frontline_td:outpost') vs
+    // 1 F2 unit (+200% CaptureSpeed tagged with non-matching 'frontline_td:turret'):
+    // only F1's outpost-tagged modifier applies, so F1 wins the tie.
+    const { sim } = makeSim([ruinInit(), moverInit(1, 10.5, 11.5), moverInit(2, 12.5, 11.5)], {
+      1: [
+        {
+          stat: CaptureSpeed.id,
+          op: 'rate_bp',
+          value: 10000,
+          source: 'test:outpost_cap',
+          tags: ['frontline_td:outpost'],
+        },
+      ],
+      2: [
+        {
+          stat: CaptureSpeed.id,
+          op: 'rate_bp',
+          value: 20000,
+          source: 'test:turret_cap',
+          tags: ['frontline_td:turret'],
+        },
+      ],
+    });
+    for (let t = 0; t < 20; t++) {
+      sim.step();
+    }
+    const rows = captureRows(sim);
+    expect(rows.owner[0]).toBe(1);
+    expect(rows.leader[0]).toBe(1);
+    expect(rows.contested[0]).toBe(0);
+    expect(rows.progressBp[0]).toBeGreaterThan(0);
+  });
 });

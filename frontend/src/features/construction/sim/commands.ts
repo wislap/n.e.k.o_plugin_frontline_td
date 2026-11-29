@@ -64,16 +64,27 @@ export function registerConstructionCommands(
     const bp = ctx.read(Blueprint);
     const fac = ctx.read(Faction);
     const targets: number[] = [];
+    let sawLocked = false;
     for (const h of new Set(payload.blueprints)) {
       const id = ctx.resolve(h as EntityHandle);
       if (
-        id !== null &&
-        ctx.has(Blueprint, id) &&
-        (fac.id[id] ?? 0) === issuer &&
-        (bp.activated[id] ?? 0) === 0
+        id === null ||
+        !ctx.has(Blueprint, id) ||
+        (fac.id[id] ?? 0) !== issuer ||
+        (bp.activated[id] ?? 0) !== 0
       ) {
-        targets.push(id);
+        continue;
       }
+      const kind = db.structures.byIndex(bp.kind[id] ?? 0);
+      if (!ctx.isUnlocked(issuer, kind?.requiresUnlock)) {
+        sawLocked = true;
+        continue;
+      }
+      targets.push(id);
+    }
+    if (sawLocked) {
+      ctx.reject('locked');
+      return;
     }
     if (targets.length === 0) {
       ctx.reject('no_targets');

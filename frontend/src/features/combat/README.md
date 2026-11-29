@@ -7,12 +7,12 @@
 ## 公开接口
 - `sim/index.ts`：`createCombatModule()` 返回 `CombatModule`（附加
   公共查询 `nearestHostile`/`inWeaponReach`/`weaponRange`）；导出
-  `Health`/`Weapon`、`healthFraction`（bp）、`FireRate`（向后兼容
-  再导出）及部件工厂 `unitParts`/`structureParts`/`roadSegmentParts`
-  （经 `app/` 注入）。
-- `protocol.ts`：`FireRate`、`AttackDamage`、`DamageTaken`、
-  `WeaponShotCost`、`WeaponRange`、`MaxHealth` 六项 `StatDef`
-  （唯一真源，ADR 0067）、`DamageIntent`（本模块回读）、
+  `Health`/`Weapon`、`healthFraction`、`FireRate`（向后兼容再导出）及
+  部件工厂 `unitParts`/`structureParts`/`roadSegmentParts`（经 `app/` 注入）。
+- `protocol.ts`：六项 `StatDef`——`FireRate`（`linear`）、
+  `AttackDamage`（`linear`）、`DamageTaken`（`hyperbolic`）、
+  `WeaponShotCost`（`hyperbolic`）、`WeaponRange`（`log`）、
+  `MaxHealth`（`linear`）（ADR 0067）；`DamageIntent`（本模块回读）、
   `CombatShot`/`CombatDied` 事件（`all` 可见）、检查器契约类型。
 - `content.ts`：`weaponSchema`（range/damage/cooldown/可选 `cost`，
   loader 换成索引与 milli/tick）。
@@ -29,10 +29,10 @@
 - 检查器 `frontline_td:combat`（血量/武器/目标）。
 
 ## 不变量
-- `combat.fire` 首步按 `Health.syncedEpoch: 'u32'` 与
-  `ctx.hasEntityModifier(MaxHealth, eid)` 无状态惰性同步 `Health.max`
-  （按血量比例 `floorDiv(oldHp * newMax, oldMax)` 缩放当前 `hp`、
-  `oldHp > 0` 至少保留 `1` 且绝不复活 `<= 0` 实体，ADR 0067）。
+- 经 `onAfterStructural` 钩子与 `combat.fire` 首步按 `Health.syncedEpoch` 和
+  `ctx.hasEntityModifier(MaxHealth, eid)` 无状态同步 `Health.max`：存活实体
+  按新旧上限比例整数向下取整缩放 `hp` 并保底保留最小存活血量，绝不复活死亡
+  实体；同时经 `bindStat` 按 `Health`/`Weapon` 组件作用域过滤阵营归因（ADR 0067）。
 - `combat.fire` 查询带 `OPERATIONAL_EXCLUDE`，目标保留优先，否则与
   `nearestHostile`/`inWeaponReach` 共用 `findNearestHostile`
   （距离相同按 id），三处共用 `effectiveWeaponRange`（仅 `baseRange > 0`

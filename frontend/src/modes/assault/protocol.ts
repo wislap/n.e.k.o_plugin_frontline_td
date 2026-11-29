@@ -3,11 +3,13 @@
 // sim once the match is decided (Batch C renders the end screen).
 import { defineEvent, defineSnapshotChannel, defineStat } from '../../core/index';
 
-// Maximum monster count per assault wave squad (linear response, floor-quantized, min 1).
+// Maximum monster count per assault wave squad (linear response, floor-quantized, min 1, max 64).
 export const DirectorWaveCap = defineStat('frontline_td:assault.director_wave_cap', {
   curve: { kind: 'linear' },
   min: 1,
+  max: 64,
   quantize: 'floor',
+  displayUnit: 'raw',
 });
 
 // Breather delay in ticks between assault waves (hyperbolic diminishing returns, floor-quantized, min 20).
@@ -15,6 +17,8 @@ export const DirectorBreather = defineStat('frontline_td:assault.director_breath
   curve: { kind: 'hyperbolic', capBp: 20000, halfAtBp: 10000 },
   min: 20,
   quantize: 'floor',
+  lowerIsBetter: true,
+  displayUnit: 'ticks',
 });
 
 // Event emitted when a participant faction loses its last operational core.

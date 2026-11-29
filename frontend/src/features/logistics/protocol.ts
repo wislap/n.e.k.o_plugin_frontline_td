@@ -14,6 +14,7 @@ export const LogisticsLoad = defineStat('frontline_td:logistics.vehicle_load', {
   curve: { kind: 'linear' },
   min: 1,
   quantize: 'floor',
+  displayUnit: 'milli',
 });
 
 // Passive per-cycle slot consumption magnitude in milli (hyperbolic response, floor-quantized, min 0; ADR 0067).
@@ -21,6 +22,8 @@ export const SupplyUpkeep = defineStat('frontline_td:logistics.supply_upkeep', {
   curve: { kind: 'hyperbolic', capBp: 20000, halfAtBp: 10000 },
   min: 0,
   quantize: 'floor',
+  lowerIsBetter: true,
+  displayUnit: 'milli',
 });
 
 // Cargo store slot capacity in milli (linear response, floor-quantized, [1, 2_000_000_000]; ADR 0067).
@@ -29,6 +32,7 @@ export const CargoCapacity = defineStat('frontline_td:logistics.cargo_capacity',
   min: 1,
   max: 2_000_000_000,
   quantize: 'floor',
+  displayUnit: 'milli',
 });
 
 // Cargo slot class codes (CargoStore.cls{i}).
@@ -69,6 +73,7 @@ export const ROAD_LAYER_ID = 'frontline_td:logistics.road';
 export const SLOT_EXPORT = 1;
 export const SLOT_SITE = 2;
 export const SLOT_FROM_RESERVE = 4;
+export const SLOT_SPAWN_FILLED = 8;
 
 // Other features only emit these; logistics is the sole reader/resolver.
 // cargo is the content-registry index, amount is milli.

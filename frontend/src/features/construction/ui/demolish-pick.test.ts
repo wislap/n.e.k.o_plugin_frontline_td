@@ -2,13 +2,21 @@
 // structures and road segments by ground point and by 3D ray. Cases
 // moved verbatim from client/pick.test.ts.
 import { describe, expect, it } from 'vitest';
-import { toFactionId, toTick, type Snapshot } from '../../../core/index';
+import {
+  FactionModifiersChannel,
+  floorDiv,
+  toFactionId,
+  toTick,
+  type Snapshot,
+} from '../../../core/index';
 import { loadContent } from '../../../content/index';
 import {
+  BuildCost,
   RoadWorksChannel,
   STATE_BLUEPRINT,
   STATE_DEMOLISHING,
   STATE_OPERATIONAL,
+  SalvageRate,
   StructuresChannel,
   type ConstructionStructures,
   type RoadWorks,
@@ -148,5 +156,64 @@ describe('3D ray-volume demolish picking', () => {
       OBSERVER,
     );
     expect(demolishable?.handle).toBe(100);
+  });
+
+  it('passes snapshot so demolish refund previews reflect BuildCost and SalvageRate modifiers', () => {
+    const baseCostMilli = DEPOT.build?.cost[0]?.milli ?? 0;
+    const baseSalvageBp = DEPOT.build?.salvageBp ?? 0;
+    const snap = snapshot({
+      [StructuresChannel.id]: ownDepot,
+      [FactionModifiersChannel.id]: {
+        epoch: 1,
+        byFaction: {
+          [OBSERVER]: [
+            {
+              domain: 'test',
+              stat: BuildCost.id,
+              op: 'add',
+              value: -5000,
+              source: 'test.half_cost',
+              tags: [DEPOT.id],
+              visibility: 'faction',
+            },
+            {
+              domain: 'test',
+              stat: SalvageRate.id,
+              op: 'add',
+              value: 2000,
+              source: 'test.bonus_salvage',
+              tags: [DEPOT.id],
+              visibility: 'faction',
+            },
+          ],
+        },
+      },
+    });
+    const maxPaid = floorDiv(baseCostMilli * 5000, 10000);
+    const baseSalvage = floorDiv(maxPaid * baseSalvageBp, 10000);
+    const expectedRefund = Math.min(maxPaid, baseSalvage + 2000);
+    const pick = pickDemolishableAt(db, snap, OBSERVER, 10.5, 10.5);
+    expect(pick?.refunds).toEqual([
+      { cargo: DEPOT.build?.cost[0]?.cargo ?? 0, milli: expectedRefund },
+    ]);
+
+    const heights = new Uint8Array(MAP_DIMS.width * MAP_DIMS.height);
+    const ray = {
+      origin: { x: 11, y: 3.36, z: 16 },
+      dir: { x: 0, y: -2.66, z: -5 },
+    };
+    const rayPick = pickDemolishableByRay(
+      db,
+      MAP_DIMS,
+      heights,
+      0.5,
+      ray,
+      { x: 11, y: 9.68 },
+      snap,
+      OBSERVER,
+    );
+    expect(rayPick?.refunds).toEqual([
+      { cargo: DEPOT.build?.cost[0]?.cargo ?? 0, milli: expectedRefund },
+    ]);
   });
 });

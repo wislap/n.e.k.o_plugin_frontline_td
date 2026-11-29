@@ -5,7 +5,7 @@ import {
   validateCurveSpec,
   type CurveSpec,
 } from './curves';
-import { BASIS_POINTS_ONE } from './int';
+import { BASIS_POINTS_ONE, floorDivBig } from './int';
 import { defineSnapshotChannel, readChannel, type Snapshot } from './messages';
 
 // Supported modifier operations in the three-stage stat evaluation pipeline.
@@ -14,15 +14,20 @@ export type ModifierOp = 'add' | 'rate_bp' | 'mult_bp';
 // Quantization mode applied after clamping at Stage 4 of stat evaluation.
 type StatQuantize = 'none' | 'floor' | 'round' | 'ceil';
 
+// Display unit for formatting additive modifiers in UI/inspector summaries.
+type StatDisplayUnit = 'raw' | 'milli' | 'bp' | 'per_tick' | 'ticks';
+
 // Optional configuration for registering a stat definition via defineStat.
 interface StatSpec {
   readonly curve?: CurveSpec;
   readonly min?: number;
   readonly max?: number;
   readonly quantize?: StatQuantize;
+  readonly lowerIsBetter?: boolean;
+  readonly displayUnit?: StatDisplayUnit;
 }
 
-// Registered immutable stat definition with curve, clamp bounds, and quantize mode.
+// Registered immutable stat definition with curve, clamp bounds, and display metadata.
 export interface StatDef {
   readonly kind: 'stat';
   readonly index: number;
@@ -31,6 +36,8 @@ export interface StatDef {
   readonly min: number | undefined;
   readonly max: number | undefined;
   readonly quantize: StatQuantize;
+  readonly lowerIsBetter: boolean;
+  readonly displayUnit: StatDisplayUnit;
 }
 
 // Input shape for faction-level modifiers from MatchSetup or modifier domain writers.
@@ -84,13 +91,30 @@ const MAX_SAFE_MUL_NUM = Number.MAX_SAFE_INTEGER - BASIS_POINTS_ONE;
 const FRAC_SCALE = 9_007_199_254_740_992n;
 const FRAC_SCALE_NUM = 9_007_199_254_740_992;
 
-// Register a stat definition; throws on invalid or duplicate stat id.
+function sameCurve(a: CurveSpec, b: CurveSpec): boolean {
+  if (a.kind !== b.kind || (a.mode ?? 'mul') !== (b.mode ?? 'mul')) {
+    return false;
+  }
+  switch (a.kind) {
+    case 'linear':
+      return (a.scaleBp ?? BASIS_POINTS_ONE) === ((b as typeof a).scaleBp ?? BASIS_POINTS_ONE);
+    case 'hyperbolic':
+      return a.capBp === (b as typeof a).capBp && a.halfAtBp === (b as typeof a).halfAtBp;
+    case 'log':
+      return (
+        a.scaleBp === (b as typeof a).scaleBp &&
+        (a.pivotBp ?? BASIS_POINTS_ONE) === ((b as typeof a).pivotBp ?? BASIS_POINTS_ONE)
+      );
+    case 'sigmoid':
+    case 'tanh':
+      return a.maxGainBp === (b as typeof a).maxGainBp && a.slopeBp === (b as typeof a).slopeBp;
+  }
+}
+
+// Register a stat definition; idempotent on identical normalized spec, throws on conflict.
 export function defineStat(id: string, spec?: StatSpec): StatDef {
   if (parseContentId(id) === null) {
     throw new Error(`invalid stat id '${id}'`);
-  }
-  if (STAT_REGISTRY.has(id)) {
-    throw new Error(`duplicate stat id '${id}'`);
   }
   const curve = spec?.curve ?? DEFAULT_STAT_CURVE;
   validateCurveSpec(curve);
@@ -105,6 +129,23 @@ export function defineStat(id: string, spec?: StatSpec): StatDef {
   if (min !== undefined && max !== undefined && min > max) {
     throw new RangeError(`stat '${id}' has min (${min}) > max (${max})`);
   }
+  const quantize = spec?.quantize ?? 'none';
+  const lowerIsBetter = spec?.lowerIsBetter ?? false;
+  const displayUnit = spec?.displayUnit ?? 'raw';
+  const existing = STAT_REGISTRY.get(id);
+  if (existing !== undefined) {
+    if (
+      sameCurve(existing.curve, curve) &&
+      existing.min === min &&
+      existing.max === max &&
+      existing.quantize === quantize &&
+      existing.lowerIsBetter === lowerIsBetter &&
+      existing.displayUnit === displayUnit
+    ) {
+      return existing;
+    }
+    throw new Error(`duplicate stat id '${id}' with conflicting spec`);
+  }
   const def: StatDef = {
     kind: 'stat',
     index: nextStatIndex++,
@@ -112,7 +153,9 @@ export function defineStat(id: string, spec?: StatSpec): StatDef {
     curve,
     min,
     max,
-    quantize: spec?.quantize ?? 'none',
+    quantize,
+    lowerIsBetter,
+    displayUnit,
   };
   STAT_REGISTRY.set(id, def);
   return def;
@@ -130,10 +173,6 @@ export function allStatDefs(): readonly StatDef[] {
 
 function normalizeZero(n: number): number {
   return n === 0 ? 0 : n;
-}
-
-function floorDivBig(a: bigint, b: bigint): bigint {
-  return a >= 0n ? a / b : -((-a + b - 1n) / b);
 }
 
 function quantizeNumber(value: number, quantize: StatQuantize): number {
@@ -383,4 +422,137 @@ export function isContentUnlocked(
     return false;
   }
   return data.unlocks.includes(requiresUnlock);
+}
+
+function formatRateBp(bp: number): string {
+  if (bp === 0) {
+    return '+0%';
+  }
+  const sign = bp > 0 ? '+' : '-';
+  const absTenths = Math.round(Math.abs(bp) / 10);
+  if (absTenths === 0) {
+    const twoDecimals = (Math.abs(bp) / 100).toFixed(2);
+    return twoDecimals === '0.00' ? `${sign}${Math.abs(bp)}bp` : `${sign}${twoDecimals}%`;
+  }
+  const tenths = absTenths / 10;
+  const numStr = Number.isInteger(tenths) ? String(tenths) : tenths.toFixed(1);
+  return `${sign}${numStr}%`;
+}
+
+function formatSignedTrimmed(n: number): string {
+  if (n === 0) {
+    return '+0';
+  }
+  const sign = n > 0 ? '+' : '-';
+  const rounded = Number(Math.abs(n).toFixed(2));
+  if (rounded === 0) {
+    return '+0';
+  }
+  return `${sign}${rounded}`;
+}
+
+// Format a single modifier contribution according to its op and the stat's displayUnit.
+export function formatModifierValue(
+  statDef: StatDef | undefined,
+  op: ModifierOp,
+  value: number,
+): string {
+  switch (op) {
+    case 'rate_bp':
+      return formatRateBp(value);
+    case 'mult_bp':
+      return `×${Math.max(0, Math.round((BASIS_POINTS_ONE + value) / 100))}%`;
+    case 'add': {
+      const unit = statDef?.displayUnit ?? 'raw';
+      switch (unit) {
+        case 'raw':
+          return formatSignedTrimmed(value);
+        case 'milli':
+          return formatSignedTrimmed(value / 1000);
+        case 'bp':
+          return formatRateBp(value);
+        case 'per_tick':
+          return formatSignedTrimmed(value * 20);
+        case 'ticks':
+          return `${formatSignedTrimmed(value / 20)}s`;
+      }
+    }
+  }
+}
+
+function computeEffectiveMultPct(curveMulBp: number, multBps: readonly number[]): number {
+  let num = BigInt(curveMulBp);
+  let den = 1n;
+  for (const m of multBps) {
+    const factor = BASIS_POINTS_ONE + Math.trunc(m);
+    if (factor <= 0) {
+      return 0;
+    }
+    num *= BigInt(factor);
+    den *= BigInt(BASIS_POINTS_ONE);
+  }
+  return Math.max(0, Number((num + den * 50n) / (den * 100n)));
+}
+
+// Summarize a stat's grouped modifiers across the 3-stage pipeline and net direction.
+export function summarizeStatModifiers(
+  statDef: StatDef | undefined,
+  entries: readonly { readonly op: ModifierOp; readonly value: number }[],
+): { text: string; beneficial: -1 | 0 | 1 } {
+  let addSum = 0;
+  let rateBpSum = 0;
+  const multBps: number[] = [];
+  for (const e of entries) {
+    if (e.op === 'add') {
+      addSum += e.value;
+    } else if (e.op === 'rate_bp') {
+      rateBpSum += e.value;
+    } else {
+      multBps.push(e.value);
+    }
+  }
+  const curve = statDef?.curve;
+  const mode = curve?.mode ?? 'mul';
+  const lowerIsBetter = statDef?.lowerIsBetter ?? false;
+  const signDir = (delta: number): -1 | 0 | 1 => {
+    if (delta === 0) {
+      return 0;
+    }
+    return delta > 0 !== lowerIsBetter ? 1 : -1;
+  };
+  const parts: string[] = [];
+
+  if (mode === 'offset') {
+    const totalAdd = addSum + evaluateCurveOffset(curve, rateBpSum);
+    if (totalAdd !== 0 || multBps.length === 0) {
+      parts.push(formatModifierValue(statDef, 'add', totalAdd));
+    }
+    const effPct = computeEffectiveMultPct(BASIS_POINTS_ONE, multBps);
+    if (multBps.length > 0) {
+      parts.push(`×${effPct}%`);
+    }
+    const beneficial = totalAdd !== 0 ? signDir(totalAdd) : signDir(effPct - 100);
+    return { text: parts.join(' '), beneficial };
+  }
+
+  const curveMulBp = evaluateCurveMulBp(curve, rateBpSum);
+  const hasMul = rateBpSum !== 0 || multBps.length > 0;
+  if (addSum !== 0) {
+    parts.push(formatModifierValue(statDef, 'add', addSum));
+  }
+  const effPct = computeEffectiveMultPct(curveMulBp, multBps);
+  if (hasMul || addSum === 0) {
+    parts.push(`×${effPct}%`);
+  }
+  let beneficial: -1 | 0 | 1;
+  if (!hasMul) {
+    beneficial = signDir(addSum);
+  } else if (addSum === 0) {
+    beneficial = signDir(effPct - 100);
+  } else {
+    const addSign = signDir(addSum);
+    const mulSign = signDir(effPct - 100);
+    beneficial = addSign === mulSign ? addSign : mulSign === 0 ? addSign : 0;
+  }
+  return { text: parts.join(' '), beneficial };
 }

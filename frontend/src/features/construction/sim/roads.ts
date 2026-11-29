@@ -9,13 +9,17 @@ import { MILLI, floorDiv } from '../../../core/index';
 import type { SimBuilder, SystemContext } from '../../../kernel/index';
 import { Faction, InWorld, SubjectTags, UnderConstruction } from '../../../kernel/index';
 import { Position } from '../../movement/sim/index';
-import { BuildCost, BuildSpeed, RoadWorksChannel, UpgradeLinksCommand } from '../protocol';
+import {
+  BuildCost,
+  BuildSpeed,
+  ROAD_SEGMENT_TAGS,
+  RoadWorksChannel,
+  UpgradeLinksCommand,
+} from '../protocol';
 import type { RoadSegmentDesc, RoadWorks } from '../protocol';
 import { Construction, MODE_BUILD, RoadSegment } from './components';
 import type { ConstructionEnv, RoadProject } from './env';
 import { deliveredAllowed, siteRefund, spawnSalvage } from './spawn';
-
-const ROAD_SEGMENT_TAGS = ['frontline_td:kind.road_segment'] as const;
 
 // Cells of the project's `next` segment.
 function segmentSpan(env: ConstructionEnv, p: RoadProject): { start: number; cells: number[] } {

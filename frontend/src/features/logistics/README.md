@@ -9,10 +9,11 @@
   可选 `healthBp` / `hasWeapon`）；`unitParts`/`structureParts`/
   `roadSegmentParts`/`exportStoreInit`；`LogisticsModule`（含
   `covered`、`resupplyCovered`、`linkPath`、`pave` 等）。
-- `protocol.ts`：`LogisticsLoad`/`SupplyUpkeep`/`CargoCapacity` 统计量（ADR 0067）、
-  `SetPrioritiesCommand`、`ConsumeIntent`/`DepositIntent`、
-  unmet 原因码（含 `UNMET_INTERCEPTED`）、`LogisticsNetworkChannel`、
-  `SERVICE_LAYER_ID`/`ROAD_LAYER_ID`、`LOGISTICS_INSPECTOR_ID` 与检查器契约。
+- `protocol.ts`：三项 `StatDef`——`LogisticsLoad`（`linear`）、
+  `SupplyUpkeep`（`hyperbolic`）、`CargoCapacity`（`linear`）（ADR 0067）；
+  `SetPrioritiesCommand`、`ConsumeIntent`/`DepositIntent`、unmet 原因码
+  （含 `UNMET_INTERCEPTED`）、`LogisticsNetworkChannel`、`SERVICE_LAYER_ID`/
+  `ROAD_LAYER_ID`、`LOGISTICS_INSPECTOR_ID` 与检查器契约。
 - `content.ts`：货物、store、node 与全局配置 schema（含
   `emptySpeedBp`、`roadLevels`）、`lowestBuildableRoadLevel`。
 - `render/`：`logisticsSceneLayers`（ADR 0062 场景层：RoadLayer、
@@ -24,9 +25,9 @@
   [contracts.md](../../../../docs/generated/contracts.md)。
 
 ## 拥有的组件
-- `CargoStore`（含 `baseCap0..3`）、`SiteStore { kind: u16 }`、`EnergyLow`/
-  `EnergyEmpty`/`PowerOutModifier`（均走第三段 `mult_bp`，`PowerOutModifier`
-  作用于 `combat/protocol` 的 `FireRate`）：由本模块经 `claimWriter` 拥有并写入。
+- `CargoStore`（含 `baseCap0..3`、`syncedEpoch`）、`SiteStore { kind: u16 }`、
+  `EnergyLow`/`EnergyEmpty`/`PowerOutModifier`（均走第三段 `mult_bp`，
+  `PowerOutModifier` 作用于 `combat/protocol` 的 `FireRate`）：本模块 `claimWriter`。
 - `LogisticsNode`、`Interceptor`、`FixedAttach`：spawn 挂载、经
   `ownComponent` 声明归属本模块、无字段写者（写者 `—`，ADR 0047）。
 - 网格层：`frontline_td:logistics.road`（全局 u8 道路等级）、
@@ -34,14 +35,16 @@
 - 序列化状态：`frontline_td:logistics.state`、`frontline_td:logistics.roads`。
 
 ## 不变量
-- `logistics.resolve` 在 `logistics` 阶段每 tick 运行：先按 `modifierEpoch()`
-  惰性同步 `baseCap > 0` 槽位的 `CargoCapacity`（工地/回收/路牌 `baseCap=0`
-  免疫），再结算 `ConsumeIntent`/`DepositIntent`，并将已完成建造的 `SiteStore`
-  重写为运营 `CargoStore`。
-- `logistics.allocate` 按周期拍在 `logistics` 阶段运行：先按速率（负速率经
-  `SupplyUpkeep` 双曲曲线缩放）结算并清零周期瓶颈与储备标记，再按 `LogisticsLoad`
-  分阵营车辆载重行生命线双遍分诊、重叠服务圈主干优先级联与储备兜底、回收级联
-  及 `mult_bp` 能量修正（ADR 0066 / ADR 0067）。
+- 经 `onAfterStructural` 钩子与 `logistics.resolve` 按 `syncedEpoch` 和
+  `ctx.hasEntityModifier` 无状态同步 `baseCap > 0` 槽位的 `CargoCapacity`
+  （工地/回收/路牌免疫）：初生满载槽仅在带 `SLOT_SPAWN_FILLED` 首次同步时
+  按新上限填满并清标志，此后运行期严守物理货物守恒——既有 `amt` 仅向上截断至
+  `newCap`、不按比例增减，缩容已满时清零陈旧 `since`/`unmet`（ADR 0067）。
+- `logistics.resolve` 同步上限后结算 `ConsumeIntent`/`DepositIntent`，并将
+  已完成建造的 `SiteStore` 重写为运营 `CargoStore`。
+- `logistics.allocate` 按周期拍运行：负速率经 `SupplyUpkeep` 双曲曲线缩放后
+  结算并清零周期瓶颈与储备标记，再按 `LogisticsLoad` 车辆载重执行生命线双遍
+  分诊、重叠覆盖主干优先与储备兜底、回收级联及 `mult_bp` 能量修正（ADR 0066/0067）。
 - `LogisticsNode` 的 `connect` 与 `service` 半径严格保持静态，不接入动态修正。
 - 每方向付费方为上游节点（外发近端、回收远端）；被拦截截断报告
   `UNMET_INTERCEPTED`；多候选按诊断偏序保留瓶颈与原因。
@@ -63,5 +66,4 @@
   [ADR 0063](../../../../docs/adr/0063-field-visual-pipeline-hud-and-camera-evolution.md)、
   [ADR 0066](../../../../docs/adr/0066-supply-triage-cascading-coverage-and-power-blackout.md)、
   [ADR 0067](../../../../docs/adr/0067-global-stat-curves-modifier-and-unlock-domains.md)。
-- [game_design.md §4.5](../../../../docs/design/game_design.md#45-物流与补给整个游戏的主轴)、
-  [architecture.md §6.11](../../../../docs/design/architecture.md#611-修正值管线)。
+- [architecture.md §6.11](../../../../docs/design/architecture.md#611-修正值管线)。

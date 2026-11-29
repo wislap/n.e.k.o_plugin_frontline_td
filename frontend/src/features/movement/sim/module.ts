@@ -12,8 +12,9 @@ import { makeIntegrate } from './integrate';
 import { createRouteChainStore, releaseRouteFollow, type RouteFollowView } from './route-chain';
 import { makeSeparate } from './separate';
 import { makeSteer } from './steer';
+import { MoveSpeed } from '../protocol';
 
-export { MoveSpeed } from './steer';
+export { MoveSpeed };
 
 // Spawn tuples for a movable entity: callers add Faction/InWorld/UnitKind.
 export function moverComponents(
@@ -62,6 +63,7 @@ export function createMovementModule(terrain: TerrainApi, pathing: PathingApi): 
       routeW = builder.claimWriter(RouteFollow);
       // Mover is read-only after spawn (stats come from content).
       builder.ownComponent(Mover);
+      builder.bindStat(MoveSpeed, (ctx, id) => ctx.has(Mover, id));
 
       builder.state('frontline_td:movement.routes', {
         save: () => ({ routes: routes.save(), blocked: separate.saveBlocked() }),

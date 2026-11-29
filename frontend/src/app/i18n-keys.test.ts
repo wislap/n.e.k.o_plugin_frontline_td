@@ -67,6 +67,9 @@ const SHARED_HUD_KEYS = [
   'hud.minimap_toggle',
   'hud.queued_paused',
   'minimap.aria_label',
+  'inspector.waiting_locked',
+  'prod.locked',
+  'mod_scope.faction',
 ] as const;
 
 type Messages = Record<string, unknown>;

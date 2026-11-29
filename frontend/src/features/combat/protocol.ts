@@ -7,6 +7,7 @@ import { defineEvent, defineIntent, defineStat } from '../../core/index';
 export const FireRate = defineStat('frontline_td:combat.fire_rate', {
   curve: { kind: 'linear' },
   min: 0,
+  displayUnit: 'bp',
 });
 
 // Outgoing shot damage in milli hp (linear response, floor-quantized, min 0).
@@ -14,6 +15,7 @@ export const AttackDamage = defineStat('frontline_td:combat.attack_damage', {
   curve: { kind: 'linear' },
   min: 0,
   quantize: 'floor',
+  displayUnit: 'milli',
 });
 
 // Incoming damage multiplier in milli hp (hyperbolic diminishing returns, floor-quantized, min 0).
@@ -21,6 +23,8 @@ export const DamageTaken = defineStat('frontline_td:combat.damage_taken', {
   curve: { kind: 'hyperbolic', capBp: 20000, halfAtBp: 10000 },
   min: 0,
   quantize: 'floor',
+  lowerIsBetter: true,
+  displayUnit: 'milli',
 });
 
 // Ammo/energy cost per shot in milli units (hyperbolic curve, floor-quantized, min 0).
@@ -28,6 +32,8 @@ export const WeaponShotCost = defineStat('frontline_td:combat.weapon_shot_cost',
   curve: { kind: 'hyperbolic', capBp: 20000, halfAtBp: 10000 },
   min: 0,
   quantize: 'floor',
+  lowerIsBetter: true,
+  displayUnit: 'milli',
 });
 
 // Effective weapon range in cells (logarithmic scaling, min 0.5, max 256).
@@ -35,6 +41,7 @@ export const WeaponRange = defineStat('frontline_td:combat.weapon_range', {
   curve: { kind: 'log', scaleBp: 5000, pivotBp: 10000 },
   min: 0.5,
   max: 256,
+  displayUnit: 'raw',
 });
 
 // Entity maximum health in milli hp (linear response, floor-quantized, min 1, max 2e9).
@@ -43,6 +50,7 @@ export const MaxHealth = defineStat('frontline_td:combat.max_health', {
   min: 1,
   max: 2_000_000_000,
   quantize: 'floor',
+  displayUnit: 'milli',
 });
 
 // target = entity handle, amount = milli damage.

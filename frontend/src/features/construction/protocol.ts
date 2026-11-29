@@ -8,6 +8,7 @@ export const BuildSpeed = defineStat('frontline_td:construction.build_speed', {
   curve: { kind: 'linear' },
   min: 0,
   quantize: 'floor',
+  displayUnit: 'milli',
 });
 
 // Site material cost scale in basis points (hyperbolic curve, floor-quantized, [0, 1_000_000]).
@@ -16,6 +17,8 @@ export const BuildCost = defineStat('frontline_td:construction.build_cost', {
   min: 0,
   max: 1_000_000,
   quantize: 'floor',
+  lowerIsBetter: true,
+  displayUnit: 'bp',
 });
 
 // Demolition salvage refund multiplier in milli cargo (sigmoid curve, floor-quantized, min 0).
@@ -23,7 +26,11 @@ export const SalvageRate = defineStat('frontline_td:construction.salvage_rate', 
   curve: { kind: 'sigmoid', maxGainBp: 10000, slopeBp: 10000 },
   min: 0,
   quantize: 'floor',
+  displayUnit: 'milli',
 });
+
+// Subject tags assigned to road-segment build entities and matched by RoadPanel previews.
+export const ROAD_SEGMENT_TAGS = ['frontline_td:kind.road_segment'] as const;
 
 // construction.place: kind is a structure content id; blueprint spawns a
 // reservation instead of a site.

@@ -8,11 +8,13 @@ import type {
   SnapshotChannelDef,
 } from '../core/index';
 import { FactionModifiersChannel, FactionUnlocksChannel, parseContentId } from '../core/index';
+import { Faction, InWorld, SubjectTags } from './contracts';
 import { CARRY_IN_DOMAIN_ID, ensureComponent, ensureLayer } from './internals';
 import type { ChannelState, SimInternals } from './internals';
 import type { GridLayerRef, GridLayerWriter } from './layers';
 import { phaseIndex } from './phases';
 import type { ComponentRef, ComponentWriter, FieldMap } from './components';
+import type { StatRef } from './stats';
 import type {
   CommandHandler,
   EffectHandler,
@@ -24,6 +26,11 @@ import type {
 } from './types';
 
 const RESERVED_SNAPSHOT_CHANNELS = new Set([FactionModifiersChannel.id, FactionUnlocksChannel.id]);
+const KERNEL_IMMUTABLE_COMPONENTS: ReadonlySet<ComponentRef> = new Set([
+  Faction,
+  InWorld,
+  SubjectTags,
+]);
 
 function requireRegistryKey(id: string, what: string): void {
   if (parseContentId(id) === null) {
@@ -80,6 +87,11 @@ export function createBuilder(i: SimInternals, moduleId: string): SimBuilder {
     },
 
     claimWriter<F extends FieldMap>(ref: ComponentRef<F>): ComponentWriter<F> {
+      if (KERNEL_IMMUTABLE_COMPONENTS.has(ref)) {
+        throw new Error(
+          `component '${ref.id}' is kernel-immutable; '${moduleId}' cannot claim writer`,
+        );
+      }
       const existing = i.writers.get(ref);
       if (existing !== undefined) {
         throw new Error(
@@ -251,6 +263,16 @@ export function createBuilder(i: SimInternals, moduleId: string): SimBuilder {
 
     onStart(fn: (ctx: SystemContext) => void): void {
       i.onStartHooks.push({ moduleId, fn });
+    },
+
+    onAfterStructural(fn: (ctx: SystemContext) => void): void {
+      i.afterStructuralHooks.push({ moduleId, fn });
+    },
+
+    bindStat(stat: StatRef, applicability: (ctx: SystemContext, id: EntityId) => boolean): void {
+      const list = i.statBindings.get(stat.id) ?? [];
+      list.push(applicability);
+      i.statBindings.set(stat.id, list);
     },
 
     inspector(

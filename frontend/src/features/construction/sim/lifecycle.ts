@@ -11,7 +11,6 @@ import { SalvageRate } from '../protocol';
 import { Blueprint, Structure } from './components';
 import type { ConstructionEnv } from './env';
 import { setFootprintBlocked } from './env';
-import { demolishRefund } from '../rules/index';
 import { removeBlueprint, siteRefund, spawnSalvage, spawnStructure } from './spawn';
 
 // Start a site's build for a blueprint: move its reservation to
@@ -53,13 +52,12 @@ export function finishDemolition(
     setFootprintBlocked(env, kind, st.x[id] ?? 0, st.y[id] ?? 0, false);
     const paidCostBp = st.paidCostBp[id] ?? 10000;
     const salvageBp = kind.build?.salvageBp ?? 0;
-    const origCost = new Map((kind.build?.cost ?? []).map((c) => [c.cargo, c.milli]));
-    const refunds = demolishRefund(kind)
-      .map((r) => {
-        const maxPaid = floorDiv((origCost.get(r.cargo) ?? 0) * paidCostBp, 10000);
+    const refunds = (kind.build?.cost ?? [])
+      .map((c) => {
+        const maxPaid = floorDiv(c.milli * paidCostBp, 10000);
         const baseSalvage = floorDiv(maxPaid * salvageBp, 10000);
         const scaled = ctx.stat(SalvageRate, id as EntityId, baseSalvage);
-        return { cargo: r.cargo, milli: Math.min(scaled, maxPaid) };
+        return { cargo: c.cargo, milli: Math.min(scaled, maxPaid) };
       })
       .filter((r) => r.milli > 0);
     spawnSalvage(ctx, (fac.id[id] ?? 0) as FactionId, pos.x[id] ?? 0, pos.y[id] ?? 0, refunds);

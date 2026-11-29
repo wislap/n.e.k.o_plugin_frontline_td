@@ -40,6 +40,7 @@ export function createCaptureModule(db: ContentDb, options: CaptureOptions = {})
     id: 'frontline_td:capture',
     install(builder) {
       const capW = builder.claimWriter(Capture);
+      builder.bindStat(CaptureSpeed, (ctx, id) => ctx.has(Capture, id));
 
       builder.system({
         id: 'frontline_td:capture.progress',
@@ -93,6 +94,7 @@ export function createCaptureModule(db: ContentDb, options: CaptureOptions = {})
                   toFactionId(f),
                   CaptureSpeed,
                   lnMilli(n * MILLI + E_MILLI),
+                  kind.tags,
                 );
                 if (r > ra || (r === ra && (fa === 0 || f < fa))) {
                   rb = ra;

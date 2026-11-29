@@ -5,7 +5,7 @@ import type { ContentDb } from '../../../content/index';
 import { floorDiv, MILLI, toFactionId } from '../../../core/index';
 import type { EntityId } from '../../../core/index';
 import type { SimModule } from '../../../kernel/index';
-import { Faction, InWorld, OPERATIONAL_EXCLUDE } from '../../../kernel/index';
+import { Faction, InWorld, OPERATIONAL_EXCLUDE, UnderConstruction } from '../../../kernel/index';
 import { ConsumeIntent, DepositIntent, SLOT_EXPORT } from '../../logistics/protocol';
 import { CARGO_SLOTS, CargoStore, sget } from '../../logistics/sim/index';
 import type { CargoRead } from '../../logistics/sim/index';
@@ -49,6 +49,10 @@ export function createProductionModule(db: ContentDb): SimModule {
     id: 'frontline_td:production',
     install(builder) {
       const producerW = builder.claimWriter(Producer);
+      builder.bindStat(
+        ProductionSpeed,
+        (ctx, id) => ctx.has(Producer, id) && !ctx.has(UnderConstruction, id),
+      );
 
       // Per tick: idle producers check inputs and output room, emit
       // ConsumeIntent and start; running producers count up and emit
@@ -161,6 +165,14 @@ export function createProductionModule(db: ContentDb): SimModule {
         if (recipe === undefined) {
           return null;
         }
+        let timeTicks = recipe.timeTicks;
+        if (recipe.ramp !== undefined) {
+          for (const step of recipe.ramp) {
+            if (step.atTicks <= ctx.tick) {
+              timeTicks = step.timeTicks;
+            }
+          }
+        }
         const progress = prodR.progress[id] ?? 0;
         const unitOutput = recipe.unitOutput;
         const nextUnit =
@@ -171,15 +183,14 @@ export function createProductionModule(db: ContentDb): SimModule {
           const faction = ctx.has(Faction, id) ? toFactionId(fac.id[id] ?? 0) : toFactionId(0);
           const unitKind = db.units.byId(nextUnit);
           if (!ctx.isUnlocked(faction, unitKind?.requiresUnlock)) {
-            return null;
-          }
-        }
-        let timeTicks = recipe.timeTicks;
-        if (recipe.ramp !== undefined) {
-          for (const step of recipe.ramp) {
-            if (step.atTicks <= ctx.tick) {
-              timeTicks = step.timeTicks;
-            }
+            return {
+              state: 'locked',
+              progress: 0,
+              total: timeTicks,
+              missing: [],
+              full: [],
+              nextUnit,
+            } satisfies ProductionInspection;
           }
         }
         const missing = recipe.inputs

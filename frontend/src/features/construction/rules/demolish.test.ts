@@ -1,12 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import { loadContent, type ResolvedStructure } from '../../../content/index';
+import { FactionModifiersChannel, toFactionId, toTick, type Snapshot } from '../../../core/index';
 import {
+  BuildCost,
   STATE_BLUEPRINT,
   STATE_DEMOLISHING,
   STATE_OPERATIONAL,
   STATE_RUIN,
   STATE_SITE,
   STATE_WAITING,
+  SalvageRate,
   type ConstructionStructures,
   type RoadWorks,
 } from '../protocol';
@@ -101,6 +104,57 @@ describe('demolishRefund', () => {
     // floorDiv(3 * 5000, 10000) = 1; floorDiv(1 * 5000, 10000) = 0 (filtered)
     expect(demolishRefund(custom)).toEqual([{ cargo: 2, milli: 1 }]);
   });
+
+  it('scales maxPaid by BuildCost and salvage by SalvageRate (capped at maxPaid) when snapshot is supplied', () => {
+    const snap: Snapshot = {
+      tick: toTick(0),
+      observer: toFactionId(1),
+      channels: {
+        [FactionModifiersChannel.id]: {
+          epoch: 1,
+          byFaction: {
+            1: [
+              {
+                domain: 'test',
+                stat: BuildCost.id,
+                op: 'rate_bp',
+                value: -5000, // hyperbolic(-5000) -> 6000 bp (0.6x) => maxPaid = 12000
+                source: 'test:cost',
+                tags: ['frontline_td:cat.logistics'],
+                visibility: 'all',
+              },
+              {
+                domain: 'test',
+                stat: SalvageRate.id,
+                op: 'add',
+                value: 20000, // 6000 + 20000 = 26000, capped at maxPaid 12000
+                source: 'test:salvage',
+                tags: [],
+                visibility: 'all',
+              },
+            ],
+          },
+        },
+      },
+      events: [],
+      layers: {},
+      changedLayers: [],
+    };
+    expect(demolishRefund(STATION, snap, 1)).toEqual([{ cargo: MATERIAL, milli: 12000 }]);
+
+    const zeroSalvage: ResolvedStructure = {
+      ...STATION,
+      build: {
+        cost: [{ cargo: MATERIAL, milli: 20000 }],
+        timeTicks: 10,
+        demolishTicks: 10,
+        salvageBp: 0,
+        category: 'logistics',
+      },
+    };
+    // salvageBp = 0 + add 20000 => capped at maxPaid (12000).
+    expect(demolishRefund(zeroSalvage, snap, 1)).toEqual([{ cargo: MATERIAL, milli: 12000 }]);
+  });
 });
 
 describe('classifyCancelSelection', () => {
@@ -176,5 +230,48 @@ describe('classifyCancelSelection', () => {
       operational: [],
       refunds: [],
     });
+  });
+
+  it('applies BuildCost and SalvageRate modifiers from snapshot to refunds', () => {
+    const structures = makeStructures([
+      { handle: 104, kind: STATION.index, faction: 1, state: STATE_OPERATIONAL },
+    ]);
+    const snap: Snapshot = {
+      tick: toTick(0),
+      observer: toFactionId(1),
+      channels: {
+        [FactionModifiersChannel.id]: {
+          epoch: 1,
+          byFaction: {
+            1: [
+              {
+                domain: 'test',
+                stat: BuildCost.id,
+                op: 'rate_bp',
+                value: -5000,
+                source: 'test:cost',
+                tags: [],
+                visibility: 'all',
+              },
+              {
+                domain: 'test',
+                stat: SalvageRate.id,
+                op: 'add',
+                value: 2000,
+                source: 'test:salvage',
+                tags: [],
+                visibility: 'all',
+              },
+            ],
+          },
+        },
+      },
+      events: [],
+      layers: {},
+      changedLayers: [],
+    };
+    const result = classifyCancelSelection(DB, structures, null, 1, [104], snap);
+    // maxPaid = 20000 * 6000 / 10000 = 12000; baseSalvage = 6000; +2000 add = 8000.
+    expect(result.refunds).toEqual([{ cargo: MATERIAL, milli: 8000 }]);
   });
 });

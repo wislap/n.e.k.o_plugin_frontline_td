@@ -9,6 +9,7 @@ export const CaptureSpeed = defineStat('frontline_td:capture.speed', {
   curve: { kind: 'linear' },
   min: 0,
   quantize: 'floor',
+  displayUnit: 'raw',
 });
 
 // Emitted when a ruin's tug-of-war progress reaches its total under one

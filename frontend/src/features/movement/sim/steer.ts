@@ -22,9 +22,6 @@ import type { makeSeparate } from './separate';
 
 type SeparateApi = ReturnType<typeof makeSeparate>;
 
-// Re-exported from ../protocol for backwards compatibility (ADR 0025 / ADR 0067).
-export { MoveSpeed };
-
 // Arrival hysteresis thresholds (ADR 0053): moving units enter hold inside
 // ARRIVAL_ENTER_DIST and only steer back when pushed beyond HOLD_DEADBAND_DIST.
 const ARRIVAL_ENTER_DIST = 0.18;
