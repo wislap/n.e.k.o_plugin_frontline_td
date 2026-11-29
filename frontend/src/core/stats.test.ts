@@ -7,13 +7,12 @@ import {
   evaluateStat,
   FactionModifiersChannel,
   FactionUnlocksChannel,
-  formatModifierValue,
   getStatDef,
   isContentUnlocked,
   matchesSubjectTags,
   snapshotFactionStat,
-  summarizeStatModifiers,
 } from './stats';
+import { formatModifierValue, summarizeStatModifiers } from './stats-format';
 import { toTick } from './time';
 
 function makeSnapshot(channels: Record<string, unknown> = {}): Snapshot {
@@ -191,6 +190,42 @@ describe('evaluateStat', () => {
         Array.from({ length: 100 }, () => 0),
       ),
     ).toBe(100);
+
+    // Bit-for-bit parity between [0] and [] on 0.9 (9 * 1000 / 10000).
+    const unbounded = defineStat('test:unbounded_parity');
+    expect(Object.is(evaluateStat(unbounded, 9, 0, -9000, [0]), 0.9)).toBe(true);
+    expect(evaluateStat(unbounded, 9, 0, -9000, [0])).toBe(
+      evaluateStat(unbounded, 9, 0, -9000, []),
+    );
+
+    // Tiny non-zero fractions like 1e-16 are preserved rather than flushed to 0.
+    expect(evaluateStat(unbounded, 1, 0, 0, [-9999, -9999, -9999, -9999])).toBe(1e-16);
+    expect(evaluateStat(unbounded, -1, 0, 0, [-9999, -9999, -9999, -9999])).toBe(-1e-16);
+
+    // Huge quotients on unbounded stats clamp to finite Number.MAX_VALUE instead of Infinity.
+    const hugeMults = Array.from({ length: 110 }, () => 10_000_000);
+    const flooredHuge = defineStat('test:huge_floor', { quantize: 'floor' });
+    const ceiledHuge = defineStat('test:huge_ceil', { quantize: 'ceil' });
+    const roundedHuge = defineStat('test:huge_round', { quantize: 'round' });
+    expect(evaluateStat(unbounded, 100, 0, 0, hugeMults)).toBe(Number.MAX_VALUE);
+    expect(evaluateStat(unbounded, -100, 0, 0, hugeMults)).toBe(-Number.MAX_VALUE);
+    expect(evaluateStat(flooredHuge, 100, 0, 0, hugeMults)).toBe(Number.MAX_VALUE);
+    expect(evaluateStat(ceiledHuge, -100, 0, 0, hugeMults)).toBe(-Number.MAX_VALUE);
+    expect(evaluateStat(roundedHuge, 100, 0, 0, hugeMults)).toBe(Number.MAX_VALUE);
+  });
+
+  it('sanitizes non-finite inputs without throwing or returning NaN/Infinity', () => {
+    const stat = defineStat('test:sanitize_eval');
+    for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      expect(Number.isFinite(evaluateStat(stat, bad, 0, 0, []))).toBe(true);
+      expect(Number.isFinite(evaluateStat(stat, 10, bad, 0, []))).toBe(true);
+      expect(Number.isFinite(evaluateStat(stat, 10, 0, bad, []))).toBe(true);
+      expect(Number.isFinite(evaluateStat(stat, 10, 0, 0, [bad]))).toBe(true);
+      expect(Number.isFinite(evaluateStat(stat, 10, 0, 0, [bad, 2000]))).toBe(true);
+    }
+    expect(evaluateStat(stat, Number.MAX_VALUE, Number.MAX_VALUE, 0, [])).toBe(Number.MAX_VALUE);
+    expect(evaluateStat(stat, Number.MAX_VALUE, 0, 10000, [])).toBe(Number.MAX_VALUE);
+    expect(evaluateStat(stat, Number.MAX_VALUE, 0, -10000, [])).toBe(0);
   });
 });
 
@@ -288,6 +323,41 @@ describe('matchesSubjectTags & snapshot helpers', () => {
     expect(isContentUnlocked(snap, undefined)).toBe(true);
     expect(isContentUnlocked(snap, 'frontline_td:tech.armor')).toBe(true);
     expect(isContentUnlocked(snap, 'frontline_td:tech.missiles')).toBe(false);
+  });
+
+  it('accumulates snapshotFactionStat add and rateBp with order-independent BigInt', () => {
+    const bigStat = defineStat('test:snap_bigint');
+    const makeBigSnap = (order: number[]) =>
+      makeSnapshot({
+        [FactionModifiersChannel.id]: {
+          epoch: 1,
+          byFaction: {
+            1: order.map((value, idx) => ({
+              domain: 'frontline_td:tech',
+              stat: bigStat.id,
+              op: 'add' as const,
+              value,
+              source: `frontline_td:tech.s${idx}`,
+              tags: [],
+              visibility: 'all' as const,
+            })),
+          },
+        },
+      });
+    const a = snapshotFactionStat(
+      makeBigSnap([Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER, -Number.MAX_SAFE_INTEGER]),
+      1,
+      bigStat,
+      0,
+    );
+    const b = snapshotFactionStat(
+      makeBigSnap([-Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER]),
+      1,
+      bigStat,
+      0,
+    );
+    expect(a).toBe(Number.MAX_SAFE_INTEGER);
+    expect(b).toBe(a);
   });
 });
 
@@ -396,5 +466,55 @@ describe('formatModifierValue & summarizeStatModifiers', () => {
         { op: 'mult_bp', value: 2000 },
       ]),
     ).toEqual({ text: '×120%', beneficial: -1 });
+
+    // Sub-0.5% multiplier formatting and bp-precise beneficial direction on lowerIsBetter.
+    expect(
+      summarizeStatModifiers(cost, [
+        { op: 'mult_bp', value: -20 },
+        { op: 'mult_bp', value: -19 },
+      ]),
+    ).toEqual({
+      text: '×100%',
+      beneficial: 1,
+    });
+    expect(summarizeStatModifiers(dmg, [{ op: 'mult_bp', value: -9960 }])).toEqual({
+      text: '×0.4%',
+      beneficial: -1,
+    });
+    expect(summarizeStatModifiers(dmg, [{ op: 'mult_bp', value: -9995 }])).toEqual({
+      text: '×0.05%',
+      beneficial: -1,
+    });
+
+    // Offset mode with mult_bp combines addSign & mulSign cleanly (including ×0%).
+    expect(
+      summarizeStatModifiers(breather, [
+        { op: 'add', value: -20 },
+        { op: 'mult_bp', value: 2000 },
+      ]),
+    ).toEqual({ text: '-1s ×120%', beneficial: 0 });
+    expect(
+      summarizeStatModifiers(breather, [
+        { op: 'add', value: -20 },
+        { op: 'mult_bp', value: -10000 },
+      ]),
+    ).toEqual({ text: '-1s ×0%', beneficial: 1 });
+
+    // Huge stacks and non-finite inputs never produce NaN or Infinity text.
+    const huge = summarizeStatModifiers(dmg, [
+      { op: 'add', value: Number.NaN },
+      { op: 'rate_bp', value: Number.POSITIVE_INFINITY },
+      { op: 'mult_bp', value: 1e12 },
+      { op: 'mult_bp', value: 1e12 },
+    ]);
+    expect(huge.text).not.toMatch(/NaN|Infinity/);
+    expect(huge.beneficial).toBe(1);
+
+    for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      expect(formatModifierValue(dmg, 'add', bad)).toBe('+0');
+      expect(formatModifierValue(dmg, 'rate_bp', bad)).toBe('+0%');
+      expect(formatModifierValue(dmg, 'mult_bp', bad)).toBe('×100%');
+    }
+    expect(formatModifierValue(dmg, 'mult_bp', 1e20)).not.toMatch(/Infinity/);
   });
 });

@@ -80,7 +80,7 @@
 | 编号 | 标题 | 状态 | 实现 | 决策者 | 批次 | 日期 |
 |---|---|---|---|---|---|---|
 | [0012](../adr/0012-construction-as-entity.md) | 建造即实体 | 已采纳；部分被 0029 取代（下令即占格可攻击：新增蓝图状态，不占格、不可攻击，激活后才成为工地） | 部分（修复与升级未复用工地机制；可调优先级只有建造、生产两档） | wislap | M0 架构基线 | 2026-11-14 |
-| [0029](../adr/0029-construction-implementation.md) | 建造实现：蓝图、工地、拆除残骸与道路工程 | 已采纳；部分被 0037 取代（选址快照适配器迁入 features/construction/rules/placement-view.ts）、部分被 0038 取代（带 capture 档案的建筑被毁保留无阵营 Ruin 实体）、部分被 0067 取代（`Structure.paidCostBp: 'u32'` 锁定拆解上限，`PlaceCommand` 与蓝图激活增加解锁校验，建造/道路统一按 `BuildCost` 基点缩放） | 已实现（待开工蓝图按物流周期而非每 tick 尝试激活，等待原因仅在 inspect 计算；客户端直线连接预览为偏松下界） | wislap | M3 跨模块参考实现 | 2026-11-17 |
+| [0029](../adr/0029-construction-implementation.md) | 建造实现：蓝图、工地、拆除残骸与道路工程 | 已采纳；部分被 0037 取代（选址快照适配器迁入 features/construction/rules/placement-view.ts）、部分被 0038 取代（带 capture 档案的建筑被毁保留无阵营 Ruin 实体）、部分被 0067 取代（`Structure.paidCostBp: 'u32'` 与 `StructuresChannel.paidCostBp` 锁定拆解上限并同步客户端预览，`PlaceCommand` 与蓝图激活增加解锁校验，建造/道路统一按 `BuildCost` 基点缩放） | 已实现（待开工蓝图按物流周期而非每 tick 尝试激活，等待原因仅在 inspect 计算；客户端直线连接预览为偏松下界） | wislap | M3 跨模块参考实现 | 2026-11-17 |
 
 ### 物流
 | 编号 | 标题 | 状态 | 实现 | 决策者 | 批次 | 日期 |

@@ -114,8 +114,8 @@ describe('kernel Round 2 stat & structural invariants', () => {
     const snap0 = sim.snapshot(F1);
     const modChan0 = readChannel(snap0, FactionModifiersChannel);
     const unlockChan0 = readChannel(snap0, FactionUnlocksChannel);
-    expect(modChan0?.epoch).toBe(2);
-    expect(unlockChan0?.epoch).toBe(2);
+    expect(modChan0?.epoch).toBe(1);
+    expect(unlockChan0?.epoch).toBe(1);
 
     stepAction = 'noop_same';
     sim.step();
@@ -127,20 +127,186 @@ describe('kernel Round 2 stat & structural invariants', () => {
     stepAction = 'change_mod';
     sim.step();
     const snap2 = sim.snapshot(F1);
-    expect(readChannel(snap2, FactionModifiersChannel)?.epoch).toBe(3);
+    expect(readChannel(snap2, FactionModifiersChannel)?.epoch).toBe(2);
     expect(readChannel(snap2, FactionUnlocksChannel)).toBe(unlockChan0);
 
     stepAction = 'clear_all';
     sim.step();
     const snap3 = sim.snapshot(F1);
-    expect(readChannel(snap3, FactionModifiersChannel)?.epoch).toBe(4);
-    expect(readChannel(snap3, FactionUnlocksChannel)?.epoch).toBe(3);
+    expect(readChannel(snap3, FactionModifiersChannel)?.epoch).toBe(3);
+    expect(readChannel(snap3, FactionUnlocksChannel)?.epoch).toBe(2);
 
     // Clearing again when already empty is a no-op.
     sim.step();
     const snap4 = sim.snapshot(F1);
-    expect(readChannel(snap4, FactionModifiersChannel)?.epoch).toBe(4);
-    expect(readChannel(snap4, FactionUnlocksChannel)?.epoch).toBe(3);
+    expect(readChannel(snap4, FactionModifiersChannel)?.epoch).toBe(3);
+    expect(readChannel(snap4, FactionUnlocksChannel)?.epoch).toBe(2);
+  });
+
+  it('isolates per-observer channel epochs for hidden enemy modifiers and enemy unlocks', () => {
+    let tickStep = 0;
+    const mod: SimModule = {
+      id: 'frontline_td:test.mod3.obs_epoch',
+      install(builder) {
+        const modW = builder.claimModifierDomain('frontline_td:test.mod3.obs_mod');
+        const ulW = builder.claimUnlockDomain('frontline_td:test.mod3.obs_ul');
+        builder.system({
+          id: 'frontline_td:test.mod3.obs_sys',
+          phase: 'orders',
+          run(ctx) {
+            tickStep += 1;
+            if (tickStep === 1) {
+              // F2 secret modifier + F2 unlock: F1's view does NOT change!
+              ctx.setModifierDomain(modW, F2, [
+                {
+                  stat: HealthStat.id,
+                  op: 'add',
+                  value: 99,
+                  source: 'frontline_td:tech.f2_secret',
+                  visibility: 'faction',
+                },
+              ]);
+              ctx.setUnlockDomain(ulW, F2, ['frontline_td:unit.f2_only']);
+            } else if (tickStep === 2) {
+              // F2 public modifier + F1 unlock: F1's view DOES change!
+              ctx.setModifierDomain(modW, F2, [
+                {
+                  stat: HealthStat.id,
+                  op: 'add',
+                  value: 99,
+                  source: 'frontline_td:tech.f2_secret',
+                  visibility: 'faction',
+                },
+                {
+                  stat: HealthStat.id,
+                  op: 'add',
+                  value: 10,
+                  source: 'frontline_td:tech.f2_public',
+                  visibility: 'all',
+                },
+              ]);
+              ctx.setUnlockDomain(ulW, F1, ['frontline_td:unit.f1_only']);
+            }
+          },
+        });
+      },
+    };
+
+    const sim = createSimulation(
+      baseConfig({
+        factions: [
+          { id: F1, vision: 'fog' },
+          { id: F2, vision: 'fog' },
+        ],
+        rngStreams: [],
+      }),
+      [mod],
+    );
+    const f1Mod0 = readChannel(sim.snapshot(F1), FactionModifiersChannel);
+    const f1Ul0 = readChannel(sim.snapshot(F1), FactionUnlocksChannel);
+    const f2Mod0 = readChannel(sim.snapshot(F2), FactionModifiersChannel);
+    const f2Ul0 = readChannel(sim.snapshot(F2), FactionUnlocksChannel);
+    expect(f1Mod0?.epoch).toBe(1);
+    expect(f1Ul0?.epoch).toBe(1);
+    expect(f2Mod0?.epoch).toBe(1);
+    expect(f2Ul0?.epoch).toBe(1);
+
+    // Tick 0 -> 1: only F2 secret modifier & F2 unlock changed.
+    sim.step();
+    const f1Mod1 = readChannel(sim.snapshot(F1), FactionModifiersChannel);
+    const f1Ul1 = readChannel(sim.snapshot(F1), FactionUnlocksChannel);
+    const f2Mod1 = readChannel(sim.snapshot(F2), FactionModifiersChannel);
+    const f2Ul1 = readChannel(sim.snapshot(F2), FactionUnlocksChannel);
+    expect(f1Mod1).toBe(f1Mod0);
+    expect(f1Ul1).toBe(f1Ul0);
+    expect(f1Mod1?.epoch).toBe(1);
+    expect(f1Ul1?.epoch).toBe(1);
+    expect(f2Mod1?.epoch).toBe(2);
+    expect(f2Ul1?.epoch).toBe(2);
+
+    // Tick 1 -> 2: F2 public modifier & F1 unlock changed -> F1 advances to epoch 2, F2's unlocks stay 2.
+    sim.step();
+    const f1Mod2 = readChannel(sim.snapshot(F1), FactionModifiersChannel);
+    const f1Ul2 = readChannel(sim.snapshot(F1), FactionUnlocksChannel);
+    const f2Mod2 = readChannel(sim.snapshot(F2), FactionModifiersChannel);
+    const f2Ul2 = readChannel(sim.snapshot(F2), FactionUnlocksChannel);
+    expect(f1Mod2?.epoch).toBe(2);
+    expect(f1Ul2?.epoch).toBe(2);
+    expect(f2Mod2?.epoch).toBe(3);
+    expect(f2Ul2).toBe(f2Ul1);
+  });
+
+  it('sums domain and entity add/rate_bp with order-independent BigInt and guards modifierEpoch overflow', () => {
+    const makeDomSim = (order: readonly [number, number, number]) => {
+      const mod: SimModule = {
+        id: 'frontline_td:test.mod3.bigint',
+        install(builder) {
+          const d1 = builder.claimModifierDomain('frontline_td:test.mod3.d1');
+          const d2 = builder.claimModifierDomain('frontline_td:test.mod3.d2');
+          const d3 = builder.claimModifierDomain('frontline_td:test.mod3.d3');
+          let h: EntityHandle = NULL_HANDLE;
+          builder.onStart((ctx) => {
+            ctx.setModifierDomain(d1, F1, [
+              { stat: HealthStat.id, op: 'add', value: order[0], source: 'frontline_td:s.a' },
+            ]);
+            ctx.setModifierDomain(d2, F1, [
+              { stat: HealthStat.id, op: 'add', value: order[1], source: 'frontline_td:s.b' },
+            ]);
+            ctx.setModifierDomain(d3, F1, [
+              { stat: HealthStat.id, op: 'add', value: order[2], source: 'frontline_td:s.c' },
+            ]);
+            h = ctx.spawn([[Faction, { id: F1 }], [InWorld], [HealthAdd, { value: 5 }]]);
+          });
+          builder.probe('frontline_td:test.mod3.ent', (ctx) => {
+            const id = ctx.resolve(h);
+            return id === null ? -1 : ctx.stat(HealthStat, id, 0);
+          });
+          builder.probe('frontline_td:test.mod3.fac', (ctx) => ctx.factionStat(F1, HealthStat, 0));
+        },
+      };
+      return createSimulation(baseConfig({ rngStreams: [] }), [mod]);
+    };
+    const sA = makeDomSim([
+      Number.MAX_SAFE_INTEGER,
+      Number.MAX_SAFE_INTEGER,
+      -Number.MAX_SAFE_INTEGER,
+    ]);
+    const sB = makeDomSim([
+      -Number.MAX_SAFE_INTEGER,
+      Number.MAX_SAFE_INTEGER,
+      Number.MAX_SAFE_INTEGER,
+    ]);
+    expect(sA.probes()['frontline_td:test.mod3.fac']).toBe(Number.MAX_SAFE_INTEGER);
+    expect(sB.probes()['frontline_td:test.mod3.fac']).toBe(Number.MAX_SAFE_INTEGER);
+    expect(sA.probes()['frontline_td:test.mod3.ent']).toBe(Number.MAX_SAFE_INTEGER);
+    expect(sB.probes()['frontline_td:test.mod3.ent']).toBe(Number.MAX_SAFE_INTEGER);
+
+    // modifierEpoch >= 0xfffffffe throws RangeError instead of overflowing u32.
+    const cfg = baseConfig({ rngStreams: [] });
+    const baseSim = createSimulation(cfg, []);
+    const baseSave = baseSim.serialize() as Record<string, Serializable>;
+    const overflowMod: SimModule = {
+      id: 'frontline_td:test.mod3.overflow',
+      install(builder) {
+        const w = builder.claimModifierDomain('frontline_td:test.mod3.ov_dom');
+        builder.system({
+          id: 'frontline_td:test.mod3.ov_sys',
+          phase: 'orders',
+          run(ctx) {
+            ctx.setModifierDomain(w, F1, [
+              { stat: HealthStat.id, op: 'add', value: 1, source: 'frontline_td:s.ov' },
+            ]);
+          },
+        });
+      },
+    };
+    const nearMax = restoreSimulation(cfg, [overflowMod], {
+      ...baseSave,
+      modifierEpoch: 0xfffffffe,
+    });
+    expect(() => {
+      nearMax.step();
+    }).toThrow(RangeError);
   });
 
   it('tracks activeEntityModCounts and structuralRevision across lifecycle and restore', () => {
@@ -543,5 +709,197 @@ describe('kernel Round 2 stat & structural invariants', () => {
     expect(() => {
       restoreWith({ unlockDomains: { 'frontline_td:test.mod2.ul': { '99': [] } } });
     }).toThrow(/unknown faction/);
+
+    // Tick, epoch, tagSets, domain mismatch, value/source/unlock validation.
+    expect(() => {
+      restoreWith({ tick: -1 });
+    }).toThrow(RangeError);
+    expect(() => {
+      restoreWith({ tick: 1.5 });
+    }).toThrow(RangeError);
+    expect(() => {
+      restoreWith({ modifierEpoch: -1 });
+    }).toThrow(RangeError);
+    expect(() => {
+      restoreWith({ modifierEpoch: 0xffffffff });
+    }).toThrow(RangeError);
+    expect(() => {
+      restoreWith({ unlockEpoch: -1 });
+    }).toThrow(RangeError);
+
+    expect(() => {
+      restoreWith({ tagSets: [] });
+    }).toThrow(/tagSets/);
+    expect(() => {
+      restoreWith({ tagSets: [['frontline_td:a.b']] });
+    }).toThrow(/tagSets\[0\]/);
+    expect(() => {
+      restoreWith({ tagSets: [[], []] });
+    }).toThrow(/non-empty/);
+    expect(() => {
+      restoreWith({ tagSets: [[], ['bad_tag']] });
+    }).toThrow(/invalid tag id/);
+    expect(() => {
+      restoreWith({ tagSets: [[], ['frontline_td:z', 'frontline_td:a']] });
+    }).toThrow(/sorted/);
+    expect(() => {
+      restoreWith({ tagSets: [[], ['frontline_td:a', 'frontline_td:a']] });
+    }).toThrow(/sorted/);
+    expect(() => {
+      restoreWith({ tagSets: [[], ['frontline_td:a'], ['frontline_td:a']] });
+    }).toThrow(/duplicates/);
+
+    // Out-of-range SubjectTags.id on live entity is rejected.
+    expect(() => {
+      restoreWith({
+        entities: {
+          maxId: 1,
+          alive: [1],
+          free: [],
+          generations: [0, 0],
+          data: { '1': { [SubjectTags.id]: { id: 1 } } },
+        },
+      });
+    }).toThrow(/out-of-range tagSetId/);
+
+    // Mismatched entry.domain, non-safe-integer value, bad source, bad unlock id.
+    expect(() => {
+      restoreWith({
+        modifierDomains: {
+          'frontline_td:test.mod2.dom': {
+            '1': [
+              {
+                domain: 'frontline_td:other',
+                stat: HealthStat.id,
+                op: 'add',
+                value: 1,
+                source: 'frontline_td:s',
+                tags: [],
+                visibility: 'all',
+              },
+            ],
+          },
+        },
+      });
+    }).toThrow(/mismatched domain/);
+    expect(() => {
+      restoreWith({
+        modifierDomains: {
+          'frontline_td:test.mod2.dom': {
+            '1': [
+              {
+                domain: 'frontline_td:test.mod2.dom',
+                stat: HealthStat.id,
+                op: 'add',
+                value: 1.5,
+                source: 'frontline_td:s',
+                tags: [],
+                visibility: 'all',
+              },
+            ],
+          },
+        },
+      });
+    }).toThrow(RangeError);
+    expect(() => {
+      restoreWith({
+        modifierDomains: {
+          'frontline_td:test.mod2.dom': {
+            '1': [
+              {
+                domain: 'frontline_td:test.mod2.dom',
+                stat: HealthStat.id,
+                op: 'add',
+                value: 1,
+                source: 'bad_source',
+                tags: [],
+                visibility: 'all',
+              },
+            ],
+          },
+        },
+      });
+    }).toThrow(/invalid modifier source/);
+    expect(() => {
+      restoreWith({
+        unlockDomains: {
+          'frontline_td:test.mod2.ul': { '1': ['bad_unlock'] },
+        },
+      });
+    }).toThrow(/invalid unlock id/);
+
+    // Empty [] faction entries are omitted cleanly without leaving stale empty entries.
+    const emptyCfg = baseConfig({ rngStreams: [] });
+    const internals = createInternals(emptyCfg);
+    createContext(internals);
+    const b = createBuilder(internals, 'frontline_td:test.mod2.empty_omit');
+    b.claimModifierDomain('frontline_td:test.mod2.dom');
+    b.claimUnlockDomain('frontline_td:test.mod2.ul');
+    finalizeBuilder(internals);
+    restoreState(internals, {
+      ...baseSave,
+      modifierDomains: { 'frontline_td:test.mod2.dom': { '1': [] } },
+      unlockDomains: { 'frontline_td:test.mod2.ul': { '1': [] } },
+    });
+    expect(internals.modifierDomains.size).toBe(0);
+    expect(internals.unlockDomains.size).toBe(0);
+  });
+
+  it('validates and auto-grows generations when maxId exceeds initialEntityCapacity', () => {
+    const smallCfg = baseConfig({ initialEntityCapacity: 4, rngStreams: [] });
+    const sim = createSimulation(smallCfg, []);
+    const baseSave = sim.serialize() as Record<string, Serializable>;
+
+    expect(() => {
+      restoreSimulation(smallCfg, [], {
+        ...baseSave,
+        entities: { maxId: 2, alive: [1, 2], free: [], generations: [0, 0], data: {} },
+      });
+    }).toThrow(/generations length/);
+    expect(() => {
+      restoreSimulation(smallCfg, [], {
+        ...baseSave,
+        entities: { maxId: 1, alive: [1], free: [], generations: [0, -1], data: {} },
+      });
+    }).toThrow(RangeError);
+
+    // Spawn > initialEntityCapacity entities on source sim, recycle, save, and restore onto smallCfg.
+    const spawned: EntityHandle[] = [];
+    const mod: SimModule = {
+      id: 'frontline_td:test.mod3.grow',
+      install(builder) {
+        builder.onStart((ctx) => {
+          for (let k = 0; k < 10; k++) {
+            spawned.push(ctx.spawn([[InWorld]]));
+          }
+        });
+        builder.system({
+          id: 'frontline_td:test.mod3.grow.sys',
+          phase: 'orders',
+          run(ctx) {
+            if (ctx.tick === 0) {
+              for (const h of spawned.slice(0, 4)) {
+                ctx.despawn(h);
+              }
+            } else if (ctx.tick === 1) {
+              ctx.spawn([[InWorld]]);
+            }
+          },
+        });
+        builder.probe('frontline_td:test.mod3.grow.gen9', (ctx) =>
+          ctx.resolve(spawned[9] ?? NULL_HANDLE) !== null ? 1 : 0,
+        );
+      },
+    };
+    const simA = createSimulation(smallCfg, [mod]);
+    simA.step();
+    simA.step();
+    const saved = simA.serialize();
+    const simB = restoreSimulation(smallCfg, [mod], saved);
+    expect(simB.hash()).toBe(simA.hash());
+    expect(simB.probes()['frontline_td:test.mod3.grow.gen9']).toBe(1);
+    simA.step();
+    simB.step();
+    expect(simB.hash()).toBe(simA.hash());
   });
 });

@@ -88,6 +88,7 @@ let nextStatIndex = 0;
 const DEFAULT_STAT_CURVE: CurveSpec = { kind: 'linear', mode: 'mul' };
 const EMPTY_MULT_BP: readonly number[] = [];
 const MAX_SAFE_MUL_NUM = Number.MAX_SAFE_INTEGER - BASIS_POINTS_ONE;
+const MAX_SAFE_INT_BIG = BigInt(Number.MAX_SAFE_INTEGER);
 const FRAC_SCALE = 9_007_199_254_740_992n;
 const FRAC_SCALE_NUM = 9_007_199_254_740_992;
 
@@ -175,6 +176,18 @@ function normalizeZero(n: number): number {
   return n === 0 ? 0 : n;
 }
 
+export function clampFinite(value: number): number {
+  if (Number.isFinite(value)) return value === 0 ? 0 : value;
+  if (Number.isNaN(value)) return 0;
+  return value > 0 ? Number.MAX_VALUE : -Number.MAX_VALUE;
+}
+
+function clampBigToSafeInt(v: bigint): number {
+  if (v > MAX_SAFE_INT_BIG) return Number.MAX_SAFE_INTEGER;
+  if (v < -MAX_SAFE_INT_BIG) return -Number.MAX_SAFE_INTEGER;
+  return Number(v);
+}
+
 function quantizeNumber(value: number, quantize: StatQuantize): number {
   switch (quantize) {
     case 'none':
@@ -189,17 +202,14 @@ function quantizeNumber(value: number, quantize: StatQuantize): number {
 }
 
 function clampAndQuantizeFloat(value: number, stat: StatDef): number {
-  let clamped = value;
-  if (stat.min !== undefined && clamped < stat.min) {
-    clamped = stat.min;
-  }
-  if (stat.max !== undefined && clamped > stat.max) {
-    clamped = stat.max;
-  }
-  if (stat.quantize === 'none') {
-    return clamped === 0 ? 0 : clamped;
-  }
-  return quantizeNumber(clamped, stat.quantize);
+  let clamped = clampFinite(value);
+  if (stat.min !== undefined && clamped < stat.min) clamped = stat.min;
+  if (stat.max !== undefined && clamped > stat.max) clamped = stat.max;
+  return stat.quantize === 'none'
+    ? clamped === 0
+      ? 0
+      : clamped
+    : clampFinite(quantizeNumber(clamped, stat.quantize));
 }
 
 function finalizeSafeMul(totalNum: number, stat: StatDef): number {
@@ -241,8 +251,27 @@ function finalizeSafeMul(totalNum: number, stat: StatDef): number {
 function finalizeRational(totalNum: bigint, totalDen: bigint, stat: StatDef): number {
   const q = floorDivBig(totalNum, totalDen);
   const rem = totalNum - q * totalDen;
-  const floatVal =
-    rem === 0n ? Number(q) : Number(q) + Number((rem * FRAC_SCALE) / totalDen) / FRAC_SCALE_NUM;
+  let floatVal: number;
+  if (rem === 0n) {
+    floatVal = Number(q);
+  } else if (q === 0n || q === -1n) {
+    const direct = Number(totalNum) / Number(totalDen);
+    if (Number.isFinite(direct) && direct !== 0) {
+      floatVal = direct;
+    } else {
+      const absNum = totalNum < 0n ? -totalNum : totalNum;
+      const shift = BigInt(Math.max(0, totalDen.toString(2).length - 53));
+      const sDen = Number(totalDen >> shift);
+      const ratio = sDen > 0 ? Number(absNum >> shift) / sDen : 0;
+      floatVal = Number.isFinite(ratio) ? (totalNum < 0n ? -ratio : ratio) : 0;
+    }
+  } else {
+    const fracScaled = (rem * FRAC_SCALE * 2n + totalDen) / (2n * totalDen);
+    floatVal = Number(q) + Number(fracScaled) / FRAC_SCALE_NUM;
+  }
+  if (!Number.isFinite(floatVal)) {
+    floatVal = totalNum >= 0n ? Number.MAX_VALUE : -Number.MAX_VALUE;
+  }
 
   if (stat.min !== undefined) {
     if (Number.isSafeInteger(stat.min)) {
@@ -267,11 +296,11 @@ function finalizeRational(totalNum: bigint, totalDen: bigint, stat: StatDef): nu
     case 'none':
       return normalizeZero(floatVal);
     case 'floor':
-      return normalizeZero(Number(q));
+      return clampFinite(Number(q));
     case 'ceil':
-      return normalizeZero(rem === 0n ? Number(q) : Number(q + 1n));
+      return clampFinite(rem === 0n ? Number(q) : Number(q + 1n));
     case 'round':
-      return normalizeZero(2n * rem >= totalDen ? Number(q + 1n) : Number(q));
+      return clampFinite(2n * rem >= totalDen ? Number(q + 1n) : Number(q));
   }
 }
 
@@ -283,64 +312,56 @@ export function evaluateStat(
   rateBp: number,
   multBpList: readonly number[],
 ): number {
-  if (add === 0 && rateBp === 0 && multBpList.length === 0) {
+  const safeBase = Number.isFinite(base) ? base : 0;
+  const safeAdd = Number.isFinite(add) ? add : 0;
+  const safeRateBp = Number.isFinite(rateBp) ? rateBp : 0;
+  if (safeAdd === 0 && safeRateBp === 0 && multBpList.length === 0) {
     const val =
-      (stat.curve.mode ?? 'mul') === 'mul' && !Number.isSafeInteger(base)
-        ? (base * BASIS_POINTS_ONE) / BASIS_POINTS_ONE
-        : base;
+      (stat.curve.mode ?? 'mul') === 'mul' && !Number.isSafeInteger(safeBase)
+        ? (safeBase * BASIS_POINTS_ONE) / BASIS_POINTS_ONE
+        : safeBase;
     return clampAndQuantizeFloat(val, stat);
   }
 
   // Stage 1: additive base offset.
-  const basePlusAdd = base + add;
+  const basePlusAdd = clampFinite(safeBase + safeAdd);
 
   // Stage 2: single stat-owned response curve on rateBp.
   const mode = stat.curve.mode ?? 'mul';
-  const mulBp = mode === 'mul' ? evaluateCurveMulBp(stat.curve, rateBp) : 0;
+  const mulBp = mode === 'mul' ? evaluateCurveMulBp(stat.curve, safeRateBp) : 0;
 
   // Stage 3: order-independent commutative BigInt product of (1 + m / 10000).
-  if (multBpList.length === 0) {
-    if (mode === 'mul' && Number.isSafeInteger(basePlusAdd)) {
-      const totalNum = basePlusAdd * mulBp;
-      if (Number.isSafeInteger(mulBp) && Math.abs(totalNum) <= MAX_SAFE_MUL_NUM) {
-        return finalizeSafeMul(totalNum, stat);
-      }
-      return finalizeRational(BigInt(basePlusAdd) * BigInt(mulBp), BigInt(BASIS_POINTS_ONE), stat);
-    }
-    const curved =
-      mode === 'offset'
-        ? basePlusAdd + evaluateCurveOffset(stat.curve, rateBp)
-        : (basePlusAdd * mulBp) / BASIS_POINTS_ONE;
-    return clampAndQuantizeFloat(curved, stat);
-  }
-
-  const curved =
-    mode === 'offset'
-      ? basePlusAdd + evaluateCurveOffset(stat.curve, rateBp)
-      : (basePlusAdd * mulBp) / BASIS_POINTS_ONE;
-
   let num = 1n;
   let den = 1n;
   for (const m of multBpList) {
+    if (!Number.isFinite(m)) continue;
     const truncated = Math.trunc(m);
-    if (truncated === 0) {
-      continue;
-    }
+    if (truncated === 0) continue;
     const factor = BASIS_POINTS_ONE + truncated;
-    if (factor <= 0) {
-      return clampAndQuantizeFloat(0, stat);
-    }
+    if (factor <= 0) return clampAndQuantizeFloat(0, stat);
     num *= BigInt(factor);
     den *= BigInt(BASIS_POINTS_ONE);
   }
 
-  if (mode === 'mul' && Number.isSafeInteger(basePlusAdd)) {
+  if (den === 1n && mode === 'mul' && Number.isSafeInteger(basePlusAdd)) {
+    const totalNum = basePlusAdd * mulBp;
+    if (Number.isSafeInteger(mulBp) && Math.abs(totalNum) <= MAX_SAFE_MUL_NUM) {
+      return finalizeSafeMul(totalNum, stat);
+    }
+    return finalizeRational(BigInt(basePlusAdd) * BigInt(mulBp), BigInt(BASIS_POINTS_ONE), stat);
+  }
+  if (den > 1n && mode === 'mul' && Number.isSafeInteger(basePlusAdd)) {
     return finalizeRational(
       BigInt(basePlusAdd) * BigInt(mulBp) * num,
       BigInt(BASIS_POINTS_ONE) * den,
       stat,
     );
   }
+
+  const curved =
+    mode === 'offset'
+      ? clampFinite(basePlusAdd + evaluateCurveOffset(stat.curve, safeRateBp))
+      : clampFinite((basePlusAdd * mulBp) / BASIS_POINTS_ONE);
   if (den === 1n) {
     return clampAndQuantizeFloat(curved, stat);
   }
@@ -384,8 +405,8 @@ export function snapshotFactionStat(
   if (entries === undefined || entries.length === 0) {
     return evaluateStat(stat, base, 0, 0, EMPTY_MULT_BP);
   }
-  let add = 0;
-  let rateBp = 0;
+  let addBig = 0n;
+  let rateBig = 0n;
   const multBp: number[] = [];
   for (const entry of entries) {
     if (entry.stat !== stat.id) {
@@ -394,19 +415,20 @@ export function snapshotFactionStat(
     if (!matchesSubjectTags(entry.tags, subjectTags)) {
       continue;
     }
+    const val = Number.isFinite(entry.value) ? Math.trunc(entry.value) : 0;
     switch (entry.op) {
       case 'add':
-        add += entry.value;
+        addBig += BigInt(val);
         break;
       case 'rate_bp':
-        rateBp += entry.value;
+        rateBig += BigInt(val);
         break;
       case 'mult_bp':
-        multBp.push(entry.value);
+        multBp.push(val);
         break;
     }
   }
-  return evaluateStat(stat, base, add, rateBp, multBp);
+  return evaluateStat(stat, base, clampBigToSafeInt(addBig), clampBigToSafeInt(rateBig), multBp);
 }
 
 // Check whether content gated by requiresUnlock is unlocked in the snapshot's FactionUnlocksChannel.
@@ -422,137 +444,4 @@ export function isContentUnlocked(
     return false;
   }
   return data.unlocks.includes(requiresUnlock);
-}
-
-function formatRateBp(bp: number): string {
-  if (bp === 0) {
-    return '+0%';
-  }
-  const sign = bp > 0 ? '+' : '-';
-  const absTenths = Math.round(Math.abs(bp) / 10);
-  if (absTenths === 0) {
-    const twoDecimals = (Math.abs(bp) / 100).toFixed(2);
-    return twoDecimals === '0.00' ? `${sign}${Math.abs(bp)}bp` : `${sign}${twoDecimals}%`;
-  }
-  const tenths = absTenths / 10;
-  const numStr = Number.isInteger(tenths) ? String(tenths) : tenths.toFixed(1);
-  return `${sign}${numStr}%`;
-}
-
-function formatSignedTrimmed(n: number): string {
-  if (n === 0) {
-    return '+0';
-  }
-  const sign = n > 0 ? '+' : '-';
-  const rounded = Number(Math.abs(n).toFixed(2));
-  if (rounded === 0) {
-    return '+0';
-  }
-  return `${sign}${rounded}`;
-}
-
-// Format a single modifier contribution according to its op and the stat's displayUnit.
-export function formatModifierValue(
-  statDef: StatDef | undefined,
-  op: ModifierOp,
-  value: number,
-): string {
-  switch (op) {
-    case 'rate_bp':
-      return formatRateBp(value);
-    case 'mult_bp':
-      return `×${Math.max(0, Math.round((BASIS_POINTS_ONE + value) / 100))}%`;
-    case 'add': {
-      const unit = statDef?.displayUnit ?? 'raw';
-      switch (unit) {
-        case 'raw':
-          return formatSignedTrimmed(value);
-        case 'milli':
-          return formatSignedTrimmed(value / 1000);
-        case 'bp':
-          return formatRateBp(value);
-        case 'per_tick':
-          return formatSignedTrimmed(value * 20);
-        case 'ticks':
-          return `${formatSignedTrimmed(value / 20)}s`;
-      }
-    }
-  }
-}
-
-function computeEffectiveMultPct(curveMulBp: number, multBps: readonly number[]): number {
-  let num = BigInt(curveMulBp);
-  let den = 1n;
-  for (const m of multBps) {
-    const factor = BASIS_POINTS_ONE + Math.trunc(m);
-    if (factor <= 0) {
-      return 0;
-    }
-    num *= BigInt(factor);
-    den *= BigInt(BASIS_POINTS_ONE);
-  }
-  return Math.max(0, Number((num + den * 50n) / (den * 100n)));
-}
-
-// Summarize a stat's grouped modifiers across the 3-stage pipeline and net direction.
-export function summarizeStatModifiers(
-  statDef: StatDef | undefined,
-  entries: readonly { readonly op: ModifierOp; readonly value: number }[],
-): { text: string; beneficial: -1 | 0 | 1 } {
-  let addSum = 0;
-  let rateBpSum = 0;
-  const multBps: number[] = [];
-  for (const e of entries) {
-    if (e.op === 'add') {
-      addSum += e.value;
-    } else if (e.op === 'rate_bp') {
-      rateBpSum += e.value;
-    } else {
-      multBps.push(e.value);
-    }
-  }
-  const curve = statDef?.curve;
-  const mode = curve?.mode ?? 'mul';
-  const lowerIsBetter = statDef?.lowerIsBetter ?? false;
-  const signDir = (delta: number): -1 | 0 | 1 => {
-    if (delta === 0) {
-      return 0;
-    }
-    return delta > 0 !== lowerIsBetter ? 1 : -1;
-  };
-  const parts: string[] = [];
-
-  if (mode === 'offset') {
-    const totalAdd = addSum + evaluateCurveOffset(curve, rateBpSum);
-    if (totalAdd !== 0 || multBps.length === 0) {
-      parts.push(formatModifierValue(statDef, 'add', totalAdd));
-    }
-    const effPct = computeEffectiveMultPct(BASIS_POINTS_ONE, multBps);
-    if (multBps.length > 0) {
-      parts.push(`×${effPct}%`);
-    }
-    const beneficial = totalAdd !== 0 ? signDir(totalAdd) : signDir(effPct - 100);
-    return { text: parts.join(' '), beneficial };
-  }
-
-  const curveMulBp = evaluateCurveMulBp(curve, rateBpSum);
-  const hasMul = rateBpSum !== 0 || multBps.length > 0;
-  if (addSum !== 0) {
-    parts.push(formatModifierValue(statDef, 'add', addSum));
-  }
-  const effPct = computeEffectiveMultPct(curveMulBp, multBps);
-  if (hasMul || addSum === 0) {
-    parts.push(`×${effPct}%`);
-  }
-  let beneficial: -1 | 0 | 1;
-  if (!hasMul) {
-    beneficial = signDir(addSum);
-  } else if (addSum === 0) {
-    beneficial = signDir(effPct - 100);
-  } else {
-    const addSign = signDir(addSum);
-    const mulSign = signDir(effPct - 100);
-    beneficial = addSign === mulSign ? addSign : mulSign === 0 ? addSign : 0;
-  }
-  return { text: parts.join(' '), beneficial };
 }

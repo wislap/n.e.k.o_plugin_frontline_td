@@ -43,6 +43,9 @@ const LN2_MICRO = 693147; // round(ln(2) * 1e6)
 // BigInt core for lnMilli so SafeInteger inputs up to MAX_SAFE_INTEGER and
 // large log-curve ratios never overflow valueMilli * 1000.
 export function lnMilliBig(valueMilli: bigint): number {
+  if (valueMilli <= 1000n) {
+    return 0;
+  }
   let mantissaBig = valueMilli * 1000n; // micro units
   let halvings = 0;
   while (mantissaBig >= 2_000_000n) {

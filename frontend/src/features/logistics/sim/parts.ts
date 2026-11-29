@@ -2,10 +2,15 @@
 // get their store profile (e.g. the robot's lifeline battery) and the
 // construction site/complete phases get node + store components.
 import type { ResolvedStoreProfile, ResolvedStructure, ResolvedUnit } from '../../../content/index';
-import { floorDiv } from '../../../core/index';
 import type { ComponentRef, SpawnInit } from '../../../kernel/index';
 import { Position } from '../../movement/sim/index';
-import { CARGO_CONSTRUCTION, SLOT_EXPORT, SLOT_SITE, SLOT_SPAWN_FILLED } from '../protocol';
+import {
+  CARGO_CONSTRUCTION,
+  MAX_CARGO_MILLI,
+  SLOT_EXPORT,
+  SLOT_SITE,
+  SLOT_SPAWN_FILLED,
+} from '../protocol';
 import {
   CARGO_SLOTS,
   CargoStore,
@@ -18,6 +23,20 @@ import {
 import { fixedAttachInit } from './roads';
 
 type Part = readonly [ComponentRef, Record<string, number>?];
+
+const MAX_CARGO_MILLI_BIG = BigInt(MAX_CARGO_MILLI);
+
+function clampCargoMilliBig(v: bigint): number {
+  return Number(v > MAX_CARGO_MILLI_BIG ? MAX_CARGO_MILLI_BIG : v < 0n ? 0n : v);
+}
+
+function clampCargoMilli(v: number): number {
+  if (!Number.isFinite(v) || v <= 0) {
+    return 0;
+  }
+  const t = Math.trunc(v);
+  return t > MAX_CARGO_MILLI ? MAX_CARGO_MILLI : t;
+}
 
 function cargoStoreInit(
   profiles: readonly ResolvedStoreProfile[],
@@ -76,7 +95,11 @@ function siteStoreInit(
   const values: Record<string, number> = { bottleneck: 0 };
   for (let i = 0; i < CARGO_SLOTS; i++) {
     const c = cost[i];
-    const cap = c === undefined ? 0 : Math.max(0, floorDiv(c.milli * costScaleBp, 10000));
+    const capBig =
+      c === undefined
+        ? 0n
+        : (BigInt(Math.trunc(c.milli)) * BigInt(Math.trunc(costScaleBp))) / 10000n;
+    const cap = clampCargoMilliBig(capBig);
     values[`cargo${i}`] = c === undefined ? EMPTY_CARGO : c.cargo;
     values[`baseCap${i}`] = 0;
     values[`cap${i}`] = cap;
@@ -101,10 +124,11 @@ export function exportStoreInit(
   const values: Record<string, number> = { bottleneck: 0 };
   for (let i = 0; i < CARGO_SLOTS; i++) {
     const r = refunds[i];
+    const milli = r === undefined ? 0 : clampCargoMilli(r.milli);
     values[`cargo${i}`] = r === undefined ? EMPTY_CARGO : r.cargo;
     values[`baseCap${i}`] = 0;
-    values[`cap${i}`] = r?.milli ?? 0;
-    values[`amt${i}`] = r?.milli ?? 0;
+    values[`cap${i}`] = milli;
+    values[`amt${i}`] = milli;
     values[`cls${i}`] = 0;
     values[`flags${i}`] = r === undefined ? 0 : SLOT_EXPORT;
     values[`since${i}`] = r === undefined ? 0 : tick + 1;
@@ -146,7 +170,7 @@ export function structureParts(
       : cargoStoreInit(kind.stores ?? [], { filled: false, site: false, tick }),
   ]);
   if (phase === 'site') {
-    init.push([SiteStore, { kind: kind.index }]);
+    init.push([SiteStore, { kind: kind.index, converted: 0 }]);
   }
   return init;
 }

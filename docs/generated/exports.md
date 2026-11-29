@@ -116,7 +116,7 @@
 | `CaptureCompletedPayload` | type | Emitted when a ruin's tug-of-war progress reaches its total under one faction. |
 | `CapturePoints` | interface | Per-observer capture points snapshot payload. |
 | `CapturePointsChannel` | channel def | Snapshot channel carrying visible capture points for an observer. |
-| `CaptureSpeed` | stat def | Capture contribution rate per tick in milli-log units (linear response, floor-quantized, min 0). |
+| `CaptureSpeed` | stat def | Capture contribution rate per tick in milli-log units (linear response, floor-quantized, min 0, max 2e9). |
 
 ## src/features/capture/render/index.ts
 
@@ -148,20 +148,20 @@
 
 | 名称 | 种类 | 说明 |
 |---|---|---|
-| `AttackDamage` | stat def | Outgoing shot damage in milli hp (linear response, floor-quantized, min 0). |
+| `AttackDamage` | stat def | Outgoing shot damage in milli hp (linear response, floor-quantized, min 0, max 2e9). |
 | `COMBAT_INSPECTOR_ID` | const | Inspector section id for combat entities. |
 | `CombatDied` | event def | Event emitted once when an entity's hp reaches <= 0 (visible to all observers). |
 | `CombatInspection` | type | Inspector section payload emitted by frontline_td:combat. |
 | `CombatShot` | event def | Event emitted when a weapon fires (visible to all observers). |
 | `DamageIntent` | intent def | Damage intent emitted by fire systems and resolved in combat.resolve. |
 | `DamagePayload` | type | target = entity handle, amount = milli damage. |
-| `DamageTaken` | stat def | Incoming damage multiplier in milli hp (hyperbolic diminishing returns, floor-quantized, min 0). |
+| `DamageTaken` | stat def | Incoming damage multiplier in milli hp (hyperbolic diminishing returns, floor-quantized, min 0, max 2e9). |
 | `DiedPayload` | type | Emitted once per entity when its hp drops to 0; cleanup-phase readers (movement, construction) release per-entity resources before combat's own despawn runs. |
-| `FireRate` | stat def | Weapon fire rate in basis points (10000 = 1.0x; linear response, min 0). |
+| `FireRate` | stat def | Weapon fire rate in basis points (10000 = 1.0x; linear response, floor-quantized, min 0, max 1_000_000). |
 | `MaxHealth` | stat def | Entity maximum health in milli hp (linear response, floor-quantized, min 1, max 2e9). |
 | `ShotPayload` | type | Instant shot tracer endpoints and entity handles. |
 | `WeaponRange` | stat def | Effective weapon range in cells (logarithmic scaling, min 0.5, max 256). |
-| `WeaponShotCost` | stat def | Ammo/energy cost per shot in milli units (hyperbolic curve, floor-quantized, min 0). |
+| `WeaponShotCost` | stat def | Ammo/energy cost per shot in milli units (hyperbolic curve, floor-quantized, min 0, max 2e9). |
 
 ## src/features/combat/render/index.ts
 
@@ -175,7 +175,7 @@
 |---|---|---|
 | `CombatModule` | interface |  |
 | `createCombatModule` | function | Create the combat simulation module (fire, resolve, despawn, inspector). |
-| `FireRate` | stat def | Weapon fire rate in basis points (10000 = 1.0x; linear response, min 0). |
+| `FireRate` | stat def | Weapon fire rate in basis points (10000 = 1.0x; linear response, floor-quantized, min 0, max 1_000_000). |
 | `Health` | component def | Entity health component storing current hp, effective max, base max in milli hp, and the last synced modifierEpoch + 1 (0 = force resync). |
 | `healthFraction` | function | hp fraction in basis points; entities without Health read as full. |
 | `roadSegmentParts` | function | Road-segment parts (E1): flat segment hp and a 0.5-cell hit radius. |
@@ -207,7 +207,7 @@
 |---|---|---|
 | `ActivateCommand` | command def | construction.activate: activate blueprint handles for auto-start. |
 | `BuildCost` | stat def | Site material cost scale in basis points (hyperbolic curve, floor-quantized, [0, 1_000_000]). |
-| `BuildSpeed` | stat def | Build and demolish work rate in milli-work per tick (linear response, floor-quantized, min 0). |
+| `BuildSpeed` | stat def | Build and demolish work rate in milli-work per tick (linear response, floor-quantized, min 0, max 2e9). |
 | `CancelCommand` | command def | construction.cancel: blueprint -> despawn; build site -> salvage of delivered materials; finished building -> demolition. |
 | `CONSTRUCTION_INSPECTOR_ID` | const | Inspector section id for construction entities. |
 | `ConstructionCompleted` | event def | Event emitted when a construction site completes (visible to the owning issuer). |
@@ -223,7 +223,7 @@
 | `RoadWorks` | interface | Per-observer road-works snapshot: live segments plus planned projects. |
 | `RoadWorksChannel` | channel def | Snapshot channel carrying live road-build segments and planned road projects per observer. |
 | `SalvageChannel` | channel def | Snapshot channel carrying owner-visible salvage refund piles. |
-| `SalvageRate` | stat def | Demolition salvage refund multiplier in milli cargo (sigmoid curve, floor-quantized, min 0). |
+| `SalvageRate` | stat def | Demolition salvage refund multiplier in milli cargo (sigmoid curve, floor-quantized, min 0, max 2e9). |
 | `STATE_BLUEPRINT` | const | Structures channel row state: unactivated blueprint reservation. |
 | `STATE_DEMOLISHING` | const | Structures channel row state: structure currently being demolished. |
 | `STATE_NAMES` | const | Ordered display state names indexed by StructuresChannel state code. |
@@ -300,17 +300,18 @@
 | `CARGO_CONSTRUCTION` | const | Cargo slot class codes (CargoStore.cls{i}). |
 | `CARGO_PRODUCTION` | const |  |
 | `CARGO_RESERVE` | const |  |
-| `CargoCapacity` | stat def | Cargo store slot capacity in milli (linear response, floor-quantized, [1, 2_000_000_000]; ADR 0067). |
+| `CargoCapacity` | stat def | Cargo store slot capacity in milli (linear response, floor-quantized, [1, MAX_CARGO_MILLI]; ADR 0067). |
 | `cargoClassCode` | function |  |
 | `CargoClassName` | type |  |
 | `ConsumeIntent` | intent def |  |
 | `DepositIntent` | intent def |  |
 | `LOGISTICS_INSPECTOR_ID` | const | Inspector section id for logistics entities. |
 | `LogisticsInspection` | type | Inspector section payload emitted by frontline_td:logistics. |
-| `LogisticsLoad` | stat def | Vehicle cargo load per logistics trip in milli (linear response, floor-quantized, min 1; ADR 0067). |
+| `LogisticsLoad` | stat def | Vehicle cargo load per logistics trip in milli (linear response, floor-quantized, [1, 10_000_000]; ADR 0067). |
 | `LogisticsNetwork` | interface |  |
 | `LogisticsNetworkChannel` | channel def |  |
 | `LogisticsSlotInspection` | type | Single CargoStore slot summary inside a logistics inspection. |
+| `MAX_CARGO_MILLI` | const |  |
 | `ROAD_LAYER_ID` | const | Global road-level layer id (u8): 0 = dirt, >=1 paved level. |
 | `RoadLinkKey` | interface | Stable link identity: the normalized pair of endpoint node handles (smaller first). |
 | `SERVICE_LAYER_ID` | const | Per-faction coverage layer id (u8, perFaction). |
@@ -320,7 +321,7 @@
 | `SLOT_SITE` | const |  |
 | `SLOT_SPAWN_FILLED` | const |  |
 | `StoreTransferPayload` | type | Other features only emit these; logistics is the sole reader/resolver. |
-| `SupplyUpkeep` | stat def | Passive per-cycle slot consumption magnitude in milli (hyperbolic response, floor-quantized, min 0; ADR 0067). |
+| `SupplyUpkeep` | stat def | Passive per-cycle slot consumption magnitude in milli (hyperbolic response, floor-quantized, [0, MAX_CARGO_MILLI]; ADR 0067). |
 | `UNMET_DISCONNECTED` | const |  |
 | `UNMET_INTERCEPTED` | const |  |
 | `UNMET_NO_CAPACITY` | const |  |
@@ -377,7 +378,7 @@
 | `MoveCommand` | command def |  |
 | `MoveIntent` | intent def | Sim-internal order channel (ADR 0008): squads/AI emit these; the resolver validates handle liveness and Mover but not faction (the emitter's responsibility). |
 | `MoveOrdered` | event def | Emitted by the MoveCommand handler with the handles it applied (player override — squads drop these members). |
-| `MoveSpeed` | stat def | Unit movement speed stat in cells/tick (tanh diminishing returns on rate_bp, min 0; ADR 0067). |
+| `MoveSpeed` | stat def | Unit movement speed stat in integer milli-cells/s (tanh diminishing returns on rate_bp, [0, 20_000]; ADR 0067). |
 | `StopIntent` | intent def |  |
 
 ## src/features/movement/sim/index.ts
@@ -385,10 +386,11 @@
 | 名称 | 种类 | 说明 |
 |---|---|---|
 | `createMovementModule` | function |  |
+| `effectiveMoveSpeed` | function | Evaluate MoveSpeed in integer milli-cells/s and convert back to cells/tick. |
 | `MoveCommand` | command def |  |
 | `Mover` | component def |  |
 | `moverComponents` | function | Spawn tuples for a movable entity: callers add Faction/InWorld/UnitKind. |
-| `MoveSpeed` | stat def | Unit movement speed stat in cells/tick (tanh diminishing returns on rate_bp, min 0; ADR 0067). |
+| `MoveSpeed` | stat def | Unit movement speed stat in integer milli-cells/s (tanh diminishing returns on rate_bp, [0, 20_000]; ADR 0067). |
 | `MoveTarget` | component def | One shared pathing goal id + the unit's slot point (cell centre). |
 | `Position` | component def |  |
 
@@ -415,7 +417,7 @@
 | `PRODUCTION_INSPECTOR_ID` | const | Inspector section id for production entities. |
 | `PRODUCTION_STATES` | const | Possible producer operational states. |
 | `ProductionInspection` | type | Inspector section payload emitted by frontline_td:production. |
-| `ProductionSpeed` | stat def | Structure production speed in milli-work per tick (1000 = 1.0x; linear response, floor-quantized, min 0). |
+| `ProductionSpeed` | stat def | Structure production speed in milli-work per tick (1000 = 1.0x; linear response, floor-quantized, min 0, max 2e9). |
 | `ProductionStateName` | type | String state name union derived from PRODUCTION_STATES. |
 
 ## src/features/production/sim/index.ts
@@ -701,7 +703,7 @@
 | `AssaultEliminated` | event def | Event emitted when a participant faction loses its last operational core. |
 | `AssaultEnded` | event def | Event emitted once when the assault match ends; winner is the surviving faction id, -1 for a draw. |
 | `AssaultState` | interface | Per-observer assault match state payload. |
-| `DirectorBreather` | stat def | Breather delay in ticks between assault waves (hyperbolic diminishing returns, floor-quantized, min 20). |
+| `DirectorBreather` | stat def | Breather delay in ticks between assault waves (hyperbolic diminishing returns, floor-quantized, min 20, max 72_000). |
 | `DirectorWaveCap` | stat def | Maximum monster count per assault wave squad (linear response, floor-quantized, min 1, max 64). |
 
 ## src/protocol/index.ts

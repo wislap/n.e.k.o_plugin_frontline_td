@@ -64,9 +64,11 @@ export const LogisticsNode = defineComponent('frontline_td:logistics.node', {
 });
 
 // Marks an under-construction structure; kind is the structure content
-// index. Removed by the site-conversion pass when UnderConstruction goes.
+// index, converted tracks whether operational slots were already installed
+// in onAfterStructural before SiteStore is removed in logistics.resolve.
 export const SiteStore = defineComponent('frontline_td:logistics.site', {
   kind: 'u16',
+  converted: 'u8',
 });
 
 // Fixed attachment for entities that bind to one specific node (road

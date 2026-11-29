@@ -15,9 +15,8 @@ export {
   matchesSubjectTags,
   snapshotFactionStat,
   isContentUnlocked,
-  formatModifierValue,
-  summarizeStatModifiers,
 } from './stats';
+export { formatModifierValue, summarizeStatModifiers } from './stats-format';
 export type {
   ModifierOp,
   StatDef,

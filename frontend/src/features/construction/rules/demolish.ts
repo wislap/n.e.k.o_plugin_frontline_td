@@ -1,7 +1,7 @@
 // Pure demolition/cancellation rules: footprint centering, salvage refund
 // calculation, and selection classification shared by sim and client UI.
 import type { ContentDb, ResolvedStructure } from '../../../content/index';
-import { floorDiv, snapshotFactionStat, type Snapshot } from '../../../core/index';
+import { snapshotFactionStat, type Snapshot } from '../../../core/index';
 import {
   BuildCost,
   STATE_BLUEPRINT,
@@ -26,23 +26,32 @@ export function centeredFootprint(
 }
 
 const BASIS_POINTS_ONE = 10000;
+const MAX_CARGO_MILLI = 2_000_000_000n;
 
-// Refund slots for a demolished building: build cost x salvageBp (scaled by BuildCost & SalvageRate when snapshot is given).
+// Refund slots for a demolished building: build cost x paidCostBp x salvageBp
+// (scaled by SalvageRate and capped at maxPaid when snapshot is given).
 export function demolishRefund(
   kind: ResolvedStructure,
   snapshot?: Snapshot | null,
   faction?: number,
+  paidCostBp?: number,
 ): { cargo: number; milli: number }[] {
   const bp = kind.build?.salvageBp ?? 0;
   const f = faction ?? snapshot?.observer;
   const hasSnapshot = snapshot !== undefined && snapshot !== null && f !== undefined;
-  const costScaleBp = hasSnapshot
-    ? snapshotFactionStat(snapshot, f, BuildCost, BASIS_POINTS_ONE, kind.tags)
-    : BASIS_POINTS_ONE;
+  const costScaleBp =
+    paidCostBp !== undefined
+      ? paidCostBp
+      : hasSnapshot
+        ? snapshotFactionStat(snapshot, f, BuildCost, BASIS_POINTS_ONE, kind.tags)
+        : BASIS_POINTS_ONE;
   return (kind.build?.cost ?? [])
     .map((c) => {
-      const maxPaid = floorDiv(c.milli * costScaleBp, BASIS_POINTS_ONE);
-      const baseSalvage = floorDiv(maxPaid * bp, BASIS_POINTS_ONE);
+      const paidBig = (BigInt(c.milli) * BigInt(costScaleBp)) / 10000n;
+      const maxPaid = Number(
+        paidBig <= 0n ? 0n : paidBig >= MAX_CARGO_MILLI ? MAX_CARGO_MILLI : paidBig,
+      );
+      const baseSalvage = Number((BigInt(maxPaid) * BigInt(bp)) / 10000n);
       const scaled = hasSnapshot
         ? snapshotFactionStat(snapshot, f, SalvageRate, baseSalvage, kind.tags)
         : baseSalvage;
@@ -118,7 +127,8 @@ export function classifyCancelSelection(
     } else if (state === STATE_OPERATIONAL) {
       cancellable.push(h);
       operational.push(h);
-      for (const r of demolishRefund(kind, snapshot, observer)) {
+      const rowPaidBp = structures.paidCostBp[row] ?? BASIS_POINTS_ONE;
+      for (const r of demolishRefund(kind, snapshot, observer, rowPaidBp)) {
         refundByCargo.set(r.cargo, (refundByCargo.get(r.cargo) ?? 0) + r.milli);
       }
     }

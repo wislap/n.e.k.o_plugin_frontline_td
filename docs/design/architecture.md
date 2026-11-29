@@ -268,7 +268,7 @@ frontend/src/
 新武器 = 新数据组合；只有新投送方式才需要在战斗模块新增系统。
 
 ### 6.10 建造
-- 下令即创建建筑实体，挂 `UnderConstruction`（以毫工为单位累加建造进度）；所需材料作为工地的 `CargoStore`，由物流网按"建造"类别送达（ADR 0025）。实现约定见 [ADR 0029](../adr/0029-construction-implementation.md) 与 [ADR 0067](../adr/0067-global-stat-curves-modifier-and-unlock-domains.md)：蓝图预订、激活排队并重验解锁（`requiresUnlock`）、`BuildCost` 统一基点缩放（含工地、道路段与建造菜单）与 `paidCostBp` 拆解上限、拆除残骸、道路工程分段施工。
+- 下令即创建建筑实体，挂 `UnderConstruction`（以毫工为单位累加建造进度）；所需材料作为工地的 `CargoStore`，由物流网按"建造"类别送达（ADR 0025）。实现约定见 [ADR 0029](../adr/0029-construction-implementation.md) 与 [ADR 0067](../adr/0067-global-stat-curves-modifier-and-unlock-domains.md)：蓝图预订、激活排队并重验解锁（`requiresUnlock`）、`BuildCost` 统一基点缩放（含工地、道路段与建造菜单）、`StructuresChannel.paidCostBp` 同步实付拆解上限、拆除残骸、道路工程分段施工。
 - 下令时即占格、挡路、可被攻击；正常运转的系统通过查询排除建造中的实体（`OPERATIONAL_EXCLUDE`）。
 - 修复、升级复用同一机制，物流优先级（生命线固定最高，修复、建造、生产可调）自然成立（修复与升级尚未实现，可调优先级只有建造、生产两档）。
 
@@ -276,9 +276,9 @@ frontend/src/
 Rogue 奖励、前哨加成、相邻加成、补给不足减益、驻防加成、开局携带修饰与科技词条等统一走「三段式全局数值管线（`add -> curve(rate_bp) -> BigInt mult_bp`）」，核心求值与展示汇总在 `core/stats.ts`、域与缓存管理归 kernel，叠加顺序与定量行为确定（[ADR 0067](../adr/0067-global-stat-curves-modifier-and-unlock-domains.md)）。各功能不得各自实现一套。
 
 实现（M3 起见 [ADR 0031](../adr/0031-combat-modifiers-inspect.md)，全局管线与域扩展见 [ADR 0067](../adr/0067-global-stat-curves-modifier-and-unlock-domains.md)）：
-- 统计量由所属功能的 `protocol.ts` 通过 `defineStat(id, spec?)` 声明（规范等价定义幂等），并自带展示元数据（`lowerIsBetter`、`displayUnit`）；`core/stats.ts` 提供单项格式化与三段式净效应汇总辅助，使 `ui/` 壳层无需感知具体功能或玩法统计量即可渲染检视器归因。
-- 实体级修饰通过 `defineModifier(id, stat, op)` 注册为 `{value: i32}` 组件由所属模块 `claimWriter` 后增删写（kernel 通过 `activeEntityModCounts` 为无实体修饰的统计量走快速路径，配合 `ctx.hasEntityModifier` 与组件 `syncedEpoch` 实现无状态上限同步）；阵营级定向修饰与局内解锁通过 `claimModifierDomain` / `claimUnlockDomain` 单写者域按开放 `ContentId` 能力标签（`SubjectTags` 契约组件与 `(faction, tagSet, stat)` 桶缓存，空写入不推进 epoch）注入，并通过内置通道 `FactionModifiersChannel` / `FactionUnlocksChannel` 经 epoch 差量同步给客户端与控制者实现同构求值。
-- 派生上限模块通过 `builder.onAfterStructural` 在结构变更后立即对齐缓存上限（如 `Health.max` 与 `CargoStore.cap`，区分出生一次性 `SLOT_SPAWN_FILLED` 填满与运行期货物守恒）；系统用 `ctx.stat(stat, id, base)` 汇总阵营域与实体组件并执行三段式求值与夹紧量化；`ctx.modifiersOf(id)` 与 `Simulation.inspect` 结合 `builder.bindStat` 的组件相关性门控返回合并后的实体级与阵营级来源清单。
+- 统计量由所属功能的 `protocol.ts` 通过 `defineStat(id, spec?)` 声明（规范等价定义幂等），显式定义与 SoA `i32`/`u32` 存储位宽及物理上限对齐的 `min`/`max` 上下界（如 `MoveSpeed` 统一为整数 milli-cells/s 并受地形单步上限 `max: 20_000` 约束），并自带展示元数据（`lowerIsBetter`、`displayUnit`）；`core/stats.ts` 提供 `BigInt` 顺序无关汇总、单项格式化与三段式净效应汇总辅助，使 `ui/` 壳层无需感知具体功能或玩法统计量即可渲染检视器归因。
+- 实体级修饰通过 `defineModifier(id, stat, op)` 注册为 `{value: i32}` 组件由所属模块 `claimWriter` 后增删写（kernel 通过 `activeEntityModCounts` 为无实体修饰的统计量走快速路径，配合 `ctx.hasEntityModifier` 与组件 `syncedEpoch` 实现无状态上限同步）；阵营级定向修饰与局内解锁通过 `claimModifierDomain` / `claimUnlockDomain` 单写者域按开放 `ContentId` 能力标签（`SubjectTags` 契约组件与 `BigInt` 累加的 `(faction, tagSet, stat)` 桶缓存，空写入不推进 epoch）注入，并通过内置通道 `FactionModifiersChannel` / `FactionUnlocksChannel` 经 `per-observer` epoch 门控差量同步（各观察者仅在己方可见条目变化时递增通道 epoch，隔离战争迷雾下他方隐蔽修饰/解锁变动）给客户端与控制者实现同构求值。
+- 派生上限与结构后置模块通过 `builder.onAfterStructural` 在结构变更后立即对齐缓存上限（如 `Health.max` 与 `CargoStore.cap`，区分出生一次性 `SLOT_SPAWN_FILLED` 填满与运行期货物守恒）并即时完成 `SiteStore` → 运营 `CargoStore` 转换；系统用 `ctx.stat(stat, id, base)` 汇总阵营域与实体组件并执行三段式求值与夹紧量化；`ctx.modifiersOf(id)` 与 `Simulation.inspect` 结合 `builder.bindStat` 的组件相关性门控返回合并后的实体级与阵营级来源清单。
 
 ### 6.12 内容与地图格式
 - 内容用 TS 数据 + `satisfies` 做类型约束，构建时校验。
@@ -328,7 +328,7 @@ Rogue 奖励、前哨加成、相邻加成、补给不足减益、驻防加成�
 
 ### 7.1 总体
 1. **依赖单向流动**，由工具强制。模拟层不知道画面存在，画面不能改模拟状态。
-2. **唯一契约与传输层差量**：模拟层与外界只经由协议（命令、快照、事件）交互。内核始终产出语义完整的观察者快照；差量传输严格收口在 `runtime/worker-handler` 与 `client/sim-client` 边界，涵盖脏网格图层差量以及 `FactionModifiersChannel` / `FactionUnlocksChannel` 的 epoch 门控通道差量（epoch 未变时省略发送、客户端复用上帧引用）。
+2. **唯一契约与传输层差量**：模拟层与外界只经由协议（命令、快照、事件）交互。内核始终产出语义完整的观察者快照；差量传输严格收口在 `runtime/worker-handler` 与 `client/sim-client` 边界，涵盖脏网格图层差量以及 `FactionModifiersChannel` / `FactionUnlocksChannel` 的 `per-observer` epoch 门控通道差量（仅观察者可见载荷变化才递增通道 epoch，未变时省略发送、客户端复用上帧引用）。
 3. **配置驱动**：加内容尽量只加数据。
 4. **索引由代码生成，人只写"为什么"**。
 5. **目标不是"一次设计正确"，而是"错的地方影响小、改起来便宜，腐化一出现就被发现"**。

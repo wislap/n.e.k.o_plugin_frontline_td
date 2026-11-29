@@ -9,28 +9,32 @@ import {
   s,
 } from '../../core/index';
 
-// Vehicle cargo load per logistics trip in milli (linear response, floor-quantized, min 1; ADR 0067).
+export const MAX_CARGO_MILLI = 2_000_000_000;
+
+// Vehicle cargo load per logistics trip in milli (linear response, floor-quantized, [1, 10_000_000]; ADR 0067).
 export const LogisticsLoad = defineStat('frontline_td:logistics.vehicle_load', {
   curve: { kind: 'linear' },
   min: 1,
+  max: 10_000_000,
   quantize: 'floor',
   displayUnit: 'milli',
 });
 
-// Passive per-cycle slot consumption magnitude in milli (hyperbolic response, floor-quantized, min 0; ADR 0067).
+// Passive per-cycle slot consumption magnitude in milli (hyperbolic response, floor-quantized, [0, MAX_CARGO_MILLI]; ADR 0067).
 export const SupplyUpkeep = defineStat('frontline_td:logistics.supply_upkeep', {
   curve: { kind: 'hyperbolic', capBp: 20000, halfAtBp: 10000 },
   min: 0,
+  max: MAX_CARGO_MILLI,
   quantize: 'floor',
   lowerIsBetter: true,
   displayUnit: 'milli',
 });
 
-// Cargo store slot capacity in milli (linear response, floor-quantized, [1, 2_000_000_000]; ADR 0067).
+// Cargo store slot capacity in milli (linear response, floor-quantized, [1, MAX_CARGO_MILLI]; ADR 0067).
 export const CargoCapacity = defineStat('frontline_td:logistics.cargo_capacity', {
   curve: { kind: 'linear' },
   min: 1,
-  max: 2_000_000_000,
+  max: MAX_CARGO_MILLI,
   quantize: 'floor',
   displayUnit: 'milli',
 });

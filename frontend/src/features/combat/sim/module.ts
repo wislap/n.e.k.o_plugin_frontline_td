@@ -5,7 +5,7 @@ import type { EntityHandle, EntityId, FactionId } from '../../../core/index';
 import { floorDiv } from '../../../core/index';
 import type { ReadonlyNumberArray, SimModule, SystemContext } from '../../../kernel/index';
 import { Faction, InWorld, OPERATIONAL_EXCLUDE, UnderConstruction } from '../../../kernel/index';
-import { ConsumeIntent } from '../../logistics/protocol';
+import { CargoCapacity, ConsumeIntent, SLOT_EXPORT, SLOT_SITE } from '../../logistics/protocol';
 import { CARGO_SLOTS, CargoStore, sget } from '../../logistics/sim/index';
 import { Position } from '../../movement/sim/index';
 import {
@@ -80,44 +80,68 @@ function effectiveWeaponRange(ctx: SystemContext, id: EntityId, baseRange: numbe
   return baseRange <= 0 ? 0 : ctx.stat(WeaponRange, id, baseRange);
 }
 
+interface BucketState {
+  buckets: Map<number, number[]>;
+  builtTick: number;
+  minBucketX: number;
+  maxBucketX: number;
+  minBucketY: number;
+  maxBucketY: number;
+  bucketCount: number;
+}
+
 // Create the combat simulation module (fire, resolve, despawn, inspector).
 export function createCombatModule(): CombatModule {
-  // Target bucket grid, reused every tick (lists are emptied in place).
-  const buckets = new Map<number, number[]>();
-  let builtTick = -1;
-  let minBucketX = 0;
-  let maxBucketX = -1;
-  let minBucketY = 0;
-  let maxBucketY = -1;
-  let bucketCount = 0;
+  // Per-SystemContext target bucket grid so shared CombatModule instances
+  // never leak post-movement buckets across Simulation instances.
+  const bucketStates = new WeakMap<SystemContext, BucketState>();
+
+  function bucketState(ctx: SystemContext): BucketState {
+    let st = bucketStates.get(ctx);
+    if (st === undefined) {
+      st = {
+        buckets: new Map<number, number[]>(),
+        builtTick: -1,
+        minBucketX: 0,
+        maxBucketX: -1,
+        minBucketY: 0,
+        maxBucketY: -1,
+        bucketCount: 0,
+      };
+      bucketStates.set(ctx, st);
+    }
+    return st;
+  }
 
   function rebuildBuckets(ctx: SystemContext): void {
+    const st = bucketState(ctx);
     const pos = ctx.read(Position);
-    for (const list of buckets.values()) {
+    for (const list of st.buckets.values()) {
       list.length = 0;
     }
-    minBucketX = Infinity;
-    maxBucketX = -Infinity;
-    minBucketY = Infinity;
-    maxBucketY = -Infinity;
-    bucketCount = 0;
+    st.minBucketX = Infinity;
+    st.maxBucketX = -Infinity;
+    st.minBucketY = Infinity;
+    st.maxBucketY = -Infinity;
+    st.bucketCount = 0;
     const targets = ctx.query([Health, Targetable, Position, InWorld, Faction]);
     for (const id of targets) {
       const gx = Math.floor((pos.x[id] ?? 0) / BUCKET);
       const gy = Math.floor((pos.y[id] ?? 0) / BUCKET);
-      if (gx < minBucketX) minBucketX = gx;
-      if (gx > maxBucketX) maxBucketX = gx;
-      if (gy < minBucketY) minBucketY = gy;
-      if (gy > maxBucketY) maxBucketY = gy;
-      bucketCount += 1;
+      if (gx < st.minBucketX) st.minBucketX = gx;
+      if (gx > st.maxBucketX) st.maxBucketX = gx;
+      if (gy < st.minBucketY) st.minBucketY = gy;
+      if (gy > st.maxBucketY) st.maxBucketY = gy;
+      st.bucketCount += 1;
       const key = gy * 65536 + gx;
-      const list = buckets.get(key);
+      const list = st.buckets.get(key);
       if (list === undefined) {
-        buckets.set(key, [id]);
+        st.buckets.set(key, [id]);
       } else {
         list.push(id);
       }
     }
+    st.builtTick = ctx.tick;
   }
 
   function findNearestHostile(
@@ -129,7 +153,8 @@ export function createCombatModule(): CombatModule {
     excludeId: number,
     filter?: (id: EntityId) => boolean,
   ): EntityId | null {
-    if (bucketCount === 0) {
+    const st = bucketState(ctx);
+    if (st.bucketCount === 0) {
       return null;
     }
     const pos = ctx.read(Position);
@@ -138,15 +163,15 @@ export function createCombatModule(): CombatModule {
     const bx = Math.floor(x / BUCKET);
     const by = Math.floor(y / BUCKET);
     const reach = Math.ceil(radius / BUCKET) + 1;
-    const gy0 = Math.max(minBucketY, by - reach);
-    const gy1 = Math.min(maxBucketY, by + reach);
-    const gx0 = Math.max(minBucketX, bx - reach);
-    const gx1 = Math.min(maxBucketX, bx + reach);
+    const gy0 = Math.max(st.minBucketY, by - reach);
+    const gy1 = Math.min(st.maxBucketY, by + reach);
+    const gx0 = Math.max(st.minBucketX, bx - reach);
+    const gx1 = Math.min(st.maxBucketX, bx + reach);
     let best: EntityId | null = null;
     let bestD = Infinity;
     for (let gy = gy0; gy <= gy1; gy++) {
       for (let gx = gx0; gx <= gx1; gx++) {
-        for (const t of buckets.get(gy * 65536 + gx) ?? []) {
+        for (const t of st.buckets.get(gy * 65536 + gx) ?? []) {
           const tid = t as EntityId;
           // Re-validate component membership before touching fields (ADR 0040):
           // entities may be modified or despawned between phase rebuilds.
@@ -182,9 +207,8 @@ export function createCombatModule(): CombatModule {
     id: 'frontline_td:combat',
 
     nearestHostile(ctx, faction, x, y, radius, filter) {
-      if (builtTick !== ctx.tick) {
+      if (bucketState(ctx).builtTick !== ctx.tick) {
         rebuildBuckets(ctx);
-        builtTick = ctx.tick;
       }
       return findNearestHostile(ctx, faction, x, y, radius, -1, filter);
     },
@@ -301,7 +325,6 @@ export function createCombatModule(): CombatModule {
           syncMaxHealth(ctx);
           // Unconditionally rebuild after movement so firing uses fresh positions.
           rebuildBuckets(ctx);
-          builtTick = ctx.tick;
           const pos = ctx.read(Position);
           const fac = ctx.read(Faction);
           const tar = ctx.read(Targetable);
@@ -366,9 +389,20 @@ export function createCombatModule(): CombatModule {
               for (let i = 0; i < CARGO_SLOTS; i++) {
                 if (
                   sget(store, 'cargo', i, id) === costCargo &&
-                  sget(store, 'amt', i, id) >= costAmount
+                  (sget(store, 'flags', i, id) & (SLOT_SITE | SLOT_EXPORT)) === 0
                 ) {
-                  affordable = true;
+                  const baseCap = sget(store, 'baseCap', i, id);
+                  const liveAmt =
+                    baseCap > 0
+                      ? Math.min(
+                          sget(store, 'amt', i, id),
+                          Math.max(1, ctx.stat(CargoCapacity, id as EntityId, baseCap)),
+                        )
+                      : sget(store, 'amt', i, id);
+                  if (liveAmt >= costAmount) {
+                    affordable = true;
+                    break;
+                  }
                 }
               }
               if (!affordable) {
@@ -400,7 +434,7 @@ export function createCombatModule(): CombatModule {
             const baseCd = wp.cooldown[id] ?? 1;
             const effectiveCd =
               baseCd <= 0 ? 0 : Math.max(1, -floorDiv(-(baseCd * 10000), fireRateBp));
-            weapons.readyAt[id] = ctx.tick + effectiveCd;
+            weapons.readyAt[id] = Math.min(0xffffffff, ctx.tick + effectiveCd);
           }
         },
       });
@@ -436,7 +470,7 @@ export function createCombatModule(): CombatModule {
             }
             const baseAmount = e.p.amount;
             const effectiveAmount = baseAmount <= 0 ? 0 : ctx.stat(DamageTaken, e.id, baseAmount);
-            const after = applyDamage(before, effectiveAmount);
+            const after = Math.max(0, applyDamage(before, effectiveAmount));
             hp.hp[e.id] = after;
             if (after <= 0 && !died.has(e.id)) {
               died.add(e.id);

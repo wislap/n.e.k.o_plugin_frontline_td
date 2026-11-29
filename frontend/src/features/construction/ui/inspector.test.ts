@@ -88,6 +88,7 @@ describe('construction inspector subjects', () => {
       state: Uint8Array.from([STATE_SITE, STATE_OPERATIONAL]),
       progressBp: Uint16Array.from([4000, 10000]),
       hpBp: Uint16Array.from([10000, 8000]),
+      paidCostBp: Uint32Array.from([10000, 10000]),
     };
     const snap = makeSnapshot({ [StructuresChannel.id]: structures });
     const insp: Inspection = {
@@ -240,6 +241,7 @@ describe('construction inspector subjects', () => {
       state: Uint8Array.from([STATE_WAITING, STATE_OPERATIONAL]),
       progressBp: Uint16Array.from([0, 10000]),
       hpBp: Uint16Array.from([10000, 5000]),
+      paidCostBp: Uint32Array.from([10000, 10000]),
     };
     const roadWorks: RoadWorks = {
       segments: {

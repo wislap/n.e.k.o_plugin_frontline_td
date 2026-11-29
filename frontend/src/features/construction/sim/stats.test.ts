@@ -5,7 +5,8 @@ import type { ContentDb } from '../../../content/index';
 import { loadContent } from '../../../content/index';
 import type { EntityHandle, FactionModifierInput } from '../../../core/index';
 import { MILLI, contentId, evaluateStat, floorDiv } from '../../../core/index';
-import type { SimModule } from '../../../kernel/index';
+import { restoreSimulation, type SimModule } from '../../../kernel/index';
+import { CombatDied } from '../../combat/protocol';
 import { CARGO_SLOTS, CargoStore, roadSegmentParts, sget } from '../../logistics/sim/index';
 import {
   ActivateCommand,
@@ -25,6 +26,7 @@ import {
   F1,
   MATERIAL,
   STATION,
+  buildWorld,
   makeWorld,
   run,
   structureInit,
@@ -600,5 +602,159 @@ describe('construction stats and milli-work', () => {
     const convertedIdx = chAfter.x.findIndex((x, i) => x === 18 && chAfter.y[i] === 10);
     expect(convertedIdx).toBeGreaterThanOrEqual(0);
     expect(chAfter.state[convertedIdx]).toBe(2); // STATE_SITE
+  });
+
+  it('BuildCost = 1_000_000 locks paidCostBp across save/restore and clamps salvage with BigInt without i32 overflow', () => {
+    const hugeStation = {
+      ...STATION,
+      build: {
+        cost: [{ cargo: MATERIAL, milli: 30_000_000 }],
+        timeTicks: 1,
+        demolishTicks: 1,
+        salvageBp: 5000,
+        category: 'logistics' as const,
+      },
+    };
+    const hugeDb: ContentDb = {
+      ...DB,
+      structures: {
+        list: DB.structures.list.map((s) => (s.id === STATION.id ? hugeStation : s)),
+        byId: (id) => (id === STATION.id ? hugeStation : DB.structures.byId(id)),
+        byIndex: (idx) => (idx === STATION.index ? hugeStation : DB.structures.byIndex(idx)),
+      },
+    };
+    const makeSiteOpts = (driverMod: SimModule) => ({
+      rows: FLAT,
+      starts: [baseStart(5_000)],
+      extraModules: [driverMod],
+    });
+    const driverA = createDomainDriver([
+      {
+        stat: BuildCost.id,
+        op: 'mult_bp',
+        value: 2_000_000, // clamped to 1_000_000 bp (100x)
+        source: 'frontline_td:test.max_cost',
+      },
+    ]);
+    const wA = makeWorld(makeSiteOpts(driverA.module));
+    wA.issue(PlaceCommand.type, { kind: STATION.id, x: 10, y: 10, blueprint: false });
+    run(wA, 2);
+
+    const chBefore = wA.structures();
+    const rowIdx = chBefore.x.findIndex((x, i) => x === 10 && chBefore.y[i] === 10);
+    expect(rowIdx).toBeGreaterThanOrEqual(0);
+    expect(chBefore.paidCostBp[rowIdx]).toBe(1_000_000);
+    const siteHandle = Number(chBefore.handles[rowIdx]);
+    expect(wA.inspect(siteHandle)?.slots?.[0]?.required).toBe(
+      (STATION.build?.cost[0]?.milli ?? 20_000) * 100,
+    );
+
+    // Save mid-run, drop BuildCost modifier, and restore into wB: paidCostBp must stay 1_000_000!
+    const saved = wA.sim.serialize();
+    const driverB = createDomainDriver([]);
+    const wB = buildWorld(makeSiteOpts(driverB.module));
+    wB.attach(restoreSimulation(wB.config, wB.modules, saved));
+
+    const chRestored = wB.structures();
+    const rIdx = chRestored.x.findIndex((x, i) => x === 10 && chRestored.y[i] === 10);
+    expect(chRestored.paidCostBp[rIdx]).toBe(1_000_000);
+
+    // Completed structure with 30_000_000 milli base cost and paidCostBp = 1_000_000:
+    // 30_000_000 * 1_000_000 / 10_000 = 3_000_000_000 -> BigInt clamped to 2_000_000_000,
+    // 50% salvage = 1_000_000_000 without i32 wraparound even after BuildCost reverts to 1x.
+    const driverC = createDomainDriver([
+      {
+        stat: BuildCost.id,
+        op: 'mult_bp',
+        value: 2_000_000,
+        source: 'frontline_td:test.max_cost',
+      },
+    ]);
+    const wC = buildWorld({
+      db: hugeDb,
+      rows: FLAT,
+      starts: [{ faction: F1, units: [], structures: [{ kind: STATION.index, x: 10, y: 10 }] }],
+    });
+    wC.modules.unshift(driverC.module);
+    wC.open();
+    run(wC, 1);
+    const chC = wC.structures();
+    expect(chC.paidCostBp[0]).toBe(1_000_000);
+    driverC.setModifiers([]);
+    run(wC, 1);
+    expect(wC.structures().paidCostBp[0]).toBe(1_000_000);
+    wC.issue(CancelCommand.type, { targets: [Number(chC.handles[0])] });
+    run(wC, 4);
+    expect(wC.sim.probes()['frontline_td:test.salvage_milli']).toBe(1_000_000_000);
+  });
+
+  it('BuildCost = 0 builds sites with zero required materials and stalls road segments when upstream node dies', () => {
+    const driver = createDomainDriver([
+      {
+        stat: BuildCost.id,
+        op: 'mult_bp',
+        value: -10000, // 0 bp -> zero material cost
+        source: 'frontline_td:test.free_build',
+      },
+    ]);
+    let killUpstream = false;
+    const upstreamKiller: SimModule = {
+      id: 'frontline_td:test.kill_upstream',
+      install(builder) {
+        builder.system({
+          id: 'frontline_td:test.kill_upstream.sys',
+          phase: 'resolve',
+          emits: [CombatDied],
+          run(ctx) {
+            if (!killUpstream) {
+              return;
+            }
+            killUpstream = false;
+            const target = w.handles[0];
+            if (target !== undefined) {
+              ctx.emit(CombatDied, { handle: Number(target), faction: 1 });
+              ctx.despawn(target);
+            }
+          },
+        });
+      },
+    };
+    const w = makeWorld({
+      rows: Array.from({ length: 10 }, () => '.'.repeat(40)),
+      entities: [{ parts: structureInit(BASE, 2, 2) }, { parts: structureInit(STATION, 24, 2) }],
+      starts: [{ faction: F1, units: [], stock: new Map() }],
+      segmentParts: [roadSegmentParts],
+      extraModules: [driver.module, upstreamKiller],
+    });
+
+    // Zero-cost structure site builds with 0 stock and completes in timeTicks.
+    w.issue(PlaceCommand.type, { kind: STATION.id, x: 10, y: 6, blueprint: false });
+    run(w, 2);
+    const siteIdx = w.structures().x.findIndex((x, i) => x === 10 && w.structures().y[i] === 6);
+    const siteHandle = Number(w.structures().handles[siteIdx]);
+    expect(w.structures().paidCostBp[siteIdx]).toBe(0);
+    expect(w.inspect(siteHandle)?.slots?.[0]?.required).toBe(0);
+    run(w, (STATION.build?.timeTicks ?? 120) + 2);
+    expect(w.structures().state[siteIdx]).toBe(3); // STATE_OPERATIONAL
+
+    // Zero-cost road segment starts progressing without stock, then stalls once upstream node dies.
+    w.issue(UpgradeLinksCommand.type, {
+      links: [{ a: Number(w.handles[0]), b: Number(w.handles[1]) }],
+      level: 1,
+    });
+    run(w, 3);
+    expect(w.roadworks().segments.handles.length).toBe(1);
+    const progBeforeKill = w.sim.probes()['frontline_td:test.road_progress_milli'] ?? 0;
+    expect(progBeforeKill).toBeGreaterThan(0);
+
+    // Destroy upstream node (BASE at w.handles[0]): road segment progress must stall completely!
+    killUpstream = true;
+    run(w, 1);
+    const progAtKill = w.sim.probes()['frontline_td:test.road_progress_milli'] ?? 0;
+    run(w, 20);
+    const progAfter = w.sim.probes()['frontline_td:test.road_progress_milli'] ?? 0;
+    expect(progAfter).toBe(progAtKill);
+    expect(w.roadworks().segments.handles.length).toBe(1);
+    expect(w.roadworks().projects.built[0]).toBe(0);
   });
 });

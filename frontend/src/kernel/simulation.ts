@@ -480,6 +480,8 @@ export function createSimulation(config: SimConfig, modules: readonly SimModule[
   i.inOnStart = false;
   applyStructural(i, structuralDeps(i));
   runAfterStructuralHooks(i, startCtx);
+  i.lastChangedLayers = i.changedLayers;
+  i.changedLayers = new Set();
   const sim = createSimulationFrom(i);
   // The initial (pre-tick-0) snapshot represents state before any step.
   i.snapshotCache = { tick: 0, byObserver: new Map() };

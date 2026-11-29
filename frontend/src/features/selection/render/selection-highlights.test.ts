@@ -89,6 +89,7 @@ function makeStructures(
     state: new Uint8Array(rows.map((r) => r.state ?? STATE_OPERATIONAL)),
     progressBp: new Uint16Array(rows.map(() => 10000)),
     hpBp: new Uint16Array(rows.map(() => 10000)),
+    paidCostBp: new Uint32Array(rows.map(() => 10000)),
   };
 }
 

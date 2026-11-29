@@ -297,4 +297,116 @@ describe('unit recipes', () => {
     expect(insp.progress).toBe(5);
     expect(insp.progress).toBeLessThanOrEqual(insp.total);
   });
+
+  it('skips locked entries in multi-unit unitOutput and handles mid-cycle unlock revocation cleanly', () => {
+    const baseCrawler = DB.units.byId('frontline_td:crawler');
+    const baseSpitter = DB.units.byId('frontline_td:spitter');
+    if (baseCrawler === undefined || baseSpitter === undefined) {
+      throw new Error('crawler/spitter missing');
+    }
+    const CRAWLER_UNLOCK = contentId('frontline_td:unlock.crawler');
+    const SPITTER_UNLOCK = contentId('frontline_td:unlock.spitter');
+    const gatedCrawler = { ...baseCrawler, requiresUnlock: CRAWLER_UNLOCK };
+    const gatedSpitter = { ...baseSpitter, requiresUnlock: SPITTER_UNLOCK };
+    const shortHive = {
+      ...HIVE,
+      producer: {
+        inputs: [],
+        outputs: [],
+        unitOutput: [gatedCrawler.id, gatedSpitter.id],
+        timeTicks: 10,
+      },
+    };
+    const customDb: ContentDb = {
+      ...DB,
+      units: {
+        ...DB.units,
+        byId: (id) =>
+          id === gatedCrawler.id
+            ? gatedCrawler
+            : id === gatedSpitter.id
+              ? gatedSpitter
+              : DB.units.byId(id),
+        byIndex: (idx) =>
+          idx === gatedCrawler.index
+            ? gatedCrawler
+            : idx === gatedSpitter.index
+              ? gatedSpitter
+              : DB.units.byIndex(idx),
+      },
+      structures: {
+        ...DB.structures,
+        byId: (id) => (id === HIVE.id ? shortHive : DB.structures.byId(id)),
+        byIndex: (idx) => (idx === HIVE.index ? shortHive : DB.structures.byIndex(idx)),
+      },
+    };
+
+    let unlockedList: string[] = [SPITTER_UNLOCK];
+    let dirty = true;
+    const unlockDriver: SimModule = {
+      id: 'frontline_td:test.multi_unit_unlock',
+      install(builder) {
+        const domain = builder.claimUnlockDomain('frontline_td:test.multi_unit_dom');
+        builder.onStart((ctx) => {
+          ctx.setUnlockDomain(domain, F1, unlockedList);
+          dirty = false;
+        });
+        builder.system({
+          id: 'frontline_td:test.multi_unit_sync',
+          phase: 'command',
+          run(ctx) {
+            if (dirty) {
+              dirty = false;
+              ctx.setUnlockDomain(domain, F1, unlockedList);
+            }
+          },
+        });
+      },
+    };
+
+    const w = makeWorld({
+      rows: FLAT,
+      db: customDb,
+      entities: [{ parts: structureInit(shortHive, 10, 10) }],
+      withUnits: true,
+      extraModules: [unlockDriver],
+    });
+
+    // At tick 0, cycle=0 points to locked crawler -> skips to unlocked spitter!
+    // After 3 ticks, craft is producing spitter; revoke SPITTER_UNLOCK mid-cycle.
+    run(w, 3);
+    expect(w.inspect(0, PRODUCTION_INSPECTOR_ID)).toMatchObject({
+      state: 'producing',
+      nextUnit: gatedSpitter.id,
+    });
+    unlockedList = [];
+    dirty = true;
+
+    // In-flight spitter completes on tick 10 (visible tick 11); next cycle finds ALL units locked.
+    run(w, 9);
+    expect(unitCount(w)).toBe(1);
+    expect(DB.units.byIndex(denseUnits(w.sim, F1).kind[0] ?? -1)?.id).toBe(gatedSpitter.id);
+    expect(w.inspect(0, PRODUCTION_INSPECTOR_ID)).toEqual({
+      state: 'locked',
+      progress: 0,
+      total: 10,
+      missing: [],
+      full: [],
+      nextUnit: gatedCrawler.id,
+    });
+
+    // Advance several ticks while locked: nothing spawns.
+    run(w, 20);
+    expect(unitCount(w)).toBe(1);
+
+    // Unlock ONLY crawler (index 0, while cycle was left at 0) -> produces crawler;
+    // next cycle index 1 (spitter) is locked, so it skips back to crawler!
+    unlockedList = [CRAWLER_UNLOCK];
+    dirty = true;
+    run(w, 25);
+    expect(unitCount(w)).toBe(3);
+    const units = denseUnits(w.sim, F1);
+    expect(DB.units.byIndex(units.kind[1] ?? -1)?.id).toBe(gatedCrawler.id);
+    expect(DB.units.byIndex(units.kind[2] ?? -1)?.id).toBe(gatedCrawler.id);
+  });
 });

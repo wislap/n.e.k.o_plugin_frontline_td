@@ -95,6 +95,7 @@ describe('units inspector subjects', () => {
       state: Uint8Array.from([STATE_OPERATIONAL, STATE_OPERATIONAL, STATE_OPERATIONAL]),
       progressBp: Uint16Array.from([10000, 10000, 10000]),
       hpBp: Uint16Array.from([10000, 10000, 10000]),
+      paidCostBp: Uint32Array.from([10000, 10000, 10000]),
     };
     const view = def('multi_own').resolve({
       db,

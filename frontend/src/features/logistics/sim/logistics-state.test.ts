@@ -11,7 +11,8 @@ import {
   SubjectTags,
   UnderConstruction,
 } from '../../../kernel/index';
-import type { ModifierDomainWriter, SimModule } from '../../../kernel/index';
+import type { ModifierDomainWriter, SimModule, SystemContext } from '../../../kernel/index';
+import type { LinkPath } from './roads';
 import { MoveCommand, MoveSpeed, Position } from '../../movement/sim/index';
 import {
   CARGO_CONSTRUCTION,
@@ -19,11 +20,13 @@ import {
   CARGO_RESERVE,
   CargoCapacity,
   LogisticsLoad,
+  MAX_CARGO_MILLI,
   SLOT_EXPORT,
   SetPrioritiesCommand,
   SupplyUpkeep,
 } from '../protocol';
 import { exportStoreInit, roadSegmentParts, structureParts, unitParts } from './parts';
+import { SiteStore } from './components';
 import { CargoStore, EnergyEmptyModifier, EnergyLowModifier, PowerOutModifier } from './index';
 import {
   CYCLE,
@@ -901,5 +904,237 @@ describe('logistics state', () => {
     // Station-tagged relay delivers 2x (5000 milli) vs untagged depot (2500 milli).
     expect(w.inspect(1)?.slots[0]?.amount).toBe(5000);
     expect(w.inspect(2)?.slots[0]?.amount).toBe(2500);
+  });
+
+  it('clamps LogisticsLoad, SupplyUpkeep, siteStoreInit, exportStoreInit, and networkSnapshot Int32Array fields', () => {
+    expect(MAX_CARGO_MILLI).toBe(2_000_000_000);
+    expect(LogisticsLoad.max).toBe(10_000_000);
+    expect(SupplyUpkeep.max).toBe(MAX_CARGO_MILLI);
+    expect(evaluateStat(LogisticsLoad, 5000, 0, 50_000_000, [])).toBe(10_000_000);
+    expect(evaluateStat(SupplyUpkeep, 1_500_000_000, 0, 10_000, [])).toBe(MAX_CARGO_MILLI);
+
+    const depot = DB.structures.byId('frontline_td:supply_depot');
+    if (depot === undefined || depot.build === undefined) {
+      throw new Error('supply_depot missing');
+    }
+    const hugeCostDepot = {
+      ...depot,
+      build: {
+        ...depot.build,
+        cost: [{ cargo: ENERGY, milli: 50_000_000 }],
+      },
+    };
+    const hugeSite = structureParts(hugeCostDepot, 10, 10, 'site', 0, 1_000_000);
+    const siteStore = hugeSite.find(([ref]) => ref.id === CargoStore.id)?.[1] as Record<
+      string,
+      number
+    >;
+    expect(siteStore['cap0']).toBe(MAX_CARGO_MILLI);
+
+    const hugeExport = exportStoreInit(
+      [
+        { cargo: ENERGY, milli: 3_500_000_000 },
+        { cargo: ENERGY, milli: -500 },
+      ],
+      0,
+    );
+    expect(hugeExport['cap0']).toBe(MAX_CARGO_MILLI);
+    expect(hugeExport['amt0']).toBe(MAX_CARGO_MILLI);
+    expect(hugeExport['cap1']).toBe(0);
+    expect(hugeExport['amt1']).toBe(0);
+
+    // High-vehicle + max LogisticsLoad link quota > 2.14e9 must clamp at MAX_CARGO_MILLI in Int32Array.
+    const w = makeWorld({
+      rows: FLAT,
+      entities: [
+        { parts: nodeParts(4, 4, { connect: 600, service: 10, vehicles: 500, warehouse: true }) },
+        { parts: nodeParts(10, 4, { connect: 600, service: 10, vehicles: 500 }) },
+      ],
+      factionModifiers: new Map([
+        [
+          1,
+          [
+            {
+              stat: LogisticsLoad.id,
+              op: 'add',
+              value: 10_000_000,
+              source: 'frontline_td:test.max_load',
+            },
+          ],
+        ],
+      ]),
+    });
+    run(w.sim, CYCLE);
+    const net = w.network();
+    expect(net.links.quotaOut[0]).toBe(MAX_CARGO_MILLI);
+    expect(net.links.quotaIn[0]).toBe(MAX_CARGO_MILLI);
+  });
+
+  it('converts completed SiteStore immediately in onAfterStructural without 1-tick lag', () => {
+    const depot = DB.structures.byId('frontline_td:supply_depot');
+    if (depot === undefined) {
+      throw new Error('supply_depot missing');
+    }
+    const w = buildWorld({
+      rows: FLAT,
+      entities: [
+        { parts: nodeParts(4, 4, WAREHOUSE) },
+        { parts: [...structureParts(depot, 30, 4, 'site', 0), [UnderConstruction]] },
+      ],
+      factionModifiers: new Map([
+        [
+          1,
+          [
+            {
+              stat: CargoCapacity.id,
+              op: 'rate_bp',
+              value: 5000,
+              source: 'frontline_td:test.depot_cap',
+            },
+          ],
+        ],
+      ]),
+    });
+    w.modules.push({
+      id: 'frontline_td:test.uc_complete',
+      install(builder) {
+        const ucW = builder.claimWriter(UnderConstruction);
+        builder.system({
+          id: 'frontline_td:test.uc_complete.sys',
+          phase: 'construction',
+          run(ctx) {
+            if (ctx.tick === 2) {
+              ctx.removeComponent(ucW, w.handles[1] ?? (0 as EntityHandle));
+            }
+          },
+        });
+        builder.probe('frontline_td:test.has_site', (ctx) => {
+          const id = ctx.resolve(w.handles[1] ?? (0 as EntityHandle));
+          return id !== null && ctx.has(SiteStore, id) ? 1 : 0;
+        });
+      },
+    });
+    w.open();
+    // Tick 0, 1: still under construction.
+    run(w.sim, 2);
+    expect(w.inspect(1)?.slots[0]?.site).toBe(true);
+
+    // Tick 2: UnderConstruction removed in phase 'construction'; onAfterStructural
+    // converts CargoStore immediately before tick 3's logistics phase runs!
+    run(w.sim, 1);
+    const immediate = w.inspect(1);
+    expect(immediate?.slots).toHaveLength(2);
+    expect(immediate?.slots[0]?.site).toBe(false);
+    expect(immediate?.slots[0]?.class).toBe('reserve');
+    expect(immediate?.slots[0]?.capacity).toBe(150_000);
+    expect(immediate?.slots[0]?.amount).toBe(0);
+    expect(w.sim.probes()['frontline_td:test.has_site']).toBe(1);
+
+    // Tick 3: logistics.resolve removes the SiteStore marker while preserving slots.
+    run(w.sim, 1);
+    expect(w.sim.probes()['frontline_td:test.has_site']).toBe(0);
+    expect(w.inspect(1)?.slots[0]?.capacity).toBe(150_000);
+  });
+
+  it('hydrates env.topos lazily after restoreSimulation and isolates mid-cycle resupplyCovered queries', () => {
+    const opts = {
+      rows: FLAT,
+      entities: [
+        { parts: nodeParts(4, 4, WAREHOUSE) },
+        { parts: nodeParts(20, 4, { connect: 400, service: 12, vehicles: 8 }) },
+        { parts: consumerParts(24, 4, storeInit([demandSlot(ENERGY, 5000, CARGO_CONSTRUCTION)])) },
+      ],
+      starts: [{ faction: F1, stock: new Map([[ENERGY, 100]]) }],
+    };
+    const a = makeWorld(opts);
+    run(a.sim, CYCLE + 5);
+    const saved = a.sim.serialize();
+
+    const b = buildWorld(opts);
+    let restoredLink: LinkPath | null = null;
+    b.modules.push({
+      id: 'frontline_td:test.link_probe',
+      install(builder) {
+        builder.system({
+          id: 'frontline_td:test.link_probe.sys',
+          phase: 'orders',
+          run(ctx: SystemContext) {
+            if (restoredLink === null) {
+              restoredLink = b.logistics.linkPath(
+                ctx,
+                F1,
+                Number(b.handles[0]),
+                Number(b.handles[1]),
+              );
+            }
+          },
+        });
+      },
+    });
+    const restored = restoreSimulation(b.config, b.modules, saved);
+    b.attach(restored);
+    b.handles.push(...a.handles);
+
+    // Immediately after restore (0 steps): networkSnapshot and inspectLogistics
+    // hydrate topologies in memory without perturbing changedLayers().
+    const netBefore = b.network();
+    expect(netBefore.nodes.handles.length).toBe(2);
+    expect(netBefore.links.a.length).toBe(1);
+    expect(b.inspect(2)?.attachedNode).toBe(Number(b.handles[1]));
+    expect(restored.changedLayers()).toEqual([]);
+
+    // Stepping once verifies linkPath works mid-cycle right after restore.
+    run(restored, 1);
+    expect(restoredLink).not.toBeNull();
+
+    // Mid-cycle node spawn + resupplyCovered query must see the new node's coverage
+    // via queryTopos WITHOUT drifting env.topos / networkSnapshot link counts!
+    let midCycleCovered = false;
+    const mid = buildWorld({
+      rows: FLAT,
+      entities: [
+        { parts: nodeParts(4, 4, WAREHOUSE) },
+        { parts: nodeParts(20, 4, { connect: 400, service: 12, vehicles: 8 }) },
+      ],
+      starts: [{ faction: F1, stock: new Map([[ENERGY, 100]]) }],
+    });
+    mid.modules.push({
+      id: 'frontline_td:test.mid_cycle_query',
+      install(builder) {
+        builder.system({
+          id: 'frontline_td:test.mid_cycle_query.spawn',
+          phase: 'command',
+          run(ctx) {
+            if (ctx.tick === 3) {
+              ctx.spawn([
+                [Faction, { id: 1 }],
+                [InWorld],
+                ...nodeParts(48, 4, { connect: 400, service: 12, vehicles: 8 }),
+              ]);
+            }
+          },
+        });
+        builder.system({
+          id: 'frontline_td:test.mid_cycle_query.check',
+          phase: 'orders',
+          run(ctx) {
+            if (ctx.tick === 4) {
+              midCycleCovered = mid.logistics.resupplyCovered(ctx, F1, 56.5, 4.5);
+            }
+          },
+        });
+      },
+    });
+    mid.open();
+    run(mid.sim, 5);
+    expect(midCycleCovered).toBe(true);
+    // Cycle-aligned env.topos still has 2 nodes / 1 link matching state.quotaOut (no drift).
+    expect(mid.network().nodes.handles.length).toBe(2);
+    expect(mid.network().links.a.length).toBe(1);
+
+    // At next cycle boundary, logistics.allocate rebuilds env.topos cleanly.
+    run(mid.sim, CYCLE);
+    expect(mid.network().nodes.handles.length).toBe(3);
+    expect(mid.network().links.a.length).toBe(2);
   });
 });

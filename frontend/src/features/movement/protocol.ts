@@ -4,11 +4,13 @@
 // resolved by the movement module at the start of the movement phase.
 import { defineCommand, defineEvent, defineIntent, defineStat, s } from '../../core/index';
 
-// Unit movement speed stat in cells/tick (tanh diminishing returns on rate_bp, min 0; ADR 0067).
+// Unit movement speed stat in integer milli-cells/s (tanh diminishing returns on rate_bp, [0, 20_000]; ADR 0067).
 export const MoveSpeed = defineStat('frontline_td:movement.speed', {
   curve: { kind: 'tanh', maxGainBp: 10000, slopeBp: 10000 },
   min: 0,
-  displayUnit: 'per_tick',
+  max: 20_000,
+  quantize: 'floor',
+  displayUnit: 'milli',
 });
 
 export const MoveCommand = defineCommand(

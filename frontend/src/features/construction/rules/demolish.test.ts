@@ -30,7 +30,7 @@ const OUTPOST = must(DB.structures.byId('frontline_td:outpost'), 'outpost');
 const MATERIAL = must(DB.cargos.byId('frontline_td:material'), 'material').index;
 
 function makeStructures(
-  rows: { handle: number; kind: number; faction: number; state: number }[],
+  rows: { handle: number; kind: number; faction: number; state: number; paidCostBp?: number }[],
 ): ConstructionStructures {
   const n = rows.length;
   const out: ConstructionStructures = {
@@ -42,12 +42,14 @@ function makeStructures(
     state: new Uint8Array(n),
     progressBp: new Uint16Array(n),
     hpBp: new Uint16Array(n),
+    paidCostBp: new Uint32Array(n),
   };
   rows.forEach((r, i) => {
     out.handles[i] = r.handle;
     out.kind[i] = r.kind;
     out.faction[i] = r.faction;
     out.state[i] = r.state;
+    out.paidCostBp[i] = r.paidCostBp ?? 10000;
   });
   return out;
 }
@@ -232,9 +234,10 @@ describe('classifyCancelSelection', () => {
     });
   });
 
-  it('applies BuildCost and SalvageRate modifiers from snapshot to refunds', () => {
+  it('uses row paidCostBp directly and applies SalvageRate modifiers from snapshot to refunds', () => {
     const structures = makeStructures([
-      { handle: 104, kind: STATION.index, faction: 1, state: STATE_OPERATIONAL },
+      { handle: 104, kind: STATION.index, faction: 1, state: STATE_OPERATIONAL, paidCostBp: 6000 },
+      { handle: 105, kind: STATION.index, faction: 1, state: STATE_OPERATIONAL, paidCostBp: 0 },
     ]);
     const snap: Snapshot = {
       tick: toTick(0),
@@ -248,7 +251,7 @@ describe('classifyCancelSelection', () => {
                 domain: 'test',
                 stat: BuildCost.id,
                 op: 'rate_bp',
-                value: -5000,
+                value: 10000, // current BuildCost is 2.0x, ignored for already-built rows
                 source: 'test:cost',
                 tags: [],
                 visibility: 'all',
@@ -270,8 +273,36 @@ describe('classifyCancelSelection', () => {
       layers: {},
       changedLayers: [],
     };
-    const result = classifyCancelSelection(DB, structures, null, 1, [104], snap);
-    // maxPaid = 20000 * 6000 / 10000 = 12000; baseSalvage = 6000; +2000 add = 8000.
+    const result = classifyCancelSelection(DB, structures, null, 1, [104, 105], snap);
+    // row 104: maxPaid = 20000 * 6000 / 10000 = 12000; baseSalvage = 6000; +2000 add = 8000.
+    // row 105 (free capture rebuild): paidCostBp = 0 -> maxPaid = 0 -> 0 refund.
     expect(result.refunds).toEqual([{ cargo: MATERIAL, milli: 8000 }]);
+  });
+
+  it('clamps extreme BuildCost = 1_000_000 refunds with BigInt without i32 overflow', () => {
+    const hugeKind: ResolvedStructure = {
+      ...STATION,
+      index: 98,
+      build: {
+        cost: [{ cargo: MATERIAL, milli: 30_000_000 }],
+        timeTicks: 10,
+        demolishTicks: 10,
+        salvageBp: 5000,
+        category: 'logistics',
+      },
+    };
+    const fakeDb = {
+      ...DB,
+      structures: {
+        ...DB.structures,
+        byIndex: (idx: number) => (idx === 98 ? hugeKind : DB.structures.byIndex(idx)),
+      },
+    };
+    // 30_000 * 1_000_000 / 10_000 = 3_000_000_000 -> clamped to 2_000_000_000; 50% salvage = 1_000_000_000.
+    const structures = makeStructures([
+      { handle: 104, kind: 98, faction: 1, state: STATE_OPERATIONAL, paidCostBp: 1_000_000 },
+    ]);
+    const result = classifyCancelSelection(fakeDb, structures, null, 1, [104]);
+    expect(result.refunds).toEqual([{ cargo: MATERIAL, milli: 1_000_000_000 }]);
   });
 });

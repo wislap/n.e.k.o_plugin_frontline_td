@@ -4,7 +4,7 @@
 // once UnderConstruction is gone.
 import type { ContentDb } from '../../../content/index';
 import type { EntityHandle, EntityId } from '../../../core/index';
-import type { SimBuilder, SystemContext } from '../../../kernel/index';
+import type { SimBuilder, SystemContext, WriteView } from '../../../kernel/index';
 import { UnderConstruction } from '../../../kernel/index';
 import {
   CargoCapacity,
@@ -16,7 +16,51 @@ import {
 } from '../protocol';
 import { CARGO_SLOTS, CargoStore, EMPTY_CARGO, SiteStore } from './components';
 import type { LogisticsEnv } from './env';
-import { sget, sset } from './slots';
+import { sget, sset, type CargoView } from './slots';
+
+function convertCompletedSites(
+  ctx: SystemContext,
+  targetEnv: LogisticsEnv,
+  targetDb: ContentDb,
+): void {
+  const sites = ctx.query([SiteStore], [UnderConstruction]);
+  if (sites.length === 0) {
+    return;
+  }
+  const site = ctx.read(SiteStore);
+  let store: CargoView | null = null;
+  let siteOut: WriteView<{ kind: 'u16'; converted: 'u8' }> | null = null;
+  const targetSync = ctx.modifierEpoch() + 1;
+  for (const id of sites) {
+    if ((site.converted[id] ?? 0) === 1) {
+      continue;
+    }
+    const eid = id as EntityId;
+    const structure = targetDb.structures.byIndex(site.kind[id] ?? 0);
+    if (structure === undefined) {
+      continue;
+    }
+    store ??= ctx.write(targetEnv.cargoW);
+    siteOut ??= ctx.write(targetEnv.siteW);
+    const profiles = structure.stores ?? [];
+    for (let i = 0; i < CARGO_SLOTS; i++) {
+      const p = profiles[i];
+      const baseCap = p?.capacityMilli ?? 0;
+      const cap = baseCap > 0 ? Math.max(1, ctx.stat(CargoCapacity, eid, baseCap)) : 0;
+      sset(store, 'cargo', i, id, p === undefined ? EMPTY_CARGO : p.cargo);
+      sset(store, 'baseCap', i, id, baseCap);
+      sset(store, 'cap', i, id, cap);
+      sset(store, 'amt', i, id, 0);
+      sset(store, 'cls', i, id, p?.cls ?? 0);
+      sset(store, 'flags', i, id, p?.export === true ? SLOT_EXPORT : 0);
+      sset(store, 'since', i, id, p !== undefined && !p.export && cap > 0 ? ctx.tick + 1 : 0);
+      sset(store, 'rate', i, id, p?.rateMilliPerCycle ?? 0);
+      sset(store, 'unmet', i, id, UNMET_NONE);
+    }
+    store.syncedEpoch[id] = ctx.hasEntityModifier(CargoCapacity, eid) ? 0 : targetSync;
+    siteOut.converted[id] = 1;
+  }
+}
 
 export function registerResolve(builder: SimBuilder, env: LogisticsEnv, db: ContentDb): void {
   let lastSyncedTarget = -1;
@@ -78,6 +122,7 @@ export function registerResolve(builder: SimBuilder, env: LogisticsEnv, db: Cont
   }
 
   builder.onAfterStructural((ctx) => {
+    convertCompletedSites(ctx, env, db);
     syncCargoCapacities(ctx, env);
   });
 
@@ -86,9 +131,9 @@ export function registerResolve(builder: SimBuilder, env: LogisticsEnv, db: Cont
     phase: 'logistics',
     reads: [ConsumeIntent, DepositIntent],
     run(ctx) {
+      convertCompletedSites(ctx, env, db);
       syncCargoCapacities(ctx, env);
       const store = ctx.write(env.cargoW);
-      const targetSync = ctx.modifierEpoch() + 1;
       for (const p of ctx.read(ConsumeIntent)) {
         const id = ctx.resolve(p.handle as EntityHandle);
         if (id === null || !ctx.has(CargoStore, id)) {
@@ -122,35 +167,12 @@ export function registerResolve(builder: SimBuilder, env: LogisticsEnv, db: Cont
           }
         }
       }
-      // Site conversion: once UnderConstruction is gone the site slots
-      // become the structure's operational store profile.
-      const site = ctx.read(SiteStore);
+      // Remove SiteStore marker once UnderConstruction is gone and operational slots are live.
       for (const id of ctx.query([SiteStore], [UnderConstruction])) {
-        const structure = db.structures.byIndex(site.kind[id] ?? 0);
         const handle = ctx.handleOf(id as EntityId);
-        if (structure === undefined || handle === null) {
-          continue;
+        if (handle !== null) {
+          ctx.removeComponent(env.siteW, handle);
         }
-        const profiles = structure.stores ?? [];
-        for (let i = 0; i < CARGO_SLOTS; i++) {
-          const p = profiles[i];
-          const baseCap = p?.capacityMilli ?? 0;
-          const cap =
-            baseCap > 0 ? Math.max(1, ctx.stat(CargoCapacity, id as EntityId, baseCap)) : 0;
-          sset(store, 'cargo', i, id, p === undefined ? EMPTY_CARGO : p.cargo);
-          sset(store, 'baseCap', i, id, baseCap);
-          sset(store, 'cap', i, id, cap);
-          sset(store, 'amt', i, id, 0);
-          sset(store, 'cls', i, id, p?.cls ?? 0);
-          sset(store, 'flags', i, id, p?.export === true ? SLOT_EXPORT : 0);
-          sset(store, 'since', i, id, p !== undefined && !p.export && cap > 0 ? ctx.tick + 1 : 0);
-          sset(store, 'rate', i, id, p?.rateMilliPerCycle ?? 0);
-          sset(store, 'unmet', i, id, UNMET_NONE);
-        }
-        store.syncedEpoch[id] = ctx.hasEntityModifier(CargoCapacity, id as EntityId)
-          ? 0
-          : targetSync;
-        ctx.removeComponent(env.siteW, handle);
       }
     },
   });

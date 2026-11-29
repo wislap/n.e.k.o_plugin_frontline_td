@@ -113,15 +113,16 @@ export function gainBp(curve: CurveSpec, xBp: number): number {
 
 function clampRateBp(rateBp: number): number {
   if (!Number.isFinite(rateBp)) {
-    return rateBp;
+    return 0;
   }
-  if (rateBp > Number.MAX_SAFE_INTEGER) {
+  const truncated = Math.trunc(rateBp);
+  if (truncated > Number.MAX_SAFE_INTEGER) {
     return Number.MAX_SAFE_INTEGER;
   }
-  if (rateBp < -Number.MAX_SAFE_INTEGER) {
+  if (truncated < -Number.MAX_SAFE_INTEGER) {
     return -Number.MAX_SAFE_INTEGER;
   }
-  return rateBp;
+  return truncated === 0 ? 0 : truncated;
 }
 
 // Evaluate a multiplicative curve in basis points (10000 = 1.0x).

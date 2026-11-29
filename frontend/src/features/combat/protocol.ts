@@ -3,34 +3,39 @@
 // client (shot tracers) and the cleanup-phase death readers.
 import { defineEvent, defineIntent, defineStat } from '../../core/index';
 
-// Weapon fire rate in basis points (10000 = 1.0x; linear response, min 0).
+// Weapon fire rate in basis points (10000 = 1.0x; linear response, floor-quantized, min 0, max 1_000_000).
 export const FireRate = defineStat('frontline_td:combat.fire_rate', {
   curve: { kind: 'linear' },
   min: 0,
+  max: 1_000_000,
+  quantize: 'floor',
   displayUnit: 'bp',
 });
 
-// Outgoing shot damage in milli hp (linear response, floor-quantized, min 0).
+// Outgoing shot damage in milli hp (linear response, floor-quantized, min 0, max 2e9).
 export const AttackDamage = defineStat('frontline_td:combat.attack_damage', {
   curve: { kind: 'linear' },
   min: 0,
+  max: 2_000_000_000,
   quantize: 'floor',
   displayUnit: 'milli',
 });
 
-// Incoming damage multiplier in milli hp (hyperbolic diminishing returns, floor-quantized, min 0).
+// Incoming damage multiplier in milli hp (hyperbolic diminishing returns, floor-quantized, min 0, max 2e9).
 export const DamageTaken = defineStat('frontline_td:combat.damage_taken', {
   curve: { kind: 'hyperbolic', capBp: 20000, halfAtBp: 10000 },
   min: 0,
+  max: 2_000_000_000,
   quantize: 'floor',
   lowerIsBetter: true,
   displayUnit: 'milli',
 });
 
-// Ammo/energy cost per shot in milli units (hyperbolic curve, floor-quantized, min 0).
+// Ammo/energy cost per shot in milli units (hyperbolic curve, floor-quantized, min 0, max 2e9).
 export const WeaponShotCost = defineStat('frontline_td:combat.weapon_shot_cost', {
   curve: { kind: 'hyperbolic', capBp: 20000, halfAtBp: 10000 },
   min: 0,
+  max: 2_000_000_000,
   quantize: 'floor',
   lowerIsBetter: true,
   displayUnit: 'milli',

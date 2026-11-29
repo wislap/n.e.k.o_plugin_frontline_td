@@ -5,9 +5,9 @@ import type {
   FactionModifierEntry,
   Serializable,
 } from '../core/index';
-import { getStatDef } from '../core/index';
 import type { ComponentRef } from './components';
 import { COMPONENT_REGISTRY, ensureCapacity } from './components';
+import { SubjectTags } from './contracts';
 import { rebuildActiveDomainStatMask, rebuildActiveEntityModCounts } from './domains';
 import { LAYER_REGISTRY } from './layers';
 import type {
@@ -18,6 +18,15 @@ import type {
   SimInternals,
 } from './internals';
 import { ensureComponent, ensureLayer } from './internals';
+import {
+  ensureGenerationsCapacity,
+  restoreModifierDomains,
+  restoreTagSets,
+  restoreUnlockDomains,
+  validateEntitySave,
+  validateSaveHeader,
+  type EntitySave,
+} from './validate-save';
 
 type Dict = Record<string, Serializable>;
 
@@ -26,13 +35,6 @@ type Dict = Record<string, Serializable>;
 // aliveCount and recycling reads dense[aliveCount]), so only the alive SET
 // and the ordered free list are state. This keeps the save decoupled from
 // bitecs' live-order internals.
-type EntitySave = {
-  maxId: number;
-  alive: number[]; // sorted ascending
-  free: number[]; // dense[aliveCount..] in order
-  generations: number[];
-  data: Record<string, Record<string, Record<string, number>>>;
-};
 
 // serialize() must be called at a tick boundary: the structural queue is
 // empty there by construction; anything else is a bug.
@@ -243,6 +245,7 @@ function copyEnvelope(envelope: CommandEnvelope): {
 // - During the `format: 1` prototype phase (ADR 0022, ADR 0023), saves are pinned
 //   to the current build's schemas rather than carrying dead migration tables.
 export function restoreState(i: SimInternals, raw: Serializable): void {
+  validateSaveHeader(raw);
   const state = raw as unknown as {
     format: number;
     tick: number;
@@ -274,101 +277,17 @@ export function restoreState(i: SimInternals, raw: Serializable): void {
     moduleStates: Record<string, Serializable>;
     controllerStates?: Record<string, Serializable>;
   };
-  if (state.format !== 1) {
-    throw new Error(`unsupported save format ${state.format}`);
-  }
   i.tick = state.tick;
 
-  i.tagSets = state.tagSets.map((tags) => [...tags]);
-  i.tagSetMap.clear();
-  for (let idx = 0; idx < i.tagSets.length; idx++) {
-    i.tagSetMap.set((i.tagSets[idx] ?? []).join('\0'), idx);
-  }
+  restoreTagSets(i, state.tagSets);
   i.modifierEpoch = state.modifierEpoch;
   i.unlockEpoch = state.unlockEpoch;
   const knownFactions = new Set<number>(i.factionList);
-  i.modifierDomains.clear();
-  for (const [domainId, byFaction] of Object.entries(state.modifierDomains)) {
-    if (!i.modifierDomainOwners.has(domainId)) {
-      throw new Error(`save references unknown modifier domain '${domainId}'`);
-    }
-    const domainMap = new Map<number, FactionModifierEntry[]>();
-    for (const [faction, entries] of Object.entries(byFaction)) {
-      const factionId = Number(faction);
-      if (
-        !Number.isInteger(factionId) ||
-        String(factionId) !== faction ||
-        !knownFactions.has(factionId)
-      ) {
-        throw new Error(
-          `save modifier domain '${domainId}' references unknown faction '${faction}'`,
-        );
-      }
-      if (!Array.isArray(entries)) {
-        throw new Error(`save modifier domain '${domainId}' entries must be an array`);
-      }
-      for (const entry of entries) {
-        if (getStatDef(entry.stat) === undefined) {
-          throw new Error(
-            `save modifier domain '${domainId}' references unknown stat '${entry.stat}'`,
-          );
-        }
-        const op: string = entry.op;
-        if (op !== 'add' && op !== 'rate_bp' && op !== 'mult_bp') {
-          throw new Error(`save modifier domain '${domainId}' has invalid op '${op}'`);
-        }
-        const tags: unknown = entry.tags;
-        if (!Array.isArray(tags) || tags.some((tag) => typeof tag !== 'string')) {
-          throw new Error(`save modifier domain '${domainId}' has invalid tags`);
-        }
-        const visibility: string = entry.visibility;
-        if (visibility !== 'all' && visibility !== 'faction') {
-          throw new Error(
-            `save modifier domain '${domainId}' has invalid visibility '${visibility}'`,
-          );
-        }
-      }
-      domainMap.set(
-        factionId,
-        entries.map((entry) => ({
-          domain: entry.domain,
-          stat: entry.stat,
-          op: entry.op,
-          value: entry.value,
-          source: entry.source,
-          tags: [...entry.tags],
-          visibility: entry.visibility,
-        })),
-      );
-    }
-    i.modifierDomains.set(domainId, domainMap);
-  }
+  restoreModifierDomains(i, state.modifierDomains, knownFactions);
   // Rebuild mask immediately after restoring modifierDomains so module/controller
   // load hooks that evaluate stats see the active domain mask.
   rebuildActiveDomainStatMask(i);
-  i.unlockDomains.clear();
-  for (const [domainId, byFaction] of Object.entries(state.unlockDomains)) {
-    if (!i.unlockDomainOwners.has(domainId)) {
-      throw new Error(`save references unknown unlock domain '${domainId}'`);
-    }
-    const domainMap = new Map<number, string[]>();
-    for (const [faction, ids] of Object.entries(byFaction)) {
-      const factionId = Number(faction);
-      if (
-        !Number.isInteger(factionId) ||
-        String(factionId) !== faction ||
-        !knownFactions.has(factionId)
-      ) {
-        throw new Error(`save unlock domain '${domainId}' references unknown faction '${faction}'`);
-      }
-      const rawIds: unknown = ids;
-      if (!Array.isArray(rawIds) || rawIds.some((id) => typeof id !== 'string')) {
-        throw new Error(`save unlock domain '${domainId}' unlock ids must be a string array`);
-      }
-      domainMap.set(factionId, [...ids]);
-    }
-    i.unlockDomains.set(domainId, domainMap);
-  }
+  restoreUnlockDomains(i, state.unlockDomains, knownFactions);
   i.statBucketCache.clear();
   i.factionModifiersSnapshotCache.clear();
   i.factionUnlocksSnapshotCache.clear();
@@ -376,7 +295,7 @@ export function restoreState(i: SimInternals, raw: Serializable): void {
   // Reproduce bitecs entity-index recycling: allocate ids 1..maxId, then
   // remove the dead ids in REVERSE saved free-list order so each lands back
   // at the new aliveCount (dense[aliveCount + k] === free[k]).
-  const saved = state.entities;
+  const saved = validateEntitySave(state.entities);
   for (let n = 0; n < saved.maxId; n++) {
     addEntity(i.world);
   }
@@ -395,6 +314,7 @@ export function restoreState(i: SimInternals, raw: Serializable): void {
   ) {
     throw new Error('entity index reconstruction failed: free/alive sets do not match the save');
   }
+  ensureGenerationsCapacity(i, saved.generations.length);
   for (let id = 0; id < saved.generations.length; id++) {
     i.generations[id] = saved.generations[id] ?? 0;
   }
@@ -407,6 +327,12 @@ export function restoreState(i: SimInternals, raw: Serializable): void {
       const ref = i.componentDefs.get(refId) ?? COMPONENT_REGISTRY.get(refId);
       if (ref === undefined) {
         throw new Error(`save references unknown component '${refId}'`);
+      }
+      if (ref === SubjectTags) {
+        const tagSetId = values['id'] ?? 0;
+        if (!Number.isInteger(tagSetId) || tagSetId < 0 || tagSetId >= i.tagSets.length) {
+          throw new RangeError(`save entity ${id} references out-of-range tagSetId ${tagSetId}`);
+        }
       }
       const storage = ensureComponent(i, ref);
       ensureCapacity(ref, storage, id + 1);

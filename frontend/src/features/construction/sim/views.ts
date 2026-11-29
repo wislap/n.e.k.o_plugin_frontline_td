@@ -10,6 +10,7 @@ import { CARGO_SLOTS, CargoStore, sget } from '../../logistics/sim/index';
 import { SLOT_SITE } from '../../logistics/protocol';
 import { Position } from '../../movement/sim/index';
 import {
+  BuildCost,
   CONSTRUCTION_INSPECTOR_ID,
   SalvageChannel,
   StructuresChannel,
@@ -129,6 +130,7 @@ export function registerConstructionViews(
       state: new Uint8Array(n),
       progressBp: new Uint16Array(n),
       hpBp: new Uint16Array(n),
+      paidCostBp: new Uint32Array(n),
     };
     rows.forEach((r, i) => {
       out.handles[i] = Number(ctx.handleOf(r.id as EntityId) ?? 0);
@@ -152,6 +154,12 @@ export function registerConstructionViews(
           : r.state === STATE_BLUEPRINT || r.state === STATE_WAITING
             ? 10000
             : (healthBp?.(ctx, r.id) ?? 10000);
+      out.paidCostBp[i] =
+        r.state === STATE_BLUEPRINT || r.state === STATE_WAITING
+          ? ctx.factionStat(observer, BuildCost, 10000, db.structures.byIndex(r.kind)?.tags)
+          : r.state === STATE_RUIN
+            ? 0
+            : (st.paidCostBp[r.id] ?? 10000);
     });
     return out;
   });

@@ -14,10 +14,11 @@ import {
 } from '../../../kernel/index';
 import type { SimModule } from '../../../kernel/index';
 import { CargoStore, EnergyEmptyModifier, PowerOutModifier } from '../../logistics/sim/index';
+import { CargoCapacity, SLOT_EXPORT, SLOT_SITE } from '../../logistics/protocol';
 import { MoveCommand, MoveTarget } from '../../movement/sim/index';
 import { StructuresChannel } from '../../construction/protocol';
 import type { ConstructionStructures } from '../../construction/protocol';
-import { FireRate, Health } from './index';
+import { FireRate, Health, healthFraction } from './index';
 import {
   AttackDamage,
   CombatDied,
@@ -1016,5 +1017,121 @@ describe('ADR 0067 combat stats and MaxHealth epoch sync', () => {
       [MaxHealth.id, DamageTaken.id, FireRate.id, AttackDamage.id, WeaponRange.id].sort(),
     );
     expect([...statsOf(3)].sort()).toEqual([MaxHealth.id, DamageTaken.id].sort());
+  });
+
+  it('clamps overkill > 2.14e9 to Health.hp = 0 and healthFraction = 0 bp without i32 wraparound', () => {
+    let observedHp = -1;
+    let observedFrac = -1;
+    const overkillMod: SimModule = {
+      id: 'frontline_td:test.overkill',
+      install(builder) {
+        builder.system({
+          id: 'frontline_td:test.overkill.emit',
+          phase: 'combat_intent',
+          emits: [DamageIntent],
+          run(ctx) {
+            const h = w.handles[0];
+            if (ctx.tick === 0 && h !== undefined) {
+              // > 2_147_483_647 so naive i32 subtraction would wrap positive.
+              ctx.emit(DamageIntent, { target: Number(h), amount: 3_000_000_000 });
+            }
+          },
+        });
+        builder.system({
+          id: 'frontline_td:test.overkill.read',
+          phase: 'cleanup',
+          run(ctx) {
+            const h = w.handles[0];
+            if (ctx.tick === 0 && h !== undefined) {
+              const id = ctx.resolve(h);
+              if (id !== null && ctx.has(Health, id)) {
+                observedHp = ctx.read(Health).hp[id] ?? -1;
+                observedFrac = healthFraction(ctx, id);
+              }
+            }
+          },
+        });
+      },
+    };
+    const w = makeWorld({
+      rows: FLAT,
+      factions: [1, 2],
+      entities: [{ parts: robotInit(ROBOT, 10, 10), faction: 2 }],
+      extraModules: [overkillMod],
+    });
+    run(w, 1);
+    expect(observedHp).toBe(0);
+    expect(observedFrac).toBe(0);
+    expect(w.events(DIED)).toHaveLength(1);
+    expect(w.alive(0)).toBe(-1);
+  });
+
+  it('ignores SLOT_SITE/SLOT_EXPORT slots and clamps ammo by live CargoCapacity during combat.fire', () => {
+    // Give turret a full-looking ammo slot flagged as SLOT_EXPORT and another flagged as SLOT_SITE:
+    // weapon cost-gating must NOT treat export/site slots as spendable ammo.
+    const exportSiteOnly = (comp: unknown, init: Record<string, number>) =>
+      comp === CargoStore
+        ? {
+            ...init,
+            amt0: 20_000,
+            amt1: 0,
+            cargo2: AMMO,
+            baseCap2: 0,
+            cap2: 10_000,
+            amt2: 10_000,
+            flags2: SLOT_EXPORT,
+            cargo3: AMMO,
+            baseCap3: 0,
+            cap3: 10_000,
+            amt3: 10_000,
+            flags3: SLOT_SITE,
+          }
+        : init;
+    const wExport = makeWorld({
+      rows: FLAT,
+      factions: [1, 2],
+      entities: [
+        { parts: structureInit(TURRET, 10, 10, exportSiteOnly) },
+        { parts: robotInit(ROBOT, 14, 10), faction: 2 },
+      ],
+    });
+    run(wExport, 10);
+    const turretShotsExport = wExport
+      .events(SHOT)
+      .filter((p) => (p as { from: number }).from === Number(wExport.handles[0]));
+    expect(turretShotsExport).toHaveLength(0);
+
+    // Mid-tick CargoCapacity shrink: slot holds 10_000 stored amt, but CargoCapacity drops to 500
+    // (less than 1000 shot cost) before logistics syncs cap -> combat.fire must refuse to fire.
+    const shrinkCapMod: SimModule = {
+      id: 'frontline_td:test.shrink_cap',
+      install(builder) {
+        const domain = builder.claimModifierDomain('frontline_td:test.shrink_cap_dom');
+        builder.onStart((ctx) => {
+          ctx.setModifierDomain(domain, F1, [
+            {
+              stat: CargoCapacity.id,
+              op: 'mult_bp',
+              value: -9900, // 0.01x -> 40_000 * 0.01 = 400 < 1000 shot cost
+              source: 'frontline_td:test.shrink',
+            },
+          ]);
+        });
+      },
+    };
+    const wShrink = makeWorld({
+      rows: FLAT,
+      factions: [1, 2],
+      entities: [
+        { parts: structureInit(TURRET, 10, 10, ammo(10_000)) },
+        { parts: robotInit(ROBOT, 14, 10), faction: 2 },
+      ],
+      extraModules: [shrinkCapMod],
+    });
+    run(wShrink, 10);
+    const turretShotsShrink = wShrink
+      .events(SHOT)
+      .filter((p) => (p as { from: number }).from === Number(wShrink.handles[0]));
+    expect(turretShotsShrink).toHaveLength(0);
   });
 });

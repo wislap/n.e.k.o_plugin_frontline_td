@@ -4,10 +4,11 @@
 // change.
 import { defineEvent, defineSnapshotChannel, defineStat } from '../../core/index';
 
-// Capture contribution rate per tick in milli-log units (linear response, floor-quantized, min 0).
+// Capture contribution rate per tick in milli-log units (linear response, floor-quantized, min 0, max 2e9).
 export const CaptureSpeed = defineStat('frontline_td:capture.speed', {
   curve: { kind: 'linear' },
   min: 0,
+  max: 2_000_000_000,
   quantize: 'floor',
   displayUnit: 'raw',
 });

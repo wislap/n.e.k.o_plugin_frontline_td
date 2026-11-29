@@ -137,6 +137,7 @@ interface InspectSection {
     class: string;
     unmet: string;
     export: boolean;
+    site: boolean;
     fromReserve: boolean;
   }[];
   bottleneck: number;

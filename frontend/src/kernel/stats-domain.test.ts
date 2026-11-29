@@ -538,7 +538,7 @@ describe('kernel modifier & unlock domains, SubjectTags, and snapshots', () => {
     expect(simB.hash()).toBe(simA.hash());
     expect(simB.probes()).toEqual(simA.probes());
     expect(readChannel(simB.snapshot(F1), FactionUnlocksChannel)).toEqual({
-      epoch: 3,
+      epoch: 2,
       unlocks: ['frontline_td:unit.tier1', 'frontline_td:unit.tier2', 'frontline_td:unit.tier3'],
     });
   });

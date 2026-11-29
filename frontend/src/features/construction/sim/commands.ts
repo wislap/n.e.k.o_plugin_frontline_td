@@ -82,12 +82,8 @@ export function registerConstructionCommands(
       }
       targets.push(id);
     }
-    if (sawLocked) {
-      ctx.reject('locked');
-      return;
-    }
     if (targets.length === 0) {
-      ctx.reject('no_targets');
+      ctx.reject(sawLocked ? 'locked' : 'no_targets');
       return;
     }
     const w = ctx.write(env.blueprintW);

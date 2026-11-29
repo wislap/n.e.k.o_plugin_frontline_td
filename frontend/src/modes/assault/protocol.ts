@@ -12,10 +12,11 @@ export const DirectorWaveCap = defineStat('frontline_td:assault.director_wave_ca
   displayUnit: 'raw',
 });
 
-// Breather delay in ticks between assault waves (hyperbolic diminishing returns, floor-quantized, min 20).
+// Breather delay in ticks between assault waves (hyperbolic diminishing returns, floor-quantized, min 20, max 72_000).
 export const DirectorBreather = defineStat('frontline_td:assault.director_breather', {
   curve: { kind: 'hyperbolic', capBp: 20000, halfAtBp: 10000 },
   min: 20,
+  max: 72_000,
   quantize: 'floor',
   lowerIsBetter: true,
   displayUnit: 'ticks',

@@ -3,8 +3,8 @@
 // Recipes come from the structure kind's resolved producer profile.
 import type { ContentDb } from '../../../content/index';
 import { floorDiv, MILLI, toFactionId } from '../../../core/index';
-import type { EntityId } from '../../../core/index';
-import type { SimModule } from '../../../kernel/index';
+import type { EntityId, FactionId } from '../../../core/index';
+import type { SimModule, SystemContext } from '../../../kernel/index';
 import { Faction, InWorld, OPERATIONAL_EXCLUDE, UnderConstruction } from '../../../kernel/index';
 import { ConsumeIntent, DepositIntent, SLOT_EXPORT } from '../../logistics/protocol';
 import { CARGO_SLOTS, CargoStore, sget } from '../../logistics/sim/index';
@@ -42,6 +42,27 @@ function hasExportRoom(store: CargoRead, id: number, cargo: number, milli: numbe
     }
   }
   return false;
+}
+
+// Scan unitOutput starting at `cycle % len` and pick the first unlocked unit.
+function pickUnlockedUnit(
+  db: ContentDb,
+  ctx: SystemContext,
+  faction: FactionId,
+  unitOutput: readonly string[],
+  cycle: number,
+): { baseIdx: number; chosenIdx: number; offset: number; unitId: string } | null {
+  const len = unitOutput.length;
+  const baseIdx = cycle % len;
+  for (let offset = 0; offset < len; offset++) {
+    const chosenIdx = (baseIdx + offset) % len;
+    const unitId = unitOutput[chosenIdx];
+    const unitKind = unitId !== undefined ? db.units.byId(unitId) : undefined;
+    if (unitId !== undefined && ctx.isUnlocked(faction, unitKind?.requiresUnlock)) {
+      return { baseIdx, chosenIdx, offset, unitId };
+    }
+  }
+  return null;
 }
 
 export function createProductionModule(db: ContentDb): SimModule {
@@ -90,10 +111,18 @@ export function createProductionModule(db: ContentDb): SimModule {
             if (progress === 0) {
               const unitOutput = recipe.unitOutput;
               if (unitOutput !== undefined && unitOutput.length > 0) {
-                const nextUnitId = unitOutput[(prodR.cycle[id] ?? 0) % unitOutput.length];
-                const unitKind = nextUnitId !== undefined ? db.units.byId(nextUnitId) : undefined;
-                if (!ctx.isUnlocked(toFactionId(fac.id[id] ?? 0), unitKind?.requiresUnlock)) {
+                const picked = pickUnlockedUnit(
+                  db,
+                  ctx,
+                  toFactionId(fac.id[id] ?? 0),
+                  unitOutput,
+                  prodR.cycle[id] ?? 0,
+                );
+                if (picked === null) {
                   continue;
+                }
+                if (picked.offset > 0) {
+                  prod.cycle[id] = picked.chosenIdx;
                 }
               }
               const ready =
@@ -175,22 +204,26 @@ export function createProductionModule(db: ContentDb): SimModule {
         }
         const progress = prodR.progress[id] ?? 0;
         const unitOutput = recipe.unitOutput;
-        const nextUnit =
-          unitOutput !== undefined && unitOutput.length > 0
-            ? unitOutput[(prodR.cycle[id] ?? 0) % unitOutput.length]
-            : undefined;
-        if (progress === 0 && nextUnit !== undefined) {
-          const faction = ctx.has(Faction, id) ? toFactionId(fac.id[id] ?? 0) : toFactionId(0);
-          const unitKind = db.units.byId(nextUnit);
-          if (!ctx.isUnlocked(faction, unitKind?.requiresUnlock)) {
-            return {
-              state: 'locked',
-              progress: 0,
-              total: timeTicks,
-              missing: [],
-              full: [],
-              nextUnit,
-            } satisfies ProductionInspection;
+        let nextUnit: string | undefined;
+        if (unitOutput !== undefined && unitOutput.length > 0) {
+          const baseIdx = (prodR.cycle[id] ?? 0) % unitOutput.length;
+          if (progress === 0) {
+            const faction = ctx.has(Faction, id) ? toFactionId(fac.id[id] ?? 0) : toFactionId(0);
+            const picked = pickUnlockedUnit(db, ctx, faction, unitOutput, prodR.cycle[id] ?? 0);
+            if (picked === null) {
+              const baseNext = unitOutput[baseIdx];
+              return {
+                state: 'locked',
+                progress: 0,
+                total: timeTicks,
+                missing: [],
+                full: [],
+                ...(baseNext !== undefined ? { nextUnit: baseNext } : {}),
+              } satisfies ProductionInspection;
+            }
+            nextUnit = picked.unitId;
+          } else {
+            nextUnit = unitOutput[baseIdx];
           }
         }
         const missing = recipe.inputs

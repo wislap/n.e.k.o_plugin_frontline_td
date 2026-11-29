@@ -81,6 +81,10 @@ export function createConstructionModule(
         segmentParts: options.segmentParts ?? [],
         ruinParts: options.ruinParts ?? [],
       };
+      env.reservations.clear();
+      env.projects.clear();
+      env.nextProjectId = 1;
+      env.pendingDemolish.clear();
 
       // Tag/spawn-only components this module owns but never writes
       // fields of (ADR 0047).
@@ -290,7 +294,10 @@ export function createConstructionModule(
               st.x[id] ?? 0,
               st.y[id] ?? 0,
               'site',
-              kind.capture.rebuildTicks,
+              {
+                totalTicks: kind.capture.rebuildTicks,
+                freeSite: true,
+              },
             );
           }
         },

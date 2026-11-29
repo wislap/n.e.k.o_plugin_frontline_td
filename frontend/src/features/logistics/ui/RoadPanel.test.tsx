@@ -232,4 +232,73 @@ describe('RoadPanel', () => {
     expect(stalledHtml).toContain('>—<');
     expect(stalledHtml).not.toContain('road.time');
   });
+
+  it('computes high-cost road previews via BigInt and clamps at 2_000_000_000 milli without RangeError', () => {
+    // 4 cells * 1_500_000_000 milli * 2_000_000 bp / 10_000 > MAX_SAFE_INTEGER;
+    // floorDiv would throw RangeError, BigInt computes cleanly and clamps to 2_000_000_000 (2_000_000 units).
+    const highCostDb = {
+      ...db,
+      logistics: {
+        ...db.logistics,
+        roadLevels: db.logistics.roadLevels.map((lvl, idx) =>
+          idx === 1 && lvl.cost !== undefined && lvl.cost[0] !== undefined
+            ? { ...lvl, cost: [{ cargo: lvl.cost[0].cargo, milli: 1_500_000_000 }] }
+            : lvl,
+        ),
+      },
+    };
+    const snap: Snapshot = {
+      tick: toTick(5),
+      observer: toFactionId(1),
+      channels: {
+        [LogisticsNetworkChannel.id]: makeNetwork(),
+        [FactionModifiersChannel.id]: {
+          epoch: 1,
+          byFaction: {
+            1: [
+              {
+                domain: 'test',
+                stat: BuildCost.id,
+                op: 'add',
+                value: 990_000,
+                source: 'test.road_surcharge',
+                tags: [ROAD_SEGMENT_TAGS[0]],
+                visibility: 'faction',
+              },
+              {
+                domain: 'test',
+                stat: BuildCost.id,
+                op: 'mult_bp',
+                value: 10000,
+                source: 'test.road_double',
+                tags: [ROAD_SEGMENT_TAGS[0]],
+                visibility: 'faction',
+              },
+            ],
+          },
+        },
+      },
+      events: [],
+      layers: {
+        [ROAD_LAYER_ID]: new Uint8Array(16),
+      },
+      changedLayers: [],
+    };
+    const client = {
+      snapshots: () => ({ previous: null, latest: snap, receivedAt: 0, intervalMs: 0 }),
+      subscribe: () => () => undefined,
+    } as unknown as SimClient;
+    const ctx = { db: highCostDb, client, map: null, isHostile: () => false } as HudContext;
+
+    useInteractionStore.getState().enterRoad();
+    useRoadToolStore.getState().setRoadSel([{ a: 1, b: 2 }]);
+
+    const html = renderToStaticMarkup(
+      <IntentContext.Provider value={noopRouter}>
+        <RoadPanel ctx={ctx} />
+      </IntentContext.Provider>,
+    );
+    expect(html).toContain('road.cells:n=4');
+    expect(html).toContain('road.cost:n=2000000,cargo=cargo.material');
+  });
 });

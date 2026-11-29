@@ -12,8 +12,8 @@
 - `protocol.ts`：三项 `StatDef`——`BuildSpeed`（`linear`）、
   `BuildCost`（`hyperbolic`）、`SalvageRate`（`sigmoid`）（ADR 0067）；
   `PlaceCommand`/`ActivateCommand`/`CancelCommand`/`UpgradeLinksCommand`、
-  `ConstructionCompleted`（issuer 可见）、`StructuresChannel`/`SalvageChannel`/
-  `RoadWorksChannel`、`CONSTRUCTION_INSPECTOR_ID` 与状态码。
+  `ConstructionCompleted`（issuer 可见）、`StructuresChannel`（含 `paidCostBp`）/
+  `SalvageChannel`/`RoadWorksChannel`、`CONSTRUCTION_INSPECTOR_ID` 与状态码。
 - `rules/index.ts`：`checkFootprint`/`checkRange`、`FOOTPRINT_CODES`/
   `RANGE_CODES`、`PlacementView`/`makePlacementView`（幽灵预览与 eval 共用）、
   `classifyCancelSelection`/`demolishRefund` 等纯规则。
@@ -49,16 +49,17 @@
   `not_connected`/`hostile_zone`/`occupied`/`reserved`/`units_in_way`/`terrain`/`locked`）。
 - 建造/拆除/道路段进度按毫工基准经 `BuildSpeed` 推进，建造受已交付材料封顶；
   工地、道路段（`frontline_td:kind.road_segment`）与 `BuildMenu` 统一以基点比例
-  经 `BuildCost` 缩放材料需求，拆除返还按 `paidCostBp` 还原实付额再经 `SalvageRate`
-  缩放并硬性钳制不超过实付额（封堵折扣套利，ADR 0067）。
+  经 `BuildCost` 缩放材料需求，`StructuresChannel.paidCostBp` 同步实付比例给客户端；
+  拆除返还按 `paidCostBp` 还原实付额再经 `SalvageRate` 缩放并钳制不超过实付额
+  （免费占领重建 `paidCostBp = 0`，封堵折扣与免费重建套利，ADR 0067）。
 - 取消工地按已交付量退款、拆除生成废料 export 槽；`salvage`/
   `frontline_td:construction.roadworks` 仅观察者己方可见，`structures` 经注入
   `VisibilityQuery` 过滤（ADR 0039）。
 - 带 `capture` 档案的结构死亡生成 `Ruin`（无 `Faction`、占地保持封锁）；敌对
   运营 `exclusion` 结构周围禁建（`hostile_zone`）。
 - `UpgradeLinksCommand` 校验等级与己方链路、跳过重复与已达标格并拒绝空批；
-  道路项目按上游→下游逐段施工，完工铺路，取消退已交付材料进 `Salvage`
-  （已铺格不回滚），战毁 `RoadSegment` 终止项目且不掉废料。
+  道路项目按上游→下游逐段施工（遇 `upstream` 节点失效触发死节点守卫），完工铺路，
+  取消退已交付材料进 `Salvage`（已铺格不回滚），战毁 `RoadSegment` 终止项目且不掉废料。
 
 ## 对应设计
 - [ADR 0012](../../../../docs/adr/0012-construction-as-entity.md)、

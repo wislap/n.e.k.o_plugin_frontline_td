@@ -3,10 +3,11 @@
 // structures/salvage/roadworks snapshot channels, and state/reason codes.
 import { defineCommand, defineEvent, defineSnapshotChannel, defineStat, s } from '../../core/index';
 
-// Build and demolish work rate in milli-work per tick (linear response, floor-quantized, min 0).
+// Build and demolish work rate in milli-work per tick (linear response, floor-quantized, min 0, max 2e9).
 export const BuildSpeed = defineStat('frontline_td:construction.build_speed', {
   curve: { kind: 'linear' },
   min: 0,
+  max: 2_000_000_000,
   quantize: 'floor',
   displayUnit: 'milli',
 });
@@ -21,10 +22,11 @@ export const BuildCost = defineStat('frontline_td:construction.build_cost', {
   displayUnit: 'bp',
 });
 
-// Demolition salvage refund multiplier in milli cargo (sigmoid curve, floor-quantized, min 0).
+// Demolition salvage refund multiplier in milli cargo (sigmoid curve, floor-quantized, min 0, max 2e9).
 export const SalvageRate = defineStat('frontline_td:construction.salvage_rate', {
   curve: { kind: 'sigmoid', maxGainBp: 10000, slopeBp: 10000 },
   min: 0,
+  max: 2_000_000_000,
   quantize: 'floor',
   displayUnit: 'milli',
 });
@@ -165,6 +167,8 @@ export interface ConstructionStructures {
   progressBp: Uint16Array;
   // 10000 until combat (batch C) adds health.
   hpBp: Uint16Array;
+  // BuildCost bp paid at spawn (0 for ruins and free rebuilds).
+  paidCostBp: Uint32Array;
 }
 
 // Snapshot channel carrying visible structures and own blueprints per observer.

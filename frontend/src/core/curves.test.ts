@@ -146,4 +146,13 @@ describe('curves', () => {
       );
     }
   });
+
+  it('sanitizes non-finite and fractional rateBp inputs without throwing', () => {
+    for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, -0]) {
+      expect(evaluateCurveMulBp(undefined, bad)).toBe(10000);
+      expect(evaluateCurveOffset(undefined, bad)).toBe(0);
+    }
+    expect(evaluateCurveMulBp(undefined, 2500.9)).toBe(12500);
+    expect(evaluateCurveOffset(undefined, -1234.7)).toBe(-1234);
+  });
 });

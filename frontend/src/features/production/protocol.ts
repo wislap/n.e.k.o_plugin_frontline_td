@@ -1,10 +1,11 @@
 // Production protocol: inspector contract for structure producers.
 import { defineStat } from '../../core/index';
 
-// Structure production speed in milli-work per tick (1000 = 1.0x; linear response, floor-quantized, min 0).
+// Structure production speed in milli-work per tick (1000 = 1.0x; linear response, floor-quantized, min 0, max 2e9).
 export const ProductionSpeed = defineStat('frontline_td:production.speed', {
   curve: { kind: 'linear' },
   min: 0,
+  max: 2_000_000_000,
   quantize: 'floor',
   displayUnit: 'milli',
 });

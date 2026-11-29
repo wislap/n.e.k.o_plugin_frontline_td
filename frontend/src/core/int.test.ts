@@ -6,6 +6,7 @@ import {
   expMicro,
   floorDiv,
   lnMilli,
+  lnMilliBig,
   MILLI,
   mulDiv,
 } from './int';
@@ -87,8 +88,12 @@ describe('int', () => {
     expect(lnMilli(Number.MAX_SAFE_INTEGER - 1)).toBe(29829);
   });
 
-  it('lnMilli rejects values below 1000 in dev', () => {
+  it('lnMilli rejects values below 1000 in dev and lnMilliBig guards <= 1000n', () => {
     expect(() => lnMilli(999)).toThrow(RangeError);
+    expect(lnMilliBig(1000n)).toBe(0);
+    expect(lnMilliBig(0n)).toBe(0);
+    expect(lnMilliBig(-1000n)).toBe(0);
+    expect(lnMilliBig(-999999n)).toBe(0);
   });
 
   it('expMicro matches reference fixed-point values and clamps extremes', () => {

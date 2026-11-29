@@ -16,7 +16,6 @@ import {
   FactionModifiersChannel,
   MILLI,
   TICKS_PER_SECOND,
-  floorDiv,
   readChannel,
   readLayer,
   snapshotFactionStat,
@@ -159,9 +158,11 @@ function RoadPanelConnected({ ctx }: HudPanelProps) {
       MILLI,
       ROAD_SEGMENT_TAGS,
     );
-    const scaledCostMilli = floorDiv(
-      p.cellsToPave * materialPerCell * costScaleBp,
-      BASIS_POINTS_ONE,
+    const rawScaledCost =
+      (BigInt(materialPerCell) * BigInt(p.cellsToPave) * BigInt(costScaleBp)) /
+      BigInt(BASIS_POINTS_ONE);
+    const scaledCostMilli = Number(
+      rawScaledCost > 2_000_000_000n ? 2_000_000_000n : rawScaledCost < 0n ? 0n : rawScaledCost,
     );
     return {
       ...p,

@@ -46,6 +46,7 @@ function spawnRoadSegment(
   const mid = cells[cells.length >> 1] ?? 0;
   const faction = p.faction as FactionId;
   const totalTicks = Math.max(1, cells.length * (lvl.ticksPerCell ?? 1));
+  const total = Math.min(2_000_000_000, totalTicks * MILLI);
   const costBp = ctx.factionStat(faction, BuildCost, 10000, ROAD_SEGMENT_TAGS);
   const desc: RoadSegmentDesc = {
     level: p.level,
@@ -53,10 +54,11 @@ function spawnRoadSegment(
     totalTicks,
     hp: lvl.segmentHp ?? 1,
     cost: (lvl.cost ?? [])
-      .map((c) => ({
-        cargo: c.cargo,
-        milli: floorDiv(c.milli * cells.length * costBp, 10000),
-      }))
+      .map((c) => {
+        const raw = (BigInt(c.milli) * BigInt(cells.length) * BigInt(costBp)) / 10000n;
+        const milli = Number(raw <= 0n ? 0n : raw >= 2_000_000_000n ? 2_000_000_000n : raw);
+        return { cargo: c.cargo, milli };
+      })
       .filter((c) => c.milli > 0),
     node: p.upstream,
     // Last mile = cumulative path cost to the segment's far end.
@@ -68,7 +70,7 @@ function spawnRoadSegment(
     [SubjectTags, { id: ctx.internTags(ROAD_SEGMENT_TAGS) }],
     [Position, { x: (mid % w) + 0.5, y: ((mid / w) | 0) + 0.5 }],
     [UnderConstruction],
-    [Construction, { progress: 0, total: totalTicks * MILLI, mode: MODE_BUILD }],
+    [Construction, { progress: 0, total, mode: MODE_BUILD }],
     [RoadSegment, { project: pid }],
     ...env.segmentParts.flatMap((f) => f(desc, ctx.tick)),
   ]);
@@ -222,6 +224,9 @@ export function registerRoads(
         const p = env.projects.get(pi);
         const handle = ctx.handleOf(id as EntityId);
         if (p === undefined || handle === null) {
+          continue;
+        }
+        if (!ctx.isValid(p.upstream as EntityHandle)) {
           continue;
         }
         const total = consR.total[id] ?? MILLI;

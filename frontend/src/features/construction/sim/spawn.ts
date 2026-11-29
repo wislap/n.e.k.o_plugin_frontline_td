@@ -40,13 +40,14 @@ export function spawnStructure(
   x: number,
   y: number,
   phase: StructurePhase,
-  // Site build total override: capture rebuilds use rebuildTicks
-  // because the structure has no build cost (time-only progress).
-  totalTicks?: number,
+  // Optional overrides: capture rebuilds supply rebuildTicks and freeSite: true
+  // because captured ruins rebuild with zero material cost.
+  opts?: { totalTicks?: number; freeSite?: boolean },
 ): EntityHandle {
   const paidCostBp =
-    phase === 'site' ? ctx.factionStat(faction, BuildCost, 10000, kind.tags) : 10000;
-  const siteTicks = Math.max(1, totalTicks ?? kind.build?.timeTicks ?? 1);
+    opts?.freeSite === true ? 0 : ctx.factionStat(faction, BuildCost, 10000, kind.tags);
+  const siteTicks = Math.max(1, opts?.totalTicks ?? kind.build?.timeTicks ?? 1);
+  const total = Math.min(2_000_000_000, siteTicks * MILLI);
   const init: SpawnInit = [
     [Faction, { id: faction }],
     [InWorld],
@@ -55,10 +56,7 @@ export function spawnStructure(
     ...env.parts.flatMap((p) => p(kind, x, y, phase, ctx.tick, paidCostBp)),
     ...(phase === 'complete' && kind.core === true ? ([[Core]] as const) : []),
     ...(phase === 'site'
-      ? ([
-          [UnderConstruction],
-          [Construction, { progress: 0, total: siteTicks * MILLI, mode: MODE_BUILD }],
-        ] as const)
+      ? ([[UnderConstruction], [Construction, { progress: 0, total, mode: MODE_BUILD }]] as const)
       : []),
   ];
   const handle = ctx.spawn(init);

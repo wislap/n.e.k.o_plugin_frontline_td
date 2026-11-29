@@ -152,23 +152,74 @@ export function createLogisticsModule(
   }
 
   const topos = new Map<number, FactionTopo>();
+  const queryTopos = new Map<number, FactionTopo>();
   const topoNodeIds = new Map<number, number[]>();
+  const queryTopoNodeIds = new Map<number, number[]>();
   let topoAllDirty = true;
   const topoDirtyFactions = new Set<number>();
+  let needsPostRestoreTopo = false;
 
   let env: LogisticsEnv;
+
+  function resetDerivedTopos(markRestore: boolean): void {
+    topos.clear();
+    queryTopos.clear();
+    topoNodeIds.clear();
+    queryTopoNodeIds.clear();
+    topoDirtyFactions.clear();
+    topoAllDirty = true;
+    if (markRestore) {
+      needsPostRestoreTopo = true;
+    }
+  }
+
+  function ensureToposHydrated(ctx: SystemContext): void {
+    if (!needsPostRestoreTopo) {
+      return;
+    }
+    needsPostRestoreTopo = false;
+    topos.clear();
+    queryTopos.clear();
+    topoNodeIds.clear();
+    queryTopoNodeIds.clear();
+    for (const f of ctx.factions()) {
+      const ids = collectNodeIds(ctx, f);
+      const topo = buildFactionTopo(
+        nodeListOf(ctx, ids),
+        terrain,
+        env.groundCls,
+        env.roads,
+        env.roadMult,
+        env.roadVersion,
+      );
+      refreshMultipliers(env, topo);
+      topos.set(f, topo);
+      topoNodeIds.set(f, ids);
+    }
+  }
 
   return {
     id: 'frontline_td:logistics',
     blockersChanged(cells, blocked) {
       if (!blocked) {
         topoAllDirty = true;
+        queryTopos.clear();
+        queryTopoNodeIds.clear();
         return;
       }
       for (const [f, topo] of topos) {
         for (const c of cells) {
           if ((topo.sensitive[c.y * terrain.width + c.x] ?? 0) !== 0) {
             topoDirtyFactions.add(f);
+            break;
+          }
+        }
+      }
+      for (const [f, qTopo] of queryTopos) {
+        for (const c of cells) {
+          if ((qTopo.sensitive[c.y * terrain.width + c.x] ?? 0) !== 0) {
+            queryTopos.delete(f);
+            queryTopoNodeIds.delete(f);
             break;
           }
         }
@@ -185,30 +236,52 @@ export function createLogisticsModule(
       if (!terrain.inBounds(x, y)) {
         return false;
       }
+      ensureToposHydrated(ctx);
       const ids = collectNodeIds(ctx, faction);
       const prev = topoNodeIds.get(faction);
-      let topo = topos.get(faction);
+      const cached = topos.get(faction);
       const stale =
-        topo === undefined ||
+        cached === undefined ||
         topoAllDirty ||
         topoDirtyFactions.has(faction) ||
         prev === undefined ||
         prev.length !== ids.length ||
         prev.some((v, i) => v !== ids[i]);
+      let topo: FactionTopo | undefined = cached;
       if (stale) {
-        // Pure read-only lazy build: never mutate `topoNodeIds` or write
-        // `ServiceLayer` here so `orders` before `logistics` (or post-restore)
-        // never perturbs cycle layer change tracking.
-        topo = buildFactionTopo(
-          nodeListOf(ctx, ids),
-          terrain,
-          env.groundCls,
-          env.roads,
-          env.roadMult,
-          env.roadVersion,
-        );
-        topos.set(faction, topo);
-        topoDirtyFactions.add(faction);
+        const qPrev = queryTopoNodeIds.get(faction);
+        const qCached = queryTopos.get(faction);
+        if (
+          qCached !== undefined &&
+          qPrev !== undefined &&
+          qPrev.length === ids.length &&
+          qPrev.every((v, i) => v === ids[i])
+        ) {
+          topo = qCached;
+        } else {
+          // Pure read-only lazy build: never mutate `topoNodeIds` or write
+          // `ServiceLayer` here so `orders` before `logistics` (or post-restore)
+          // never perturbs cycle layer change tracking. When `topos` already
+          // holds the cycle-aligned topology, keep mid-cycle rebuilds in
+          // `queryTopos` so `state.quotaOut`/`volOut`/`intercept` stay aligned.
+          topo = buildFactionTopo(
+            nodeListOf(ctx, ids),
+            terrain,
+            env.groundCls,
+            env.roads,
+            env.roadMult,
+            env.roadVersion,
+          );
+          if (topos.has(faction)) {
+            queryTopos.set(faction, topo);
+            queryTopoNodeIds.set(faction, ids);
+          } else {
+            topos.set(faction, topo);
+            topoDirtyFactions.add(faction);
+            queryTopos.set(faction, topo);
+            queryTopoNodeIds.set(faction, ids);
+          }
+        }
       }
       if (topo === undefined) {
         return false;
@@ -261,8 +334,12 @@ export function createLogisticsModule(
       return linkPathQuery(env, ctx, faction, a, b);
     },
     install(builder) {
+      states.clear();
+      resetDerivedTopos(false);
+      needsPostRestoreTopo = false;
       const cargoW: ComponentWriter<CargoFields> = builder.claimWriter(CargoStore);
-      const siteW: ComponentWriter<{ kind: 'u16' }> = builder.claimWriter(SiteStore);
+      const siteW: ComponentWriter<{ kind: 'u16'; converted: 'u8' }> =
+        builder.claimWriter(SiteStore);
       const lowW: ModWriter = builder.claimWriter(EnergyLowModifier);
       const emptyW: ModWriter = builder.claimWriter(EnergyEmptyModifier);
       const powerOutW: ModWriter = builder.claimWriter(PowerOutModifier);
@@ -321,6 +398,7 @@ export function createLogisticsModule(
         layerW,
         topos,
         topoNodeIds,
+        ensureToposHydrated,
         stateOf,
         attachOf: (ctx, topo, id, px, py) => attachOf(env, ctx, topo, id, px, py),
         roads: new Uint8Array(terrain.width * terrain.height),
@@ -381,7 +459,7 @@ export function createLogisticsModule(
               intercept: [...raw.intercept],
             });
           }
-          topoAllDirty = true;
+          resetDerivedTopos(true);
         },
       });
 
@@ -389,7 +467,7 @@ export function createLogisticsModule(
         save: () => saveRoads(env),
         load: (data) => {
           loadRoads(env, data);
-          topoAllDirty = true;
+          resetDerivedTopos(true);
         },
       });
 
@@ -414,6 +492,9 @@ export function createLogisticsModule(
         everyTicks: env.cfg.cycleTicks,
         offset: 0,
         run(ctx) {
+          needsPostRestoreTopo = false;
+          queryTopos.clear();
+          queryTopoNodeIds.clear();
           for (const f of ctx.factions()) {
             const ids = collectNodeIds(ctx, f);
             const prev = topoNodeIds.get(f);

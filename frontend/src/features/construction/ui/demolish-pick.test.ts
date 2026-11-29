@@ -21,6 +21,7 @@ import {
   type ConstructionStructures,
   type RoadWorks,
 } from '../protocol';
+import { classifyCancelSelection } from '../rules/index';
 import { pickDemolishableAt, pickDemolishableByRay } from './demolish-pick';
 
 const db = loadContent();
@@ -52,6 +53,7 @@ const ownDepot: ConstructionStructures = {
   state: Uint8Array.from([STATE_OPERATIONAL]),
   progressBp: new Uint16Array(1).fill(10000),
   hpBp: new Uint16Array(1).fill(10000),
+  paidCostBp: new Uint32Array(1).fill(10000),
 };
 
 describe('pickDemolishableAt', () => {
@@ -70,6 +72,7 @@ describe('pickDemolishableAt', () => {
       ]),
       progressBp: Uint16Array.from([10000, 10000, 0, 10000]),
       hpBp: Uint16Array.from([10000, 10000, 10000, 10000]),
+      paidCostBp: Uint32Array.from([10000, 10000, 0, 10000]),
     };
     const roadWorks: RoadWorks = {
       segments: {
@@ -122,6 +125,7 @@ describe('pickDemolishableAt', () => {
       state: Uint8Array.from([STATE_DEMOLISHING]),
       progressBp: Uint16Array.from([5000]),
       hpBp: Uint16Array.from([10000]),
+      paidCostBp: Uint32Array.from([10000]),
     };
     expect(
       pickDemolishableAt(
@@ -158,7 +162,7 @@ describe('3D ray-volume demolish picking', () => {
     expect(demolishable?.handle).toBe(100);
   });
 
-  it('passes snapshot so demolish refund previews reflect BuildCost and SalvageRate modifiers', () => {
+  it('passes snapshot so demolish refund previews reflect SalvageRate modifiers while ignoring current BuildCost', () => {
     const baseCostMilli = DEPOT.build?.cost[0]?.milli ?? 0;
     const baseSalvageBp = DEPOT.build?.salvageBp ?? 0;
     const snap = snapshot({
@@ -189,7 +193,8 @@ describe('3D ray-volume demolish picking', () => {
         },
       },
     });
-    const maxPaid = floorDiv(baseCostMilli * 5000, 10000);
+    // ownDepot was built with paidCostBp = 10000; current BuildCost modifier (-5000) does not alter its refund ceiling.
+    const maxPaid = baseCostMilli;
     const baseSalvage = floorDiv(maxPaid * baseSalvageBp, 10000);
     const expectedRefund = Math.min(maxPaid, baseSalvage + 2000);
     const pick = pickDemolishableAt(db, snap, OBSERVER, 10.5, 10.5);
@@ -215,5 +220,43 @@ describe('3D ray-volume demolish picking', () => {
     expect(rayPick?.refunds).toEqual([
       { cargo: DEPOT.build?.cost[0]?.cargo ?? 0, milli: expectedRefund },
     ]);
+  });
+
+  it('computes demolish refund previews from locked paidCostBp = 5000 when snapshot BuildCost is 10000', () => {
+    const baseCostMilli = DEPOT.build?.cost[0]?.milli ?? 0;
+    const baseSalvageBp = DEPOT.build?.salvageBp ?? 0;
+    const halfPaidDepot: ConstructionStructures = {
+      ...ownDepot,
+      paidCostBp: Uint32Array.from([5000]),
+    };
+    const snap = snapshot({
+      [StructuresChannel.id]: halfPaidDepot,
+      [FactionModifiersChannel.id]: {
+        epoch: 1,
+        byFaction: {
+          [OBSERVER]: [],
+        },
+      },
+    });
+    const maxPaid = floorDiv(baseCostMilli * 5000, 10000);
+    const expectedRefund = floorDiv(maxPaid * baseSalvageBp, 10000);
+    const cargo = DEPOT.build?.cost[0]?.cargo ?? 0;
+
+    expect(classifyCancelSelection(db, halfPaidDepot, null, OBSERVER, [100], snap).refunds).toEqual(
+      [{ cargo, milli: expectedRefund }],
+    );
+    expect(pickDemolishableAt(db, snap, OBSERVER, 10.5, 10.5)?.refunds).toEqual([
+      { cargo, milli: expectedRefund },
+    ]);
+
+    const heights = new Uint8Array(MAP_DIMS.width * MAP_DIMS.height);
+    const ray = {
+      origin: { x: 11, y: 3.36, z: 16 },
+      dir: { x: 0, y: -2.66, z: -5 },
+    };
+    expect(
+      pickDemolishableByRay(db, MAP_DIMS, heights, 0.5, ray, { x: 11, y: 9.68 }, snap, OBSERVER)
+        ?.refunds,
+    ).toEqual([{ cargo, milli: expectedRefund }]);
   });
 });

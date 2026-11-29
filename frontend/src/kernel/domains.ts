@@ -47,12 +47,19 @@ export interface DomainInternals {
   activeEntityModCounts: number[];
   scratchMultBp: number[];
   statBindings: Map<string, ((ctx: SystemContext, id: EntityId) => boolean)[]>;
-  factionModifiersSnapshotCache: Map<number, { epoch: number; value: FactionModifiersSnapshot }>;
-  factionUnlocksSnapshotCache: Map<number, { epoch: number; value: FactionUnlocksSnapshot }>;
+  factionModifiersSnapshotCache: Map<
+    number,
+    { checkedEpoch: number; observerEpoch: number; value: FactionModifiersSnapshot }
+  >;
+  factionUnlocksSnapshotCache: Map<
+    number,
+    { checkedEpoch: number; observerEpoch: number; value: FactionUnlocksSnapshot }
+  >;
 }
 
 const EMPTY_NUMBERS: readonly number[] = [];
 const STAT_BASIS_POINTS_ONE = 10000;
+const MAX_SAFE_INT_BIG = BigInt(Number.MAX_SAFE_INTEGER);
 
 function compareCodeUnit(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
@@ -80,8 +87,10 @@ export function isAliveEntity(i: DomainInternals, id: number): boolean {
   );
 }
 
-function clampSafeInt(value: number): number {
-  return Math.min(Number.MAX_SAFE_INTEGER, Math.max(-Number.MAX_SAFE_INTEGER, value));
+function clampBigToSafeInt(v: bigint): number {
+  if (v > MAX_SAFE_INT_BIG) return Number.MAX_SAFE_INTEGER;
+  if (v < -MAX_SAFE_INT_BIG) return -Number.MAX_SAFE_INTEGER;
+  return Number(v);
 }
 
 function stringArraysEqual(a: readonly string[], b: readonly string[]): boolean {
@@ -232,10 +241,12 @@ function setDomainFactionEntries<T>(
 }
 
 function invalidateModifierCaches(i: DomainInternals): void {
+  if (i.modifierEpoch >= 0xfffffffe) {
+    throw new RangeError('modifierEpoch overflow (max 0xfffffffe)');
+  }
   i.modifierEpoch += 1;
   i.statBucketCache.clear();
   rebuildActiveDomainStatMask(i);
-  i.factionModifiersSnapshotCache.clear();
 }
 
 export function setModifierDomain(
@@ -282,7 +293,6 @@ export function setUnlockDomain(
   const canonical = canonicalizeUnlocks(unlockedIds);
   if (setDomainFactionEntries(i.unlockDomains, writer.id, faction, canonical, stringArraysEqual)) {
     i.unlockEpoch += 1;
-    i.factionUnlocksSnapshotCache.clear();
   }
 }
 
@@ -301,20 +311,24 @@ function computeStatBucket(
   statId: string,
   subjectTags: readonly string[],
 ): StatBucket {
-  let add = 0;
-  let rateBp = 0;
+  let addBig = 0n;
+  let rateBig = 0n;
   const multBp: number[] = [];
   for (const domainMap of i.modifierDomains.values()) {
     const entries = domainMap.get(faction);
     if (entries === undefined) continue;
     for (const entry of entries) {
       if (entry.stat !== statId || !matchesSubjectTags(entry.tags, subjectTags)) continue;
-      if (entry.op === 'add') add += entry.value;
-      else if (entry.op === 'rate_bp') rateBp += entry.value;
+      if (entry.op === 'add') addBig += BigInt(entry.value);
+      else if (entry.op === 'rate_bp') rateBig += BigInt(entry.value);
       else multBp.push(entry.value);
     }
   }
-  return { add, rateBp: clampSafeInt(rateBp), multBp };
+  return {
+    add: clampBigToSafeInt(addBig),
+    rateBp: clampBigToSafeInt(rateBig),
+    multBp,
+  };
 }
 
 function getStatBucket(
@@ -376,15 +390,15 @@ export function evalEntityStat(
   id: EntityId,
   base: number,
 ): number {
-  let add = 0;
-  let rateBp = 0;
+  let addBig = 0n;
+  let rateBig = 0n;
   let bucketMultBp: readonly number[] = EMPTY_NUMBERS;
   if (i.hasAnyDomainModifiers && i.activeDomainStatMask[stat.index] === 1) {
     const meta = getEntityFactionAndTags(i, id);
     if (meta !== null) {
       const bucket = getStatBucket(i, meta.faction, stat, meta.tagSetId, meta.subjectTags);
-      add = bucket.add;
-      rateBp = bucket.rateBp;
+      addBig = BigInt(bucket.add);
+      rateBig = BigInt(bucket.rateBp);
       if (bucket.multBp.length > 0) bucketMultBp = bucket.multBp;
     }
   }
@@ -397,8 +411,8 @@ export function evalEntityStat(
       const storage = i.storages.get(source);
       if (storage === undefined || !hasComponent(i.world, id, source)) continue;
       const value = storage.fields['value']?.[id] ?? 0;
-      if (source.op === 'add') add += value;
-      else if (source.op === 'rate_bp') rateBp += value;
+      if (source.op === 'add') addBig += BigInt(value);
+      else if (source.op === 'rate_bp') rateBig += BigInt(value);
       else {
         if (multBp === bucketMultBp) {
           i.scratchMultBp.length = 0;
@@ -409,7 +423,8 @@ export function evalEntityStat(
       }
     }
   }
-  rateBp = clampSafeInt(rateBp);
+  const add = clampBigToSafeInt(addBig);
+  const rateBp = clampBigToSafeInt(rateBig);
   if (add === 0 && rateBp === 0 && multBp.length === 0 && stat.quantize === 'none') {
     let clamped =
       (stat.curve.mode ?? 'mul') === 'mul' && !Number.isSafeInteger(base)
@@ -492,12 +507,26 @@ export function modifiersOfEntity(
   );
 }
 
+function modifierByFactionEqual(
+  factions: readonly number[],
+  a: Readonly<Record<number, readonly FactionModifierEntry[]>>,
+  b: Readonly<Record<number, readonly FactionModifierEntry[]>>,
+): boolean {
+  if (Object.keys(a).length !== Object.keys(b).length) return false;
+  for (const faction of factions) {
+    const ae = a[faction];
+    const be = b[faction];
+    if (ae === undefined || be === undefined || !modifierEntriesEqual(ae, be)) return false;
+  }
+  return true;
+}
+
 export function buildFactionModifiersSnapshot(
   i: DomainInternals,
   observer: FactionId,
 ): FactionModifiersSnapshot {
   const cached = i.factionModifiersSnapshotCache.get(observer);
-  if (cached !== undefined && cached.epoch === i.modifierEpoch) return cached.value;
+  if (cached !== undefined && cached.checkedEpoch === i.modifierEpoch) return cached.value;
   const isOmniscient = i.omniscientFactions.has(observer);
   const byFaction: Record<number, FactionModifierEntry[]> = {};
   for (const faction of i.factionList) {
@@ -514,8 +543,20 @@ export function buildFactionModifiersSnapshot(
     collected.sort((a, b) => compareCodeUnit(a.domain, b.domain) || compareModifierEntry(a, b));
     byFaction[faction] = collected;
   }
-  const value: FactionModifiersSnapshot = { epoch: i.modifierEpoch, byFaction };
-  i.factionModifiersSnapshotCache.set(observer, { epoch: i.modifierEpoch, value });
+  if (
+    cached !== undefined &&
+    modifierByFactionEqual(i.factionList, cached.value.byFaction, byFaction)
+  ) {
+    cached.checkedEpoch = i.modifierEpoch;
+    return cached.value;
+  }
+  const observerEpoch = cached === undefined ? 1 : cached.observerEpoch + 1;
+  const value: FactionModifiersSnapshot = { epoch: observerEpoch, byFaction };
+  i.factionModifiersSnapshotCache.set(observer, {
+    checkedEpoch: i.modifierEpoch,
+    observerEpoch,
+    value,
+  });
   return value;
 }
 
@@ -524,12 +565,22 @@ export function buildFactionUnlocksSnapshot(
   observer: FactionId,
 ): FactionUnlocksSnapshot {
   const cached = i.factionUnlocksSnapshotCache.get(observer);
-  if (cached !== undefined && cached.epoch === i.unlockEpoch) return cached.value;
+  if (cached !== undefined && cached.checkedEpoch === i.unlockEpoch) return cached.value;
   const set = new Set<string>();
   for (const domainMap of i.unlockDomains.values()) {
     for (const id of domainMap.get(observer) ?? []) set.add(id);
   }
-  const value: FactionUnlocksSnapshot = { epoch: i.unlockEpoch, unlocks: [...set].sort() };
-  i.factionUnlocksSnapshotCache.set(observer, { epoch: i.unlockEpoch, value });
+  const unlocks = [...set].sort();
+  if (cached !== undefined && stringArraysEqual(cached.value.unlocks, unlocks)) {
+    cached.checkedEpoch = i.unlockEpoch;
+    return cached.value;
+  }
+  const observerEpoch = cached === undefined ? 1 : cached.observerEpoch + 1;
+  const value: FactionUnlocksSnapshot = { epoch: observerEpoch, unlocks };
+  i.factionUnlocksSnapshotCache.set(observer, {
+    checkedEpoch: i.unlockEpoch,
+    observerEpoch,
+    value,
+  });
   return value;
 }
