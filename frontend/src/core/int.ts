@@ -40,6 +40,29 @@ export function applyBasisPoints(quantity: number, basisPoints: number): number 
 
 const LN2_MICRO = 693147; // round(ln(2) * 1e6)
 
+// BigInt core for lnMilli so SafeInteger inputs up to MAX_SAFE_INTEGER and
+// large log-curve ratios never overflow valueMilli * 1000.
+export function lnMilliBig(valueMilli: bigint): number {
+  let mantissaBig = valueMilli * 1000n; // micro units
+  let halvings = 0;
+  while (mantissaBig >= 2_000_000n) {
+    mantissaBig >>= 1n;
+    halvings += 1;
+  }
+  const mantissa = Number(mantissaBig);
+  // z = (y - 1) / (y + 1) ∈ [0, 1/3) in micro units.
+  const z = Math.floor(((mantissa - 1_000_000) * 1_000_000) / (mantissa + 1_000_000));
+  const z2 = Math.floor((z * z) / 1_000_000);
+  let term = z;
+  let sum = 0;
+  for (let i = 1; term > 0; i += 2) {
+    sum += Math.floor(term / i);
+    term = Math.floor((term * z2) / 1_000_000);
+  }
+  const lnMicro = 2 * sum + halvings * LN2_MICRO;
+  return Math.floor((lnMicro + 500) / MILLI);
+}
+
 // round(1000 * ln(valueMilli / 1000)) for valueMilli >= 1000, integer-only
 // (no Math.log — ADR 0006): the mantissa is range-reduced to [1, 2) in
 // micro units by repeated halving, then ln(y) = 2·atanh((y−1)/(y+1))
@@ -52,23 +75,7 @@ export function lnMilli(valueMilli: number): number {
       throw new RangeError(`lnMilli expects valueMilli >= ${MILLI}, got ${valueMilli}`);
     }
   }
-  let mantissa = valueMilli * MILLI; // micro units
-  let halvings = 0;
-  while (mantissa >= 2_000_000) {
-    mantissa = Math.floor(mantissa / 2);
-    halvings += 1;
-  }
-  // z = (y - 1) / (y + 1) ∈ [0, 1/3) in micro units.
-  const z = Math.floor(((mantissa - 1_000_000) * 1_000_000) / (mantissa + 1_000_000));
-  const z2 = Math.floor((z * z) / 1_000_000);
-  let term = z;
-  let sum = 0;
-  for (let i = 1; term > 0; i += 2) {
-    sum += Math.floor(term / i);
-    term = Math.floor((term * z2) / 1_000_000);
-  }
-  const lnMicro = 2 * sum + halvings * LN2_MICRO;
-  return Math.floor((lnMicro + 500) / MILLI);
+  return lnMilliBig(BigInt(valueMilli));
 }
 
 const LN2_PICO = 693_147_180_560n; // round(ln(2) * 1e12)

@@ -395,12 +395,8 @@ export function collectSelectionHighlights(input: SelectionHighlightInput): {
         const row = indexOfHandle(denseUnits.handles, focus.handle);
         if (row !== -1) {
           const uDef = db.units.byIndex(denseUnits.kind[row] ?? 0);
-          if (uDef?.weapon !== undefined && uDef.weapon.range >= MIN_UNIT_RANGE_CIRCLE) {
+          if (uDef?.weapon !== undefined && uDef.weapon.range > 0) {
             const faction = denseUnits.faction[row] ?? uPos.faction;
-            const kind: HighlightCircle['kind'] =
-              faction === observer || !isHostile(observer, faction)
-                ? 'weapon_own'
-                : 'weapon_hostile';
             const range = snapshotFactionStat(
               snapshot,
               faction,
@@ -408,7 +404,13 @@ export function collectSelectionHighlights(input: SelectionHighlightInput): {
               uDef.weapon.range,
               uDef.tags,
             );
-            pushCircle(focus.handle, uPos.x, uPos.y, range, kind);
+            if (range >= MIN_UNIT_RANGE_CIRCLE) {
+              const kind: HighlightCircle['kind'] =
+                faction === observer || !isHostile(observer, faction)
+                  ? 'weapon_own'
+                  : 'weapon_hostile';
+              pushCircle(focus.handle, uPos.x, uPos.y, range, kind);
+            }
           }
         }
       }

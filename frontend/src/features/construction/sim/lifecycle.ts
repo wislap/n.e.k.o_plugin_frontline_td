@@ -52,11 +52,13 @@ export function finishDemolition(
   if (kind !== undefined) {
     setFootprintBlocked(env, kind, st.x[id] ?? 0, st.y[id] ?? 0, false);
     const paidCostBp = st.paidCostBp[id] ?? 10000;
+    const salvageBp = kind.build?.salvageBp ?? 0;
     const origCost = new Map((kind.build?.cost ?? []).map((c) => [c.cargo, c.milli]));
     const refunds = demolishRefund(kind)
       .map((r) => {
-        const scaled = ctx.stat(SalvageRate, id as EntityId, r.milli);
         const maxPaid = floorDiv((origCost.get(r.cargo) ?? 0) * paidCostBp, 10000);
+        const baseSalvage = floorDiv(maxPaid * salvageBp, 10000);
+        const scaled = ctx.stat(SalvageRate, id as EntityId, baseSalvage);
         return { cargo: r.cargo, milli: Math.min(scaled, maxPaid) };
       })
       .filter((r) => r.milli > 0);

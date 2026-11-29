@@ -213,6 +213,19 @@ describe('loadContent', () => {
         ],
         requiresUnlock: contentId('frontline_td:unlock.node'),
       },
+      {
+        id: contentId('frontline_td:wall'),
+        footprint: { w: 1, h: 1 },
+        visual: { height: 1 },
+        hp: 500,
+        build: {
+          cost: { 'frontline_td:material': 5 },
+          time: 1,
+          demolishTime: 1,
+          salvageBp: 5000,
+          category: 'military',
+        },
+      },
     ];
     const customDb = loadContent(sourceWith({ units: customUnits, structures: customStructures }));
     const scout = customDb.units.byId('frontline_td:custom_scout');
@@ -235,6 +248,23 @@ describe('loadContent', () => {
       'frontline_td:zz_tag',
     ]);
     expect(node?.requiresUnlock).toBe('frontline_td:unlock.node');
+
+    expect(customDb.structures.byId('frontline_td:wall')?.tags).toContain('frontline_td:role.wall');
+    expect(baseDb.structures.byId('frontline_td:robot_factory')?.tags).not.toContain(
+      'frontline_td:role.wall',
+    );
+    expect(baseDb.structures.byId('frontline_td:turret')?.tags).not.toContain(
+      'frontline_td:role.wall',
+    );
+    expect(baseDb.structures.byId('frontline_td:station')?.tags).not.toContain(
+      'frontline_td:role.wall',
+    );
+    expect(baseDb.structures.byId('frontline_td:supply_depot')?.tags).not.toContain(
+      'frontline_td:role.wall',
+    );
+    expect(baseDb.structures.byId('frontline_td:main_base')?.tags).not.toContain(
+      'frontline_td:role.wall',
+    );
   });
 });
 

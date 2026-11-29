@@ -17,6 +17,8 @@ import {
   isContentUnlocked,
   readChannel,
   snapshotFactionStat,
+  type FactionModifiersSnapshot,
+  type FactionUnlocksSnapshot,
   type Snapshot,
 } from '../../../core/index';
 import type { HudPanelProps } from '../../../ui/hud-panels';
@@ -32,6 +34,8 @@ type CategoryFilter = 'all' | BuildCategory;
 interface BuildMenuSnapshotSlice {
   readonly snapshot: Snapshot | null;
   readonly observer: number;
+  readonly modifiers: FactionModifiersSnapshot | null;
+  readonly unlocks: FactionUnlocksSnapshot | null;
   readonly modifiersEpoch: number;
   readonly unlocksEpoch: number;
 }
@@ -48,22 +52,38 @@ const NOOP_CLIENT = {
   subscribe: () => () => undefined,
 } as unknown as SimClient;
 
-function selectBuildMenuSnapshot(pair: SnapshotPair): BuildMenuSnapshotSlice {
+export function selectBuildMenuSnapshot(pair: SnapshotPair): BuildMenuSnapshotSlice {
   const snapshot = pair.latest;
   if (snapshot === null) {
-    return { snapshot: null, observer: 0, modifiersEpoch: 0, unlocksEpoch: 0 };
+    return {
+      snapshot: null,
+      observer: 0,
+      modifiers: null,
+      unlocks: null,
+      modifiersEpoch: 0,
+      unlocksEpoch: 0,
+    };
   }
+  const modifiers = readChannel(snapshot, FactionModifiersChannel);
+  const unlocks = readChannel(snapshot, FactionUnlocksChannel);
   return {
     snapshot,
     observer: snapshot.observer,
-    modifiersEpoch: readChannel(snapshot, FactionModifiersChannel)?.epoch ?? 0,
-    unlocksEpoch: readChannel(snapshot, FactionUnlocksChannel)?.epoch ?? 0,
+    modifiers,
+    unlocks,
+    modifiersEpoch: modifiers?.epoch ?? 0,
+    unlocksEpoch: unlocks?.epoch ?? 0,
   };
 }
 
-function sameBuildMenuSnapshot(a: BuildMenuSnapshotSlice, b: BuildMenuSnapshotSlice): boolean {
+export function sameBuildMenuSnapshot(
+  a: BuildMenuSnapshotSlice,
+  b: BuildMenuSnapshotSlice,
+): boolean {
   return (
     a.observer === b.observer &&
+    a.modifiers === b.modifiers &&
+    a.unlocks === b.unlocks &&
     a.modifiersEpoch === b.modifiersEpoch &&
     a.unlocksEpoch === b.unlocksEpoch &&
     (a.snapshot === null) === (b.snapshot === null)
@@ -167,22 +187,20 @@ export function BuildMenuView({
           if (build === undefined) {
             return null;
           }
+          const costBp = snapshotFactionStat(snapshot, observer, BuildCost, 10000, kind.tags);
           const cost = build.cost
             .map((c) => {
               const cargoId = db.cargos.byIndex(c.cargo)?.id ?? String(c.cargo);
               const cargoKey = localName(cargoId);
-              const scaledMilli = snapshotFactionStat(
-                snapshot,
-                observer,
-                BuildCost,
-                c.milli,
-                kind.tags,
-              );
+              const scaledMilli = floorDiv(c.milli * costBp, 10000);
               return `${floorDiv(scaledMilli, MILLI)} ${t(`cargo.${cargoKey}`, { defaultValue: cargoKey })}`;
             })
             .join(' · ');
           const speedMilli = snapshotFactionStat(snapshot, observer, BuildSpeed, MILLI, kind.tags);
-          const effectiveTicks = floorDiv(build.timeTicks * MILLI, Math.max(1, speedMilli));
+          const effectiveTicks = Math.max(
+            1,
+            Math.ceil((build.timeTicks * MILLI) / Math.max(1, speedMilli)),
+          );
           const selected = tool.kind === 'place' && tool.structureKindId === kind.id;
           return (
             <button

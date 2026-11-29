@@ -51,8 +51,13 @@ vi.mock('react-i18next', () => ({
 }));
 
 const { useInteractionStore } = await import('../../../client/interaction-store');
-const { BuildMenuView, createBuildMenuPanel, scheduleBuildMenuThumbnails } =
-  await import('./BuildMenu');
+const {
+  BuildMenuView,
+  createBuildMenuPanel,
+  sameBuildMenuSnapshot,
+  scheduleBuildMenuThumbnails,
+  selectBuildMenuSnapshot,
+} = await import('./BuildMenu');
 
 const noopRouter: IntentRouter = {
   dispatch: () => undefined,
@@ -272,10 +277,12 @@ describe('BuildMenu markup', () => {
     expect(unlockedHtml).toContain('structure.turret');
 
     const baseCostMilli = turret.build?.cost[0]?.milli ?? 0;
-    const expectedCostUnits = floorDiv(evaluateStat(BuildCost, baseCostMilli, 0, -5000, []), MILLI);
+    const costBp = evaluateStat(BuildCost, 10000, 0, -5000, []);
+    const expectedCostUnits = floorDiv(floorDiv(baseCostMilli * costBp, 10000), MILLI);
     const baseTicks = turret.build?.timeTicks ?? 1;
     const speedMilli = evaluateStat(BuildSpeed, MILLI, 0, 10000, []);
-    const expectedSec = floorDiv(baseTicks * MILLI, speedMilli) / TICKS_PER_SECOND;
+    const expectedSec =
+      Math.max(1, Math.ceil((baseTicks * MILLI) / Math.max(1, speedMilli))) / TICKS_PER_SECOND;
     const expectedSecStr = Number.isInteger(expectedSec)
       ? String(expectedSec)
       : expectedSec.toFixed(1);
@@ -302,5 +309,90 @@ describe('BuildMenu markup', () => {
     );
     expect(panelHtml).toContain('structure.turret');
     expect(panelHtml).toContain(`build.time_sec:s=${expectedSecStr}`);
+  });
+
+  it('uses base=10000 for BuildCost add modifiers, rounds effectiveTicks up with min 1, and detects restarted epoch=1 channel references', () => {
+    const turret = db.structures.byId('frontline_td:turret');
+    if (turret === undefined || turret.build === undefined || turret.build.cost[0] === undefined) {
+      throw new Error('turret build missing');
+    }
+    const baseCostMilli = turret.build.cost[0].milli;
+    // An add=-5000 on BuildCost (base=10000) halves cost; with base=c.milli it would be distorted.
+    const addModifiers: FactionModifierEntry[] = [
+      {
+        domain: 'test',
+        stat: BuildCost.id,
+        op: 'add',
+        value: -5000,
+        source: 'test.flat_cost_bp',
+        tags: ['frontline_td:kind.structure'],
+        visibility: 'faction',
+      },
+      {
+        domain: 'test',
+        stat: BuildSpeed.id,
+        op: 'rate_bp',
+        value: 500_000,
+        source: 'test.hyper_speed',
+        tags: ['frontline_td:role.turret'],
+        visibility: 'faction',
+      },
+    ];
+    const snapA: Snapshot = {
+      tick: toTick(1),
+      observer: toFactionId(1),
+      channels: {
+        [FactionModifiersChannel.id]: { epoch: 1, byFaction: { 1: addModifiers } },
+        [FactionUnlocksChannel.id]: { epoch: 1, unlocks: [] },
+      },
+      events: [],
+      layers: {},
+      changedLayers: [],
+    };
+    const html = renderToStaticMarkup(
+      <BuildMenuView
+        db={db}
+        category="military"
+        onCategoryChange={() => undefined}
+        tool={{ kind: 'none' }}
+        thumbs={null}
+        dispatch={() => undefined}
+        snapshot={snapA}
+      />,
+    );
+    const expectedHalfUnits = floorDiv(floorDiv(baseCostMilli * 5000, 10000), MILLI);
+    expect(html).toContain(`${expectedHalfUnits} cargo.`);
+    // Hyper-boosted speed still takes at least 1 tick (0.1s), never 0s.
+    expect(html).toContain(`build.time_sec:s=${(1 / TICKS_PER_SECOND).toFixed(1)}`);
+    expect(html).not.toContain('build.time_sec:s=0<');
+
+    // Rapid restart resetting epoch to 1 must invalidate slice when channel reference changes.
+    const snapB: Snapshot = {
+      ...snapA,
+      channels: {
+        [FactionModifiersChannel.id]: { epoch: 1, byFaction: { 1: [] } },
+        [FactionUnlocksChannel.id]: { epoch: 1, unlocks: [] },
+      },
+    };
+    const sliceA = selectBuildMenuSnapshot({
+      previous: null,
+      latest: snapA,
+      receivedAt: 0,
+      intervalMs: 0,
+    });
+    const sliceSame = selectBuildMenuSnapshot({
+      previous: null,
+      latest: snapA,
+      receivedAt: 10,
+      intervalMs: 10,
+    });
+    const sliceRestarted = selectBuildMenuSnapshot({
+      previous: null,
+      latest: snapB,
+      receivedAt: 20,
+      intervalMs: 10,
+    });
+    expect(sameBuildMenuSnapshot(sliceA, sliceSame)).toBe(true);
+    expect(sameBuildMenuSnapshot(sliceA, sliceRestarted)).toBe(false);
   });
 });

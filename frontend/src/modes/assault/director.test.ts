@@ -9,11 +9,13 @@ import {
   TICKS_PER_SECOND,
   toFactionId,
   toTick,
+  validate,
+  type AnySchema,
   type FactionModifierEntry,
   type FactionModifiersSnapshot,
   type Snapshot,
 } from '../../core/index';
-import { StructuresChannel } from '../../features/construction/protocol';
+import { STATE_OPERATIONAL, StructuresChannel } from '../../features/construction/protocol';
 import {
   SquadsChannel,
   SquadsCreate,
@@ -27,25 +29,53 @@ import { DirectorBreather, DirectorWaveCap } from './protocol';
 
 const DB = loadContent();
 const CRAWLER = must(DB.units.byId('frontline_td:crawler'), 'crawler');
+const RAIDER = must(
+  DB.units.list.find((u) => u.interceptor !== undefined),
+  'raider unit',
+);
+const OUTPOST = must(DB.structures.byId('frontline_td:outpost'), 'outpost');
 const F1 = toFactionId(1);
 const F2 = toFactionId(2);
 const RNG = createRngState(1, 'test:director');
+
+interface UnitStub {
+  handle: number;
+  x: number;
+  y: number;
+  kind: number;
+}
+
+interface StructureStub {
+  handle: number;
+  kind: number;
+  x: number;
+  y: number;
+  faction: number;
+  state: number;
+}
 
 function makeSnapshot(opts: {
   tick: number;
   squads?: SquadView[];
   modifiers?: Readonly<Record<number, readonly FactionModifierEntry[]>>;
+  units?: readonly UnitStub[];
+  structures?: readonly StructureStub[];
 }): Snapshot {
+  const unitList: readonly UnitStub[] = opts.units ?? [
+    { handle: 101, x: 30, y: 10, kind: CRAWLER.index },
+    { handle: 102, x: 31, y: 10, kind: CRAWLER.index },
+  ];
   const dense: DenseUnits = {
-    handles: new Float64Array([101, 102]),
-    x: new Float32Array([30, 31]),
-    y: new Float32Array([10, 10]),
-    kind: new Uint16Array([CRAWLER.index, CRAWLER.index]),
-    faction: new Uint16Array([2, 2]),
-    moving: new Uint8Array([0, 0]),
-    hpBp: new Uint16Array([10000, 10000]),
-    energyBp: new Uint16Array([0xffff, 0xffff]),
+    handles: new Float64Array(unitList.map((u) => u.handle)),
+    x: new Float32Array(unitList.map((u) => u.x)),
+    y: new Float32Array(unitList.map((u) => u.y)),
+    kind: new Uint16Array(unitList.map((u) => u.kind)),
+    faction: new Uint16Array(unitList.map(() => 2)),
+    moving: new Uint8Array(unitList.map(() => 0)),
+    hpBp: new Uint16Array(unitList.map(() => 10000)),
+    energyBp: new Uint16Array(unitList.map(() => 0xffff)),
   };
+  const stList = opts.structures ?? [];
   const modSnap: FactionModifiersSnapshot = {
     epoch: 1,
     byFaction: opts.modifiers ?? {},
@@ -56,14 +86,14 @@ function makeSnapshot(opts: {
     channels: {
       [DenseUnitsChannel.id]: dense,
       [StructuresChannel.id]: {
-        handles: new Float64Array([]),
-        kind: new Uint16Array([]),
-        x: new Uint16Array([]),
-        y: new Uint16Array([]),
-        faction: new Uint16Array([]),
-        state: new Uint8Array([]),
-        progressBp: new Uint16Array([]),
-        hpBp: new Uint16Array([]),
+        handles: new Float64Array(stList.map((s) => s.handle)),
+        kind: new Uint16Array(stList.map((s) => s.kind)),
+        x: new Uint16Array(stList.map((s) => s.x)),
+        y: new Uint16Array(stList.map((s) => s.y)),
+        faction: new Uint16Array(stList.map((s) => s.faction)),
+        state: new Uint8Array(stList.map((s) => s.state)),
+        progressBp: new Uint16Array(stList.map(() => 10000)),
+        hpBp: new Uint16Array(stList.map(() => 10000)),
       },
       [SquadsChannel.id]: { squads: opts.squads ?? [] },
       [FactionModifiersChannel.id]: modSnap,
@@ -80,6 +110,8 @@ function stepDirector(
   opts: {
     squads?: SquadView[];
     modifiers?: Readonly<Record<number, readonly FactionModifierEntry[]>>;
+    units?: readonly UnitStub[];
+    structures?: readonly StructureStub[];
   } = {},
 ) {
   const issued: { type: string; payload: unknown }[] = [];
@@ -232,5 +264,99 @@ describe('assault director stats', () => {
     const wave2 = stepDirector(director, 6040, { squads: [], modifiers });
     const create2 = wave2.find((c) => c.type === SquadsCreate.type);
     expect((create2?.payload as { tag: string }).tag).toBe('wave:2');
+  });
+
+  it('slices wave, garrison, and init squads to schema max 64 and waveCap when pool > 64', () => {
+    const director = createDirectorController({
+      faction: F2,
+      db: DB,
+      rally: { x: 20, y: 10 },
+      hostile: new Set([Number(F1)]),
+    });
+    const monsters: UnitStub[] = Array.from({ length: 80 }, (_, idx) => ({
+      handle: 1000 + idx,
+      x: 30,
+      y: 10,
+      kind: CRAWLER.index,
+    }));
+    const raiders: UnitStub[] = Array.from({ length: 70 }, (_, idx) => ({
+      handle: 2000 + idx,
+      x: 32,
+      y: 10,
+      kind: RAIDER.index,
+    }));
+    const initUnits = [...monsters, ...raiders];
+    // Init with > 64 monsters and > 64 raiders: both SquadsCreate payloads stay <= 64 and schema-valid.
+    const initIssued = stepDirector(director, 20, { units: initUnits });
+    const guardCreate = initIssued.find(
+      (c) => c.type === SquadsCreate.type && (c.payload as { tag?: string }).tag === 'hive_guard',
+    );
+    const raidCreate = initIssued.find(
+      (c) => c.type === SquadsCreate.type && (c.payload as { tag?: string }).tag === 'raid',
+    );
+    expect(guardCreate).toBeDefined();
+    expect(raidCreate).toBeDefined();
+    const schema = SquadsCreate.payloadSchema as AnySchema;
+    expect(validate(schema, guardCreate?.payload).ok).toBe(true);
+    expect(validate(schema, raidCreate?.payload).ok).toBe(true);
+    expect((guardCreate?.payload as { units: number[]; strength: number }).units.length).toBe(64);
+    expect((guardCreate?.payload as { units: number[]; strength: number }).strength).toBe(64);
+    expect((raidCreate?.payload as { units: number[]; strength: number }).units.length).toBe(64);
+    expect((raidCreate?.payload as { units: number[]; strength: number }).strength).toBe(64);
+
+    // At gather with 80 unassigned monsters and boosted DirectorWaveCap (+100 -> clamped to 64):
+    // waveCap is 64 and waveUnits.length === 64 <= waveCap, valid under SquadsCreate schema.
+    const boostedMods = {
+      [Number(F2)]: [makeMod(DirectorWaveCap.id, 'add', 100)],
+    };
+    const waveIssued = stepDirector(director, 90 * TICKS_PER_SECOND, {
+      units: monsters,
+      modifiers: boostedMods,
+    });
+    const waveCreate = waveIssued.find(
+      (c) => c.type === SquadsCreate.type && (c.payload as { tag?: string }).tag === 'wave:1',
+    );
+    expect(waveCreate).toBeDefined();
+    expect(validate(schema, waveCreate?.payload).ok).toBe(true);
+    const wavePayload = waveCreate?.payload as { units: number[]; strength: number };
+    expect(wavePayload.strength).toBe(64);
+    expect(wavePayload.units.length).toBe(64);
+    expect(wavePayload.units.length).toBeLessThanOrEqual(wavePayload.strength);
+
+    // Unboosted waveCap (8) also slices pool.slice(0, waveCap) cleanly when pool.length > waveCap.
+    const cappedDirector = createDirectorController({
+      faction: F2,
+      db: DB,
+      rally: { x: 20, y: 10 },
+      hostile: new Set([Number(F1)]),
+    });
+    stepDirector(cappedDirector, 20, { units: monsters });
+    const outposts: StructureStub[] = [
+      { handle: 9001, kind: OUTPOST.index, x: 5, y: 5, faction: 2, state: STATE_OPERATIONAL },
+      { handle: 9002, kind: OUTPOST.index, x: 15, y: 5, faction: 2, state: STATE_OPERATIONAL },
+    ];
+    const cappedIssued = stepDirector(cappedDirector, 90 * TICKS_PER_SECOND, {
+      units: monsters,
+      structures: outposts,
+    });
+    const garrisons = cappedIssued.filter(
+      (c) =>
+        c.type === SquadsCreate.type &&
+        ((c.payload as { tag?: string }).tag ?? '').startsWith('garrison:'),
+    );
+    expect(garrisons).toHaveLength(2);
+    const g0 = garrisons[0]?.payload as { units: number[]; strength: number };
+    const g1 = garrisons[1]?.payload as { units: number[]; strength: number };
+    expect(g0.units).toHaveLength(6);
+    expect(g1.units).toHaveLength(6);
+    expect(new Set([...g0.units, ...g1.units]).size).toBe(12);
+
+    const cappedWave = cappedIssued.find(
+      (c) => c.type === SquadsCreate.type && (c.payload as { tag?: string }).tag === 'wave:1',
+    );
+    expect(validate(schema, cappedWave?.payload).ok).toBe(true);
+    const cappedPayload = cappedWave?.payload as { units: number[]; strength: number };
+    expect(cappedPayload.strength).toBe(8);
+    expect(cappedPayload.units).toHaveLength(8);
   });
 });

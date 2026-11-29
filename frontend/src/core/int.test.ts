@@ -79,10 +79,12 @@ describe('int', () => {
     }
   });
 
-  it('lnMilli covers the extra reference points', () => {
+  it('lnMilli covers the extra reference points and MAX_SAFE_INTEGER without overflow', () => {
     expect(lnMilli(1000)).toBe(0);
     expect(Math.abs(lnMilli(2000) - 693)).toBeLessThanOrEqual(1);
     expect(Math.abs(lnMilli(1_000_000) - 6908)).toBeLessThanOrEqual(1);
+    expect(lnMilli(Number.MAX_SAFE_INTEGER)).toBe(29829);
+    expect(lnMilli(Number.MAX_SAFE_INTEGER - 1)).toBe(29829);
   });
 
   it('lnMilli rejects values below 1000 in dev', () => {

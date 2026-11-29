@@ -24,14 +24,15 @@
   [contracts.md](../../../../docs/generated/contracts.md)。
 
 ## 拥有的组件
-- `Health { hp, max, baseMax }`/`Weapon`（本模块写）；
+- `Health { hp, max, baseMax, syncedEpoch }`/`Weapon`（本模块写）；
   `Targetable { radius }`（spawn 烘入、归属本模块、无字段写者，ADR 0047）。
 - 检查器 `frontline_td:combat`（血量/武器/目标）。
 
 ## 不变量
-- `combat.fire` 首步按 `ctx.modifierEpoch()` 惰性同步 `Health.max`
-  （`MaxHealth` 基于 `baseMax` 求值，增幅补差值、减幅钳位 `hp`，
-  新实体与 `baseMax === 0` 退化情形均安全兼容，ADR 0067）。
+- `combat.fire` 首步按 `Health.syncedEpoch: 'u32'` 与
+  `ctx.hasEntityModifier(MaxHealth, eid)` 无状态惰性同步 `Health.max`
+  （按血量比例 `floorDiv(oldHp * newMax, oldMax)` 缩放当前 `hp`、
+  `oldHp > 0` 至少保留 `1` 且绝不复活 `<= 0` 实体，ADR 0067）。
 - `combat.fire` 查询带 `OPERATIONAL_EXCLUDE`，目标保留优先，否则与
   `nearestHostile`/`inWeaponReach` 共用 `findNearestHostile`
   （距离相同按 id），三处共用 `effectiveWeaponRange`（仅 `baseRange > 0`

@@ -31,6 +31,7 @@ import { Faction, SubjectTags } from './contracts';
 import type { SimInternals, StatBucket } from './internals';
 import {
   canonicalizeModifierEntries,
+  canonicalizeTags,
   canonicalizeUnlocks,
   ensureComponent,
   ensureLayer,
@@ -159,6 +160,16 @@ const EMPTY_NUMBERS: readonly number[] = [];
 const scratchMultBp: number[] = [];
 const STAT_BASIS_POINTS_ONE = 10000;
 
+function clampSafeInt(value: number): number {
+  if (value > Number.MAX_SAFE_INTEGER) {
+    return Number.MAX_SAFE_INTEGER;
+  }
+  if (value < -Number.MAX_SAFE_INTEGER) {
+    return -Number.MAX_SAFE_INTEGER;
+  }
+  return value;
+}
+
 function computeStatBucket(
   i: SimInternals,
   faction: number,
@@ -189,19 +200,20 @@ function computeStatBucket(
       }
     }
   }
-  return { add, rateBp, multBp };
+  return { add, rateBp: clampSafeInt(rateBp), multBp };
 }
 
 function getStatBucket(
   i: SimInternals,
   faction: number,
   stat: StatRef,
-  tagSetId: number,
+  rawId: number,
   subjectTags: readonly string[],
 ): StatBucket {
   if (faction >>> 0 >= 65536) {
     return computeStatBucket(i, faction, stat.id, subjectTags);
   }
+  const tagSetId = rawId >= 0 && rawId < i.tagSets.length ? rawId : 0;
   const key = (stat.index * 65536 + tagSetId) * 65536 + faction;
   const cached = i.statBucketCache.get(key);
   if (cached !== undefined) {
@@ -428,10 +440,10 @@ export function createContext(i: SimInternals): SystemContext {
 
     internTags(tags: readonly string[]): number {
       requireNotInspector(i, 'internTags');
-      if (tags.length === 0) {
+      const canonical = canonicalizeTags(tags);
+      if (canonical.length === 0) {
         return 0;
       }
-      const canonical = [...new Set(tags)].sort();
       const key = canonical.join('\0');
       const existing = i.tagSetMap.get(key);
       if (existing !== undefined) {
@@ -463,7 +475,7 @@ export function createContext(i: SimInternals): SystemContext {
       requireNotInspector(i, 'setModifierDomain');
       requireIssuedModifierDomain(i, writer);
       requireKnownFaction(i, faction);
-      const canonical = canonicalizeModifierEntries(writer.id, entries, false);
+      const canonical = canonicalizeModifierEntries(writer.id, entries, true);
       let domainMap = i.modifierDomains.get(writer.id);
       if (canonical.length === 0) {
         if (domainMap !== undefined) {
@@ -552,11 +564,11 @@ export function createContext(i: SimInternals): SystemContext {
     },
 
     factionStat(faction: FactionId, stat: StatRef, base: number, tags?: readonly string[]): number {
-      if (tags === undefined || tags.length === 0) {
+      const canonical = canonicalizeTags(tags);
+      if (canonical.length === 0) {
         const bucket = getStatBucket(i, faction, stat, 0, i.tagSets[0] ?? []);
         return evaluateStat(stat, base, bucket.add, bucket.rateBp, bucket.multBp);
       }
-      const canonical = [...new Set(tags)].sort();
       const tagSetId = i.tagSetMap.get(canonical.join('\0'));
       const bucket =
         tagSetId !== undefined
@@ -619,6 +631,7 @@ export function createContext(i: SimInternals): SystemContext {
           scratchMultBp.push(value);
         }
       }
+      rateBp = clampSafeInt(rateBp);
       if (add === 0 && rateBp === 0 && multBp.length === 0 && stat.quantize === 'none') {
         let clamped =
           (stat.curve.mode ?? 'mul') === 'mul' && !Number.isSafeInteger(base)
@@ -637,6 +650,27 @@ export function createContext(i: SimInternals): SystemContext {
         scratchMultBp.length = 0;
       }
       return result;
+    },
+
+    hasEntityModifier(stat: StatRef, id: EntityId): boolean {
+      if (!isAlive(i, id)) {
+        return false;
+      }
+      const refs = statSources(stat);
+      if (refs.length === 0) {
+        return false;
+      }
+      for (let k = 0; k < refs.length; k++) {
+        const ref = refs[k];
+        if (ref === undefined) {
+          continue;
+        }
+        const storage = i.storages.get(ref);
+        if (storage !== undefined && hasComponent(i.world, id, ref)) {
+          return true;
+        }
+      }
+      return false;
     },
 
     modifiersOf(id: EntityId): readonly ModifierSource[] {

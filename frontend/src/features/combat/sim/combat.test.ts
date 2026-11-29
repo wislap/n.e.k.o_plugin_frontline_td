@@ -508,7 +508,7 @@ describe('power blackout and FireRate modifier pipeline (ADR 0066)', () => {
 });
 
 describe('ADR 0067 combat stats and MaxHealth epoch sync', () => {
-  it('syncs MaxHealth on epoch changes (adds delta on buff, clamps hp on debuff), guards baseMax=0, and matches on restore', () => {
+  it('syncs MaxHealth on epoch changes (scales hp proportionally on buff/debuff), guards baseMax=0, and matches on restore', () => {
     const F2 = toFactionId(2);
     const domainMod: SimModule = {
       id: 'frontline_td:test.max_health_domain',
@@ -774,5 +774,171 @@ describe('ADR 0067 combat stats and MaxHealth epoch sync', () => {
     expect(observedRange).toBe(snapRange);
     expect(observedInReach).toBe(true);
     expect(buffedW.events(SHOT).length).toBeGreaterThan(0);
+  });
+
+  it('scales hp proportionally on temporary MaxHealth buff/remove without free-healing and never resurrects hp=0', () => {
+    const BuffMod = defineModifier('frontline_td:test.temp_max_hp', MaxHealth, 'rate_bp');
+    let dyingHandle = 0 as EntityHandle;
+    const mod: SimModule = {
+      id: 'frontline_td:test.prop_scaling',
+      install(builder) {
+        const buffW = builder.claimWriter(BuffMod);
+        builder.onStart((ctx) => {
+          // Already at 0 hp before syncMaxHealth runs: must stay 0 (never resurrected).
+          dyingHandle = ctx.spawn([
+            [Faction, { id: 1 }],
+            [InWorld],
+            [Health, { hp: 0, max: 20_000, baseMax: 20_000 }],
+          ]);
+        });
+        builder.system({
+          id: 'frontline_td:test.prop_scaling.sys',
+          phase: 'orders',
+          emits: [DamageIntent],
+          run(ctx) {
+            const h0 = w.handles[0];
+            if (h0 === undefined) {
+              return;
+            }
+            if (ctx.tick === 0) {
+              // Damage robot from 50_000 -> 20_000 (40% hp) in tick 0 resolve.
+              ctx.emit(DamageIntent, { target: Number(h0), amount: 30_000 });
+            } else if (ctx.tick === 2) {
+              // Apply +5000 rate_bp (1.5x max -> 75_000): hp scales 20_000 -> 30_000 (40%).
+              ctx.addComponent(buffW, h0, { value: 5000 });
+              ctx.addComponent(buffW, dyingHandle, { value: 5000 });
+            } else if (ctx.tick === 4) {
+              // Remove buff (1.0x max -> 50_000): hp scales 30_000 -> 20_000 (no free-heal!).
+              ctx.removeComponent(buffW, h0);
+            }
+          },
+        });
+        builder.probe('frontline_td:test.dying_hp', (ctx) => {
+          const id = ctx.resolve(dyingHandle);
+          return id === null ? -1 : (ctx.read(Health).hp[id] ?? -1);
+        });
+        builder.probe('frontline_td:test.dying_max', (ctx) => {
+          const id = ctx.resolve(dyingHandle);
+          return id === null ? -1 : (ctx.read(Health).max[id] ?? -1);
+        });
+      },
+    };
+    const w = makeWorld({
+      rows: FLAT,
+      factions: [1, 2],
+      entities: [{ parts: robotInit(ROBOT, 5, 5) }],
+      extraModules: [mod],
+    });
+    // Tick 0: resolve damages robot to 20_000 / 50_000; dying entity synced max 20_000 -> hp stays 0.
+    run(w, 1);
+    expect(w.inspect(0, 'frontline_td:combat')).toMatchObject({ hp: 20_000, max: 50_000 });
+    expect(w.sim.probes()['frontline_td:test.dying_hp']).toBe(0);
+
+    // Tick 2: addComponent queues at end of tick 2, takes effect in tick 3 syncMaxHealth.
+    run(w, 3);
+    expect(w.inspect(0, 'frontline_td:combat')).toMatchObject({ hp: 30_000, max: 75_000 });
+    expect(w.sim.probes()['frontline_td:test.dying_hp']).toBe(0);
+    expect(w.sim.probes()['frontline_td:test.dying_max']).toBe(30_000);
+
+    // Tick 4: removeComponent queues at end of tick 4, takes effect in tick 5 syncMaxHealth.
+    run(w, 2);
+    expect(w.inspect(0, 'frontline_td:combat')).toMatchObject({ hp: 20_000, max: 50_000 });
+  });
+
+  it('save/restore preserves MaxHealth, hp, and hash across entity-scoped modifiers and mid-match spawns', () => {
+    const EntityMaxMod = defineModifier('frontline_td:test.entity_max_hp', MaxHealth, 'rate_bp');
+    const makeEsrMod = (): SimModule => ({
+      id: 'frontline_td:test.entity_save_restore',
+      install(builder) {
+        const domain = builder.claimModifierDomain('frontline_td:test.esr_dom');
+        const modW = builder.claimWriter(EntityMaxMod);
+        builder.onStart((ctx) => {
+          // Active faction buff before any spawns: 1.2x (+2000 rate_bp).
+          ctx.setModifierDomain(domain, F1, [
+            {
+              stat: MaxHealth.id,
+              op: 'rate_bp',
+              value: 2000,
+              source: 'frontline_td:test.vitality',
+            },
+          ]);
+        });
+        builder.system({
+          id: 'frontline_td:test.esr_sys',
+          phase: 'orders',
+          run(ctx) {
+            if (ctx.tick === 1) {
+              for (const id of ctx.query([Health])) {
+                const h = ctx.handleOf(id as EntityId);
+                if (h !== null) {
+                  // Add entity-scoped +5000 rate_bp -> total +7000 rate_bp (85_000 max).
+                  ctx.addComponent(modW, h, { value: 5000 });
+                }
+                break;
+              }
+            } else if (ctx.tick === 2) {
+              // Newly spawned entity mid-match must pick up faction +2000 rate_bp (60_000 max).
+              ctx.spawn([[Faction, { id: 1 }], [InWorld], ...robotInit(ROBOT, 8, 8)]);
+            } else if (ctx.tick === 4) {
+              for (const id of ctx.query([Health, EntityMaxMod])) {
+                const h = ctx.handleOf(id as EntityId);
+                if (h !== null) {
+                  // Remove entity-scoped modifier AFTER save/restore -> returns to 60_000 max.
+                  ctx.removeComponent(modW, h);
+                }
+              }
+            }
+          },
+        });
+        builder.probe('frontline_td:test.total_hp', (ctx) => {
+          let sum = 0;
+          for (const id of ctx.query([Health])) {
+            sum += ctx.read(Health).hp[id] ?? 0;
+          }
+          return sum;
+        });
+        builder.probe('frontline_td:test.total_max', (ctx) => {
+          let sum = 0;
+          for (const id of ctx.query([Health])) {
+            sum += ctx.read(Health).max[id] ?? 0;
+          }
+          return sum;
+        });
+      },
+    });
+    const makeOpts = () => ({
+      rows: FLAT,
+      factions: [1, 2],
+      entities: [{ parts: robotInit(ROBOT, 5, 5) }],
+      extraModules: [makeEsrMod()],
+    });
+    const a = makeWorld(makeOpts());
+    // Run through tick 2 (ticks 0, 1, 2): entity 0 has entity mod active at tick 2,
+    // and the second robot spawns at end of tick 2 (before tick 3 sync).
+    run(a, 3);
+    const h0 = a.handles[0] as EntityHandle;
+    expect(a.sim.inspect(F1, h0)?.sections['frontline_td:combat']).toMatchObject({
+      hp: 85_000,
+      max: 85_000,
+    });
+
+    const saved = a.sim.serialize();
+    const b = buildWorld(makeOpts());
+    b.attach(restoreSimulation(b.config, b.modules, saved));
+
+    // Continue both simulations through tick 5 (syncs late spawn at tick 3, removes entity mod at tick 4->5).
+    run(a, 3);
+    run(b, 3);
+    expect(b.sim.hash()).toBe(a.sim.hash());
+    expect(a.sim.inspect(F1, h0)?.sections['frontline_td:combat']).toMatchObject({
+      hp: 60_000,
+      max: 60_000,
+    });
+    expect(b.sim.inspect(F1, h0)?.sections['frontline_td:combat']).toMatchObject({
+      hp: 60_000,
+      max: 60_000,
+    });
+    expect(b.sim.probes()['frontline_td:test.total_hp']).toBe(120_000);
+    expect(b.sim.probes()['frontline_td:test.total_max']).toBe(120_000);
   });
 });

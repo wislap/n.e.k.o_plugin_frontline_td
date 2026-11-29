@@ -214,7 +214,10 @@ export function createVisionModule(
               if (baseRadius <= 0) {
                 continue;
               }
-              const r = ctx.stat(VisionRange, id as EntityId, baseRadius);
+              const r = Math.min(
+                ctx.stat(VisionRange, id as EntityId, baseRadius),
+                grid.width + grid.height,
+              );
               sources.push({
                 f: fac.id[id] ?? 0,
                 cx: ctx.has(Position, id as EntityId) ? (pos.x[id] ?? 0) : (vis.x[id] ?? 0),

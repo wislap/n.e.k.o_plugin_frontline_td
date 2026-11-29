@@ -137,13 +137,15 @@ export function registerConstructionViews(
       out.y[i] = r.y;
       out.faction[i] = ctx.has(Faction, r.id as EntityId) ? (fac.id[r.id] ?? 0) : 0;
       out.state[i] = r.state;
-      const total = cons.total[r.id] ?? 0;
+      const hasCons = ctx.has(Construction, r.id as EntityId);
+      const total = hasCons ? (cons.total[r.id] ?? 0) : 0;
+      const progress = hasCons ? (cons.progress[r.id] ?? 0) : 0;
       out.progressBp[i] =
         r.state === STATE_BLUEPRINT || r.state === STATE_WAITING || r.state === STATE_RUIN
           ? 0
           : r.state === STATE_OPERATIONAL || total <= 0
             ? 10000
-            : Math.min(10000, floorDiv((cons.progress[r.id] ?? 0) * 10000, total));
+            : Math.min(10000, floorDiv(progress * 10000, total));
       out.hpBp[i] =
         r.state === STATE_RUIN
           ? 0
@@ -205,8 +207,9 @@ export function registerConstructionViews(
     }
     const kind = db.structures.byIndex(st.kind[id] ?? 0);
     const state = structureStateOf(ctx, id);
-    const totalMilli = cons.total[id] ?? 0;
-    const progressMilli = cons.progress[id] ?? 0;
+    const hasCons = ctx.has(Construction, id);
+    const totalMilli = hasCons ? (cons.total[id] ?? 0) : 0;
+    const progressMilli = hasCons ? (cons.progress[id] ?? 0) : 0;
     const progressBp =
       totalMilli > 0 ? Math.min(10000, floorDiv(progressMilli * 10000, totalMilli)) : 10000;
     const base = {

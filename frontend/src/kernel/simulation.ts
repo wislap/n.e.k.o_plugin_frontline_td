@@ -20,7 +20,7 @@ import {
 import { createBuilder, finalizeBuilder } from './builder';
 import { createContext, emitChannel, structuralDeps } from './context';
 import type { ChannelState, SimInternals, SystemRecord } from './internals';
-import { createInternals, layerArray, resolve } from './internals';
+import { compareCodeUnit, createInternals, layerArray, resolve } from './internals';
 import { PHASES, phaseIndex } from './phases';
 import { Faction, InWorld, SubjectTags, UnderConstruction } from './contracts';
 import { restoreState, serializeState } from './serialize';
@@ -236,24 +236,15 @@ function buildFactionModifiersSnapshot(
         }
       }
     }
-    collected.sort((a, b) =>
-      a.domain < b.domain
-        ? -1
-        : a.domain > b.domain
-          ? 1
-          : a.stat < b.stat
-            ? -1
-            : a.stat > b.stat
-              ? 1
-              : a.source < b.source
-                ? -1
-                : a.source > b.source
-                  ? 1
-                  : a.op < b.op
-                    ? -1
-                    : a.op > b.op
-                      ? 1
-                      : a.value - b.value,
+    collected.sort(
+      (a, b) =>
+        compareCodeUnit(a.domain, b.domain) ||
+        compareCodeUnit(a.stat, b.stat) ||
+        compareCodeUnit(a.source, b.source) ||
+        compareCodeUnit(a.op, b.op) ||
+        (a.value < b.value ? -1 : a.value > b.value ? 1 : 0) ||
+        compareCodeUnit(a.visibility, b.visibility) ||
+        compareCodeUnit(a.tags.join('\0'), b.tags.join('\0')),
     );
     byFaction[faction] = collected;
   }
@@ -361,7 +352,7 @@ const KERNEL_COMPONENTS = new Set([Faction, InWorld, UnderConstruction, SubjectT
 
 function describeManifest(i: SimInternals): SimManifest {
   // 'kernel' is appended as a synthetic module so kernel-owned probes
-  // (kernel.tick, kernel.entities) appear in the manifest.
+  // (kernel.tick, kernel.entities) and reserved channels appear in the manifest.
   const modules: SimManifest['modules'] = [...i.moduleIds, 'kernel'].map((moduleId) => {
     const systems = i.systems
       .map((system, index) => ({ system, index }))
@@ -387,12 +378,16 @@ function describeManifest(i: SimInternals): SimManifest {
         .filter(([, v]) => v.moduleId === moduleId)
         .map(([k, v]) => ({ id: k, emits: [...v.emits].sort() }))
         .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    const channels =
+      moduleId === 'kernel'
+        ? [FactionModifiersChannel.id, FactionUnlocksChannel.id].sort()
+        : pick(i.snapshotChannels, (v) => v.moduleId);
     return {
       id: moduleId,
       systems,
       commands: pickEmitting(i.commandDefs),
       effects: pickEmitting(i.effects),
-      channels: pick(i.snapshotChannels, (v) => v.moduleId),
+      channels,
       states: pick(i.moduleStates, (v) => v.moduleId),
       inspectors: pick(i.inspectors, (v) => v.moduleId),
       probes: pick(i.probes, (v) => v.moduleId),

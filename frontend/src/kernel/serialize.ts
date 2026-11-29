@@ -303,6 +303,9 @@ export function restoreState(i: SimInternals, raw: Serializable): void {
     }
     i.modifierDomains.set(domainId, domainMap);
   }
+  // Rebuild mask immediately after restoring modifierDomains so module/controller
+  // load hooks that evaluate stats see the active domain mask.
+  rebuildActiveDomainStatMask(i);
   i.unlockDomains.clear();
   for (const [domainId, byFaction] of Object.entries(state.unlockDomains)) {
     const domainMap = new Map<number, string[]>();
@@ -444,5 +447,4 @@ export function restoreState(i: SimInternals, raw: Serializable): void {
       controller.load?.(data);
     }
   }
-  rebuildActiveDomainStatMask(i);
 }

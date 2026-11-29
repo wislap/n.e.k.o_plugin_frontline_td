@@ -267,14 +267,14 @@ frontend/src/
 新武器 = 新数据组合；只有新投送方式才需要在战斗模块新增系统。
 
 ### 6.10 建造
-- 下令即创建建筑实体，挂 `UnderConstruction`（进度）；所需材料作为工地的 `CargoStore`，由物流网按"建造"类别送达（ADR 0025）。实现约定见 [ADR 0029](../adr/0029-construction-implementation.md)：蓝图预订、激活排队、拆除残骸、道路工程分段施工。
+- 下令即创建建筑实体，挂 `UnderConstruction`（`1000/tick` milli-work 进度）；所需材料作为工地的 `CargoStore`，由物流网按"建造"类别送达（ADR 0025）。实现约定见 [ADR 0029](../adr/0029-construction-implementation.md) 与 [ADR 0067](../adr/0067-global-stat-curves-modifier-and-unlock-domains.md)：蓝图预订、激活排队、解锁校验（`requiresUnlock`）、`BuildCost`（`base = 10000`）与 `paidCostBp` 拆解上限、拆除残骸、道路工程分段施工。
 - 下令时即占格、挡路、可被攻击；正常运转的系统通过查询排除建造中的实体（`OPERATIONAL_EXCLUDE`）。
 - 修复、升级复用同一机制，物流优先级（生命线固定最高，修复、建造、生产可调）自然成立（修复与升级尚未实现，可调优先级只有建造、生产两档）。
 
 ### 6.11 修正值管线
 Rogue 奖励、前哨加成、相邻加成、补给不足减益、驻防加成、开局携带修饰与科技词条等统一走「三段式全局数值管线（`add -> curve(rate_bp) -> BigInt mult_bp`）」，核心求值在 `core/stats.ts`、管理归 kernel，叠加顺序与定量行为确定（[ADR 0067](../adr/0067-global-stat-curves-modifier-and-unlock-domains.md)）。各功能不得各自实现一套。
 
-实现（M3 起见 [ADR 0031](../adr/0031-combat-modifiers-inspect.md)，全局管线与域扩展见 [ADR 0067](../adr/0067-global-stat-curves-modifier-and-unlock-domains.md)）：统计量由所属功能的 `protocol.ts` 通过 `defineStat(id, spec?)` 唯一注册；实体级修饰通过 `defineModifier(id, stat, op)` 注册为 `{value: i32}` 组件由所属模块 `claimWriter` 后增删写；阵营级定向修饰与局内解锁通过 `claimModifierDomain` / `claimUnlockDomain` 单写者域按开放 `ContentId` 能力标签（`SubjectTags` 契约组件、`O(1)` 桶缓存）注入，并通过内置通道 `FactionModifiersChannel` / `FactionUnlocksChannel` 同步给客户端与控制者实现同构求值。系统用 `ctx.stat(stat, id, base)` 汇总阵营域与实体组件并执行三段式求值与夹紧量化；`ctx.modifiersOf(id)` 与 `Simulation.inspect` 返回合并后的实体级与阵营级来源清单。
+实现（M3 起见 [ADR 0031](../adr/0031-combat-modifiers-inspect.md)，全局管线与域扩展见 [ADR 0067](../adr/0067-global-stat-curves-modifier-and-unlock-domains.md)）：统计量由所属功能的 `protocol.ts` 通过 `defineStat(id, spec?)` 唯一注册；实体级修饰通过 `defineModifier(id, stat, op)` 注册为 `{value: i32}` 组件由所属模块 `claimWriter` 后增删写（配合 `ctx.hasEntityModifier` 与组件 `syncedEpoch` 实现无状态上限同步）；阵营级定向修饰与局内解锁通过 `claimModifierDomain` / `claimUnlockDomain` 单写者域按开放 `ContentId` 能力标签（`SubjectTags` 契约组件、`O(1)` 桶缓存）注入，并通过内置通道 `FactionModifiersChannel` / `FactionUnlocksChannel` 同步给客户端与控制者实现同构求值。系统用 `ctx.stat(stat, id, base)` 汇总阵营域与实体组件并执行三段式求值与夹紧量化；`ctx.modifiersOf(id)` 与 `Simulation.inspect` 返回合并后的实体级与阵营级来源清单。
 
 ### 6.12 内容与地图格式
 - 内容用 TS 数据 + `satisfies` 做类型约束，构建时校验。
@@ -462,7 +462,7 @@ TS strict、ESLint、Prettier、Vitest、dependency-cruiser、knip、Playwright�
 | 许可证：维持 MIT 还是改用 copyleft（设计清单 A7 未定，见 [ADR 0033](../adr/0033-design-checklist-referenced-items.md)） | 先维持 MIT（MIT 代码可并入将来的 GPL 版本，反向则需全体贡献者同意）；接受外部贡献前定下 |
 | 中立据点（开局无归属、可被双方夺取；玩家可建据点） | 以后；当前版本据点全部开局归敌方（ADR 0038） |
 | 机器人攻占据点 | 以后；对拍机器人尚不占点，平衡数据主要量机器人短板（ADR 0038） |
-| 局外科技占位 | 待讨论；M5 未做（用户决定），接入方式仍按 MatchSetup 设想 |
+| 局外科技占位 | `MatchSetup.factions[].carryIn.unlocks`/`modifiers` 注入与前后端消费已就位（[ADR 0067](../adr/0067-global-stat-curves-modifier-and-unlock-domains.md)）；局外持久化与前端科技界面待定 |
 | 嵌套编组（小队套小队） | 以后；M4 小队是单层（ADR 0034） |
 | 延迟效果队列（ADR 0021） | 已实现但尚无生产使用方；首个使用方出现前保留 |
 | 平衡：开局 rush 过快（24 机器人约 1 分钟破 hive，eval 数据见 ADR 0037） | M4 用户决定不调数值；M5 数据（ADR 0038）显示据点驻军已让该缺口消失，整体数值仍有意未调 |

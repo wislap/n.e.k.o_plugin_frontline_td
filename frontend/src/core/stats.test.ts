@@ -29,6 +29,10 @@ describe('stats registry', () => {
   it('registers stats, rejects invalid/duplicate ids, and sorts allStatDefs', () => {
     expect(() => defineStat('bad_id')).toThrow(/invalid stat id/);
     expect(() => defineStat('test:bad_bounds', { min: 10, max: 5 })).toThrow(RangeError);
+    expect(() => defineStat('test:nan_min', { min: Number.NaN })).toThrow(RangeError);
+    expect(() => defineStat('test:inf_min', { min: Number.NEGATIVE_INFINITY })).toThrow(RangeError);
+    expect(() => defineStat('test:nan_max', { max: Number.NaN })).toThrow(RangeError);
+    expect(() => defineStat('test:inf_max', { max: Number.POSITIVE_INFINITY })).toThrow(RangeError);
     expect(() =>
       defineStat('test:bad_curve', { curve: { kind: 'hyperbolic', capBp: 100, halfAtBp: 0 } }),
     ).toThrow(RangeError);
@@ -109,6 +113,34 @@ describe('evaluateStat', () => {
     expect(evaluateStat(floored, -1, 0, 0, [-5000])).toBe(-1);
     expect(Object.is(evaluateStat(floored, -5, 5, 0, []), 0)).toBe(true);
   });
+
+  it('handles deep mult_bp stacks without Infinity/Infinity NaN and treats 0 bp as identity', () => {
+    const deep = defineStat('test:deep_mult', { min: 0.5, max: 1000 });
+    const eightyMods = Array.from({ length: 80 }, () => 100);
+    const deepVal = evaluateStat(deep, 100, 0, 0, eightyMods);
+    expect(Number.isFinite(deepVal)).toBe(true);
+    expect(deepVal).toBeGreaterThan(220);
+    expect(deepVal).toBeLessThan(223);
+
+    const offStat = defineStat('test:zero_mult_off', {
+      curve: { kind: 'linear', mode: 'offset' },
+    });
+    expect(evaluateStat(deep, 1.123456789012345, 0, 0, [0, 0])).toBe(
+      evaluateStat(deep, 1.123456789012345, 0, 0, []),
+    );
+    expect(evaluateStat(offStat, 3.14159265358979, 0.5, 1000, [0])).toBe(
+      evaluateStat(offStat, 3.14159265358979, 0.5, 1000, []),
+    );
+    expect(
+      evaluateStat(
+        deep,
+        100,
+        0,
+        0,
+        Array.from({ length: 100 }, () => 0),
+      ),
+    ).toBe(100);
+  });
 });
 
 describe('matchesSubjectTags & snapshot helpers', () => {
@@ -116,6 +148,13 @@ describe('matchesSubjectTags & snapshot helpers', () => {
     expect(matchesSubjectTags(undefined, undefined)).toBe(true);
     expect(matchesSubjectTags([], undefined)).toBe(true);
     expect(matchesSubjectTags(['frontline_td:role.combat'], undefined)).toBe(false);
+    expect(matchesSubjectTags(['frontline_td:role.combat'], [])).toBe(false);
+    expect(
+      matchesSubjectTags(
+        ['frontline_td:role.miner', 'frontline_td:role.miner'],
+        ['frontline_td:role.miner'],
+      ),
+    ).toBe(true);
     expect(
       matchesSubjectTags(
         ['frontline_td:role.combat', 'frontline_td:move.wheeled'],

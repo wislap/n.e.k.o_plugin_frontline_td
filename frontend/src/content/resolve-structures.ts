@@ -316,7 +316,6 @@ export function resolveStructures(
         ? undefined
         : resolveProducer(entry.id, entry.producer, cargoIndex, unitIndex, errors);
     const weapon = resolveWeapon(`structures: '${entry.id}'`, entry.weapon, cargoIndex, errors);
-    const buildCategory: string | undefined = build?.category;
     const tags = canonicalTags([
       entry.id,
       TAG_KIND_STRUCTURE,
@@ -324,7 +323,13 @@ export function resolveStructures(
       ...(weapon !== undefined ? [TAG_ROLE_COMBAT, TAG_ROLE_TURRET] : []),
       ...(node !== undefined ? [TAG_ROLE_LOGISTICS] : []),
       ...(producer !== undefined ? [TAG_ROLE_PRODUCER] : []),
-      ...(buildCategory === 'defense' && weapon === undefined ? [TAG_ROLE_WALL] : []),
+      ...(build?.category === 'military' &&
+      weapon === undefined &&
+      node === undefined &&
+      producer === undefined &&
+      entry.core !== true
+        ? [TAG_ROLE_WALL]
+        : []),
       ...(entry.core === true ? [TAG_ROLE_CORE] : []),
       ...(entry.tags ?? []),
     ]);

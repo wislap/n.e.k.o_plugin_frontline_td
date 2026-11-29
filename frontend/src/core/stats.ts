@@ -81,6 +81,8 @@ let nextStatIndex = 0;
 const DEFAULT_STAT_CURVE: CurveSpec = { kind: 'linear', mode: 'mul' };
 const EMPTY_MULT_BP: readonly number[] = [];
 const MAX_SAFE_MUL_NUM = Number.MAX_SAFE_INTEGER - BASIS_POINTS_ONE;
+const FRAC_SCALE = 9_007_199_254_740_992n;
+const FRAC_SCALE_NUM = 9_007_199_254_740_992;
 
 // Register a stat definition; throws on invalid or duplicate stat id.
 export function defineStat(id: string, spec?: StatSpec): StatDef {
@@ -94,6 +96,12 @@ export function defineStat(id: string, spec?: StatSpec): StatDef {
   validateCurveSpec(curve);
   const min = spec?.min;
   const max = spec?.max;
+  if (min !== undefined && !Number.isFinite(min)) {
+    throw new RangeError(`stat '${id}' has non-finite min (${min})`);
+  }
+  if (max !== undefined && !Number.isFinite(max)) {
+    throw new RangeError(`stat '${id}' has non-finite max (${max})`);
+  }
   if (min !== undefined && max !== undefined && min > max) {
     throw new RangeError(`stat '${id}' has min (${min}) > max (${max})`);
   }
@@ -194,7 +202,8 @@ function finalizeSafeMul(totalNum: number, stat: StatDef): number {
 function finalizeRational(totalNum: bigint, totalDen: bigint, stat: StatDef): number {
   const q = floorDivBig(totalNum, totalDen);
   const rem = totalNum - q * totalDen;
-  const floatVal = rem === 0n ? Number(q) : Number(q) + Number(rem) / Number(totalDen);
+  const floatVal =
+    rem === 0n ? Number(q) : Number(q) + Number((rem * FRAC_SCALE) / totalDen) / FRAC_SCALE_NUM;
 
   if (stat.min !== undefined) {
     if (Number.isSafeInteger(stat.min)) {
@@ -274,7 +283,11 @@ export function evaluateStat(
   let num = 1n;
   let den = 1n;
   for (const m of multBpList) {
-    const factor = BASIS_POINTS_ONE + Math.trunc(m);
+    const truncated = Math.trunc(m);
+    if (truncated === 0) {
+      continue;
+    }
+    const factor = BASIS_POINTS_ONE + truncated;
     if (factor <= 0) {
       return clampAndQuantizeFloat(0, stat);
     }
@@ -288,6 +301,9 @@ export function evaluateStat(
       BigInt(BASIS_POINTS_ONE) * den,
       stat,
     );
+  }
+  if (den === 1n) {
+    return clampAndQuantizeFloat(curved, stat);
   }
   if (Number.isSafeInteger(curved)) {
     return finalizeRational(BigInt(curved) * num, den, stat);
@@ -305,7 +321,7 @@ export function matchesSubjectTags(
   if (requiredTags === undefined || requiredTags.length === 0) {
     return true;
   }
-  if (subjectTags === undefined || subjectTags.length < requiredTags.length) {
+  if (subjectTags === undefined || subjectTags.length === 0) {
     return false;
   }
   for (const tag of requiredTags) {

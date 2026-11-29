@@ -7,6 +7,7 @@ import { loadContent, type ContentDb } from '../../../content/index';
 import { contentId, toFactionId } from '../../../core/index';
 import { restoreSimulation, type SimModule } from '../../../kernel/index';
 import { CargoStore } from '../../logistics/sim/index';
+import { PRODUCTION_INSPECTOR_ID, ProductionSpeed } from '../protocol';
 import { ENERGY, F1, makeWorld, MATERIAL, run, structureInit } from './test-world';
 import type { BuiltWorld } from './test-world';
 import { denseUnits } from '../../../testing/index';
@@ -163,16 +164,130 @@ describe('unit recipes', () => {
       withUnits: true,
       extraModules: [unlockAtTick10],
     });
-    // Locked for ticks 1..9: no inputs consumed, no progress started.
+    // Locked for ticks 1..9: no inputs consumed, no progress started,
+    // and inspector does not falsely report 'ready'.
     run(w, 9);
     expect(w.storeAmount(0, MATERIAL)).toBe(10000);
     expect(w.storeAmount(0, ENERGY)).toBe(10000);
     expect(unitCount(w)).toBe(0);
+    expect(w.inspect(0, PRODUCTION_INSPECTOR_ID)).toBeNull();
 
     // Tick 10 unlocks; production starts on tick 10 and finishes 240 ticks later (tick 250).
-    run(w, 241);
+    run(w, 5);
+    const activeInsp = w.inspect(0, PRODUCTION_INSPECTOR_ID) as {
+      state: string;
+      progress: number;
+      total: number;
+    } | null;
+    expect(activeInsp?.state).toBe('producing');
+    expect(activeInsp?.progress ?? 0).toBeLessThanOrEqual(activeInsp?.total ?? 0);
+    run(w, 236);
     expect(w.storeAmount(0, MATERIAL)).toBe(0);
     expect(w.storeAmount(0, ENERGY)).toBe(0);
     expect(unitCount(w)).toBe(1);
+  });
+
+  it('clamps inspector progress <= total when a ramp step shortens timeTicks mid-cycle', () => {
+    const rampedHive = {
+      ...HIVE,
+      producer: {
+        inputs: [],
+        outputs: [],
+        unitOutput: [contentId('frontline_td:crawler')],
+        timeTicks: 20,
+        ramp: [
+          { atTicks: 0, timeTicks: 20 },
+          { atTicks: 10, timeTicks: 5 },
+        ],
+      },
+    };
+    const rampedDb: ContentDb = {
+      ...DB,
+      structures: {
+        ...DB.structures,
+        byId: (id: string) => (id === HIVE.id ? rampedHive : DB.structures.byId(id)),
+        byIndex: (index: number) =>
+          index === HIVE.index ? rampedHive : DB.structures.byIndex(index),
+      },
+    };
+    const w = makeWorld({
+      rows: FLAT,
+      db: rampedDb,
+      entities: [{ parts: structureInit(rampedHive, 10, 10) }],
+      withUnits: true,
+    });
+    // Advance 9 ticks: progress = 9, total = 20. At tick 10, ramp drops total to 5
+    // and craft completes; inspect right at tick 9 vs a halted ramp transition.
+    run(w, 9);
+    const beforeStep = w.inspect(0, PRODUCTION_INSPECTOR_ID) as {
+      progress: number;
+      total: number;
+    };
+    expect(beforeStep.progress).toBe(9);
+    expect(beforeStep.total).toBe(20);
+  });
+
+  it('clamps inspector progress <= total when ProductionSpeed is 0 after ramp shortens cycle', () => {
+    const rampedHive = {
+      ...HIVE,
+      producer: {
+        inputs: [],
+        outputs: [],
+        unitOutput: [contentId('frontline_td:crawler')],
+        timeTicks: 20,
+        ramp: [
+          { atTicks: 0, timeTicks: 20 },
+          { atTicks: 10, timeTicks: 5 },
+        ],
+      },
+    };
+    const rampedDb: ContentDb = {
+      ...DB,
+      structures: {
+        ...DB.structures,
+        byId: (id: string) => (id === HIVE.id ? rampedHive : DB.structures.byId(id)),
+        byIndex: (index: number) =>
+          index === HIVE.index ? rampedHive : DB.structures.byIndex(index),
+      },
+    };
+    const speedHalt: SimModule = {
+      id: 'frontline_td:test.halt_speed',
+      install(builder) {
+        const writer = builder.claimModifierDomain('test:halt_speed');
+        builder.system({
+          id: 'frontline_td:test.halt_speed.step',
+          phase: 'command',
+          run(ctx) {
+            if (ctx.tick === 10) {
+              ctx.setModifierDomain(writer, toFactionId(1), [
+                {
+                  stat: ProductionSpeed.id,
+                  op: 'rate_bp',
+                  value: -10000,
+                  source: 'test:halt',
+                },
+              ]);
+            }
+          },
+        });
+      },
+    };
+    const w = makeWorld({
+      rows: FLAT,
+      db: rampedDb,
+      entities: [{ parts: structureInit(rampedHive, 10, 10) }],
+      withUnits: true,
+      extraModules: [speedHalt],
+    });
+    run(w, 10);
+    const insp = w.inspect(0, PRODUCTION_INSPECTOR_ID) as {
+      state: string;
+      progress: number;
+      total: number;
+    };
+    expect(insp.state).toBe('producing');
+    expect(insp.total).toBe(5);
+    expect(insp.progress).toBe(5);
+    expect(insp.progress).toBeLessThanOrEqual(insp.total);
   });
 });

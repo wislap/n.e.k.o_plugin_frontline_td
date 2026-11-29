@@ -117,4 +117,33 @@ describe('curves', () => {
       }
     }
   });
+
+  it('clamps extreme rateBp sums to [-MAX_SAFE_INTEGER, MAX_SAFE_INTEGER] without overflow', () => {
+    const logCurve: CurveSpec = { kind: 'log', scaleBp: 10000, pivotBp: 1 };
+    expect(gainBp(logCurve, Number.MAX_SAFE_INTEGER)).toBeGreaterThan(300_000);
+
+    const curves: CurveSpec[] = [
+      { kind: 'linear', scaleBp: 10000 },
+      { kind: 'hyperbolic', capBp: 20000, halfAtBp: 10000 },
+      logCurve,
+      { kind: 'sigmoid', maxGainBp: 10000, slopeBp: 10000 },
+      { kind: 'tanh', maxGainBp: 10000, slopeBp: 10000 },
+    ];
+    const extremePos = Number.MAX_SAFE_INTEGER * 2;
+    const extremeNeg = -Number.MAX_SAFE_INTEGER * 2;
+    for (const c of curves) {
+      expect(evaluateCurveMulBp(c, extremePos)).toBe(
+        evaluateCurveMulBp(c, Number.MAX_SAFE_INTEGER),
+      );
+      expect(evaluateCurveMulBp(c, extremeNeg)).toBe(
+        evaluateCurveMulBp(c, -Number.MAX_SAFE_INTEGER),
+      );
+      expect(evaluateCurveOffset(c, extremePos)).toBe(
+        evaluateCurveOffset(c, Number.MAX_SAFE_INTEGER),
+      );
+      expect(evaluateCurveOffset(c, extremeNeg)).toBe(
+        evaluateCurveOffset(c, -Number.MAX_SAFE_INTEGER),
+      );
+    }
+  });
 });

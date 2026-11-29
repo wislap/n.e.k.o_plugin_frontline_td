@@ -21,18 +21,19 @@
 - `render/index.ts`：`constructionSceneLayers`（ADR 0062 场景层：Structures、
   结构 HP、RoadWorks、道路段 HP、Ghost 含 `WeaponRange` 缩放、Exclusion）、
   `renderStructureThumbnails`（BuildMenu 离线 3D 缩略图，由 `app/` 注入）。
-- `ui/index.tsx`：`createConstructionHudPanels`（ADR 0062：BuildMenu 按解锁过滤
-  并读取 `BuildCost`/`BuildSpeed`）、`constructionInspectorSubjects`、
-  `constructionCanvasIntents`/`constructionMinimapMarks`/`subscribeGhostSync`。
+- `ui/index.tsx`：`createConstructionHudPanels`（ADR 0062：BuildMenu 按解锁过滤，
+  `BuildCost` `base = 10000` 缩放且耗时向上取整，频道引用比对）、
+  `constructionInspectorSubjects`、`constructionCanvasIntents`（前置校验
+  `requiresUnlock`）、`constructionMinimapMarks`/`subscribeGhostSync`（未解锁标 `'locked'`）。
 - 导出全表见 [exports.md](../../../../docs/generated/exports.md) 与
   [contracts.md](../../../../docs/generated/contracts.md)。
 
 ## 拥有的组件
-- `Structure`（含 `paidCostBp` 锁定拆除返还上限）、`Construction`（milli-work
+- `Structure`（含 `paidCostBp: 'u32'` 锁定拆除返还上限）、`Construction`（milli-work
   `1000/tick`）、`Blueprint`、`Core`（只标在运营建筑上）：本模块 `claimWriter`。
 - `Salvage`/`Ruin`/`RoadSegment`：spawn 挂载、经 `ownComponent` 声明归属
   本模块、无字段写者（ADR 0047）。
-- kernel 契约 `UnderConstruction` 的写者与 `SubjectTags` 写入方（结构标签与
+- kernel 契约 `UnderConstruction` 的写者与 `SubjectTags` 写入方（建筑/蓝图标签与
   `frontline_td:kind.road_segment`）；工地与建成建筑立即 `setBlocked` 占地。
 - 序列化状态：`frontline_td:construction.reservations`（按阵营隔离）、
   `frontline_td:construction.road_projects`。
@@ -46,8 +47,9 @@
   直接放置拒绝 `units_in_way` 并使激活保持等待（`not_covered`/`not_connected`/
   `hostile_zone`/`occupied`/`reserved`/`units_in_way`/`terrain`）。
 - 建造/拆除/道路段进度按 `1000/tick` milli-work 经 `BuildSpeed` 推进，建造受
-  已交付材料封顶；工地/道路需求经 `BuildCost` 缩放，拆除返还经 `SalvageRate`
-  缩放并受 `paidCostBp` 反套利封顶（永不超过实付建造成本）。
+  已交付材料封顶；工地/道路/BuildMenu 需求统一以 `base = 10000` 经 `BuildCost`
+  缩放，拆除返还按 `floorDiv(actualPaid * salvageBp, 10000)` 经 `SalvageRate`
+  缩放并硬性钳制 `<= actualPaid`（封堵折扣套利）。
 - 取消工地按已交付量退款、拆除生成废料 export 槽；`salvage`/
   `frontline_td:construction.roadworks` 仅观察者己方可见，`structures` 经注入
   `VisibilityQuery` 过滤（ADR 0039）。

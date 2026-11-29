@@ -1,4 +1,4 @@
-import { assertSafeInteger, BASIS_POINTS_ONE, expMicro, lnMilli, MILLI } from './int';
+import { assertSafeInteger, BASIS_POINTS_ONE, expMicro, lnMilliBig, MILLI } from './int';
 
 // Curve evaluation mode: multiplicative around 10000 bp or additive offset.
 type CurveMode = 'mul' | 'offset';
@@ -92,8 +92,8 @@ export function gainBp(curve: CurveSpec, xBp: number): number {
       return Number((BigInt(curve.capBp) * BigInt(xBp)) / (BigInt(curve.halfAtBp) + BigInt(xBp)));
     case 'log': {
       const pivot = curve.pivotBp ?? BASIS_POINTS_ONE;
-      const valueMilli = MILLI + Number((BigInt(xBp) * BigInt(MILLI)) / BigInt(pivot));
-      return Number((BigInt(curve.scaleBp) * BigInt(lnMilli(valueMilli))) / BigInt(MILLI));
+      const valueMilli = BigInt(MILLI) + (BigInt(xBp) * BigInt(MILLI)) / BigInt(pivot);
+      return Number((BigInt(curve.scaleBp) * BigInt(lnMilliBig(valueMilli))) / BigInt(MILLI));
     }
     case 'sigmoid': {
       const uMicroBig = (BigInt(xBp) * 1_000_000n) / BigInt(curve.slopeBp);
@@ -108,40 +108,55 @@ export function gainBp(curve: CurveSpec, xBp: number): number {
   }
 }
 
+function clampRateBp(rateBp: number): number {
+  if (!Number.isFinite(rateBp)) {
+    return rateBp;
+  }
+  if (rateBp > Number.MAX_SAFE_INTEGER) {
+    return Number.MAX_SAFE_INTEGER;
+  }
+  if (rateBp < -Number.MAX_SAFE_INTEGER) {
+    return -Number.MAX_SAFE_INTEGER;
+  }
+  return rateBp;
+}
+
 // Evaluate a multiplicative curve in basis points (10000 = 1.0x).
 export function evaluateCurveMulBp(curve: CurveSpec | undefined, rateBp: number): number {
   const c = curve ?? DEFAULT_MUL_CURVE;
+  const clamped = clampRateBp(rateBp);
   if (import.meta.env.DEV) {
-    assertSafeInteger(rateBp);
+    assertSafeInteger(clamped);
     validateCurveSpec(c);
   }
-  if (rateBp === 0) {
+  if (clamped === 0) {
     return BASIS_POINTS_ONE;
   }
   if (c.kind === 'linear') {
     const scaleBp = c.scaleBp ?? BASIS_POINTS_ONE;
-    const delta = Number(floorDivBig(BigInt(rateBp) * BigInt(scaleBp), BigInt(BASIS_POINTS_ONE)));
+    const delta = Number(floorDivBig(BigInt(clamped) * BigInt(scaleBp), BigInt(BASIS_POINTS_ONE)));
     return Math.max(0, BASIS_POINTS_ONE + delta);
   }
-  if (rateBp > 0) {
-    return BASIS_POINTS_ONE + gainBp(c, rateBp);
+  if (clamped > 0) {
+    return BASIS_POINTS_ONE + gainBp(c, clamped);
   }
-  return Number(100_000_000n / (BigInt(BASIS_POINTS_ONE) + BigInt(gainBp(c, -rateBp))));
+  return Number(100_000_000n / (BigInt(BASIS_POINTS_ONE) + BigInt(gainBp(c, -clamped))));
 }
 
 // Evaluate an additive offset curve (0 at rateBp = 0, anti-symmetric around 0).
 export function evaluateCurveOffset(curve: CurveSpec | undefined, rateBp: number): number {
   const c = curve ?? DEFAULT_OFFSET_CURVE;
+  const clamped = clampRateBp(rateBp);
   if (import.meta.env.DEV) {
-    assertSafeInteger(rateBp);
+    assertSafeInteger(clamped);
     validateCurveSpec(c);
   }
-  if (rateBp === 0) {
+  if (clamped === 0) {
     return 0;
   }
-  if (rateBp > 0) {
-    return gainBp(c, rateBp);
+  if (clamped > 0) {
+    return gainBp(c, clamped);
   }
-  const neg = gainBp(c, -rateBp);
+  const neg = gainBp(c, -clamped);
   return neg === 0 ? 0 : -neg;
 }

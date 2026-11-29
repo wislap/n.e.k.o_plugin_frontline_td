@@ -3,11 +3,12 @@
 // after restoreSimulation) see current InWorld targetables without
 // cross-tick staleness. Ties are deterministic by entity id.
 import { describe, expect, it } from 'vitest';
+import { evaluateStat, toFactionId } from '../../../core/index';
 import type { EntityId } from '../../../core/index';
-import { toFactionId } from '../../../core/index';
 import { Faction, InWorld, restoreSimulation } from '../../../kernel/index';
 import type { SimModule, SystemContext } from '../../../kernel/index';
 import { Position } from '../../movement/sim/index';
+import { WeaponRange } from '../protocol';
 import { Weapon } from './components';
 import { F1, makeWorld, ROBOT, buildWorld, robotInit, run } from './test-world';
 import type { BuiltWorld } from './test-world';
@@ -138,5 +139,55 @@ describe('combat.nearestHostile', () => {
     expect(postB?.inReachNear).toBe(true);
     expect(postB?.inReachFar).toBe(false);
     expect(b.sim.hash()).toBe(a.sim.hash());
+  });
+
+  it('caps WeaponRange at 256 and safely handles empty worlds and large query radii', () => {
+    expect(evaluateStat(WeaponRange, 100, 500, 0, [])).toBe(256);
+
+    let emptyResult: EntityId | null = 999 as EntityId;
+    let hugeRadiusResult: EntityId | null = null;
+    const emptyW = makeWorld({
+      rows: ROWS,
+      entities: [],
+      factions: [1, 2],
+      extraModules: [
+        {
+          id: 'frontline_td:test.empty_q',
+          install(builder) {
+            builder.system({
+              id: 'frontline_td:test.empty_q',
+              phase: 'orders',
+              run(ctx) {
+                emptyResult = emptyW.combat.nearestHostile(ctx, F1, 0, 0, 500);
+              },
+            });
+          },
+        },
+      ],
+    });
+    run(emptyW, 1);
+    expect(emptyResult).toBeNull();
+
+    const populatedW = makeWorld({
+      rows: ROWS,
+      entities: [{ parts: robotInit(ROBOT, 15, 0), faction: 2 }],
+      factions: [1, 2],
+      extraModules: [
+        {
+          id: 'frontline_td:test.huge_q',
+          install(builder) {
+            builder.system({
+              id: 'frontline_td:test.huge_q',
+              phase: 'orders',
+              run(ctx) {
+                hugeRadiusResult = populatedW.combat.nearestHostile(ctx, F1, 0, 0, 1000);
+              },
+            });
+          },
+        },
+      ],
+    });
+    run(populatedW, 1);
+    expect(hugeRadiusResult).toBe(populatedW.alive(0));
   });
 });

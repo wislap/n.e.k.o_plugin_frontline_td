@@ -3,7 +3,7 @@
 // a start and to report a waiting reason.
 import type { ResolvedStructure } from '../../../content/index';
 import type { EntityHandle, EntityId, FactionId } from '../../../core/index';
-import { MILLI, floorDiv, handleId } from '../../../core/index';
+import { MILLI, handleId } from '../../../core/index';
 import type { SpawnInit, SystemContext } from '../../../kernel/index';
 import { Faction, InWorld, SubjectTags, UnderConstruction } from '../../../kernel/index';
 import {
@@ -45,9 +45,7 @@ export function spawnStructure(
   totalTicks?: number,
 ): EntityHandle {
   const paidCostBp =
-    phase === 'site'
-      ? Math.min(65535, Math.max(0, ctx.factionStat(faction, BuildCost, 10000, kind.tags)))
-      : 10000;
+    phase === 'site' ? ctx.factionStat(faction, BuildCost, 10000, kind.tags) : 10000;
   const siteTicks = Math.max(1, totalTicks ?? kind.build?.timeTicks ?? 1);
   const init: SpawnInit = [
     [Faction, { id: faction }],
@@ -88,7 +86,7 @@ export function spawnRuin(
   ]);
 }
 
-// Spawn a blueprint (Faction + Blueprint only) and reserve its cells.
+// Spawn a blueprint (Faction + SubjectTags + Blueprint) and reserve its cells.
 export function spawnBlueprint(
   env: ConstructionEnv,
   ctx: SystemContext,
@@ -99,6 +97,7 @@ export function spawnBlueprint(
 ): EntityHandle {
   const handle = ctx.spawn([
     [Faction, { id: faction }],
+    [SubjectTags, { id: ctx.internTags(kind.tags) }],
     [Blueprint, { kind: kind.index, x, y, activated: 0, orderTick: 0 }],
   ]);
   const id = handleId(handle);
@@ -189,7 +188,7 @@ export function deliveredAllowed(ctx: SystemContext, id: number, total: number):
       }
     }
   }
-  return required > 0 ? floorDiv(total * delivered, required) : total;
+  return required > 0 ? Number((BigInt(total) * BigInt(delivered)) / BigInt(required)) : total;
 }
 
 // Refund slots for a cancelled site: every delivered site-slot amount.

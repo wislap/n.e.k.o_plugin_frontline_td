@@ -8,7 +8,7 @@ export const Structure = defineComponent('frontline_td:structure', {
   kind: 'u16',
   x: 'u16',
   y: 'u16',
-  paidCostBp: 'u16',
+  paidCostBp: 'u32',
 });
 
 export const MODE_BUILD = 0;

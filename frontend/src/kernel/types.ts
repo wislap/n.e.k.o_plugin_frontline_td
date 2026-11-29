@@ -113,6 +113,8 @@ export interface SystemContext {
   // Effective stat for an entity: combines matching faction domain modifiers
   // and entity-level ModifierRef components via evaluateStat.
   stat(stat: StatRef, id: EntityId, base: number): number;
+  // Returns true if the live entity carries any entity-level ModifierRef for `stat`.
+  hasEntityModifier(stat: StatRef, id: EntityId): boolean;
   // The entity's active modifiers (entity + matching faction) sorted canonically.
   modifiersOf(id: EntityId): readonly ModifierSource[];
 }

@@ -1,9 +1,15 @@
 // Site conversion, energy supply-state modifiers, set_priorities command
 // validation, determinism, save/restore and terrain-blocker invalidation.
 import { describe, expect, it } from 'vitest';
-import { toTick, toFactionId } from '../../../core/index';
+import { evaluateStat, toTick, toFactionId } from '../../../core/index';
 import type { EntityHandle } from '../../../core/index';
-import { restoreSimulation, UnderConstruction } from '../../../kernel/index';
+import {
+  defineModifier,
+  Faction,
+  InWorld,
+  restoreSimulation,
+  UnderConstruction,
+} from '../../../kernel/index';
 import type { ModifierDomainWriter, SimModule } from '../../../kernel/index';
 import { MoveCommand, MoveSpeed, Position } from '../../movement/sim/index';
 import {
@@ -576,5 +582,157 @@ describe('logistics state', () => {
     expect(restored.hash()).toBe(w.sim.hash());
     expect(b.inspect(1)?.slots[0]?.capacity).toBe(30000);
     expect(b.inspect(2)?.slots[0]?.capacity).toBe(siteCap0);
+  });
+
+  it('CargoCapacity clamps at 2_000_000_000, syncs mid-match spawns & entity modifiers, and clears unmet on shrink', () => {
+    expect(evaluateStat(CargoCapacity, 1_000_000, 0, 0, [50_000_000])).toBe(2_000_000_000);
+
+    const TestCapEntityMod = defineModifier(
+      'frontline_td:test.cargo_cap_entity',
+      CargoCapacity,
+      'rate_bp',
+    );
+    const w = buildWorld({
+      rows: FLAT,
+      entities: [
+        { parts: nodeParts(4, 4, WAREHOUSE) },
+        {
+          parts: consumerParts(
+            10,
+            4,
+            storeInit([{ cargo: ENERGY, cap: 60000, amt: 30000, cls: CARGO_CONSTRUCTION }]),
+          ),
+        },
+      ],
+      factionModifiers: new Map([
+        [
+          1,
+          [
+            {
+              stat: CargoCapacity.id,
+              op: 'rate_bp',
+              value: 5000,
+              source: 'frontline_td:test.initial_cap_boost',
+            },
+          ],
+        ],
+      ]),
+    });
+
+    let domainW!: ModifierDomainWriter;
+    let pendingRateBp: number | null = null;
+    w.modules.push({
+      id: 'frontline_td:test.mid_spawn_and_shrink',
+      install(builder) {
+        domainW = builder.claimModifierDomain('frontline_td:test.mid_spawn_domain');
+        const entModW = builder.claimWriter(TestCapEntityMod);
+        builder.system({
+          id: 'frontline_td:test.mid_spawn_sys',
+          phase: 'command',
+          run(ctx) {
+            if (pendingRateBp !== null) {
+              ctx.setModifierDomain(domainW, F1, [
+                {
+                  stat: CargoCapacity.id,
+                  op: 'rate_bp',
+                  value: pendingRateBp,
+                  source: 'frontline_td:test.shrink_mod',
+                },
+              ]);
+              pendingRateBp = null;
+            }
+            if (ctx.tick === 3) {
+              w.handles.push(
+                ctx.spawn([
+                  [Faction, { id: 1 }],
+                  [InWorld],
+                  ...moverParts(
+                    8,
+                    4,
+                    storeInit([{ cargo: ENERGY, cap: 60000, amt: 60000, cls: 0 }]),
+                  ),
+                ]),
+              );
+            }
+            if (ctx.tick === 6 && w.handles[2] !== undefined) {
+              ctx.addComponent(entModW, w.handles[2], { value: 5000 });
+            }
+          },
+        });
+        builder.probe('frontline_td:test.consumer_since0', (ctx) => {
+          const id = ctx.resolve(w.handles[1] ?? (0 as EntityHandle));
+          return id === null ? -1 : (ctx.read(CargoStore).since0[id] ?? -1);
+        });
+      },
+    });
+    w.open();
+
+    // Step 4 (ctx.tick=3) spawns handle 2 at tick end; step 5 (ctx.tick=4) is its first live tick.
+    run(w.sim, 5);
+    expect(w.handles).toHaveLength(3);
+    expect(w.inspect(2)?.slots[0]?.capacity).toBe(90000);
+
+    // Step 7 (ctx.tick=6) attaches entity-level CargoCapacity modifier; step 8 syncs without epoch bump.
+    run(w.sim, 3);
+    expect(w.inspect(2)?.slots[0]?.capacity).toBe(120000);
+
+    // Step 21 (ctx.tick=20) runs cycle allocation so consumer (cap 90000, amt 30000) gets unmet='no_stock'.
+    run(w.sim, CYCLE + 1 - 8);
+    expect(w.inspect(1)?.slots[0]?.capacity).toBe(90000);
+    expect(w.inspect(1)?.slots[0]?.unmet).toBe('no_stock');
+    expect(w.sim.probes()['frontline_td:test.consumer_since0']).toBeGreaterThan(0);
+
+    // Apply -10000 rate_bp (net -5000 -> 30000 <= amt 30000) to shrink consumer slot to full.
+    pendingRateBp = -10000;
+    run(w.sim, 2);
+    expect(w.inspect(1)?.slots[0]?.capacity).toBe(30000);
+    expect(w.inspect(1)?.slots[0]?.amount).toBe(30000);
+    expect(w.inspect(1)?.slots[0]?.unmet).toBe('none');
+    expect(w.sim.probes()['frontline_td:test.consumer_since0']).toBe(0);
+
+    // Save + restore reproduces exact capacities (including entity-scoped modifier) and hash.
+    const saved = w.sim.serialize();
+    const b = buildWorld({
+      rows: FLAT,
+      entities: [
+        { parts: nodeParts(4, 4, WAREHOUSE) },
+        {
+          parts: consumerParts(
+            10,
+            4,
+            storeInit([{ cargo: ENERGY, cap: 60000, amt: 30000, cls: CARGO_CONSTRUCTION }]),
+          ),
+        },
+      ],
+      factionModifiers: new Map([
+        [
+          1,
+          [
+            {
+              stat: CargoCapacity.id,
+              op: 'rate_bp',
+              value: 5000,
+              source: 'frontline_td:test.initial_cap_boost',
+            },
+          ],
+        ],
+      ]),
+    });
+    b.modules.push({
+      id: 'frontline_td:test.mid_spawn_and_shrink',
+      install(builder) {
+        builder.claimModifierDomain('frontline_td:test.mid_spawn_domain');
+        builder.claimWriter(TestCapEntityMod);
+        builder.system({ id: 'frontline_td:test.mid_spawn_sys', phase: 'command', run() {} });
+      },
+    });
+    const restored = restoreSimulation(b.config, b.modules, saved);
+    b.attach(restored);
+    b.handles.push(...w.handles);
+    run(w.sim, CYCLE);
+    run(restored, CYCLE);
+    expect(restored.hash()).toBe(w.sim.hash());
+    expect(b.inspect(1)?.slots[0]?.capacity).toBe(30000);
+    expect(b.inspect(2)?.slots[0]?.capacity).toBe(60000);
   });
 });

@@ -155,6 +155,7 @@ export function createProductionModule(db: ContentDb): SimModule {
         }
         const prodR = ctx.read(Producer);
         const store = ctx.read(CargoStore);
+        const fac = ctx.read(Faction);
         const kind = db.structures.byIndex(prodR.kind[id] ?? 0);
         const recipe = kind?.producer;
         if (recipe === undefined) {
@@ -162,6 +163,17 @@ export function createProductionModule(db: ContentDb): SimModule {
         }
         const progress = prodR.progress[id] ?? 0;
         const unitOutput = recipe.unitOutput;
+        const nextUnit =
+          unitOutput !== undefined && unitOutput.length > 0
+            ? unitOutput[(prodR.cycle[id] ?? 0) % unitOutput.length]
+            : undefined;
+        if (progress === 0 && nextUnit !== undefined) {
+          const faction = ctx.has(Faction, id) ? toFactionId(fac.id[id] ?? 0) : toFactionId(0);
+          const unitKind = db.units.byId(nextUnit);
+          if (!ctx.isUnlocked(faction, unitKind?.requiresUnlock)) {
+            return null;
+          }
+        }
         let timeTicks = recipe.timeTicks;
         if (recipe.ramp !== undefined) {
           for (const step of recipe.ramp) {
@@ -184,13 +196,9 @@ export function createProductionModule(db: ContentDb): SimModule {
               : full.length > 0
                 ? 'output_full'
                 : 'ready';
-        const nextUnit =
-          unitOutput !== undefined && unitOutput.length > 0
-            ? unitOutput[(prodR.cycle[id] ?? 0) % unitOutput.length]
-            : undefined;
         const base = {
           state,
-          progress: floorDiv(progress, MILLI),
+          progress: Math.min(timeTicks, floorDiv(progress, MILLI)),
           total: timeTicks,
           missing,
           full,

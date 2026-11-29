@@ -5,10 +5,11 @@
 // visible (columns mirror the structures channel).
 import { defineSnapshotChannel, defineStat } from '../../core/index';
 
-// Effective sight radius in cells (logarithmic scaling around 10000 bp, floor-quantized, min 1).
+// Effective sight radius in cells (logarithmic scaling around 10000 bp, floor-quantized, min 1, max 256).
 export const VisionRange = defineStat('frontline_td:vision.range', {
   curve: { kind: 'log', scaleBp: 5000, pivotBp: 10000 },
   min: 1,
+  max: 256,
   quantize: 'floor',
 });
 

@@ -42,6 +42,7 @@ function spawnRoadSegment(
   const mid = cells[cells.length >> 1] ?? 0;
   const faction = p.faction as FactionId;
   const totalTicks = Math.max(1, cells.length * (lvl.ticksPerCell ?? 1));
+  const costBp = ctx.factionStat(faction, BuildCost, 10000, ROAD_SEGMENT_TAGS);
   const desc: RoadSegmentDesc = {
     level: p.level,
     cells: cells.length,
@@ -50,7 +51,7 @@ function spawnRoadSegment(
     cost: (lvl.cost ?? [])
       .map((c) => ({
         cargo: c.cargo,
-        milli: ctx.factionStat(faction, BuildCost, c.milli * cells.length, ROAD_SEGMENT_TAGS),
+        milli: floorDiv(c.milli * cells.length * costBp, 10000),
       }))
       .filter((c) => c.milli > 0),
     node: p.upstream,

@@ -48,6 +48,8 @@ export const CargoStore = defineComponent('frontline_td:logistics.cargo_store', 
   // Entity handle of the paying node that ran out of budget last cycle
   // (0 = none).
   bottleneck: 'f64',
+  // Last synced (modifierEpoch + 1); 0 means unsynced (spawned/restored/entity-mod).
+  syncedEpoch: 'u32',
 });
 
 // connect: max link path cost in cost units (cell = 10); service: coverage

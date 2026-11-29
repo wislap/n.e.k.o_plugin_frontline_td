@@ -158,9 +158,9 @@
 | `DamageTaken` | stat def | Incoming damage multiplier in milli hp (hyperbolic diminishing returns, floor-quantized, min 0). |
 | `DiedPayload` | type | Emitted once per entity when its hp drops to 0; cleanup-phase readers (movement, construction) release per-entity resources before combat's own despawn runs. |
 | `FireRate` | stat def | Weapon fire rate in basis points (10000 = 1.0x; linear response, min 0). |
-| `MaxHealth` | stat def | Entity maximum health in milli hp (linear response, floor-quantized, min 1). |
+| `MaxHealth` | stat def | Entity maximum health in milli hp (linear response, floor-quantized, min 1, max 2e9). |
 | `ShotPayload` | type | Instant shot tracer endpoints and entity handles. |
-| `WeaponRange` | stat def | Effective weapon range in cells (logarithmic scaling, min 0.5). |
+| `WeaponRange` | stat def | Effective weapon range in cells (logarithmic scaling, min 0.5, max 256). |
 | `WeaponShotCost` | stat def | Ammo/energy cost per shot in milli units (hyperbolic curve, floor-quantized, min 0). |
 
 ## src/features/combat/render/index.ts
@@ -176,7 +176,7 @@
 | `CombatModule` | interface |  |
 | `createCombatModule` | function | Create the combat simulation module (fire, resolve, despawn, inspector). |
 | `FireRate` | stat def | Weapon fire rate in basis points (10000 = 1.0x; linear response, min 0). |
-| `Health` | component def | Entity health component storing current hp, effective max, and base max in milli hp. |
+| `Health` | component def | Entity health component storing current hp, effective max, base max in milli hp, and the last synced modifierEpoch + 1 (0 = force resync). |
 | `healthFraction` | function | hp fraction in basis points; entities without Health read as full. |
 | `roadSegmentParts` | function | Road-segment parts (E1): flat segment hp and a 0.5-cell hit radius. |
 | `structureParts` | function | Combat spawn-part factory for structures (optional Health, Targetable, optional Weapon). |
@@ -206,7 +206,7 @@
 | 名称 | 种类 | 说明 |
 |---|---|---|
 | `ActivateCommand` | command def | construction.activate: activate blueprint handles for auto-start. |
-| `BuildCost` | stat def | Site material cost scale in basis points (hyperbolic curve, floor-quantized, min 0). |
+| `BuildCost` | stat def | Site material cost scale in basis points (hyperbolic curve, floor-quantized, [0, 1_000_000]). |
 | `BuildSpeed` | stat def | Build and demolish work rate in milli-work per tick (linear response, floor-quantized, min 0). |
 | `CancelCommand` | command def | construction.cancel: blueprint -> despawn; build site -> salvage of delivered materials; finished building -> demolition. |
 | `CONSTRUCTION_INSPECTOR_ID` | const | Inspector section id for construction entities. |
@@ -300,7 +300,7 @@
 | `CARGO_CONSTRUCTION` | const | Cargo slot class codes (CargoStore.cls{i}). |
 | `CARGO_PRODUCTION` | const |  |
 | `CARGO_RESERVE` | const |  |
-| `CargoCapacity` | stat def | Cargo store slot capacity in milli (linear response, floor-quantized, min 1; ADR 0067). |
+| `CargoCapacity` | stat def | Cargo store slot capacity in milli (linear response, floor-quantized, [1, 2_000_000_000]; ADR 0067). |
 | `cargoClassCode` | function |  |
 | `CargoClassName` | type |  |
 | `ConsumeIntent` | intent def |  |
@@ -607,7 +607,7 @@
 | `VISION_STATE_LAYER_ID` | const | Per-faction fog grid layer id. |
 | `VisionMemory` | interface | Remembered non-own structure snapshot columns. |
 | `VisionMemoryChannel` | channel def | Snapshot channel listing remembered structures whose footprint is not currently visible. |
-| `VisionRange` | stat def | Effective sight radius in cells (logarithmic scaling around 10000 bp, floor-quantized, min 1). |
+| `VisionRange` | stat def | Effective sight radius in cells (logarithmic scaling around 10000 bp, floor-quantized, min 1, max 256). |
 
 ## src/features/vision/render/index.ts
 

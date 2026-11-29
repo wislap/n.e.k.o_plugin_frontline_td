@@ -1,6 +1,7 @@
 // Vision layer + memory + channel filtering tests (M5 batch B). The
 // shared world lives in ./test-world.ts.
 import { describe, expect, it } from 'vitest';
+import { evaluateStat } from '../../../core/index';
 import { restoreSimulation, type SimModule } from '../../../kernel/index';
 import { Faction, InWorld } from '../../../kernel/index';
 import { StructuresChannel } from '../../construction/protocol';
@@ -259,5 +260,22 @@ describe('VisionRange stat scaling', () => {
     // Recompute runs every 5 ticks (ticks 1, 6, ...). Tick 3 sets +3 -> radius 10 at tick 6.
     w.run(5);
     expect(w.layer(F1)[20 * W + 30]).toBe(2);
+  });
+
+  it('caps VisionRange at 256 and clamps sim disc radius to w + h', () => {
+    expect(evaluateStat(VisionRange, 100, 1000, 0, [])).toBe(256);
+
+    // On a 40x40 grid, an uncapped +500 add modifier evaluates to 256 in VisionRange,
+    // and the sim clamps the stamped disc radius to w + h (80) without blowing up.
+    const w = makeWorld({
+      starts: [robotStart(1, 0, 0)],
+      modifiers: {
+        1: [{ stat: VisionRange.id, op: 'add', value: 500, source: 'test:orbital_scan' }],
+      },
+    });
+    w.run(1);
+    const layer = w.layer(F1);
+    expect(layer[0]).toBe(2);
+    expect(layer[(W - 1) * W + (W - 1)]).toBe(2);
   });
 });

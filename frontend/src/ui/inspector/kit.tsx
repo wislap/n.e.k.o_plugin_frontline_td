@@ -101,10 +101,18 @@ function toneClass(tone: BadgeTone): string | undefined {
 }
 
 function formatRateBp(bp: number): string {
-  const rounded = Math.round(bp / 10);
-  const pct = rounded === 0 ? 0 : rounded / 10;
-  const numStr = Number.isInteger(pct) ? String(pct) : pct.toFixed(1);
-  return `${pct >= 0 ? '+' : ''}${numStr}%`;
+  if (bp === 0) {
+    return '+0%';
+  }
+  const sign = bp > 0 ? '+' : '-';
+  const absTenths = Math.round(Math.abs(bp) / 10);
+  if (absTenths === 0) {
+    const twoDecimals = (Math.abs(bp) / 100).toFixed(2);
+    return twoDecimals === '0.00' ? `${sign}${Math.abs(bp)}bp` : `${sign}${twoDecimals}%`;
+  }
+  const tenths = absTenths / 10;
+  const numStr = Number.isInteger(tenths) ? String(tenths) : tenths.toFixed(1);
+  return `${sign}${numStr}%`;
 }
 
 function formatMultBp(bp: number): string {

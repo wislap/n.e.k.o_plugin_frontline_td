@@ -12,41 +12,44 @@ import type { LogisticsEnv } from './env';
 import { sget, sset } from './slots';
 
 export function registerResolve(builder: SimBuilder, env: LogisticsEnv, db: ContentDb): void {
-  let lastSyncedEpoch = -1;
   builder.system({
     id: 'frontline_td:logistics.resolve',
     phase: 'logistics',
     reads: [ConsumeIntent, DepositIntent],
     run(ctx) {
       const store = ctx.write(env.cargoW);
-      const epoch = ctx.modifierEpoch();
-      if (lastSyncedEpoch !== epoch) {
-        for (const id of ctx.query([CargoStore])) {
-          for (let i = 0; i < CARGO_SLOTS; i++) {
-            const baseCap = sget(store, 'baseCap', i, id);
-            if (baseCap <= 0) {
-              continue;
-            }
-            const newCap = Math.max(1, ctx.stat(CargoCapacity, id as EntityId, baseCap));
-            const oldCap = sget(store, 'cap', i, id);
-            if (newCap === oldCap) {
-              continue;
-            }
-            const amt = Math.min(sget(store, 'amt', i, id), newCap);
-            const isExport = (sget(store, 'flags', i, id) & SLOT_EXPORT) !== 0;
-            const since = sget(store, 'since', i, id);
-            sset(store, 'cap', i, id, newCap);
-            sset(store, 'amt', i, id, amt);
-            if (!isExport) {
-              if (amt < newCap && since === 0) {
-                sset(store, 'since', i, id, ctx.tick + 1);
-              } else if (amt >= newCap) {
-                sset(store, 'since', i, id, 0);
-              }
+      const targetSync = ctx.modifierEpoch() + 1;
+      for (const id of ctx.query([CargoStore])) {
+        const eid = id as EntityId;
+        const hasEntityMod = ctx.hasEntityModifier(CargoCapacity, eid);
+        if ((store.syncedEpoch[id] ?? 0) === targetSync && !hasEntityMod) {
+          continue;
+        }
+        for (let i = 0; i < CARGO_SLOTS; i++) {
+          const baseCap = sget(store, 'baseCap', i, id);
+          if (baseCap <= 0) {
+            continue;
+          }
+          const newCap = Math.max(1, ctx.stat(CargoCapacity, eid, baseCap));
+          const oldCap = sget(store, 'cap', i, id);
+          if (newCap === oldCap) {
+            continue;
+          }
+          const amt = Math.min(sget(store, 'amt', i, id), newCap);
+          const isExport = (sget(store, 'flags', i, id) & SLOT_EXPORT) !== 0;
+          const since = sget(store, 'since', i, id);
+          sset(store, 'cap', i, id, newCap);
+          sset(store, 'amt', i, id, amt);
+          if (!isExport) {
+            if (amt < newCap && since === 0) {
+              sset(store, 'since', i, id, ctx.tick + 1);
+            } else if (amt >= newCap) {
+              sset(store, 'since', i, id, 0);
+              sset(store, 'unmet', i, id, UNMET_NONE);
             }
           }
         }
-        lastSyncedEpoch = epoch;
+        store.syncedEpoch[id] = hasEntityMod ? 0 : targetSync;
       }
       for (const p of ctx.read(ConsumeIntent)) {
         const id = ctx.resolve(p.handle as EntityHandle);
@@ -106,6 +109,9 @@ export function registerResolve(builder: SimBuilder, env: LogisticsEnv, db: Cont
           sset(store, 'rate', i, id, p?.rateMilliPerCycle ?? 0);
           sset(store, 'unmet', i, id, UNMET_NONE);
         }
+        store.syncedEpoch[id] = ctx.hasEntityModifier(CargoCapacity, id as EntityId)
+          ? 0
+          : targetSync;
         ctx.removeComponent(env.siteW, handle);
       }
     },

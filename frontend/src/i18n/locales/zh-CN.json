@@ -152,8 +152,7 @@
     "time_sec": "{{s}}秒",
     "demolish_btn": "拆除",
     "demolish_button": "拆除",
-    "demolish_hint": "拆除 / 取消 (C / Del)：无选中时进入拆除工具，选中运转中建筑需二次确认",
-    "locked": "未解锁"
+    "demolish_hint": "拆除 / 取消 (C / Del)：无选中时进入拆除工具，选中运转中建筑需二次确认"
   },
   "inspector": {
     "unpin": "取消固定 (Esc)",
@@ -298,8 +297,7 @@
     "power_out": "断电停火"
   },
   "mod_scope": {
-    "faction": "阵营",
-    "entity": "个体"
+    "faction": "阵营"
   },
   "mod_curve": {
     "linear": "线性",

@@ -7,11 +7,13 @@ import { defineComponent } from '../../../kernel/index';
 // Re-export FireRate from combat/protocol for back-compat.
 export { FireRate } from '../protocol';
 
-// Entity health component storing current hp, effective max, and base max in milli hp.
+// Entity health component storing current hp, effective max, base max in milli hp,
+// and the last synced modifierEpoch + 1 (0 = force resync).
 export const Health = defineComponent('frontline_td:combat.health', {
   hp: 'i32',
   max: 'i32',
   baseMax: 'i32',
+  syncedEpoch: 'u32',
 });
 
 // Spawn-only hit radius used for range checks.

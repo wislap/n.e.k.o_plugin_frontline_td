@@ -85,18 +85,32 @@ export function createCombatModule(): CombatModule {
   // Target bucket grid, reused every tick (lists are emptied in place).
   const buckets = new Map<number, number[]>();
   let builtTick = -1;
-  let lastSyncedEpoch = -1;
-  const syncedHandles: number[] = [];
+  let minBucketX = 0;
+  let maxBucketX = -1;
+  let minBucketY = 0;
+  let maxBucketY = -1;
+  let bucketCount = 0;
 
   function rebuildBuckets(ctx: SystemContext): void {
     const pos = ctx.read(Position);
     for (const list of buckets.values()) {
       list.length = 0;
     }
+    minBucketX = Infinity;
+    maxBucketX = -Infinity;
+    minBucketY = Infinity;
+    maxBucketY = -Infinity;
+    bucketCount = 0;
     const targets = ctx.query([Health, Targetable, Position, InWorld, Faction]);
     for (const id of targets) {
-      const key =
-        Math.floor((pos.y[id] ?? 0) / BUCKET) * 65536 + Math.floor((pos.x[id] ?? 0) / BUCKET);
+      const gx = Math.floor((pos.x[id] ?? 0) / BUCKET);
+      const gy = Math.floor((pos.y[id] ?? 0) / BUCKET);
+      if (gx < minBucketX) minBucketX = gx;
+      if (gx > maxBucketX) maxBucketX = gx;
+      if (gy < minBucketY) minBucketY = gy;
+      if (gy > maxBucketY) maxBucketY = gy;
+      bucketCount += 1;
+      const key = gy * 65536 + gx;
       const list = buckets.get(key);
       if (list === undefined) {
         buckets.set(key, [id]);
@@ -115,16 +129,23 @@ export function createCombatModule(): CombatModule {
     excludeId: number,
     filter?: (id: EntityId) => boolean,
   ): EntityId | null {
+    if (bucketCount === 0) {
+      return null;
+    }
     const pos = ctx.read(Position);
     const fac = ctx.read(Faction);
     const tar = ctx.read(Targetable);
     const bx = Math.floor(x / BUCKET);
     const by = Math.floor(y / BUCKET);
     const reach = Math.ceil(radius / BUCKET) + 1;
+    const gy0 = Math.max(minBucketY, by - reach);
+    const gy1 = Math.min(maxBucketY, by + reach);
+    const gx0 = Math.max(minBucketX, bx - reach);
+    const gx1 = Math.min(maxBucketX, bx + reach);
     let best: EntityId | null = null;
     let bestD = Infinity;
-    for (let gy = by - reach; gy <= by + reach; gy++) {
-      for (let gx = bx - reach; gx <= bx + reach; gx++) {
+    for (let gy = gy0; gy <= gy1; gy++) {
+      for (let gx = gx0; gx <= gx1; gx++) {
         for (const t of buckets.get(gy * 65536 + gx) ?? []) {
           const tid = t as EntityId;
           // Re-validate component membership before touching fields (ADR 0040):
@@ -203,21 +224,20 @@ export function createCombatModule(): CombatModule {
       builder.ownComponent(Targetable);
 
       function syncMaxHealth(ctx: SystemContext): void {
-        const epoch = ctx.modifierEpoch();
-        const epochChanged = lastSyncedEpoch !== epoch;
+        const targetSync = ctx.modifierEpoch() + 1;
         const hR = ctx.read(Health);
         const hW = ctx.write(healthW);
         for (const id of ctx.query([Health])) {
           const eid = id as EntityId;
-          const handleNum = Number(ctx.handleOf(eid) ?? 0);
-          if (!epochChanged && syncedHandles[id] === handleNum) {
+          const hasEntityMod = ctx.hasEntityModifier(MaxHealth, eid);
+          if ((hR.syncedEpoch[id] ?? 0) === targetSync && !hasEntityMod) {
             continue;
           }
           const rawBaseMax = hR.baseMax[id] ?? 0;
           const oldMax = hR.max[id] ?? 0;
           const baseMax = rawBaseMax > 0 ? rawBaseMax : oldMax;
           if (baseMax <= 0) {
-            syncedHandles[id] = handleNum;
+            hW.syncedEpoch[id] = hasEntityMod ? 0 : targetSync;
             continue;
           }
           if (rawBaseMax <= 0) {
@@ -227,15 +247,19 @@ export function createCombatModule(): CombatModule {
           if (newMax !== oldMax) {
             const oldHp = hR.hp[id] ?? 0;
             const newHp =
-              newMax > oldMax
-                ? Math.min(newMax, oldHp + (newMax - oldMax))
-                : Math.min(newMax, oldHp);
+              oldHp <= 0
+                ? oldHp
+                : oldMax > 0
+                  ? Math.max(
+                      1,
+                      Math.min(newMax, Number((BigInt(oldHp) * BigInt(newMax)) / BigInt(oldMax))),
+                    )
+                  : newMax;
             hW.max[id] = newMax;
             hW.hp[id] = newHp;
           }
-          syncedHandles[id] = handleNum;
+          hW.syncedEpoch[id] = hasEntityMod ? 0 : targetSync;
         }
-        lastSyncedEpoch = epoch;
       }
 
       // Acquire + fire: uniform bucket grid over hostile targetables,

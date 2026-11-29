@@ -16,6 +16,7 @@ import {
   UpgradeLinksCommand,
 } from '../protocol';
 import { Construction, RoadSegment, Salvage, Structure } from './components';
+import { deliveredAllowed } from './spawn';
 import {
   BASE,
   CYCLE,
@@ -110,6 +111,14 @@ function createDomainDriver(
         }
         return -1;
       });
+      builder.probe('frontline_td:test.paid_cost_bp', (ctx) => {
+        const st = ctx.read(Structure);
+        let latest = -1;
+        for (const id of ctx.query([Structure])) {
+          latest = st.paidCostBp[id] ?? -1;
+        }
+        return latest;
+      });
     },
   };
 
@@ -164,8 +173,47 @@ describe('construction stats and milli-work', () => {
     expect(afterExpire1 - afterBuff).toBe(MILLI);
   });
 
-  it('BuildCost scales site demand and paidCostBp caps SalvageRate refund against arbitrage', () => {
-    const driver = createDomainDriver([
+  it('BuildCost scales site demand and demolition computes salvage from paid cost capped at maxPaid', () => {
+    const expectedCostBp = evaluateStat(BuildCost, 10000, 0, -5000, []);
+    const origMaterialMilli = STATION.build?.cost[0]?.milli ?? 20000;
+    const expectedPaidMilli = floorDiv(origMaterialMilli * expectedCostBp, 10000);
+    const salvageBp = STATION.build?.salvageBp ?? 0;
+    const expectedBaseSalvage = floorDiv(expectedPaidMilli * salvageBp, 10000);
+    expect(expectedBaseSalvage).toBeLessThan(expectedPaidMilli);
+
+    // Case 1: SalvageRate = 1.0x on discounted structure must NOT yield lossless 100% refund.
+    const w1 = makeWorld({
+      rows: FLAT,
+      starts: [baseStart(200)],
+      extraModules: [
+        createDomainDriver([
+          {
+            stat: BuildCost.id,
+            op: 'rate_bp',
+            value: -5000,
+            source: 'frontline_td:test.discount',
+          },
+        ]).module,
+      ],
+    });
+    w1.issue(PlaceCommand.type, { kind: STATION.id, x: 10, y: 10, blueprint: false });
+    run(w1, 2);
+    const site1 = Number(w1.structures().handles[1]);
+    expect(w1.inspect(site1)?.slots?.[0]?.required).toBe(expectedPaidMilli);
+    run(w1, CYCLE * 6 + (STATION.build?.timeTicks ?? 120));
+    const opInsp = w1.inspect(site1);
+    expect(opInsp?.state).toBe('operational');
+    // Operational inspection must guard ctx.has(Construction) and never read 0xFFFFFFFF DEV poison.
+    expect(opInsp?.progress).toBe(0);
+    expect(opInsp?.total).toBe(0);
+    expect(opInsp?.progressBp).toBe(10000);
+
+    w1.issue(CancelCommand.type, { targets: [site1] });
+    run(w1, (STATION.build?.demolishTicks ?? 60) + 3);
+    expect(w1.sim.probes()['frontline_td:test.salvage_milli']).toBe(expectedBaseSalvage);
+
+    // Case 2: SalvageRate = +20000 rate_bp scales baseSalvage; mult_bp = 20000 (3x) caps at maxPaid.
+    const driver2 = createDomainDriver([
       {
         stat: BuildCost.id,
         op: 'rate_bp',
@@ -173,39 +221,26 @@ describe('construction stats and milli-work', () => {
         source: 'frontline_td:test.discount',
       },
     ]);
-    const w = makeWorld({
+    const w2 = makeWorld({
       rows: FLAT,
       starts: [baseStart(200)],
-      extraModules: [driver.module],
+      extraModules: [driver2.module],
     });
-
-    const expectedCostBp = evaluateStat(BuildCost, 10000, 0, -5000, []);
-    const origMaterialMilli = STATION.build?.cost[0]?.milli ?? 20000;
-    const expectedPaidMilli = floorDiv(origMaterialMilli * expectedCostBp, 10000);
-
-    w.issue(PlaceCommand.type, { kind: STATION.id, x: 10, y: 10, blueprint: false });
-    run(w, 2);
-    const siteHandle = Number(w.structures().handles[1]);
-    const siteInsp = w.inspect(siteHandle);
-    expect(siteInsp?.slots?.[0]?.required).toBe(expectedPaidMilli);
-
-    // Finish building the discounted station.
-    run(w, CYCLE * 6 + (STATION.build?.timeTicks ?? 120));
-    expect(w.inspect(siteHandle)?.state).toBe('operational');
-
-    // Grant massive +200% SalvageRate AFTER building: refund must stay <= what was actually paid.
-    driver.setModifiers([
+    w2.issue(PlaceCommand.type, { kind: STATION.id, x: 10, y: 10, blueprint: false });
+    run(w2, 2);
+    const site2 = Number(w2.structures().handles[1]);
+    run(w2, CYCLE * 6 + (STATION.build?.timeTicks ?? 120));
+    driver2.setModifiers([
       {
         stat: SalvageRate.id,
-        op: 'rate_bp',
+        op: 'mult_bp',
         value: 20000,
         source: 'frontline_td:test.salvage_mastery',
       },
     ]);
-    w.issue(CancelCommand.type, { targets: [siteHandle] });
-    run(w, (STATION.build?.demolishTicks ?? 60) + 3);
-
-    const salvageMilli = w.sim.probes()['frontline_td:test.salvage_milli'] ?? 0;
+    w2.issue(CancelCommand.type, { targets: [site2] });
+    run(w2, (STATION.build?.demolishTicks ?? 60) + 3);
+    const salvageMilli = w2.sim.probes()['frontline_td:test.salvage_milli'] ?? 0;
     expect(salvageMilli).toBe(expectedPaidMilli);
     expect(salvageMilli).toBeLessThan(origMaterialMilli);
   });
@@ -278,7 +313,8 @@ describe('construction stats and milli-work', () => {
     const lvl = DB.logistics.roadLevels[1];
     const segCells = DB.logistics.segmentCells;
     const baseSegCost = (lvl?.cost?.[0]?.milli ?? 0) * segCells;
-    const expectedSegCost = evaluateStat(BuildCost, baseSegCost, 0, -5000, []);
+    const expectedCostBp = evaluateStat(BuildCost, 10000, 0, -5000, []);
+    const expectedSegCost = floorDiv(baseSegCost * expectedCostBp, 10000);
     // Road segment inspection modifiers include the road_segment-scoped modifiers.
     const insp = w.sim.inspect(F1, segHandle as unknown as EntityHandle);
     expect(insp?.modifiers.some((m) => m.stat === BuildCost.id)).toBe(true);
@@ -343,5 +379,119 @@ describe('construction stats and milli-work', () => {
     run(w, 2);
     expect(w.rejections()).toEqual([]);
     expect(w.structures().handles.length).toBe(2);
+  });
+
+  it('BuildCost supports surcharges > 6.55x up to 100x cap on sites, paidCostBp, and roads', () => {
+    // mult_bp: 90000 -> 10x (100_000 bp > u16 65535); mult_bp: 2_000_000 -> capped at 1_000_000 bp (100x).
+    const driver = createDomainDriver([
+      {
+        stat: BuildCost.id,
+        op: 'mult_bp',
+        value: 90000,
+        source: 'frontline_td:test.surcharge_10x',
+      },
+    ]);
+    const w = makeWorld({
+      rows: Array.from({ length: 12 }, () => '.'.repeat(40)),
+      entities: [{ parts: structureInit(BASE, 2, 2) }, { parts: structureInit(STATION, 24, 2) }],
+      starts: [{ faction: F1, units: [], stock: new Map([[MATERIAL, 500]]) }],
+      segmentParts: [roadSegmentParts],
+      extraModules: [driver.module],
+    });
+    w.issue(PlaceCommand.type, { kind: STATION.id, x: 10, y: 7, blueprint: false });
+    w.issue(UpgradeLinksCommand.type, {
+      links: [{ a: Number(w.handles[0]), b: Number(w.handles[1]) }],
+      level: 1,
+    });
+    run(w, 2);
+    expect(w.rejections()).toEqual([]);
+
+    const siteHandle = Number(w.structures().handles[2]);
+    const origStationCost = STATION.build?.cost[0]?.milli ?? 20000;
+    expect(w.inspect(siteHandle)?.slots?.[0]?.required).toBe(origStationCost * 10);
+    expect(w.sim.probes()['frontline_td:test.paid_cost_bp']).toBe(100_000);
+
+    const lvl = DB.logistics.roadLevels[1];
+    const baseSegCost = (lvl?.cost?.[0]?.milli ?? 0) * DB.logistics.segmentCells;
+    expect(w.sim.probes()['frontline_td:test.road_cap0']).toBe(baseSegCost * 10);
+
+    // Extreme surcharge beyond 100x clamps cleanly at BuildCost max (1_000_000 bp = 100x).
+    driver.setModifiers([
+      {
+        stat: BuildCost.id,
+        op: 'mult_bp',
+        value: 2_000_000,
+        source: 'frontline_td:test.surcharge_cap',
+      },
+    ]);
+    run(w, 1);
+    w.issue(PlaceCommand.type, { kind: DEPOT.id, x: 14, y: 7, blueprint: false });
+    run(w, 2);
+    expect(w.rejections()).toEqual([]);
+    const depotHandle = Number(w.structures().handles[3]);
+    const origDepotCost = DEPOT.build?.cost[0]?.milli ?? 30000;
+    expect(w.inspect(depotHandle)?.slots?.[0]?.required).toBe(origDepotCost * 100);
+    expect(w.sim.probes()['frontline_td:test.paid_cost_bp']).toBe(1_000_000);
+  });
+
+  it('blueprints attach SubjectTags and deliveredAllowed uses BigInt without MAX_SAFE_INTEGER overflow', () => {
+    const driver = createDomainDriver([
+      {
+        stat: BuildCost.id,
+        op: 'rate_bp',
+        value: -2000,
+        source: 'frontline_td:test.logistics_discount',
+        tags: ['frontline_td:cat.logistics'],
+      },
+    ]);
+    let bigDeliveredResult = -1;
+    const probeMod: SimModule = {
+      id: 'frontline_td:test.delivered_bigint',
+      install(builder) {
+        builder.onStart((ctx) => {
+          ctx.spawn([
+            [
+              CargoStore,
+              {
+                cargo0: MATERIAL,
+                baseCap0: 0,
+                cap0: 10_000_000,
+                amt0: 5_000_000,
+                cls0: 1,
+                flags0: 2, // SLOT_SITE
+                since0: 1,
+                rate0: 0,
+                unmet0: 0,
+                bottleneck: 0,
+              },
+            ],
+          ]);
+        });
+        builder.system({
+          id: 'frontline_td:test.delivered_bigint.check',
+          phase: 'construction',
+          run(ctx) {
+            for (const id of ctx.query([CargoStore])) {
+              const store = ctx.read(CargoStore);
+              if (sget(store, 'cap', 0, id) === 10_000_000) {
+                bigDeliveredResult = deliveredAllowed(ctx, id, 2_000_000_000);
+              }
+            }
+          },
+        });
+      },
+    };
+    const w = makeWorld({
+      rows: FLAT,
+      starts: [baseStart(200)],
+      extraModules: [driver.module, probeMod],
+    });
+    w.issue(PlaceCommand.type, { kind: STATION.id, x: 10, y: 10, blueprint: true });
+    run(w, 2);
+    const bpHandle = w.structures().handles[1] as unknown as EntityHandle;
+    const bpInsp = w.sim.inspect(F1, bpHandle);
+    expect(bpInsp?.modifiers.some((m) => m.stat === BuildCost.id && m.value === -2000)).toBe(true);
+    // 2_000_000_000 * 5_000_000 = 1e16 (> MAX_SAFE_INTEGER), divided by 10_000_000 = 1_000_000_000.
+    expect(bigDeliveredResult).toBe(1_000_000_000);
   });
 });

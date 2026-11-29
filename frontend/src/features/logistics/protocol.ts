@@ -23,10 +23,11 @@ export const SupplyUpkeep = defineStat('frontline_td:logistics.supply_upkeep', {
   quantize: 'floor',
 });
 
-// Cargo store slot capacity in milli (linear response, floor-quantized, min 1; ADR 0067).
+// Cargo store slot capacity in milli (linear response, floor-quantized, [1, 2_000_000_000]; ADR 0067).
 export const CargoCapacity = defineStat('frontline_td:logistics.cargo_capacity', {
   curve: { kind: 'linear' },
   min: 1,
+  max: 2_000_000_000,
   quantize: 'floor',
 });
 

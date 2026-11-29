@@ -193,18 +193,19 @@ export function createDirectorController(options: DirectorOptions): Controller {
             });
           }
         }
-        const rest = units.monsters.filter((m) => !claimed.has(m.handle));
+        const rest = units.monsters.filter((m) => !claimed.has(m.handle)).slice(0, 64);
         if (rest.length > 0) {
           input.issue(SquadsCreate.type, {
             units: rest.map((m) => m.handle),
-            strength: rest.length,
+            strength: Math.min(64, rest.length),
             tag: GUARD_TAG,
           });
         }
-        if (units.raiders.length > 0) {
+        const raiders = units.raiders.slice(0, 64);
+        if (raiders.length > 0) {
           input.issue(SquadsCreate.type, {
-            units: units.raiders.map((r) => r.handle),
-            strength: units.raiders.length,
+            units: raiders.map((r) => r.handle),
+            strength: Math.min(64, raiders.length),
             tag: RAID_TAG,
           });
         }
@@ -233,12 +234,13 @@ export function createDirectorController(options: DirectorOptions): Controller {
         if (g === undefined) {
           const pool = units.monsters.filter((m) => !assigned.has(m.handle)).map((m) => m.handle);
           if (pool.length > 0) {
+            const picked = pool.slice(0, GARRISON_STRENGTH);
             input.issue(SquadsCreate.type, {
-              units: pool,
+              units: picked,
               strength: GARRISON_STRENGTH,
               tag: garrisonTag(op.x, op.y),
             });
-            for (const h of pool) {
+            for (const h of picked) {
               assigned.add(h);
             }
           }
@@ -300,11 +302,15 @@ export function createDirectorController(options: DirectorOptions): Controller {
             return;
           }
           const rawCap = Math.min(WAVE_CAP_BASE + WAVE_CAP_STEP * wavesDone, WAVE_CAP_MAX);
-          const waveCap = Math.min(
-            64,
-            snapshotFactionStat(input.snapshot, Number(faction), DirectorWaveCap, rawCap),
+          const waveCap = Math.max(
+            1,
+            Math.min(
+              64,
+              snapshotFactionStat(input.snapshot, Number(faction), DirectorWaveCap, rawCap),
+            ),
           );
-          input.issue(SquadsCreate.type, { units: pool, strength: waveCap, tag: waveTag() });
+          const waveUnits = pool.slice(0, waveCap);
+          input.issue(SquadsCreate.type, { units: waveUnits, strength: waveCap, tag: waveTag() });
           return;
         }
         if (wave.order.kind === 'idle') {

@@ -226,7 +226,11 @@ export interface SimInternals {
 
 const DEFAULT_CAPACITY = 1024;
 
-function canonicalizeTags(tags: readonly string[] | undefined): string[] {
+export function compareCodeUnit(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+export function canonicalizeTags(tags: readonly string[] | undefined): string[] {
   if (tags === undefined || tags.length === 0) {
     return [];
   }
@@ -267,26 +271,14 @@ export function canonicalizeModifierEntries(
       visibility: entry.visibility ?? 'all',
     });
   }
-  out.sort((a, b) =>
-    a.stat < b.stat
-      ? -1
-      : a.stat > b.stat
-        ? 1
-        : a.source < b.source
-          ? -1
-          : a.source > b.source
-            ? 1
-            : a.op < b.op
-              ? -1
-              : a.op > b.op
-                ? 1
-                : a.value !== b.value
-                  ? a.value - b.value
-                  : a.visibility < b.visibility
-                    ? -1
-                    : a.visibility > b.visibility
-                      ? 1
-                      : a.tags.join('\0').localeCompare(b.tags.join('\0')),
+  out.sort(
+    (a, b) =>
+      compareCodeUnit(a.stat, b.stat) ||
+      compareCodeUnit(a.source, b.source) ||
+      compareCodeUnit(a.op, b.op) ||
+      (a.value < b.value ? -1 : a.value > b.value ? 1 : 0) ||
+      compareCodeUnit(a.visibility, b.visibility) ||
+      compareCodeUnit(a.tags.join('\0'), b.tags.join('\0')),
   );
   return out;
 }

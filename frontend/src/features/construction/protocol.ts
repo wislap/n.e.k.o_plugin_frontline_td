@@ -10,10 +10,11 @@ export const BuildSpeed = defineStat('frontline_td:construction.build_speed', {
   quantize: 'floor',
 });
 
-// Site material cost scale in basis points (hyperbolic curve, floor-quantized, min 0).
+// Site material cost scale in basis points (hyperbolic curve, floor-quantized, [0, 1_000_000]).
 export const BuildCost = defineStat('frontline_td:construction.build_cost', {
   curve: { kind: 'hyperbolic', capBp: 20000, halfAtBp: 10000 },
   min: 0,
+  max: 1_000_000,
   quantize: 'floor',
 });
 

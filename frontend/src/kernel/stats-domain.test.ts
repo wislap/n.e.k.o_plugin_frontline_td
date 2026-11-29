@@ -10,6 +10,10 @@ import {
   readChannel,
   snapshotFactionStat,
 } from '../core/index';
+import { createBuilder, finalizeBuilder } from './builder';
+import { createContext } from './context';
+import { createInternals } from './internals';
+import { restoreState } from './serialize';
 import {
   Faction,
   InWorld,
@@ -537,5 +541,263 @@ describe('kernel modifier & unlock domains, SubjectTags, and snapshots', () => {
       epoch: 3,
       unlocks: ['frontline_td:unit.tier1', 'frontline_td:unit.tier2', 'frontline_td:unit.tier3'],
     });
+  });
+
+  it('orders modifier tags by UTF-16 code units and breaks ties by visibility and tags in snapshots', () => {
+    const mod: SimModule = {
+      id: 'frontline_td:test.dom.order',
+      install(builder) {
+        const domain = builder.claimModifierDomain('frontline_td:test.dom.order_dom');
+        builder.onStart((ctx) => {
+          ctx.setModifierDomain(domain, F1, [
+            {
+              stat: DamageStat.id,
+              op: 'add',
+              value: 10,
+              source: 'frontline_td:tech.same',
+              visibility: 'faction',
+              tags: ['ab:x', 'cd:y'],
+            },
+            {
+              stat: DamageStat.id,
+              op: 'add',
+              value: 10,
+              source: 'frontline_td:tech.same',
+              visibility: 'all',
+              tags: ['ab:xc', 'd:y'],
+            },
+            {
+              stat: DamageStat.id,
+              op: 'add',
+              value: 10,
+              source: 'frontline_td:tech.same',
+              visibility: 'all',
+              tags: ['ab:x', 'cd:y'],
+            },
+          ]);
+        });
+      },
+    };
+    const sim = createSimulation(baseConfig({ rngStreams: [] }), [mod]);
+    const snap = readChannel(sim.snapshot(F1), FactionModifiersChannel);
+    const entries = snap?.byFaction[F1] ?? [];
+    // Under UTF-16 code units: 'all' < 'faction', and 'ab:x\0cd:y' < 'ab:xc\0d:y'
+    // because '\0' (0) < 'c' (99) regardless of host locale/UCA rules.
+    expect(entries.map((e) => ({ visibility: e.visibility, tags: e.tags }))).toEqual([
+      { visibility: 'all', tags: ['ab:x', 'cd:y'] },
+      { visibility: 'all', tags: ['ab:xc', 'd:y'] },
+      { visibility: 'faction', tags: ['ab:x', 'cd:y'] },
+    ]);
+  });
+
+  it('validates tags, stat definitions, and out-of-range tagSetIds and supports hasEntityModifier', () => {
+    const ArmorAdd = defineModifier('frontline_td:test.dom.armor_add', ArmorStat, 'add');
+    let hWithDmg: EntityHandle = NULL_HANDLE;
+    let hWithArmorOnly: EntityHandle = NULL_HANDLE;
+    let hBadTagId: EntityHandle = NULL_HANDLE;
+    let hNormal: EntityHandle = NULL_HANDLE;
+    const checks: Record<string, unknown> = {};
+
+    const mod: SimModule = {
+      id: 'frontline_td:test.dom.val',
+      install(builder) {
+        const domain = builder.claimModifierDomain('frontline_td:test.dom.val_dom');
+        const dmgWriter = builder.claimWriter(EntityDmgAdd);
+
+        builder.onStart((ctx) => {
+          expect(() => ctx.internTags([''])).toThrow(/invalid tag id/);
+          expect(() => ctx.internTags(['frontline_td:a\0b'])).toThrow(/invalid tag id/);
+          expect(() => ctx.internTags(['not_namespaced'])).toThrow(/invalid tag id/);
+          expect(() => ctx.factionStat(F1, DamageStat, 100, [''])).toThrow(/invalid tag id/);
+          expect(() => ctx.factionStat(F1, DamageStat, 100, ['frontline_td:a\0b'])).toThrow(
+            /invalid tag id/,
+          );
+          expect(() => {
+            ctx.setModifierDomain(domain, F1, [
+              {
+                stat: 'frontline_td:test.dom.undefined_stat',
+                op: 'add',
+                value: 1,
+                source: 'frontline_td:tech.bad',
+              },
+            ]);
+          }).toThrow(/unknown stat/);
+
+          ctx.setModifierDomain(domain, F1, [
+            {
+              stat: DamageStat.id,
+              op: 'add',
+              value: 50,
+              source: 'frontline_td:tech.global',
+            },
+            {
+              stat: DamageStat.id,
+              op: 'add',
+              value: 999,
+              source: 'frontline_td:tech.tagged',
+              tags: ['frontline_td:kind.unit'],
+            },
+          ]);
+
+          hWithDmg = ctx.spawn([[Faction, { id: F1 }], [InWorld], [EntityDmgAdd, { value: 5 }]]);
+          hWithArmorOnly = ctx.spawn([[Faction, { id: F1 }], [InWorld], [ArmorAdd, { value: 3 }]]);
+          hBadTagId = ctx.spawn([[Faction, { id: F1 }], [InWorld], [SubjectTags, { id: 42 }]]);
+          hNormal = ctx.spawn([[Faction, { id: F1 }], [InWorld]]);
+        });
+
+        builder.system({
+          id: 'frontline_td:test.dom.val.sys',
+          phase: 'orders',
+          run(ctx) {
+            const idDmg = ctx.resolve(hWithDmg);
+            const idArmor = ctx.resolve(hWithArmorOnly);
+            const idBadTag = ctx.resolve(hBadTagId);
+            const idNormal = ctx.resolve(hNormal);
+            if (
+              ctx.tick === 0 &&
+              idDmg !== null &&
+              idArmor !== null &&
+              idBadTag !== null &&
+              idNormal !== null
+            ) {
+              checks['hasDmgOnDmg'] = ctx.hasEntityModifier(DamageStat, idDmg);
+              checks['hasArmorOnDmg'] = ctx.hasEntityModifier(ArmorStat, idDmg);
+              checks['hasDmgOnArmor'] = ctx.hasEntityModifier(DamageStat, idArmor);
+              checks['hasDmgOnNormal'] = ctx.hasEntityModifier(DamageStat, idNormal);
+              checks['hasDmgOnInvalid'] = ctx.hasEntityModifier(DamageStat, 9999 as EntityId);
+              checks['badTagStat'] = ctx.stat(DamageStat, idBadTag, 100);
+              // Intern a new tagSet after the out-of-range id=42 query; if id=42 was not
+              // normalized to 0 in statBucketCache, later tagSet caching would collide.
+              const realId = ctx.internTags(['frontline_td:kind.unit']);
+              expect(realId).toBe(1);
+              expect(ctx.stat(DamageStat, idBadTag, 100)).toBe(150);
+              ctx.removeComponent(dmgWriter, hWithDmg);
+            } else if (ctx.tick === 1 && idDmg !== null) {
+              checks['hasDmgAfterRemove'] = ctx.hasEntityModifier(DamageStat, idDmg);
+            }
+          },
+        });
+      },
+    };
+
+    const sim = createSimulation(baseConfig({ rngStreams: [] }), [mod]);
+    sim.step();
+    sim.step();
+    expect(checks['hasDmgOnDmg']).toBe(true);
+    expect(checks['hasArmorOnDmg']).toBe(false);
+    expect(checks['hasDmgOnArmor']).toBe(false);
+    expect(checks['hasDmgOnNormal']).toBe(false);
+    expect(checks['hasDmgOnInvalid']).toBe(false);
+    expect(checks['badTagStat']).toBe(150);
+    expect(checks['hasDmgAfterRemove']).toBe(false);
+  });
+
+  it('rebuilds activeDomainStatMask before moduleStates.load and controller.load during restoreState', () => {
+    const makeCfg = (onControllerLoad?: () => void) =>
+      baseConfig({
+        rngStreams: [{ id: 'frontline_td:controller', purpose: 'ctrl' }],
+        controllers: [
+          {
+            faction: F1,
+            decide() {},
+            save: () => ({ ok: true }),
+            load: () => {
+              onControllerLoad?.();
+            },
+          },
+        ],
+      });
+
+    const sourceMod: SimModule = {
+      id: 'frontline_td:test.dom.restore_mask',
+      install(builder) {
+        const domain = builder.claimModifierDomain('frontline_td:test.dom.restore_mask_dom');
+        builder.onStart((ctx) => {
+          ctx.spawn([[Faction, { id: F1 }], [InWorld]]);
+          ctx.setModifierDomain(domain, F1, [
+            {
+              stat: DamageStat.id,
+              op: 'add',
+              value: 25,
+              source: 'frontline_td:tech.persisted',
+            },
+          ]);
+        });
+        builder.state('frontline_td:test.dom.restore_mask.state', {
+          save: () => ({}),
+          load: () => {},
+        });
+      },
+    };
+
+    const sim = createSimulation(makeCfg(), [sourceMod]);
+    sim.step();
+    const saved = sim.serialize();
+
+    let statInModuleLoad = -1;
+    let statInControllerLoad = -1;
+    const cfg = makeCfg(() => {
+      const id = ctxRef.query([Faction, InWorld])[0] as EntityId | undefined;
+      statInControllerLoad = id === undefined ? -1 : ctxRef.stat(DamageStat, id, 100);
+    });
+    const internals = createInternals(cfg);
+    const ctxRef = createContext(internals);
+    const builder = createBuilder(internals, 'frontline_td:test.dom.restore_mask');
+    builder.claimModifierDomain('frontline_td:test.dom.restore_mask_dom');
+    builder.state('frontline_td:test.dom.restore_mask.state', {
+      save: () => ({}),
+      load: () => {
+        const id = ctxRef.query([Faction, InWorld])[0] as EntityId | undefined;
+        statInModuleLoad = id === undefined ? -1 : ctxRef.stat(DamageStat, id, 100);
+      },
+    });
+    finalizeBuilder(internals);
+    restoreState(internals, saved);
+
+    expect(statInModuleLoad).toBe(125);
+    expect(statInControllerLoad).toBe(125);
+  });
+
+  it('clamps extreme rate_bp modifier sums in computeStatBucket and ctx.stat without overflow', () => {
+    const LinearStat = defineStat('frontline_td:test.dom.linear_extreme');
+    const RateEnt = defineModifier('frontline_td:test.dom.rate_ent', LinearStat, 'rate_bp');
+    let h: EntityHandle = NULL_HANDLE;
+    const mod: SimModule = {
+      id: 'frontline_td:test.dom.extreme_rate',
+      install(builder) {
+        const domain = builder.claimModifierDomain('frontline_td:test.dom.extreme_rate_dom');
+        builder.onStart((ctx) => {
+          ctx.setModifierDomain(domain, F1, [
+            {
+              stat: LinearStat.id,
+              op: 'rate_bp',
+              value: Number.MAX_SAFE_INTEGER,
+              source: 'frontline_td:tech.max1',
+            },
+            {
+              stat: LinearStat.id,
+              op: 'rate_bp',
+              value: Number.MAX_SAFE_INTEGER,
+              source: 'frontline_td:tech.max2',
+            },
+          ]);
+          h = ctx.spawn([[Faction, { id: F1 }], [InWorld], [RateEnt, { value: 2_000_000_000 }]]);
+        });
+        builder.probe('frontline_td:test.dom.extreme_ent', (ctx) => {
+          const id = ctx.resolve(h);
+          return id === null ? -1 : ctx.stat(LinearStat, id, 100);
+        });
+        builder.probe('frontline_td:test.dom.extreme_faction', (ctx) =>
+          ctx.factionStat(F1, LinearStat, 100),
+        );
+      },
+    };
+    const sim = createSimulation(baseConfig({ rngStreams: [] }), [mod]);
+    sim.step();
+    const probes = sim.probes();
+    expect(Number.isFinite(probes['frontline_td:test.dom.extreme_ent'])).toBe(true);
+    expect(probes['frontline_td:test.dom.extreme_ent']).toBe(
+      probes['frontline_td:test.dom.extreme_faction'],
+    );
   });
 });
