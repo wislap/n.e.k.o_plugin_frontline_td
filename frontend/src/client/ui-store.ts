@@ -52,6 +52,7 @@ export interface UiState {
   // Logistics overlay toggle (L); forced on while logistics mode (F3) or place tool (tool.kind === 'place') is active.
   logisticsOverlay: boolean;
   keymapHelpOpen: boolean;
+  keybindingSettingsOpen: boolean;
   minimapOpen: boolean;
   // Grass/meadow scatter density multiplier (debug panel, themed themes).
   grassDensity: number;
@@ -70,6 +71,7 @@ export interface UiState {
   toggleDebugPanel(): void;
   toggleLogisticsOverlay(): void;
   toggleKeymapHelp(): void;
+  toggleKeybindingSettings(): void;
   toggleMinimap(): void;
   setGrassDensity: (density: number) => void;
   setInfo2d: (on: boolean) => void;
@@ -89,6 +91,8 @@ export const useUiStore = create<UiState>((set) => ({
   // The key guide rail is collapsed into a small "K" chip by default
   // (visual-languages HUD structure); K expands it as an overlay.
   keymapHelpOpen: false,
+  // Keybinding settings modal; overrides persist across matches.
+  keybindingSettingsOpen: false,
   minimapOpen: true,
   renderCost: { n8ao: true, bloom: true, smaa: true, shadows: true, scatter: true, dprCap: 0 },
   renderStats: null,
@@ -103,6 +107,9 @@ export const useUiStore = create<UiState>((set) => ({
   },
   toggleKeymapHelp: () => {
     set((state) => ({ keymapHelpOpen: !state.keymapHelpOpen }));
+  },
+  toggleKeybindingSettings: () => {
+    set((state) => ({ keybindingSettingsOpen: !state.keybindingSettingsOpen }));
   },
   toggleMinimap: () => {
     set((state) => ({ minimapOpen: !state.minimapOpen }));
@@ -145,6 +152,7 @@ export const useUiStore = create<UiState>((set) => ({
       info2d: true,
       logisticsOverlay: false,
       keymapHelpOpen: false,
+      keybindingSettingsOpen: false,
       minimapOpen: true,
       hiddenSceneLayers: new Set<string>(),
     });

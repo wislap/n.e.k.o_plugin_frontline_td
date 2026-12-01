@@ -181,6 +181,9 @@ export function createIntentRouter(deps: {
       case 'ui.toggle_keymap_help':
         useUiStore.getState().toggleKeymapHelp();
         return;
+      case 'ui.toggle_keybinding_settings':
+        useUiStore.getState().toggleKeybindingSettings();
+        return;
       case 'overlay.toggle_logistics':
         useUiStore.getState().toggleLogisticsOverlay();
         return;

@@ -72,6 +72,20 @@ const SHARED_HUD_KEYS = [
   'mod_scope.faction',
 ] as const;
 
+// Keybinding settings modal copy (ADR 0048: rebinding UI ships in both locales).
+const KEYBINDING_SETTINGS_KEYS = [
+  'keybindings.title',
+  'keybindings.close',
+  'keybindings.reset',
+  'keybindings.reset_all',
+  'keybindings.hint',
+  'keybindings.press',
+  'keybindings.conflict',
+  'keybindings.reserved',
+  'keybindings.change_aria',
+  'keybindings.reset_action_aria',
+] as const;
+
 type Messages = Record<string, unknown>;
 
 function leaf(node: unknown, path: string): unknown {
@@ -170,6 +184,7 @@ describe('i18n protocol-code coverage', () => {
       );
       assertKeys(bundle, helpKeys, 'help');
       assertKeys(bundle, SHARED_HUD_KEYS, 'hud');
+      assertKeys(bundle, KEYBINDING_SETTINGS_KEYS, 'keybindings');
       // Suggestion text exists for every unmet reason the stock panel shows.
       assertKeys(
         bundle,

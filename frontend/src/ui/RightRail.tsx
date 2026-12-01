@@ -9,7 +9,9 @@ import { useTranslation } from 'react-i18next';
 import { compassHeadingDeg } from '../client/camera-math';
 import { useCameraStore } from '../client/camera-store';
 import { useIntentRouter } from '../client/intent';
+import { useKeybindingStore } from '../client/keybinding-store';
 import { useUiStore } from '../client/ui-store';
+import { formatChords } from '../input/keymap';
 import {
   displayState,
   exitDisplayMode,
@@ -20,6 +22,7 @@ import {
 import {
   IconCompass,
   IconFullscreen,
+  IconGear,
   IconKeycap,
   IconLink,
   IconLock,
@@ -30,10 +33,6 @@ import { cx, Kbd } from './kit/index';
 import styles from './RightRail.module.css';
 import { useToastStore } from './toast-store';
 
-const KBD_TAB = 'Tab';
-const KBD_L = 'L';
-const KBD_K = 'K';
-
 export function RightRail() {
   const { t } = useTranslation();
   const router = useIntentRouter();
@@ -43,6 +42,11 @@ export function RightRail() {
   const logisticsOverlay = useUiStore((s) => s.logisticsOverlay);
   const minimapOpen = useUiStore((s) => s.minimapOpen);
   const keymapOpen = useUiStore((s) => s.keymapHelpOpen);
+  const keybindingSettingsOpen = useUiStore((s) => s.keybindingSettingsOpen);
+  const resolved = useKeybindingStore((s) => s.resolved);
+  const keyTab = formatChords(resolved.byAction.get('global.camera_toggle') ?? []);
+  const keyL = formatChords(resolved.byAction.get('global.logistics_overlay') ?? []);
+  const keyK = formatChords(resolved.byAction.get('global.keymap_help') ?? []);
   const [display, setDisplay] = useState<DisplayState>(() => displayState());
 
   useEffect(() => {
@@ -55,13 +59,13 @@ export function RightRail() {
     <div className={styles['rail']}>
       <div className={styles['item']}>
         <span className={styles['lbl']}>
-          {t(`hud.camera.${cameraMode}`)} <Kbd>{KBD_TAB}</Kbd>
+          {t(`hud.camera.${cameraMode}`)} <Kbd>{keyTab}</Kbd>
         </span>
         <button
           type="button"
           className={styles['btn']}
           aria-label={t(`hud.camera.${cameraMode}`)}
-          title={`${t(`hud.camera.${cameraMode}`)} (Tab)`}
+          title={`${t(`hud.camera.${cameraMode}`)} (${keyTab})`}
           onClick={() => {
             router.dispatch({ kind: 'camera.toggle_mode' });
           }}
@@ -146,25 +150,25 @@ export function RightRail() {
       </div>
       <div className={styles['item']}>
         <span className={styles['lbl']}>
-          {t('hud.logistics_layer')} <Kbd>{KBD_L}</Kbd>
+          {t('hud.logistics_layer')} <Kbd>{keyL}</Kbd>
         </span>
         <button
           type="button"
           className={cx(styles['btn'], logisticsOverlay && styles['btnActive'])}
           aria-pressed={logisticsOverlay}
           aria-label={t('hud.logistics_layer')}
-          title={`${t('hud.logistics_layer')} (L)`}
+          title={`${t('hud.logistics_layer')} (${keyL})`}
           onClick={() => {
             router.dispatch({ kind: 'overlay.toggle_logistics' });
           }}
         >
           <IconLink />
-          <span className={styles['cap']}>L</span>
+          <span className={styles['cap']}>{keyL}</span>
         </button>
       </div>
       <div className={styles['item']}>
         <span className={styles['lbl']}>
-          {t(keymapOpen ? 'hud.guide_collapse' : 'hud.guide_expand')} <Kbd>{KBD_K}</Kbd>
+          {t(keymapOpen ? 'hud.guide_collapse' : 'hud.guide_expand')} <Kbd>{keyK}</Kbd>
         </span>
         <button
           type="button"
@@ -177,6 +181,21 @@ export function RightRail() {
           }}
         >
           <IconKeycap />
+        </button>
+      </div>
+      <div className={styles['item']}>
+        <span className={styles['lbl']}>{t('keybindings.title')}</span>
+        <button
+          type="button"
+          className={cx(styles['btn'], keybindingSettingsOpen && styles['btnActive'])}
+          aria-pressed={keybindingSettingsOpen}
+          aria-label={t('keybindings.title')}
+          title={t('keybindings.title')}
+          onClick={() => {
+            router.dispatch({ kind: 'ui.toggle_keybinding_settings' });
+          }}
+        >
+          <IconGear />
         </button>
       </div>
     </div>

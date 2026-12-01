@@ -143,6 +143,18 @@
       "road_confirm": "提交道路升级订单"
     }
   },
+  "keybindings": {
+    "title": "键位设置",
+    "close": "关闭",
+    "reset": "恢复默认",
+    "reset_all": "全部恢复默认",
+    "hint": "点击键位后按下新键，Esc 取消。同一模式内不可重复，不同模式之间可以复用。",
+    "press": "按新键…",
+    "conflict": "{{key}} 已被「{{action}}」占用",
+    "reserved": "{{key}} 是浏览器保留键，不能绑定",
+    "change_aria": "修改「{{action}}」的键位",
+    "reset_action_aria": "恢复「{{action}}」的默认键位"
+  },
   "build": {
     "category": {
       "all": "全部",

@@ -15,6 +15,7 @@ import { COMMAND_REJECTED } from '../core/index';
 import { GaugePill } from './GaugePill';
 import styles from './HudShell.module.css';
 import type { HudPanelDef, HudPanelProps } from './hud-panels';
+import { KeybindingSettings } from './KeybindingSettings';
 import { KeyGuideRail } from './KeyGuideRail';
 import { RightRail } from './RightRail';
 import { ActionButton, SegmentedTabs, TacticalPanel, ToastStack } from './kit/index';
@@ -227,6 +228,10 @@ function KeyGuidePanel() {
   return <KeyGuideRail />;
 }
 
+function KeybindingSettingsPanel() {
+  return <KeybindingSettings />;
+}
+
 function RightRailPanel() {
   return <RightRail />;
 }
@@ -239,5 +244,11 @@ export const SHELL_HUD_PANELS: readonly HudPanelDef[] = [
   { id: 'shell.ghostWarn', slot: 'topCenter', order: 40, Component: GhostWarnPanel },
   { id: 'shell.selectionBadge', slot: 'bottomLeft', order: 20, Component: SelectionBadgePanel },
   { id: 'shell.keyGuideRail', slot: 'middleLeft', order: 10, Component: KeyGuidePanel },
+  {
+    id: 'shell.keybindingSettings',
+    slot: 'middleLeft',
+    order: 5,
+    Component: KeybindingSettingsPanel,
+  },
   { id: 'shell.rightRail', slot: 'middleRight', order: 10, Component: RightRailPanel },
 ];

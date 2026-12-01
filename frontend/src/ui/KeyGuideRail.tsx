@@ -1,8 +1,9 @@
 import { useTranslation } from 'react-i18next';
 import { useInteractionStore } from '../client/interaction-store';
+import { useKeybindingStore } from '../client/keybinding-store';
 import { useIntentRouter } from '../client/intent';
 import { useUiStore } from '../client/ui-store';
-import { KEYBINDING_GROUPS } from '../input/keymap';
+import { formatChords, keybindingGroups } from '../input/keymap';
 import { ActionButton, cx, Kbd, TacticalPanel } from './kit/index';
 import styles from './KeyGuideRail.module.css';
 
@@ -11,6 +12,9 @@ export function KeyGuideRail() {
   const router = useIntentRouter();
   const open = useUiStore((s) => s.keymapHelpOpen);
   const primaryMode = useInteractionStore((s) => s.mode);
+  const resolved = useKeybindingStore((s) => s.resolved);
+  const groups = keybindingGroups(resolved);
+  const helpChord = formatChords(resolved.byAction.get('global.keymap_help') ?? []);
 
   const toggle = (): void => {
     router.dispatch({ kind: 'ui.toggle_keymap_help' });
@@ -21,15 +25,15 @@ export function KeyGuideRail() {
     return null;
   }
 
-  const modeGroup = KEYBINDING_GROUPS.find((g) => g.mode === primaryMode);
-  const globalGroup = KEYBINDING_GROUPS.find((g) => g.mode === undefined);
+  const modeGroup = groups.find((g) => g.mode === primaryMode);
+  const globalGroup = groups.find((g) => g.mode === undefined);
 
   return (
     <TacticalPanel
       tone="mode"
       title={t('hud.guide_title')}
       headerActions={
-        <ActionButton size="sm" variant="ghost" kbd="K" onClick={toggle}>
+        <ActionButton size="sm" variant="ghost" kbd={helpChord} onClick={toggle}>
           {t('hud.guide_collapse')}
         </ActionButton>
       }

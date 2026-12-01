@@ -143,6 +143,18 @@
       "road_confirm": "Submit road upgrade order"
     }
   },
+  "keybindings": {
+    "title": "Key Bindings",
+    "close": "Close",
+    "reset": "Reset",
+    "reset_all": "Reset all",
+    "hint": "Click a binding, then press the new key. Esc cancels. A key cannot repeat within one mode, but different modes may share it.",
+    "press": "Press a key…",
+    "conflict": "{{key}} is already used by \"{{action}}\"",
+    "reserved": "{{key}} is reserved by the browser and cannot be bound",
+    "change_aria": "Change the key for {{action}}",
+    "reset_action_aria": "Reset {{action}} to its default key"
+  },
   "build": {
     "category": {
       "all": "All",

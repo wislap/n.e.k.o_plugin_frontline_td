@@ -21,6 +21,7 @@ export type Intent =
   | { kind: 'tool.exit' }
   | { kind: 'escape' }
   | { kind: 'ui.toggle_keymap_help' }
+  | { kind: 'ui.toggle_keybinding_settings' }
   | { kind: 'overlay.toggle_logistics' }
   | { kind: 'inspector.unpin' }
   // Digit hotkeys in command mode: Ctrl+digit creates a squad from the

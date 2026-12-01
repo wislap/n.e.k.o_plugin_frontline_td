@@ -161,3 +161,17 @@ export function IconSwap({ size = SIZE, className }: IconProps) {
     </svg>
   );
 }
+
+// Settings gear (keybinding settings entry).
+export function IconGear({ size = SIZE, className }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" className={className} aria-hidden="true">
+      <path
+        fillRule="evenodd"
+        clipRule="evenodd"
+        d="M6.6 1h2.8l.35 1.62 1.2.5 1.34-.96 1.98 1.98-.96 1.34.5 1.2L15.5 6.6v2.8l-1.62.35-.5 1.2.96 1.34-1.98 1.98-1.34-.96-1.2.5L9.4 15H6.6l-.35-1.62-1.2-.5-1.34.96L1.73 11.86l.96-1.34-.5-1.2L.5 9.4V6.6l1.62-.35.5-1.2-.96-1.34L3.64 1.73l1.34.96 1.2-.5L6.6 1Zm1.4 4.6a2.4 2.4 0 1 0 0 4.8 2.4 2.4 0 0 0 0-4.8Z"
+        fill="currentColor"
+      />
+    </svg>
+  );
+}

@@ -8,6 +8,7 @@ import { getCapture } from '../client/capture-mode';
 import { makeIsHostile } from '../client/hostility';
 import { IntentContext } from '../client/intent';
 import { useInteractionStore } from '../client/interaction-store';
+import { useKeybindingStore } from '../client/keybinding-store';
 import { useRuntimeStore } from '../client/runtime-store';
 import { resetClientState } from '../client/session';
 import { createSimClient } from '../client/sim-client';
@@ -104,6 +105,7 @@ function boot(): void {
     (held) => {
       cursorState.setShift(held);
     },
+    () => useKeybindingStore.getState().resolved,
   );
   installPanTracking(window, panTracker);
   // Auto-pause when the tab hides; never auto-resumes (M3 E5).

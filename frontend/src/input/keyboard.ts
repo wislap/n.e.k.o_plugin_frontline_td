@@ -1,9 +1,13 @@
-// Mode-layered keyboard translation (ADR 0048): resolves KeyEventLike
-// against MODE_KEYMAPS[mode] first, falling back to GLOBAL_KEYMAP, and
-// prevents default browser actions (e.g. Tab focus, F1-F3 shortcuts).
+// Mode-layered keyboard translation (ADR 0048): resolves KeyEventLike against
+// the merged binding table — MODE layer first, then GLOBAL — and prevents
+// default browser actions (e.g. Tab focus, F1-F3 shortcuts).
+//
+// The merged table comes from input/keymap.ts (defaults + user overrides);
+// app/main.tsx passes the live resolver so rebinding takes effect without a
+// reload. intentForKey stays pure for tests and pointer-adjacent callers.
 import type { PrimaryMode } from '../client/interaction-store';
 import type { Intent } from './intents';
-import { GLOBAL_KEYMAP, MODE_KEYMAPS } from './keymap';
+import { chordForEvent, chordKey, type ResolvedKeybindings, resolveKeybindings } from './keymap';
 
 export interface KeyEventLike {
   code: string;
@@ -15,6 +19,10 @@ export interface KeyEventLike {
   altKey?: boolean;
   shiftKey?: boolean;
 }
+
+export type ResolveKeybindings = () => ResolvedKeybindings;
+
+const DEFAULT_RESOLVED: ResolvedKeybindings = resolveKeybindings();
 
 // Duck-typed so the module stays testable without a DOM and usable in any
 // document context.
@@ -29,15 +37,33 @@ function isTextEntryTarget(target: EventTarget | null): boolean {
   return el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT';
 }
 
-export function intentForKey(event: KeyEventLike, mode: PrimaryMode): Intent | null {
+function lookup(
+  map: ReadonlyMap<string, Intent>,
+  chord: ReturnType<typeof chordForEvent>,
+): Intent | undefined {
+  const exact = map.get(chordKey(chord));
+  if (exact !== undefined) {
+    return exact;
+  }
+  // Shift is also a gesture modifier elsewhere (Shift+Click, Shift+drag); a
+  // bare-key binding stays reachable while Shift is held (Shift+Space still
+  // pauses). Only plain chords fall back — Ctrl+Shift+Z must not match Ctrl+Z.
+  if (chord.shift === true && chord.ctrl !== true && chord.alt !== true) {
+    return map.get(chordKey({ ...chord, shift: false }));
+  }
+  return undefined;
+}
+
+export function intentForKey(
+  event: KeyEventLike,
+  mode: PrimaryMode,
+  resolved: ResolvedKeybindings = DEFAULT_RESOLVED,
+): Intent | null {
   if (event.repeat || isTextEntryTarget(event.target)) {
     return null;
   }
   const hasCtrlOrMeta = event.ctrlKey === true || event.metaKey === true;
   const hasAlt = event.altKey === true;
-  if (hasCtrlOrMeta && !hasAlt && event.shiftKey !== true && event.code === 'KeyZ') {
-    return { kind: 'pause.undo' };
-  }
   if (
     !hasCtrlOrMeta &&
     !hasAlt &&
@@ -45,22 +71,10 @@ export function intentForKey(event: KeyEventLike, mode: PrimaryMode): Intent | n
   ) {
     return { kind: 'ui.toggle_keymap_help' };
   }
-  const intent = MODE_KEYMAPS[mode][event.code] ?? GLOBAL_KEYMAP[event.code];
-  if (intent === undefined) {
-    return null;
-  }
-  const modified = hasCtrlOrMeta || hasAlt;
-  // Modifier-sensitive intents get the event's Ctrl/Cmd state filled in.
-  if (intent.kind === 'squad.digit') {
-    return { ...intent, ctrl: hasCtrlOrMeta };
-  }
   // With Ctrl/Cmd/Alt held the key belongs to the browser/OS (Ctrl+C is
-  // "copy", Alt+key is a menu) — returning null leaves the event
-  // unprevented, unlike dispatching the bare-key binding.
-  if (modified) {
-    return null;
-  }
-  return intent;
+  // "copy", Alt+key is a menu) unless the user bound that exact combo.
+  const chord = chordForEvent(event);
+  return lookup(resolved.modes[mode], chord) ?? lookup(resolved.global, chord) ?? null;
 }
 
 export function installKeyboard(
@@ -68,11 +82,12 @@ export function installKeyboard(
   getMode: () => PrimaryMode,
   dispatch: (intent: Intent) => void,
   onShiftChange?: (held: boolean) => void,
+  getResolved: ResolveKeybindings = () => DEFAULT_RESOLVED,
 ): () => void {
   const handler = (event: Event): void => {
     const ke = event as KeyboardEvent;
     onShiftChange?.(ke.shiftKey);
-    const intent = intentForKey(ke, getMode());
+    const intent = intentForKey(ke, getMode(), getResolved());
     if (intent !== null) {
       event.preventDefault();
       dispatch(intent);
