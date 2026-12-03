@@ -14,6 +14,7 @@ import { createDirectorController } from './director';
 import type { VictoryOptions } from './victory';
 import { createVictoryModule } from './victory';
 import { createAssaultProbesModule } from './probes';
+import { createTraitsModule } from '../../features/traits/sim/index';
 
 // Mode-wiring context passed to assaultModules by src/app/.
 export interface AssaultModeContext {
@@ -23,11 +24,21 @@ export interface AssaultModeContext {
   logistics: LogisticsModule;
 }
 
-// Create the assault mode sim modules (victory checks and match probes).
+// Trait rewards are paid in material (ADR 0071); a pack without it is a
+// content bug, not something to degrade around silently.
+const REWARD_CARGO_ID = 'frontline_td:material';
+
+// Create the assault mode sim modules (victory checks, match probes and the
+// per-layer trait offers the director schedules).
 export function assaultModules(ctx: AssaultModeContext, options: VictoryOptions = {}): SimModule[] {
+  const rewardCargo = ctx.db.cargos.byId(REWARD_CARGO_ID)?.index;
+  if (rewardCargo === undefined) {
+    throw new Error(`assault: content pack is missing cargo '${REWARD_CARGO_ID}'`);
+  }
   return [
     createVictoryModule(options),
     createAssaultProbesModule(ctx.db, ctx.logistics, ctx.factions),
+    createTraitsModule({ db: ctx.db, logistics: ctx.logistics, rewardCargo }),
   ];
 }
 

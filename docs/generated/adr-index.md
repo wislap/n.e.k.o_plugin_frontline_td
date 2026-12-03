@@ -96,6 +96,7 @@
 |---|---|---|---|---|---|---|
 | [0015](../adr/0015-map-format-versioning.md) | 地图格式契约与版本号 | 已采纳 | 部分（内容包无 formatVersion，回放格式未做；进攻轴线与初始节点/据点放在模式开局而非地图契约） | wislap | M0 架构基线 | 2026-11-14 |
 | [0022](../adr/0022-match-setup-content-ids-packs.md) | 对局启动参数、内容 ID 与内容包 | 已采纳；部分被 0067 取代（`MatchSetup.factions[].carryIn` 扩展 `modifiers` 并打通开局 `unlocks` 与修饰注入） | 部分（别名表、包补丁与多包加载未做；单一 ContentId 未分品类品牌类型；i18n 未按包分命名空间；存档保存 u16 内容索引） | wislap | M1 前置 | 2026-11-15 |
+| [0071](../adr/0071-traits-and-difficulty-reward.md) | 层间词条与难度-奖励机制 | 待定 | 部分（「不期而遇」特殊事件，另开 PR） | LSwzx | 玩法 | 2026-11-29 |
 
 ### UI
 | 编号 | 标题 | 状态 | 实现 | 决策者 | 批次 | 日期 |
@@ -237,3 +238,6 @@
 
 ### 前端与体验深化（2026-12-01）
 - [0070 系统暂停菜单、模态叠加层栈、统一偏好设置与三槽位可改键](../adr/0070-system-pause-menu-overlay-stack-and-preferences.md)
+
+### 玩法（2026-11-29）
+- [0071 层间词条与难度-奖励机制](../adr/0071-traits-and-difficulty-reward.md)

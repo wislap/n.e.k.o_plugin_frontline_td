@@ -28,6 +28,7 @@ import {
 } from '../features/production/sim/index';
 import { createSquadsModule } from '../features/squads/sim/index';
 import { createTerrainModule } from '../features/terrain/sim/index';
+import { TRAITS_RNG_ID } from '../features/traits/sim/index';
 import { createUnitsModule } from '../features/units/sim/index';
 import {
   createVisionModule,
@@ -179,4 +180,5 @@ export function createSimModules(
 
 export const RNG_STREAMS = [
   { id: CONTROLLER_STREAM_ID, purpose: 'per-faction controller decisions' },
+  { id: TRAITS_RNG_ID, purpose: 'trait offer rolls (ADR 0071)' },
 ] as const;

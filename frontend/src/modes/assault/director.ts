@@ -32,6 +32,7 @@ import {
   SquadsSetStrength,
 } from '../../features/squads/protocol';
 import type { Controller } from '../../kernel/index';
+import { OfferTraitsCommand, TraitsDifficultyChannel } from '../../features/traits/protocol';
 
 const DECIDE_PERIOD = 20;
 const FIRST_GATHER_TICK = 90 * TICKS_PER_SECOND;
@@ -159,6 +160,36 @@ export function createDirectorController(options: DirectorOptions): Controller {
       const guard = byTag.get(GUARD_TAG);
       const raid = byTag.get(RAID_TAG);
       const wave = byTag.get(waveTag());
+      // Difficulty taken by the opposing side (ADR 0071). The channel is
+      // cross-faction on purpose: the director has to know how hard it was
+      // asked to be, and the knobs are public information.
+      const diff = readChannel(input.snapshot, TraitsDifficultyChannel)?.rows.find(
+        (row) => row.faction === Number(faction),
+      );
+      const capDelta = diff?.waveCapDelta ?? 0;
+      // Trait picks retune the actor's own pacing; DirectorBreather and
+      // DirectorWaveCap sit on top of that as the faction-modifier layer.
+      const traitBreatherTicks = Math.max(
+        1,
+        Math.floor((BREATHER_TICKS * (diff?.breatherBp ?? 10_000)) / 10_000),
+      );
+      // A layer ends here, so this is where the choice is offered: one offer
+      // per completed wave, scheduled by the side the layer threatens.
+      const startBreather = (): void => {
+        wavesDone += 1;
+        phase = 'breather';
+        gatherStart =
+          input.tick +
+          snapshotFactionStat(
+            input.snapshot,
+            Number(faction),
+            DirectorBreather,
+            traitBreatherTicks,
+          );
+        for (const target of hostile) {
+          input.issue(OfferTraitsCommand.type, { faction: target });
+        }
+      };
       const { hostileAll, nodes, retake, ownOutposts, ownCore } = scanStructures(
         input.snapshot,
         db,
@@ -301,7 +332,12 @@ export function createDirectorController(options: DirectorOptions): Controller {
           if (pool.length === 0) {
             return;
           }
-          const rawCap = Math.min(WAVE_CAP_BASE + WAVE_CAP_STEP * wavesDone, WAVE_CAP_MAX);
+          // `capDelta` is the trait layer; DirectorWaveCap is the faction
+          // modifier layer applied on top of it.
+          const rawCap = Math.min(
+            WAVE_CAP_BASE + WAVE_CAP_STEP * wavesDone + capDelta,
+            WAVE_CAP_MAX,
+          );
           const waveCap = Math.max(
             1,
             Math.min(
@@ -340,15 +376,7 @@ export function createDirectorController(options: DirectorOptions): Controller {
       if (phase === 'wave') {
         if (wave === undefined) {
           // Squad died out: wave complete, breather before next gather.
-          wavesDone += 1;
-          phase = 'breather';
-          const breatherTicks = snapshotFactionStat(
-            input.snapshot,
-            Number(faction),
-            DirectorBreather,
-            BREATHER_TICKS,
-          );
-          gatherStart = input.tick + breatherTicks;
+          startBreather();
           return;
         }
         if (wave.order.kind === 'advance' || wave.order.kind === 'guard') {
@@ -359,15 +387,7 @@ export function createDirectorController(options: DirectorOptions): Controller {
             input.issue(SquadsSetStrength.type, { squad: wave.id, strength: n });
           }
           if (input.tick >= launchTick + WAVE_TIMEOUT_TICKS) {
-            wavesDone += 1;
-            phase = 'breather';
-            const breatherTicks = snapshotFactionStat(
-              input.snapshot,
-              Number(faction),
-              DirectorBreather,
-              BREATHER_TICKS,
-            );
-            gatherStart = input.tick + breatherTicks;
+            startBreather();
           }
         }
         return;
