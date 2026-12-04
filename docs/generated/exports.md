@@ -21,15 +21,21 @@
 
 | 名称 | 种类 | 说明 |
 |---|---|---|
+| `CampaignProjectDef` | interface |  |
+| `composeBaseScenarioSetup` | function |  |
 | `ContentDb` | interface |  |
 | `loadContent` | function |  |
+| `loadMetaCatalog` | function |  |
 | `localName` | function | Local name of a content id ('pack:name' → 'name'); ids without a namespace pass through unchanged. |
+| `MetaCatalog` | interface |  |
+| `ModifierPackDef` | interface |  |
 | `ResolvedMap` | interface |  |
 | `ResolvedStoreProfile` | interface |  |
 | `ResolvedStructure` | interface |  |
 | `ResolvedSurface` | interface |  |
 | `ResolvedUnit` | interface |  |
 | `ResolvedWeapon` | interface | Damage in milli units, cooldown in ticks, cost amount in milli. |
+| `ScenarioDef` | interface |  |
 
 ## src/core/index.ts
 
@@ -223,6 +229,8 @@
 | `DeactivateCommand` | command def | construction.deactivate: return activated waiting blueprints to dormant reservation. |
 | `PlaceCommand` | command def | construction.place: kind is a structure content id; blueprint spawns a reservation instead of a site (activate=true enters STATE_WAITING). |
 | `ROAD_SEGMENT_TAGS` | const | Subject tags assigned to road-segment build entities and matched by RoadPanel previews. |
+| `RoadSegmentCompleted` | event def | Event emitted when a road segment completes (visible to the owning issuer). |
+| `RoadSegmentCompletedPayload` | type | Payload emitted when a road-upgrade segment finishes paving. |
 | `RoadSegmentDesc` | interface | Data handed to the injected road-segment parts factories (logistics contributes site slots + FixedAttach, combat Health + Targetable). |
 | `RoadWorks` | interface | Per-observer road-works snapshot: live segments plus planned projects. |
 | `RoadWorksChannel` | channel def | Snapshot channel carrying live road-build segments and planned road projects per observer. |
@@ -290,12 +298,16 @@
 | `createConstructionHudPanels` | function |  |
 | `deactivateSelectedBlueprints` | function |  |
 | `findOwnStructureAt` | function | Own structure whose footprint contains (x, y) — also used by selection's pickAt through the ui index. |
+| `findPausedPlacementAt` | function | Returns the first unflushed draft overlapping (x, y) on the terrain grid. |
 | `handleDemolishPress` | function |  |
+| `PausedPlacement` | interface |  |
 | `pickDemolishableByRay` | function |  |
 | `rebuildAllBlueprints` | function |  |
+| `selectBuildDigitSlot` | function |  |
 | `submitOrQueueCancel` | function |  |
 | `subscribeGhostSync` | function |  |
 | `ThumbnailRenderer` | type |  |
+| `useBuildMenuStore` | const |  |
 | `usePausePlanStore` | const |  |
 
 ## src/features/logistics/content.ts
@@ -711,9 +723,10 @@
 | `assaultDirector` | function | Create the deterministic assault AI director controller for `faction`. |
 | `assaultEnded` | function | Predicate checking whether the assault match has ended in `snapshot`. |
 | `AssaultModeContext` | interface | Mode-wiring context passed to assaultModules by src/app/. |
-| `assaultModules` | function | Create the assault mode sim modules (victory checks and match probes). |
+| `assaultModules` | function | Create the assault mode sim modules (victory checks, match probes, and summary). |
 | `AssaultState` | interface | Per-observer assault match state payload. |
 | `defaultSetup` | function |  |
+| `MatchSummaryChannel` | channel def |  |
 
 ## src/modes/assault/protocol.ts
 
@@ -730,8 +743,12 @@
 
 | 名称 | 种类 | 说明 |
 |---|---|---|
+| `FactionMatchSummary` | interface |  |
 | `MainToWorker` | type |  |
+| `MatchOutcome` | type |  |
 | `MatchSetup` | type |  |
+| `MatchSummary` | interface |  |
+| `MatchSummaryChannel` | channel def |  |
 | `parseMatchSetup` | function |  |
 | `RuntimeStats` | interface |  |
 | `SPEED_STEPS` | const | ADR 0005: index 0 is paused; indices are multipliers of base speed. |

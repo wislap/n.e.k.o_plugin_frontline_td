@@ -40,6 +40,7 @@
 | [0045](../adr/0045-second-review-conventions.md) | 第二轮评审整改约定 | 已采纳；部分被 0065 取代（`combat` 空间分桶由跨 tick 复用升级为同 tick 阶段保鲜惰性重建与 `combat_intent` 刷新并统一 `findNearestHostile`；补充 Worker 崩溃后可恢复路径） | 已实现 | wislap | 治理 | 2026-11-20 |
 | [0047](../adr/0047-component-ownership-manifest.md) | 组件归属声明与契约清单 | 已采纳；部分被 0067 取代（内核契约组件清单新增 `SubjectTags`，由内核定义归属并由建造/单位模块写入） | 已实现 | wislap | 治理 | 2026-11-20 |
 | [0067](../adr/0067-global-stat-curves-modifier-and-unlock-domains.md) | 全局数值管线、非线性响应曲线、开放标签与阵营修饰/解锁域 | 已采纳 | 已实现 | wislap | 玩法深化 | 2026-11-29 |
+| [0071](../adr/0071-meta-foundation-hub-lifecycle-and-local-saves.md) | 局外指挥中心底座、应用双态生命周期与本地分槽存档 | 已采纳 | 已实现 | wislap | 局外指挥中心与存档底座 | 2026-12-03 |
 
 ### 模拟
 | 编号 | 标题 | 状态 | 实现 | 决策者 | 批次 | 日期 |
@@ -51,7 +52,7 @@
 | [0021](../adr/0021-scheduled-effects-entity-relations.md) | 延迟效果与实体关系 | 已采纳；部分被 0043 取代（容纳关系的 ContainedIn 契约组件设计） | 已实现（调度队列已实现，尚无生产使用方） | wislap | M1 前置 | 2026-11-15 |
 | [0026](../adr/0026-kernel-implementation-conventions.md) | 模拟内核的实现约定 | 已采纳；部分被 0043 取代（契约组件清单中的 ContainedIn）、部分被 0047 取代（组件归属不再只由 claimWriter 表达：新增 ownComponent，声明 spawn 即挂但无字段写者的组件）、部分被 0067 取代（内核新增 `ctx.hasEntityModifier`、结构后置钩子 `onAfterStructural`、`bindStat` 组件归因门控与 `FactionModifiersChannel`/`FactionUnlocksChannel` 保留通道） | 已实现 | wislap | M1 模拟核心 | 2026-11-15 |
 | [0034](../adr/0034-squads.md) | 小队 | 已采纳；部分被 0054 取代（小队升级为持久职能分排阵型槽位、虚拟领航锚点、隘口柔缩/展开与行军巡航同步，经 MoveIntent.slots 与 FormationGuideIntent 驱动，仍不直写移动组件）、部分被 0056 取代（MoveCommand 改为近端 3 环可达吸附，不再零容错拒绝）、部分被 0057 取代（小队 `advance` 可达性探针改为 $O(1)$ 连通分量查询，且 `SquadsOrder` / `SquadsGather` 下令次 tick 立即生效）、部分被 0066 取代（小队低电回撤优先选择对本移动类可通行且连通主网或持有本地能量储备的有效覆盖格）、部分被 0068 取代（小队回补电量均值、质心到达、警戒偏离与走失召回排除有效补给覆盖区外移速归零的停机成员，全员停机时回退全量成员） | 已实现 | wislap | M4 MVP 收尾 | 2026-11-17 |
-| [0035](../adr/0035-assault-mode-director-victory.md) | 攻占模式、导演与胜负 | 已采纳；部分被 0038 取代（开局据点驻军、hive_guard 锚定核心与波次目标优先级）、部分被 0039 取代（导演阵营配置为 omniscient 全知视野）、部分被 0067 取代（导演波次上限与喘息间隔接入 `DirectorWaveCap` / `DirectorBreather` 统计量管线） | 已实现（怪物共用 units 注册表无独立 monster 表；hivehp 探针输出万分比而非血量毫） | wislap | M4 MVP 收尾 | 2026-11-17 |
+| [0035](../adr/0035-assault-mode-director-victory.md) | 攻占模式、导演与胜负 | 已采纳；部分被 0038 取代（开局据点驻军、hive_guard 锚定核心与波次目标优先级）、部分被 0039 取代（导演阵营配置为 omniscient 全知视野）、部分被 0067 取代（导演波次上限与喘息间隔接入 `DirectorWaveCap` / `DirectorBreather` 统计量管线）、部分被 0071 取代（`src/content/compose-setup.ts` 新增基于 `ScenarioDef` 的 `composeBaseScenarioSetup`，`defaultSetup` 退化为从 `frontline_td:sector_proto_01` 派生；新增模式无关的 `MatchSummaryChannel` 通道） | 已实现（怪物共用 units 注册表无独立 monster 表；hivehp 探针输出万分比而非血量毫） | wislap | M4 MVP 收尾 | 2026-11-17 |
 | [0036](../adr/0036-controller-state-save-load.md) | 控制者状态与存档 | 已采纳 | 已实现 | wislap | M4 MVP 收尾 | 2026-11-17 |
 | [0038](../adr/0038-outposts-ruins-capture-exclusion.md) | 据点、废墟、占领与禁建区 | 已采纳；部分被 0069 取代（占领系统补齐开局中立废墟、可配置重建起始血量 `rebuildStartHpBp` 与可选重建成本比例 `rebuildCostBp`） | 已实现 | wislap | M5 | 2026-11-18 |
 | [0039](../adr/0039-vision-fog-of-war.md) | 视野与战争迷雾 | 已采纳；部分被 0063 取代（删除客户端 `FogLayer` 双层实例网格，改为 `FogOfWar` 数据纹理与着色器内联 `ftdFogApply`）、部分被 0067 取代（视野半径由静态固定值扩展为经 `VisionRange` 对数曲线动态求值）、部分被 0069 取代（修正客户端绕过迷雾读取全局占地的泄露；`supply_depot` 视野半径由 8 提升至 10 对齐服务半径） | 已实现 | wislap | M5 | 2026-11-18 |
@@ -95,7 +96,7 @@
 | 编号 | 标题 | 状态 | 实现 | 决策者 | 批次 | 日期 |
 |---|---|---|---|---|---|---|
 | [0015](../adr/0015-map-format-versioning.md) | 地图格式契约与版本号 | 已采纳 | 部分（内容包无 formatVersion，回放格式未做；进攻轴线与初始节点/据点放在模式开局而非地图契约） | wislap | M0 架构基线 | 2026-11-14 |
-| [0022](../adr/0022-match-setup-content-ids-packs.md) | 对局启动参数、内容 ID 与内容包 | 已采纳；部分被 0067 取代（`MatchSetup.factions[].carryIn` 扩展 `modifiers` 并打通开局 `unlocks` 与修饰注入） | 部分（别名表、包补丁与多包加载未做；单一 ContentId 未分品类品牌类型；i18n 未按包分命名空间；存档保存 u16 内容索引） | wislap | M1 前置 | 2026-11-15 |
+| [0022](../adr/0022-match-setup-content-ids-packs.md) | 对局启动参数、内容 ID 与内容包 | 已采纳；部分被 0067 取代（`MatchSetup.factions[].carryIn` 扩展 `modifiers` 并打通开局 `unlocks` 与修饰注入）、部分被 0071 取代（`MatchSetup.factions[].carryIn` 解锁与修饰符由 `src/meta/compiler.ts` 根据玩家档案、教条、战役指令与边境加成动态装配） | 部分（别名表、包补丁与多包加载未做；单一 ContentId 未分品类品牌类型；i18n 未按包分命名空间；存档保存 u16 内容索引） | wislap | M1 前置 | 2026-11-15 |
 
 ### UI
 | 编号 | 标题 | 状态 | 实现 | 决策者 | 批次 | 日期 |
@@ -108,7 +109,7 @@
 | [0051](../adr/0051-scene-culling-depth-precision-and-decal-stack.md) | 全图批次视锥裁剪契约、动态深度窗口与地表贴花层级 | 已采纳；部分被 0063 取代（从 Y-lift 栈移除迷雾与物流覆盖网格；`RoadToolLayer` 抬至 `0.090`、`CaptureLayer` 进度弧 `0.070`；过渡近裁面放宽为 `perspectiveTransitionClipPlanes`） | 已实现 | wislap | R1 场景视锥裁剪与深度精度治理 | 2026-11-21 |
 | [0060](../adr/0060-orbital-3d-camera-ray-anchored-controls-and-volume-picking.md) | 全 3D 自由轨道沙盘镜头、射线锚定操控与三维实体拾取 | 已采纳；部分被 0062 取代（三维拾取拆分为 client/picking.ts 与 features/selection/ui/pick-ray.ts）、部分被 0063 取代（默认观战俯仰/距离调为 `50°`/`26`；焦点高度改用预计算盒式模糊 `CameraElevationField` 与缩放门控；地形外裙改为程序化缓丘 `buildOutskirtsGeometry`；指北针迁入右侧 `RightRail`；屋顶徽章朝向实为 `+camera.rotation.y`） | 已实现 | wislap | R2 全 3D 自由轨道镜头与三维交互 | 2026-11-21 |
 | [0063](../adr/0063-field-visual-pipeline-hud-and-camera-evolution.md) | 晴野（Field）视觉管线、8 槽位胶囊 HUD、Dolly-Zoom 镜头与客户端契约收口 | 已采纳；部分被 0070 取代（将原本仅驻留调试面板与 `localStorage` 语言切换的画质与偏好配置统一收口到系统菜单设置工作台与 `PreferencesStorage`） | 已实现 | wislap | 视觉与前端架构收口 | 2026-11-28 |
-| [0070](../adr/0070-system-pause-menu-overlay-stack-and-preferences.md) | 系统暂停菜单、模态叠加层栈、统一偏好设置与三槽位可改键 | 已采纳 | 已实现 | wislap | 前端与体验深化 | 2026-12-01 |
+| [0070](../adr/0070-system-pause-menu-overlay-stack-and-preferences.md) | 系统暂停菜单、模态叠加层栈、统一偏好设置与三槽位可改键 | 已采纳；部分被 0071 取代（`host/storage.ts` 升级为异步 `SaveStorage` 端口与 `frontline_td.v2.*` 分槽存档及滚动备份模型；`useOverlayStore` 托管指挥中心叠加层；设置工作台支持从指挥中心独立打开，暂停枢纽支持退回指挥中心） | 已实现 | wislap | 前端与体验深化 | 2026-12-01 |
 
 ## 已取代 / 已废弃
 
@@ -237,3 +238,6 @@
 
 ### 前端与体验深化（2026-12-01）
 - [0070 系统暂停菜单、模态叠加层栈、统一偏好设置与三槽位可改键](../adr/0070-system-pause-menu-overlay-stack-and-preferences.md)
+
+### 局外指挥中心与存档底座（2026-12-03）
+- [0071 局外指挥中心底座、应用双态生命周期与本地分槽存档](../adr/0071-meta-foundation-hub-lifecycle-and-local-saves.md)
