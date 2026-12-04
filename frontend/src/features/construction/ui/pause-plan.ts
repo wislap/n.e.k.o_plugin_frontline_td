@@ -19,7 +19,7 @@ import {
   StructuresChannel,
 } from '../protocol';
 
-interface PausedPlacement {
+export interface PausedPlacement {
   readonly id: number;
   readonly kindId: string;
   readonly x: number;
@@ -35,6 +35,12 @@ interface PausedPlacement {
 
 type PauseActionEntry =
   | { readonly kind: 'add_placement'; readonly id: number }
+  | {
+      readonly kind: 'toggle_placement_mode';
+      readonly id: number;
+      readonly prevBlueprint: boolean;
+      readonly prevActivate: boolean;
+    }
   | {
       readonly kind: 'patch_handles';
       readonly prevCancels: readonly number[];
@@ -52,6 +58,7 @@ export interface PausePlanStore {
   addPlacement(item: Omit<PausedPlacement, 'id' | 'flushed' | 'flushedAtTick'>): number | null;
   removePlacementAt(gx: number, gy: number): boolean;
   removePlacementById(id: number): boolean;
+  togglePlacementMode(id: number): boolean;
   toggleCancel(handle: number): 'added' | 'removed';
   toggleActivate(handle: number): 'added' | 'removed';
   toggleDeactivate(handle: number): 'added' | 'removed';
@@ -152,6 +159,20 @@ export function freedHandlesForSnapshot(
   return freed;
 }
 
+// Returns the first unflushed draft overlapping (x, y) on the terrain grid.
+export function findPausedPlacementAt(
+  placements: readonly PausedPlacement[],
+  x: number,
+  y: number,
+): PausedPlacement | null {
+  for (const p of placements) {
+    if (!p.flushed && x >= p.x && x < p.x + p.w && y >= p.y && y < p.y + p.h) {
+      return p;
+    }
+  }
+  return null;
+}
+
 // Returns the first unflushed draft id overlapping `handle`'s footprint in `snapshot`.
 export function findOverlappingDraftIdForHandle(
   snapshot: Snapshot | null,
@@ -237,10 +258,43 @@ export const usePausePlanStore = create<PausePlanStore>((set, get) => ({
       }
       return {
         placements: nextPlacements,
-        history: s.history.filter((e) => !(e.kind === 'add_placement' && e.id === id)),
+        history: s.history.filter(
+          (e) =>
+            !((e.kind === 'add_placement' || e.kind === 'toggle_placement_mode') && e.id === id),
+        ),
       };
     });
     return removed;
+  },
+
+  togglePlacementMode(id) {
+    let updated = false;
+    set((s) => {
+      const target = s.placements.find((p) => p.id === id && !p.flushed);
+      if (target === undefined) {
+        return s;
+      }
+      updated = true;
+      const toDormantBlueprint = !(target.blueprint && !target.activate);
+      return {
+        placements: s.placements.map((p) =>
+          p.id === id
+            ? {
+                ...p,
+                blueprint: toDormantBlueprint,
+                activate: false,
+              }
+            : p,
+        ),
+        history: pushHistory(s.history, {
+          kind: 'toggle_placement_mode',
+          id,
+          prevBlueprint: target.blueprint,
+          prevActivate: target.activate,
+        }),
+      };
+    });
+    return updated;
   },
 
   toggleCancel(handle) {
@@ -386,6 +440,16 @@ export const usePausePlanStore = create<PausePlanStore>((set, get) => ({
       case 'add_placement':
         set({
           placements: s.placements.filter((p) => p.id !== last.id),
+          history: nextHistory,
+        });
+        return true;
+      case 'toggle_placement_mode':
+        set({
+          placements: s.placements.map((p) =>
+            p.id === last.id
+              ? { ...p, blueprint: last.prevBlueprint, activate: last.prevActivate }
+              : p,
+          ),
           history: nextHistory,
         });
         return true;

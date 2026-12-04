@@ -20,6 +20,7 @@ export type PinnableSubject =
       faction: number;
       state: number;
     }
+  | { kind: 'paused_placement'; draftId: number }
   | { kind: 'multi_own'; count: number };
 
 type CellHoverSubject = { kind: 'cell'; x: number; y: number };
@@ -38,6 +39,8 @@ export function sameHoverSubject(a: HoverSubject | null, b: HoverSubject | null)
       return b.kind === 'cell' && a.x === b.x && a.y === b.y;
     case 'multi_own':
       return b.kind === 'multi_own' && a.count === b.count;
+    case 'paused_placement':
+      return b.kind === 'paused_placement' && a.draftId === b.draftId;
     case 'memory':
       return (
         b.kind === 'memory' &&

@@ -12,6 +12,7 @@ import {
   STATE_WAITING,
   StructuresChannel,
 } from '../../construction/protocol';
+import type { PausedPlacement } from '../../construction/ui/index';
 import { DenseUnitsChannel } from '../../units/protocol';
 import {
   groundMaxT,
@@ -34,6 +35,7 @@ export function pickSubjectByRay(
   observer: number,
   units: ReadonlyMap<number, { x: number; y: number; faction: number }>,
   radius = 0.6,
+  pausedPlacements?: readonly PausedPlacement[],
 ): PickResult {
   const nRay = normalizeRay(ray);
   if (nRay !== null) {
@@ -127,12 +129,51 @@ export function pickSubjectByRay(
       }
     }
 
+    if (pausedPlacements !== undefined) {
+      for (const p of pausedPlacements) {
+        if (p.flushed) {
+          continue;
+        }
+        const kind = db.structures.byId(p.kindId);
+        if (kind === undefined) {
+          continue;
+        }
+        const cx = p.x + p.w / 2;
+        const cy = p.y + p.h / 2;
+        const baseY = surfaceHeightAt(heights, mapDims.width, mapDims.height, cx, cy, heightStep);
+        const t = rayAabbHitT(
+          nRay,
+          p.x,
+          baseY,
+          p.y,
+          p.x + p.w,
+          baseY + Math.max(0.35, kind.visual.height),
+          p.y + p.h,
+        );
+        if (t === null || t > maxT || t >= bestT - 0.15) {
+          continue;
+        }
+        bestT = t;
+        bestPick = { ownHandle: null, subject: { kind: 'paused_placement', draftId: p.id } };
+      }
+    }
+
     if (bestPick !== null) {
       return bestPick;
     }
   }
 
   return groundHit !== null
-    ? pickSubjectAt(db, mapDims, snapshot, observer, units, groundHit.x, groundHit.y, radius)
+    ? pickSubjectAt(
+        db,
+        mapDims,
+        snapshot,
+        observer,
+        units,
+        groundHit.x,
+        groundHit.y,
+        radius,
+        pausedPlacements,
+      )
     : { ownHandle: null, subject: null };
 }

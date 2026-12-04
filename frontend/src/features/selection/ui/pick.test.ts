@@ -295,4 +295,73 @@ describe('3D ray-volume picking', () => {
       ),
     ).toEqual({ ownHandle: 77, subject: { kind: 'own_unit', handle: 77 } });
   });
+
+  it('picks unflushed paused placements via ground pick and 3D ray, ignoring flushed drafts', () => {
+    const heights = new Uint8Array(MAP_DIMS.width * MAP_DIMS.height);
+    const placements = [
+      {
+        id: 5,
+        kindId: DEPOT.id,
+        x: 10,
+        y: 10,
+        w: DEPOT.footprint.w,
+        h: DEPOT.footprint.h,
+        blueprint: false,
+        activate: false,
+        queuedAtTick: 1,
+        flushedAtTick: null,
+        flushed: false,
+      },
+      {
+        id: 6,
+        kindId: DEPOT.id,
+        x: 20,
+        y: 20,
+        w: DEPOT.footprint.w,
+        h: DEPOT.footprint.h,
+        blueprint: false,
+        activate: false,
+        queuedAtTick: 1,
+        flushedAtTick: 2,
+        flushed: true,
+      },
+    ];
+
+    expect(
+      pickSubjectAt(db, MAP_DIMS, null, OBSERVER, new Map(), 10.5, 10.5, 0.6, placements),
+    ).toEqual({
+      ownHandle: null,
+      subject: { kind: 'paused_placement', draftId: 5 },
+    });
+
+    expect(
+      pickSubjectAt(db, MAP_DIMS, null, OBSERVER, new Map(), 20.5, 20.5, 0.6, placements),
+    ).toEqual({
+      ownHandle: null,
+      subject: { kind: 'cell', x: 20, y: 20 },
+    });
+
+    const ray = {
+      origin: { x: 11, y: 3.36, z: 16 },
+      dir: { x: 0, y: -2.66, z: -5 },
+    };
+    expect(
+      pickSubjectByRay(
+        db,
+        MAP_DIMS,
+        heights,
+        0.5,
+        ray,
+        { x: 11, y: 9.68 },
+        null,
+        OBSERVER,
+        new Map(),
+        0.6,
+        placements,
+      ),
+    ).toEqual({
+      ownHandle: null,
+      subject: { kind: 'paused_placement', draftId: 5 },
+    });
+  });
 });

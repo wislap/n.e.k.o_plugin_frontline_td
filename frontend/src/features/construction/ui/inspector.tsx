@@ -45,6 +45,9 @@ import {
   type ConstructionStateName,
 } from '../protocol';
 import { usePausePlanStore } from './pause-plan';
+import { pausedPlacementSubject } from './PausedPlacementInspector';
+import { computeStructureBuildProfile, type StructureBuildProfile } from './structure-catalog';
+import { StructureSpecSummary } from './StructureSpecSummary';
 
 const styles = inspectorStyles;
 
@@ -62,6 +65,7 @@ export interface OwnStructureView {
   hpBp: number;
   maxHp: number;
   structure: ResolvedStructure | null;
+  buildProfile: StructureBuildProfile | null;
   construction: ConstructionInspection | null;
   combat: CombatInspection | null;
   logistics: LogisticsInspection | null;
@@ -142,6 +146,11 @@ function OwnStructureSubjectView({
       view.stateName === 'waiting' ||
       view.stateName === 'site' ||
       view.stateName === 'operational');
+  const activeBuildProfile =
+    view.buildProfile !== null &&
+    (effectiveState === 'blueprint' || effectiveState === 'waiting' || effectiveState === 'site')
+      ? view.buildProfile
+      : null;
 
   return (
     <>
@@ -218,6 +227,31 @@ function OwnStructureSubjectView({
           )}
         </>
       )}
+      {activeBuildProfile !== null &&
+        (c === null || (c.slots?.length ?? 0) === 0) &&
+        activeBuildProfile.costs.length > 0 && (
+          <div className={styles['section']}>
+            <div className={styles['kvRow']}>
+              <span className={styles['kvLabel']}>{t('inspector.planned_cost')}</span>
+              <span className={styles['kvValue']}>
+                {activeBuildProfile.costs
+                  .map(
+                    (entry) =>
+                      `${entry.formatted} ${t(`cargo.${entry.cargoKey}`, { defaultValue: entry.cargoKey })}`,
+                  )
+                  .join(' · ')}
+              </span>
+            </div>
+            <div className={styles['kvRow']}>
+              <span className={styles['kvLabel']}>{t('inspector.planned_time')}</span>
+              <span className={styles['kvValue']}>
+                {activeBuildProfile.buildSecondsText === null
+                  ? '—'
+                  : t('build.time_sec', { s: activeBuildProfile.buildSecondsText })}
+              </span>
+            </div>
+          </div>
+        )}
       {view.combat !== null ? (
         <CombatSection combat={view.combat} />
       ) : (
@@ -231,6 +265,12 @@ function OwnStructureSubjectView({
       )}
       <ProductionSection production={view.production} db={db} />
       <LogisticsSection logistics={view.logistics} />
+      {activeBuildProfile !== null &&
+        view.production === null &&
+        view.combat === null &&
+        view.logistics === null && (
+          <StructureSpecSummary profile={activeBuildProfile} showDeposit={false} />
+        )}
       <ModifiersSection modifiers={view.modifiers} />
       <InspectorActions
         actions={actions}
@@ -283,6 +323,11 @@ const ownStructure = defineInspectorSubject({
             ),
           )
         : 0;
+    const buildProfile =
+      structure !== null &&
+      (stateName === 'blueprint' || stateName === 'waiting' || stateName === 'site')
+        ? computeStructureBuildProfile(db, snapshot, faction, structure)
+        : null;
 
     const matched = inspection;
     return {
@@ -299,6 +344,7 @@ const ownStructure = defineInspectorSubject({
       hpBp,
       maxHp,
       structure,
+      buildProfile,
       construction:
         (matched?.sections[CONSTRUCTION_INSPECTOR_ID] as ConstructionInspection | undefined) ??
         null,
@@ -542,6 +588,7 @@ const roadSegment = defineInspectorSubject({
 
 export const constructionInspectorSubjects: readonly InspectorSubjectDef[] = [
   ownStructure,
+  pausedPlacementSubject,
   hostileStructure,
   salvage,
   roadSegment,

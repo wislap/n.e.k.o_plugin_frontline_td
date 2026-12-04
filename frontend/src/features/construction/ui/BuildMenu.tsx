@@ -1,7 +1,8 @@
 // Build menu (ADR 0048 / ADR 0049, bottomCenter): shown only in build
-// primary mode (F2). Filters buildable structures by category and
-// provides the [C] Demolish tool toggle inside a flow TacticalPanel.
-import { useEffect, useMemo, useState, type FunctionComponent } from 'react';
+// primary mode (F2). Filters buildable structures by category, supports 1-9
+// quick-select hotkeys, wheel-to-horizontal scroll without bleeding canvas zoom,
+// custom overflow chevron controls, and stock affordability feedback.
+import { useCallback, useEffect, useMemo, useRef, useState, type FunctionComponent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useIntentRouter, type IntentDispatch } from '../../../client/intent';
 import { useInteractionStore, type SecondaryTool } from '../../../client/interaction-store';
@@ -16,30 +17,28 @@ import {
   FactionModifiersChannel,
   FactionUnlocksChannel,
   MILLI,
-  TICKS_PER_SECOND,
-  floorDiv,
-  isContentUnlocked,
   readChannel,
-  snapshotFactionStat,
   type FactionModifiersSnapshot,
   type FactionUnlocksSnapshot,
   type Snapshot,
 } from '../../../core/index';
+import { IconChevronLeft, IconChevronRight } from '../../../ui/icons';
 import type { HudPanelProps } from '../../../ui/hud-panels';
 import { ActionButton, SegmentedTabs, TacticalPanel, cx } from '../../../ui/kit/index';
-import { BUILD_CATEGORIES, type BuildCategory } from '../content';
+import { LogisticsNetworkChannel } from '../../logistics/protocol';
+import { BUILD_CATEGORIES } from '../content';
+import { STATE_BLUEPRINT, STRUCT_FLAG_REBUILD, StructuresChannel } from '../protocol';
+import { useBuildMenuStore } from './build-menu-store';
 import {
-  BuildCost,
-  BuildSpeed,
-  STATE_BLUEPRINT,
-  STRUCT_FLAG_REBUILD,
-  StructuresChannel,
-} from '../protocol';
+  computeStructureBuildProfile,
+  listBuildMenuStructures,
+  type BuildCategoryFilter,
+} from './structure-catalog';
 import styles from './BuildMenu.module.css';
 
 export type ThumbnailRenderer = (db: ContentDb) => ReadonlyMap<string, string>;
 
-type CategoryFilter = 'all' | BuildCategory;
+type CategoryFilter = BuildCategoryFilter;
 
 interface BuildMenuSnapshotSlice {
   readonly snapshot: Snapshot | null;
@@ -49,6 +48,7 @@ interface BuildMenuSnapshotSlice {
   readonly modifiersEpoch: number;
   readonly unlocksEpoch: number;
   readonly rebuildCount: number;
+  readonly stockSignature: string;
 }
 
 export function selectBuildMenuSnapshot(pair: SnapshotPair): BuildMenuSnapshotSlice {
@@ -62,11 +62,15 @@ export function selectBuildMenuSnapshot(pair: SnapshotPair): BuildMenuSnapshotSl
       modifiersEpoch: 0,
       unlocksEpoch: 0,
       rebuildCount: 0,
+      stockSignature: '',
     };
   }
   const modifiers = readChannel(snapshot, FactionModifiersChannel);
   const unlocks = readChannel(snapshot, FactionUnlocksChannel);
   const structures = readChannel(snapshot, StructuresChannel);
+  const network = readChannel(snapshot, LogisticsNetworkChannel);
+  const stockSignature =
+    network !== null ? network.stock.map((v) => Math.floor(v / MILLI)).join(',') : '';
   let rebuildCount = 0;
   if (structures !== null) {
     for (let i = 0; i < structures.handles.length; i++) {
@@ -87,6 +91,7 @@ export function selectBuildMenuSnapshot(pair: SnapshotPair): BuildMenuSnapshotSl
     modifiersEpoch: modifiers?.epoch ?? 0,
     unlocksEpoch: unlocks?.epoch ?? 0,
     rebuildCount,
+    stockSignature,
   };
 }
 
@@ -101,17 +106,9 @@ export function sameBuildMenuSnapshot(
     a.modifiersEpoch === b.modifiersEpoch &&
     a.unlocksEpoch === b.unlocksEpoch &&
     a.rebuildCount === b.rebuildCount &&
+    a.stockSignature === b.stockSignature &&
     (a.snapshot === null) === (b.snapshot === null)
   );
-}
-
-function formatBuildSeconds(ticks: number): string {
-  const sec = ticks / TICKS_PER_SECOND;
-  return Number.isInteger(sec) ? String(sec) : sec.toFixed(1);
-}
-
-function formatCargoUnits(milli: number): string {
-  return milli % MILLI === 0 ? String(milli / MILLI) : String(Number((milli / MILLI).toFixed(2)));
 }
 
 // Defers thumbnail offscreen rendering to a macrotask so entering build
@@ -139,22 +136,29 @@ export interface BuildMenuViewProps {
   readonly db: ContentDb;
   readonly category: CategoryFilter;
   readonly onCategoryChange: (next: CategoryFilter) => void;
+  readonly onHoverChange?: ((kindId: string | null) => void) | undefined;
   readonly tool: SecondaryTool;
   readonly thumbs: ReadonlyMap<string, string> | null;
   readonly dispatch: IntentDispatch;
   readonly snapshot?: Snapshot | null;
 }
 
+const SCROLL_STEP_PX = 220;
+
 export function BuildMenuView({
   db,
   category,
   onCategoryChange,
+  onHoverChange,
   tool,
   thumbs,
   dispatch,
   snapshot = null,
 }: BuildMenuViewProps) {
   const { t } = useTranslation();
+  const gridRef = useRef<HTMLDivElement>(null);
+  const [canScrollLeft, setCanScrollLeft] = useState(false);
+  const [canScrollRight, setCanScrollRight] = useState(false);
 
   const categoryTabs = useMemo(
     (): { value: CategoryFilter; label: string }[] => [
@@ -175,12 +179,60 @@ export function BuildMenuView({
   const pauseCancels = usePausePlanStore((s) => s.cancels);
   const pauseActivates = usePausePlanStore((s) => s.activates);
   const observer = snapshot?.observer ?? 0;
-  const buildables = db.structures.list.filter(
-    (s) =>
-      s.build !== undefined &&
-      isContentUnlocked(snapshot, s.requiresUnlock) &&
-      (category === 'all' || s.build.category === category),
+  const buildables = useMemo(
+    () => listBuildMenuStructures(db, snapshot, category),
+    [db, snapshot, category],
   );
+
+  const syncScrollOverflow = useCallback(() => {
+    const el = gridRef.current;
+    if (el === null) {
+      return;
+    }
+    const maxScroll = el.scrollWidth - el.clientWidth;
+    setCanScrollLeft(el.scrollLeft > 2);
+    setCanScrollRight(maxScroll > 2 && el.scrollLeft < maxScroll - 2);
+  }, []);
+
+  useEffect(() => {
+    const el = gridRef.current;
+    if (el === null) {
+      return;
+    }
+    el.scrollLeft = 0;
+    syncScrollOverflow();
+  }, [category, buildables.length, syncScrollOverflow]);
+
+  useEffect(() => {
+    const el = gridRef.current;
+    if (el === null) {
+      return;
+    }
+    syncScrollOverflow();
+    const onWheel = (event: WheelEvent): void => {
+      if (el.scrollWidth <= el.clientWidth + 1) {
+        return;
+      }
+      const delta = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
+      if (delta === 0) {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      el.scrollLeft += delta;
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    el.addEventListener('scroll', syncScrollOverflow, { passive: true });
+    const ro =
+      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(syncScrollOverflow) : null;
+    ro?.observe(el);
+    return () => {
+      el.removeEventListener('wheel', onWheel);
+      el.removeEventListener('scroll', syncScrollOverflow);
+      ro?.disconnect();
+    };
+  }, [syncScrollOverflow]);
+
   const demolishing = tool.kind === 'demolish';
   let rebuildCount = 0;
   const structures = readChannel(snapshot, StructuresChannel);
@@ -233,63 +285,110 @@ export function BuildMenuView({
           {t('build.demolish_btn')}
         </ActionButton>
       </div>
-      <div className={styles['grid']}>
-        {buildables.map((kind) => {
-          const name = localName(kind.id);
-          const build = kind.build;
-          if (build === undefined) {
-            return null;
-          }
-          const costBp = snapshotFactionStat(snapshot, observer, BuildCost, 10000, kind.tags);
-          const cost = build.cost
-            .map((c) => {
-              const cargoId = db.cargos.byIndex(c.cargo)?.id ?? String(c.cargo);
-              const cargoKey = localName(cargoId);
-              const scaledMilli = floorDiv(c.milli * costBp, 10000);
-              return `${formatCargoUnits(scaledMilli)} ${t(`cargo.${cargoKey}`, { defaultValue: cargoKey })}`;
-            })
-            .join(' · ');
-          const speedMilli = snapshotFactionStat(snapshot, observer, BuildSpeed, MILLI, kind.tags);
-          const timeText =
-            speedMilli <= 0
-              ? '—'
-              : t('build.time_sec', {
-                  s: formatBuildSeconds(
-                    Math.max(1, Math.ceil((build.timeTicks * MILLI) / speedMilli)),
-                  ),
-                });
-          const selected = tool.kind === 'place' && tool.structureKindId === kind.id;
-          return (
-            <button
-              key={kind.id}
-              type="button"
-              title={cost}
-              aria-pressed={selected}
-              onClick={() => {
-                dispatch(
-                  selected ? { kind: 'tool.exit' } : { kind: 'build.select', kindId: kind.id },
-                );
-              }}
-              className={cx(styles['card'], selected && styles['cardActive'])}
-            >
-              {thumbs?.get(kind.id) !== undefined && (
-                <img className={styles['thumb']} src={thumbs.get(kind.id)} alt="" />
-              )}
-              <div className={styles['cardHeader']}>
-                <span className={styles['name']}>
-                  {t(`structure.${name}`, { defaultValue: name })}
-                </span>
-                <span className={styles['footprint']}>
-                  {t('build.footprint', { w: kind.footprint.w, h: kind.footprint.h })}
-                </span>
-              </div>
-              <div className={styles['meta']}>
-                <span className={styles['cost']}>{cost}</span>
-                <span className={styles['time']}>{timeText}</span>
-              </div>
-            </button>
-          );
-        })}
+      <div className={styles['gridShell']}>
+        {canScrollLeft && (
+          <button
+            type="button"
+            className={cx(styles['scrollBtn'], styles['scrollBtnLeft'])}
+            aria-label={t('build.scroll_left')}
+            onClick={() => {
+              gridRef.current?.scrollBy({ left: -SCROLL_STEP_PX, behavior: 'smooth' });
+            }}
+          >
+            <IconChevronLeft size={13} />
+          </button>
+        )}
+        <div ref={gridRef} className={styles['grid']}>
+          {buildables.map((kind, idx) => {
+            const name = localName(kind.id);
+            const build = kind.build;
+            if (build === undefined) {
+              return null;
+            }
+            const profile = computeStructureBuildProfile(db, snapshot, observer, kind);
+            const cost = profile.costs
+              .map(
+                (c) => `${c.formatted} ${t(`cargo.${c.cargoKey}`, { defaultValue: c.cargoKey })}`,
+              )
+              .join(' · ');
+            const timeText =
+              profile.buildSecondsText === null
+                ? '—'
+                : t('build.time_sec', { s: profile.buildSecondsText });
+            const selected = tool.kind === 'place' && tool.structureKindId === kind.id;
+            const slotNumber = idx < 9 ? idx + 1 : null;
+            return (
+              <button
+                key={kind.id}
+                type="button"
+                title={cost}
+                aria-pressed={selected}
+                onMouseEnter={() => {
+                  onHoverChange?.(kind.id);
+                }}
+                onMouseLeave={() => {
+                  onHoverChange?.(null);
+                }}
+                onFocus={() => {
+                  onHoverChange?.(kind.id);
+                }}
+                onBlur={() => {
+                  onHoverChange?.(null);
+                }}
+                onClick={() => {
+                  dispatch(
+                    selected ? { kind: 'tool.exit' } : { kind: 'build.select', kindId: kind.id },
+                  );
+                }}
+                className={cx(
+                  styles['card'],
+                  selected && styles['cardActive'],
+                  !profile.allAffordable && styles['cardUnaffordable'],
+                )}
+              >
+                {slotNumber !== null && (
+                  <span
+                    className={cx(styles['slotKey'], selected && styles['slotKeyActive'])}
+                    aria-hidden="true"
+                  >
+                    {slotNumber}
+                  </span>
+                )}
+                {thumbs?.get(kind.id) !== undefined && (
+                  <img className={styles['thumb']} src={thumbs.get(kind.id)} alt="" />
+                )}
+                <div className={styles['cardHeader']}>
+                  <span className={styles['name']}>
+                    {t(`structure.${name}`, { defaultValue: name })}
+                  </span>
+                  <span className={styles['footprint']}>
+                    {t('build.footprint', { w: kind.footprint.w, h: kind.footprint.h })}
+                  </span>
+                </div>
+                <div className={styles['meta']}>
+                  <span
+                    className={cx(styles['cost'], !profile.allAffordable && styles['costShort'])}
+                  >
+                    {cost}
+                  </span>
+                  <span className={styles['time']}>{timeText}</span>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+        {canScrollRight && (
+          <button
+            type="button"
+            className={cx(styles['scrollBtn'], styles['scrollBtnRight'])}
+            aria-label={t('build.scroll_right')}
+            onClick={() => {
+              gridRef.current?.scrollBy({ left: SCROLL_STEP_PX, behavior: 'smooth' });
+            }}
+          >
+            <IconChevronRight size={13} />
+          </button>
+        )}
       </div>
     </TacticalPanel>
   );
@@ -305,7 +404,7 @@ function BuildMenuConnected({
   const { db, client } = ctx;
   const router = useIntentRouter();
   const tool = useInteractionStore((s) => s.tool);
-  const [category, setCategory] = useState<CategoryFilter>('all');
+  const category = useBuildMenuStore((s) => s.category);
   const { snapshot } = useSnapshotValue(
     client,
     selectBuildMenuSnapshot,
@@ -317,7 +416,12 @@ function BuildMenuConnected({
     <BuildMenuView
       db={db}
       category={category}
-      onCategoryChange={setCategory}
+      onCategoryChange={(next) => {
+        useBuildMenuStore.getState().setCategory(next);
+      }}
+      onHoverChange={(id) => {
+        useBuildMenuStore.getState().setHoveredKindId(id);
+      }}
       tool={tool}
       thumbs={thumbs}
       dispatch={router.dispatch}

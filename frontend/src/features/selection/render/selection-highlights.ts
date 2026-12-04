@@ -16,6 +16,7 @@ import {
   type ConstructionStructures,
   type RoadWorks,
 } from '../../construction/protocol';
+import type { PausedPlacement } from '../../construction/ui/index';
 import { DenseUnitsChannel } from '../../units/protocol';
 import {
   VISION_STATE_LAYER_ID,
@@ -60,6 +61,7 @@ export interface SelectionHighlightInput {
   // Themed selection: for >=2 selected own units, one bracket rectangle
   // around the union bounds instead of per-unit overlays.
   unitGroupBracket?: boolean;
+  pausedPlacements?: readonly PausedPlacement[];
 }
 
 interface Box2D {
@@ -125,6 +127,7 @@ function resolveSubjectBox(
   salvage: ConstructionSalvage | undefined,
   memory: VisionMemory | undefined,
   units: ReadonlyMap<number, { x: number; y: number; faction: number }>,
+  pausedPlacements: readonly PausedPlacement[] | undefined,
   subject: Exclude<HoverSubject, { kind: 'cell' } | { kind: 'multi_own' }>,
 ): Box2D | null {
   switch (subject.kind) {
@@ -160,6 +163,13 @@ function resolveSubjectBox(
       }
       return { x, y, w: kind.footprint.w, h: kind.footprint.h };
     }
+    case 'paused_placement': {
+      const draft = pausedPlacements?.find((p) => !p.flushed && p.id === subject.draftId);
+      if (draft === undefined) {
+        return null;
+      }
+      return { x: draft.x, y: draft.y, w: draft.w, h: draft.h };
+    }
   }
 }
 
@@ -180,6 +190,7 @@ export function collectSelectionHighlights(input: SelectionHighlightInput): {
     demolishHoverHandle,
     demolishConfirmTargets,
     isHostile,
+    pausedPlacements,
   } = input;
 
   const brackets: HighlightBracket[] = [];
@@ -293,11 +304,19 @@ export function collectSelectionHighlights(input: SelectionHighlightInput): {
   }
 
   // 4. Pinned entity bracket.
-  let pinnedHandle: number | null = null;
+  const pinnedHandle = pinned !== null && 'handle' in pinned ? pinned.handle : null;
   if (pinned !== null && pinned.kind !== 'multi_own') {
-    pinnedHandle = pinned.handle;
-    if (!dangerHandles.has(pinnedHandle)) {
-      const box = resolveSubjectBox(db, structures, roadWorks, salvage, memory, units, pinned);
+    if (pinnedHandle === null || !dangerHandles.has(pinnedHandle)) {
+      const box = resolveSubjectBox(
+        db,
+        structures,
+        roadWorks,
+        salvage,
+        memory,
+        units,
+        pausedPlacements,
+        pinned,
+      );
       if (box !== null) {
         let hostile = false;
         if (pinned.kind === 'hostile_structure' || pinned.kind === 'hostile_unit') {
@@ -313,14 +332,29 @@ export function collectSelectionHighlights(input: SelectionHighlightInput): {
   }
 
   // 5. Hovered entity bracket (skip cell, multi_own, and handles already danger/pinned).
+  const hoveredHandle = hovered !== null && 'handle' in hovered ? hovered.handle : null;
+  const samePinnedDraft =
+    hovered?.kind === 'paused_placement' &&
+    pinned?.kind === 'paused_placement' &&
+    hovered.draftId === pinned.draftId;
   if (
     hovered !== null &&
     hovered.kind !== 'cell' &&
     hovered.kind !== 'multi_own' &&
-    !dangerHandles.has(hovered.handle) &&
-    hovered.handle !== pinnedHandle
+    !samePinnedDraft &&
+    (hoveredHandle === null ||
+      (!dangerHandles.has(hoveredHandle) && hoveredHandle !== pinnedHandle))
   ) {
-    const box = resolveSubjectBox(db, structures, roadWorks, salvage, memory, units, hovered);
+    const box = resolveSubjectBox(
+      db,
+      structures,
+      roadWorks,
+      salvage,
+      memory,
+      units,
+      pausedPlacements,
+      hovered,
+    );
     if (box !== null) {
       brackets.push({ ...box, tone: 'hover' });
     }

@@ -39,6 +39,7 @@ import type {
   RoadSegmentView,
   SalvageView,
 } from './inspector';
+import type { PausedPlacementView } from './PausedPlacementInspector';
 
 vi.mock('zustand', async () => {
   const { createStore } = await import('zustand/vanilla');
@@ -518,5 +519,92 @@ describe('construction inspector subjects', () => {
     expect(roadHtml).toContain('mod.reinforced_roads');
     expect(roadHtml).toContain('+50%');
     expect(roadHtml).toContain(`${Math.ceil(roadView.maxHp / 2)}/${roadView.maxHp}`);
+  });
+
+  it('resolves paused_placement drafts, supports mode toggle + undo, and renders planned build cost + specs', () => {
+    resetClientState();
+    const draftId = usePausePlanStore.getState().addPlacement({
+      kindId: TURRET.id,
+      x: 16,
+      y: 18,
+      w: TURRET.footprint.w,
+      h: TURRET.footprint.h,
+      blueprint: false,
+      activate: false,
+      queuedAtTick: 5,
+    });
+    if (draftId === null) {
+      throw new Error('draft placement failed');
+    }
+
+    const draftView = def('paused_placement').resolve({
+      db,
+      map,
+      snapshot: makeSnapshot(),
+      isHostile,
+      subject: { kind: 'paused_placement', draftId },
+      selected: new Set(),
+      inspection: null,
+    }) as PausedPlacementView | null;
+    if (draftView === null) {
+      throw new Error('paused_placement failed to resolve');
+    }
+    expect(draftView).toMatchObject({
+      kind: 'paused_placement',
+      draftId,
+      contentId: TURRET.id,
+      x: 16,
+      y: 18,
+    });
+
+    const PausedViewComp = def('paused_placement').View as ComponentType<{
+      readonly view: PausedPlacementView;
+      readonly ctx: {
+        readonly db: typeof db;
+        readonly actions: {
+          readonly isPinned: boolean;
+          readonly canActivate: boolean;
+          readonly canDemolish: boolean;
+          readonly hasConfirm: boolean;
+          readonly onActivate: () => void;
+          readonly onDemolish: () => void;
+          readonly onConfirmDemolish: () => void;
+        };
+      };
+    }>;
+    const pinnedCtx = {
+      db,
+      actions: {
+        isPinned: true,
+        canActivate: false,
+        canDemolish: false,
+        hasConfirm: false,
+        onActivate: () => undefined,
+        onDemolish: () => undefined,
+        onConfirmDemolish: () => undefined,
+      },
+    };
+    const buildDraftHtml = renderToStaticMarkup(
+      createElement(PausedViewComp, { view: draftView, ctx: pinnedCtx }),
+    );
+    expect(buildDraftHtml).toContain('inspector.draft_state_build');
+    expect(buildDraftHtml).toContain('inspector.draft_to_blueprint');
+    expect(buildDraftHtml).toContain('inspector.draft_cancel');
+    expect(buildDraftHtml).toContain('build.preview.weapon_label');
+
+    expect(usePausePlanStore.getState().togglePlacementMode(draftId)).toBe(true);
+    const bpDraftHtml = renderToStaticMarkup(
+      createElement(PausedViewComp, { view: draftView, ctx: pinnedCtx }),
+    );
+    expect(bpDraftHtml).toContain('inspector.draft_state_blueprint');
+    expect(bpDraftHtml).toContain('inspector.draft_to_build');
+
+    // Undo restores previous build mode cleanly.
+    expect(usePausePlanStore.getState().undo()).toBe(true);
+    const restoredHtml = renderToStaticMarkup(
+      createElement(PausedViewComp, { view: draftView, ctx: pinnedCtx }),
+    );
+    expect(restoredHtml).toContain('inspector.draft_state_build');
+    resetClientState();
   });
 });

@@ -36,6 +36,7 @@ import {
   type HighlightCircle,
 } from './selection-highlights';
 import { DenseUnitsChannel, type DenseUnits } from '../../units/protocol';
+import { usePausePlanStore, type PausedPlacement } from '../../construction/ui/index';
 import { terrainY } from '../../../client/world';
 import { renderNowMs } from '../../../client/capture-mode';
 
@@ -72,6 +73,7 @@ interface HighlightCache {
   toolKind: SecondaryTool['kind'] | null;
   demolishHoverHandle: number | null;
   demolishConfirmTargets: readonly number[] | null;
+  pausedPlacements: readonly PausedPlacement[] | null;
   heights: ArrayLike<number> | null;
   circleCap: number;
   bracketVerts: number;
@@ -302,6 +304,7 @@ export function SelectionHighlightLayer({ ctx }: SceneLayerProps) {
     toolKind: null,
     demolishHoverHandle: null,
     demolishConfirmTargets: null,
+    pausedPlacements: null,
     heights: null,
     circleCap: 0,
     bracketVerts: 0,
@@ -346,6 +349,7 @@ export function SelectionHighlightLayer({ ctx }: SceneLayerProps) {
     const toolKind = interaction.tool.kind;
     const demolishHoverHandle = interaction.demolishHover?.handle ?? null;
     const demolishConfirmTargets = interaction.demolishConfirm?.targets ?? EMPTY_TARGETS;
+    const pausedPlacements = usePausePlanStore.getState().placements;
 
     const hasUnitFocus = isUnitSubject(hovered) || isUnitSubject(pinned);
     const alpha = hasUnitFocus ? interpAlpha(renderNowMs(), pair.receivedAt, pair.intervalMs) : 1;
@@ -358,6 +362,7 @@ export function SelectionHighlightLayer({ ctx }: SceneLayerProps) {
       cache.toolKind === toolKind &&
       cache.demolishHoverHandle === demolishHoverHandle &&
       cache.demolishConfirmTargets === demolishConfirmTargets &&
+      cache.pausedPlacements === pausedPlacements &&
       cache.heights === heights &&
       cache.circleCap === circleCap;
 
@@ -394,6 +399,7 @@ export function SelectionHighlightLayer({ ctx }: SceneLayerProps) {
       demolishConfirmTargets,
       isHostile,
       unitGroupBracket: true,
+      pausedPlacements,
     });
 
     if (circles.length > circleCap) {
@@ -434,6 +440,7 @@ export function SelectionHighlightLayer({ ctx }: SceneLayerProps) {
     cache.toolKind = toolKind;
     cache.demolishHoverHandle = demolishHoverHandle;
     cache.demolishConfirmTargets = demolishConfirmTargets;
+    cache.pausedPlacements = pausedPlacements;
     cache.heights = heights;
     cache.circleCap = circleCap;
     cache.bracketVerts = bracketVerts;

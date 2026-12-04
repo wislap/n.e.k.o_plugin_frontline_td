@@ -1,3 +1,4 @@
+export { selectBuildDigitSlot, useBuildMenuStore } from './build-menu-store';
 export { constructionCanvasIntents } from './canvas-intents';
 export { findOwnStructureAt, pickDemolishableByRay } from './demolish-pick';
 export { subscribeGhostSync } from './ghost-sync';
@@ -11,4 +12,4 @@ export {
   rebuildAllBlueprints,
   submitOrQueueCancel,
 } from './pause-actions';
-export { usePausePlanStore } from './pause-plan';
+export { findPausedPlacementAt, usePausePlanStore, type PausedPlacement } from './pause-plan';
