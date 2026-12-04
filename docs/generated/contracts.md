@@ -4,6 +4,39 @@
 
 阶段顺序：command → director → orders → movement → combat_intent → resolve → cleanup → logistics → construction → capture_fog
 
+## 阶段执行顺序
+
+| 阶段 | 系统 | 模块 | 每 N tick | 偏移 |
+|---|---|---|---|---|
+| orders | `frontline_td:squads.update` | `frontline_td:squads` | 1 | 0 |
+| movement | `frontline_td:movement.intents` | `frontline_td:movement` | 1 | 0 |
+| movement | `frontline_td:movement.steer` | `frontline_td:movement` | 1 | 0 |
+| movement | `frontline_td:movement.separate` | `frontline_td:movement` | 1 | 0 |
+| movement | `frontline_td:movement.integrate` | `frontline_td:movement` | 1 | 0 |
+| combat_intent | `frontline_td:combat.fire` | `frontline_td:combat` | 1 | 0 |
+| resolve | `frontline_td:combat.resolve` | `frontline_td:combat` | 1 | 0 |
+| cleanup | `frontline_td:pathing.evict_fields` | `frontline_td:pathing` | 1 | 0 |
+| cleanup | `frontline_td:movement.release_dead` | `frontline_td:movement` | 1 | 0 |
+| cleanup | `frontline_td:construction.free_dead` | `frontline_td:construction` | 1 | 0 |
+| cleanup | `frontline_td:combat.despawn` | `frontline_td:combat` | 1 | 0 |
+| logistics | `frontline_td:logistics.resolve` | `frontline_td:logistics` | 1 | 0 |
+| logistics | `frontline_td:logistics.allocate` | `frontline_td:logistics` | 20 | 0 |
+| construction | `frontline_td:construction.progress` | `frontline_td:construction` | 1 | 0 |
+| construction | `frontline_td:construction.activate` | `frontline_td:construction` | 20 | 0 |
+| construction | `frontline_td:construction.salvage_gc` | `frontline_td:construction` | 20 | 0 |
+| construction | `frontline_td:construction.capture_rebuild` | `frontline_td:construction` | 1 | 0 |
+| construction | `frontline_td:construction.road_progress` | `frontline_td:construction` | 1 | 0 |
+| construction | `frontline_td:production.craft` | `frontline_td:production` | 1 | 0 |
+| capture_fog | `frontline_td:terrain.mirror_blocked` | `frontline_td:terrain` | 1 | 0 |
+| capture_fog | `frontline_td:logistics.mirror_roads` | `frontline_td:logistics` | 1 | 0 |
+| capture_fog | `frontline_td:construction.tick_state` | `frontline_td:construction` | 1 | 0 |
+| capture_fog | `frontline_td:units.spawn` | `frontline_td:units` | 1 | 0 |
+| capture_fog | `frontline_td:combat.heal` | `frontline_td:combat` | 1 | 0 |
+| capture_fog | `frontline_td:capture.progress` | `frontline_td:capture` | 1 | 0 |
+| capture_fog | `frontline_td:vision.recompute` | `frontline_td:vision` | 5 | 0 |
+| capture_fog | `frontline_td:assault.victory.check` | `frontline_td:assault.victory` | 20 | 0 |
+| capture_fog | `frontline_td:assault.summary.collect` | `frontline_td:assault.summary` | 1 | 0 |
+
 ## 模块
 
 ### `frontline_td:terrain`
@@ -16,7 +49,9 @@
 
 ### `frontline_td:pathing`
 
-无系统。
+| 系统 | 阶段 | 每 N tick | 偏移 | 读取 | 发出 |
+|---|---|---|---|---|---|
+| `frontline_td:pathing.evict_fields` | cleanup | 1 | 0 | — | — |
 
 - 模块状态：`frontline_td:pathing.goals`
 
@@ -103,7 +138,7 @@
 |---|---|---|---|---|---|
 | `frontline_td:squads.update` | orders | 1 | 0 | `frontline_td:movement.ordered`、`frontline_td:units.spawned` | `frontline_td:movement.formation_guide`、`frontline_td:movement.move`、`frontline_td:movement.stop`、`frontline_td:squads.launched` |
 
-- 命令：`frontline_td:squads.assign`、`frontline_td:squads.create`、`frontline_td:squads.disband`、`frontline_td:squads.gather`、`frontline_td:squads.order`、`frontline_td:squads.set_strength`
+- 命令：`frontline_td:squads.assign`（发出：`frontline_td:movement.formation_guide`）、`frontline_td:squads.create`（发出：`frontline_td:movement.formation_guide`）、`frontline_td:squads.disband`（发出：`frontline_td:movement.formation_guide`）、`frontline_td:squads.gather`、`frontline_td:squads.order`、`frontline_td:squads.set_strength`
 
 - 快照通道：`frontline_td:squads.squads`
 
@@ -139,11 +174,7 @@
 
 ### `frontline_td:assault.probes`
 
-| 系统 | 阶段 | 每 N tick | 偏移 | 读取 | 发出 |
-|---|---|---|---|---|---|
-| `frontline_td:assault.probes.waves` | cleanup | 1 | 0 | `frontline_td:squads.launched` | — |
-
-- 模块状态：`frontline_td:assault.probes`
+无系统。
 
 - 探针：`frontline_td:assault.hivehp.f1`、`frontline_td:assault.hivehp.f2`、`frontline_td:assault.stock.f1.ammo`、`frontline_td:assault.stock.f1.energy`、`frontline_td:assault.stock.f1.material`、`frontline_td:assault.stock.f1.ore`、`frontline_td:assault.stock.f2.ammo`、`frontline_td:assault.stock.f2.energy`、`frontline_td:assault.stock.f2.material`、`frontline_td:assault.stock.f2.ore`、`frontline_td:assault.structures.f1`、`frontline_td:assault.structures.f2`、`frontline_td:assault.units.f1`、`frontline_td:assault.units.f2`、`frontline_td:assault.waves.f1`、`frontline_td:assault.waves.f2`
 
@@ -254,3 +285,34 @@
 | `frontline_td:squads.set_strength` | command | — |
 | `frontline_td:units.spawn` | intent | — |
 | `frontline_td:units.spawned` | event | all |
+
+## 统计量
+
+| 统计量 | 曲线 | 范围 | 量化 | 单位 | 越低越好 |
+|---|---|---|---|---|---|
+| `frontline_td:assault.director_breather` | hyperbolic(capBp=20000, halfAtBp=10000) | [20, 72000] | floor | ticks | 是 |
+| `frontline_td:assault.director_wave_cap` | linear | [1, 64] | floor | raw | 否 |
+| `frontline_td:capture.speed` | linear | [0, 2000000000] | floor | raw | 否 |
+| `frontline_td:combat.attack_damage` | linear | [0, 2000000000] | floor | milli | 否 |
+| `frontline_td:combat.damage_taken` | hyperbolic(capBp=20000, halfAtBp=10000) | [0, 2000000000] | floor | milli | 是 |
+| `frontline_td:combat.fire_rate` | linear | [0, 1000000] | floor | bp | 否 |
+| `frontline_td:combat.max_health` | linear | [1, 2000000000] | floor | milli | 否 |
+| `frontline_td:combat.weapon_range` | log(scaleBp=5000) | [0.5, 256] | none | raw | 否 |
+| `frontline_td:combat.weapon_shot_cost` | hyperbolic(capBp=20000, halfAtBp=10000) | [0, 2000000000] | floor | milli | 是 |
+| `frontline_td:construction.build_cost` | hyperbolic(capBp=20000, halfAtBp=10000) | [0, 1000000] | floor | bp | 是 |
+| `frontline_td:construction.build_speed` | linear | [0, 2000000000] | floor | milli | 否 |
+| `frontline_td:construction.salvage_rate` | sigmoid(maxGainBp=10000, slopeBp=10000) | [0, 2000000000] | floor | milli | 否 |
+| `frontline_td:logistics.cargo_capacity` | linear | [1, 2000000000] | floor | milli | 否 |
+| `frontline_td:logistics.supply_upkeep` | hyperbolic(capBp=20000, halfAtBp=10000) | [0, 2000000000] | floor | milli | 是 |
+| `frontline_td:logistics.vehicle_load` | linear | [1, 10000000] | floor | milli | 否 |
+| `frontline_td:movement.speed` | tanh(maxGainBp=10000, slopeBp=10000) | [0, 20000] | floor | milli | 否 |
+| `frontline_td:production.speed` | linear | [0, 2000000000] | floor | milli | 否 |
+| `frontline_td:vision.range` | log(scaleBp=5000) | [1, 256] | floor | raw | 否 |
+
+## 实体修饰器
+
+| 修饰器 | 统计量 | 运算 |
+|---|---|---|
+| `frontline_td:logistics.power_out` | `frontline_td:combat.fire_rate` | mult_bp |
+| `frontline_td:logistics.energy_empty` | `frontline_td:movement.speed` | mult_bp |
+| `frontline_td:logistics.energy_low` | `frontline_td:movement.speed` | mult_bp |

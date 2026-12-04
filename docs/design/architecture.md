@@ -13,7 +13,7 @@
 ### 1.1 目标
 交付 **可玩的原型 + 扎实的开发框架底座**，供开源小团队（NEKO 插件开发者）评审后再提意见。工期充足，质量优先于速度。
 
-原型范围：一张固定地图。MVP（M1–M4）参照团队《设计决策清单 v2》A6（2026-11-15，非正式需求；条目转写见 [ADR 0033](../adr/0033-design-checklist-referenced-items.md)）：网格地图 + 矿机 + 一种生产建筑 + 建造需物资送达；单层物流网（ADR 0025）；小队驻守 / 推进两种状态；一个敌方集结点 + 一次反攻 + 路线箭头；单摄像机 3D 观战 / 正交指挥切换；无界面对拍工具 + 4 个策略机器人 + 状态哈希测试；另加一种基础炮塔。M5 补齐底座玩法（攻占据点、敌方基地、迷雾、局外占位）。灰盒美术。
+当前原型范围：2 张可互切战区地图（`proto_01`、`canyon_02`）+ 指挥中心与本地分槽存档底座（[ADR 0071](../adr/0071-meta-foundation-hub-lifecycle-and-local-saves.md)）。早期 MVP（M1–M4）参照团队《设计决策清单 v2》A6（2026-11-15，非正式需求；条目转写见 [ADR 0033](../adr/0033-design-checklist-referenced-items.md)）：网格地图 + 矿机 + 一种生产建筑 + 建造需物资送达；单层物流网（ADR 0025）；小队驻守 / 推进两种状态；一个敌方集结点 + 一次反攻 + 路线箭头；单摄像机 3D 观战 / 正交指挥切换；无界面对拍工具 + 4 个策略机器人 + 状态哈希测试；另加一种基础炮塔。M5 补齐底座玩法（攻占据点、敌方基地、迷雾），后续迭代陆续落地晴野视觉与 HUD、全局数值修正、建造生命周期/暂停规划、系统菜单与局外指挥中心。
 
 ### 1.2 里程碑
 每个里程碑完成后停下评审，通过后再开始下一个。
@@ -33,7 +33,7 @@ M2、M3 是团队后续开发时 AI 和人都会模仿的参考实现，逐行�
 | 问题 | 现状 |
 |---|---|
 | 1. 大量单位自由寻路的性能（流场） | 有基线：`eval/baselines/perf-movement.json`（P5 后更新），开发机上 2000 单位平均约 1.3 ms/tick、5000 单位约 3.4 ms/tick；更大地图与大量阻挡变化未测 |
-| 2. 小队 AI 执行指令的可靠性 | 场景测试与 4 个对拍机器人覆盖驻守 / 推进 / 集结（ADR 0034、0037）；未经真人试玩 |
+| 2. 小队 AI 执行指令的可靠性 | 场景测试与 4 个对拍机器人覆盖驻守 / 推进 / 集结（ADR 0034、0037）；负责人 2026-11-22 试玩确认基础寻路明显改善（见 §1.4），混编小队待有第二种单位后再验 |
 | 3. 物流网的状态（瓶颈、缺货原因）是否一眼能看懂 | 物流覆盖层（ADR 0025）与检查器（ADR 0031）已有；是否看得懂未经试玩验证 |
 | 4. 核心循环在 10 分钟内是否已经有乐趣 | 未验证，需要负责人试玩判断；这是决定 Rogue 等后续系统的前提 |
 | 5. 3D 观战与正交指挥之间的切换是否顺畅、信息是否一致 | 已实现（ADR 0028）；主观体验未经试玩验证 |
@@ -54,7 +54,6 @@ M2、M3 是团队后续开发时 AI 和人都会模仿的参考实现，逐行�
 - **玩法设计讨论**：以 `game_design.md` §8、§9.1 作为待决选题池（该文已归档无直接约束力，见 [ADR 0064](../adr/0064-downgrade-game-design-doc-to-historical-draft.md)），由负责人重新拍板后立 ADR 推进。
 - **内容扩充**：更多据点类型（目标一局 6–10 次攻占）、更多防御建筑与兵种、中立据点、对拍机器人学会占点（见 §13）。
 - **ADR 缺口**：[ADR 索引](../generated/adr-index.md)「实现」列中标为"部分"或"未实现"的条目。
-- **建造模式 `1–9` 绑定建造分类**（[ADR 0048](../adr/0048-interaction-modes-and-inspector-contract.md) 已预留）。
 - **低优先级工程项**：命令日志随对局只增不减且参与存档与哈希；性能评估缺"大量建造与阻挡变化"场景，其他性能推断等有数据再决定；NEKO 宿主隐藏面板时是否触发 `visibilitychange`（§3.1）。
 
 ---
@@ -93,7 +92,7 @@ M2、M3 是团队后续开发时 AI 和人都会模仿的参考实现，逐行�
 - 不是平面：有空中层、城墙、高地，将来可能有海域、悬崖等。高度进入规则（视线、射程修正），不只是视觉（尚未实现，见 ADR 0010、0011）。
 
 ### 3.5 内容与地图
-- 原型自带 1 张固定地图；将来一关一张地图，地图来源多样（手工、生成、外部工具导入等）。
+- 当前内置 2 张战区地图（`proto_01`、`canyon_02`）；将来一关一张地图，地图来源多样（手工、生成、外部工具导入等）。
 - 弹道类型多样（例如光束、延迟但必定命中、范围炮击），不能写死为枚举。
 - 建造有进度、消耗资源。
 
@@ -102,8 +101,8 @@ M2、M3 是团队后续开发时 AI 和人都会模仿的参考实现，逐行�
 - 插件元数据的 i18n（`plugin.toml` 的 `[plugin.i18n]`）在有需要时再加。
 
 ### 3.7 存档与版本
-- 原型不做存档（原型只有一局、一张地图，没有关卡之上的进度）。但模拟状态必须始终可完整序列化，保证以后加存档只涉及 UI 与存储层。
-- 地图、内容、回放格式从第一天起带 `formatVersion`。回放只保证同一构建内有效；存档跨版本需迁移或声明不兼容。
+- 跨局玩家档案、教条/指令进度与偏好已通过异步 `SaveStorage` 端口落地为本地分槽存档 + 自动滚动备份（`frontline_td.v2.*`，[ADR 0071](../adr/0071-meta-foundation-hub-lifecycle-and-local-saves.md)）；对局内中途存盘暂未开放，但模拟状态必须始终可完整序列化，保证后续接入对局中途存档或宿主插件数据目录/zip 持久化只涉及存储适配器与 UI 层。
+- 地图、内容、回放格式从第一天起带 `formatVersion`。回放只保证同一构建内有效；存档跨版本需迁移或声明不兼容（未来版本 `schemaVersion > 1` 触发只读隔离）。
 
 ### 3.8 许可证
 - 首选 MIT；必要时可接受 GPL。
@@ -195,7 +194,7 @@ frontline_td/
 ```text
 frontend/src/
 ├── core/        branded 类型、实体句柄（ID + 代数）、确定性数学与定点曲线、RNG 流、
-│                统计量注册（StatDef 含展示元数据）与三段式修饰求值/汇总
+│                占位合法性校验（placement-footprint.ts）、统计量注册（StatDef 含展示元数据）与三段式修饰求值/汇总
 ├── kernel/      模拟基础设施：世界、组件注册、阶段调度、意图/事件队列、修饰与解锁单写者域、
 │                SubjectTags 驻留、onAfterStructural/bindStat 钩子、句柄校验
 ├── features/<x>/  capture, combat, construction, logistics, movement, pathing,
@@ -207,17 +206,17 @@ frontend/src/
 │   ├── protocol.ts 本功能的命令、事件、快照通道
 │   ├── README.md   固定章节：职责 / 公开接口 / 拥有的组件 / 不变量 / 对应设计
 │   └── *.test.ts   场景测试
-├── modes/<mode>/  玩法装配：参与阵营、控制者、开局状态、胜负条件与摘要采集（当前只有 assault）
-├── content/     内容数据（建筑、怪物、地图、场景、教条组、修正包、战役项目、审计邮件）+ 纯模拟 `loadContent()` 与主线程 `loadMetaCatalog()` 校验 + `composeBaseScenarioSetup`
+├── modes/<mode>/  玩法装配：参与阵营、控制者、开局状态、胜负条件与摘要采集（当前只有 assault，拆分纯模拟 runtime.ts 供 Worker 侧使用）
+├── content/     内容数据（建筑、怪物、地图、场景、教条组、修正包、战役项目、审计邮件）；纯模拟入口 `content/index.ts`（`loadContent()`）与主线程局外入口 `content/meta.ts`（`loadMetaCatalog()` / `composeBaseScenarioSetup`）严格分离
 ├── meta/        局外进度纯域（纯度区）：档案清洗与未来版本/损坏只读隔离、`simUnlocks`/`metaUnlocks` 分离、排他教条/有向战区/边境加成规则、开局装配 `composeMatchSetup` 与战后结算状态机
 ├── protocol/    拼装各功能通道（含终局 `MatchSummaryChannel` 与 `sessionId` 消息令牌）+ 编解码
 ├── runtime/     Worker 入口（含 `idle` 空闲态、`sessionId` 过滤与终局统计省略）、时钟与变速、快照缓冲与图层/epoch 通道差量投递
-├── client/      快照读取/插值/差量重组/事件驱动订阅（use-snapshot.ts）、叠加层栈（overlay-store.ts 含 Hub 模态）、地形高程采样（world.ts）、拾取数学（picking.ts）、画布输入状态（canvas-input.ts）、贡献点注册表协议（contributions.ts）、截图模式（capture-mode.ts）、小地图底图与几何（minimap-model.ts）、战术地图缩略图（map-preview.ts 含 `activeAnchors` 门控）、跨局偏好防抖协调（preferences.ts）、客户端交互/选择/检视/镜头状态与集中会话重置
+├── client/      快照读取/插值/差量重组/事件驱动订阅（use-snapshot.ts）、叠加层栈（overlay-store.ts 含 Hub 模态与 end-screen）、地形高程采样（world.ts）、拾取数学（picking.ts）、画布输入状态（canvas-input.ts）、贡献点注册表协议（contributions.ts）、截图模式（capture-mode.ts）、小地图底图与几何（minimap-model.ts）、战术地图缩略图（map-preview.ts 含 `activeAnchors` 门控）、跨局偏好防抖协调（preferences.ts）、客户端交互/选择/检视/镜头状态与集中会话重置
 ├── render/      渲染公共设施：画布（GameCanvas）、轨道镜头与 Dolly-Zoom 过渡（camera/、camera-transition.ts）、主题与后处理（theme/、PostEffects）、阴影/雾与覆盖层 uniforms（cover-uniforms.ts、shaders.ts）、线缓冲（line-buffer.ts）、实例写入与 GPU 性能探针
-├── ui/          8 槽位战术 HUD 外壳（HudShell）、右侧工具栏（RightRail）、快捷键引导栏（KeyGuideRail）、战略小地图（Minimap）、战情检视器（inspector/）、系统菜单（system-menu/）、指挥中心（hub/）与离线原语组件库（kit/）
+├── ui/          8 槽位战术 HUD 外壳（HudShell）、右侧工具栏（RightRail）、快捷键引导栏（KeyGuideRail）、战略小地图（Minimap）、结算弹窗（EndScreen）、战情检视器（inspector/）、系统菜单（system-menu/）、指挥中心（hub/）与离线原语组件库（kit/）
 ├── input/       键鼠 → 意图 → 命令
 ├── i18n/        zh-CN / en 文案与类型化取词
-├── host/        NEKO 桥接（显示模式）、页面可见性暂停（visibility.ts）与异步 `SaveStorage` 本地分槽存档/滚动备份端口（以后接宿主目录持久化与解说）
+├── host/        NEKO 桥接（异步缓存显示模式 `display.ts`）、页面可见性暂停（visibility.ts）与异步 `SaveStorage` 本地分槽存档/滚动备份端口（`storage.ts` + `storage-backups.ts`，以后接宿主目录持久化与解说）
 ├── dev/         调试面板
 ├── testing/     共享测试辅助（仅测试代码可引用，ADR 0043）
 └── app/         装配入口：main + AppRoot + hub-view-model（主线程双态生命周期、并发安全的槽位控制器与结算）、App（对局内装配）、sim-registry + sim-worker（Worker 端，隔离 meta）、scene-layers.ts / hud-panels.tsx / inspector-subjects.ts / minimap-contributions.ts / canvas-intents.ts / modes.ts / selection-pruning.ts（客户端贡献点装配，ADR 0062）、dispatch（意图路由）、resolve-setup、assault 场景测试
@@ -225,7 +224,7 @@ frontend/src/
 
 ### 6.4 依赖规则（dependency-cruiser 强制）
 - `core` 不依赖任何内部模块；`kernel` 只依赖 `core`（npm 仅允许 `bitecs`）。
-- `meta` / `content` / `protocol` / `sim-worker`（`meta-deps`、`content-deps`、`protocol-deps`、`not-to-meta`、`sim-worker-not-to-meta`、`no-npm-in-sim-layer`）：`src/meta/` 只可依赖 `src/meta/`、`core/index.ts`、`content/index.ts` 与 `protocol/index.ts`（纳入纯度区并禁止 npm 依赖）；`src/content/` 与 `src/protocol/` 严守下层边界；除 `src/app/` 与 `src/meta/` 自身外，任何模块（含 `ui/`、`client/`、`features/`、`modes/`）禁止依赖 `src/meta/`；`sim-worker`、`resolve-setup` 与 `sim-registry` 禁止引用 `src/meta/`、`meta-catalog.ts` 与 `compose-setup.ts`；ESLint `networkGlobalsBlock` 禁止在 `src/host/` 以外直接访问 `localStorage` / `sessionStorage`（[ADR 0071](../adr/0071-meta-foundation-hub-lifecycle-and-local-saves.md)）。
+- `meta` / `content` / `protocol` / `sim-worker`（`meta-deps`、`content-deps`、`protocol-deps`、`not-to-meta`、`sim-worker-not-to-meta`、`content-index-not-to-meta`、`meta-public-only`、`ui-hub-public-only`、`no-npm-in-sim-layer`）：`src/meta/` 只可依赖 `src/meta/`、`core/index.ts`、`content/(index|meta).ts` 与 `protocol/index.ts`（纳入纯度区并禁止 npm 依赖）；`src/content/` 与 `src/protocol/` 严守下层边界，`content/index.ts` 禁止传递触达局外模块；除 `src/app/` 与 `src/meta/` 自身外，任何模块（含 `ui/`、`client/`、`features/`、`modes/`）禁止依赖 `src/meta/`；`sim-worker`、`resolve-setup` 与 `sim-registry` 禁止传递引用 `src/meta/`、`content/meta.ts`、`meta-catalog.ts` 与 `compose-setup.ts`；ESLint `networkGlobalsBlock` 禁止在 `src/host/` 以外直接访问 `localStorage` / `sessionStorage`（[ADR 0071](../adr/0071-meta-foundation-hub-lifecycle-and-local-saves.md)）。
 - `features/*/sim`（`sim-deps`）可依赖 `core`、`kernel`、`content`、`testing/`、本功能 `sim/` / `rules/` / `content.ts` / `protocol.ts`，以及**其他功能 `sim/index.ts`、`rules/index.ts`、`protocol.ts`、`content.ts`**。
 - `features/*/rules`（`rules-deps`）只依赖 `core`、`content`（不含根 `protocol/`）、本功能 `rules/`，以及各功能的 `rules/index.ts`、`protocol.ts`、`content.ts`。这是"客户端不得依赖模拟层"的**有意例外**：用于消除 UI 与 sim 重复实现同一规则（例如可否建造、是否买得起）。
 - 客户端层（`client-not-to-sim`：`features/*/render`、`features/*/ui`、`modes/*/ui`、`client/`、`input/`、`render/`、`ui/`、`host/`、`i18n/`，以及 `dev/`）**禁止依赖任何 `features/*/sim/`、`kernel/`、`runtime/`**。
@@ -302,7 +301,7 @@ Rogue 奖励、前哨加成、相邻加成、补给不足减益、驻防加成�
 - 电子沙盘与 Field PBR 视觉管线（[ADR 0050](../adr/0050-tactical-sandbox-rendering-and-gpu-lifecycle.md)、[ADR 0051](../adr/0051-scene-culling-depth-precision-and-decal-stack.md)、[ADR 0060](../adr/0060-orbital-3d-camera-ray-anchored-controls-and-volume-picking.md)、[ADR 0063](../adr/0063-field-visual-pipeline-hud-and-camera-evolution.md)）：地形与散射物采用 PBR `MeshStandardMaterial`，配合 `PostEffects`（N8AO + Bloom + SMAA，软件光栅化自动跳过 AO/Bloom）与 `buildOutskirtsGeometry` 外围裙边地貌；`FogOfWar` 与 `LogisticsOverlay` 各自通过单纹理共享 uniform 折叠进地表/道路着色器混合，不再叠加全屏膜片；建筑用程序化轮廓与正立屋顶图标区分状态；单位显示电量指示；高亮与贴花遵循统一 Y-lift 栈；信息层同时以颜色与形状/图案区分。
 
 ### 6.14 Python 薄壳
-只声明 static 面板与插件元数据（含 i18n）。将来如接入 NEKO 解说 / 语音，参照 `neko_survivors` 的 `game_event → /chat → speak` 模式，经事件流驱动。
+只声明 static 面板与插件元数据。将来如接入 NEKO 解说 / 语音，参照 `neko_survivors` 的 `game_event → /chat → speak` 模式，经事件流驱动。
 
 ### 6.15 阵营与玩法可插拔
 详见 ADR 0019。玩法会变：当前只有攻占模式，其他方向随时可能加入或删掉。目标不是预先支持它们，而是加删玩法时不改通用模块。
@@ -383,7 +382,7 @@ Rogue 奖励、前哨加成、相邻加成、补给不足减益、驻防加成�
 
 ## 9. 确定性规范
 - 保证范围：同一构建 + 同一种子 + 同一带 tick 编号的命令序列 → 同一状态（Chromium / V8 内）。
-- 纯度区（`core`、`kernel`、`content`、`protocol`、`features/*/sim`、`features/*/rules`、`features/*/content.ts`、`features/*/protocol.ts`，以及 `modes/*/` 中除 `ui/` 以外的部分）禁止：`Math.random`、`Date`、`performance`、DOM 全局对象、超越函数（sin / cos / atan2 / exp / pow 等）。lint 强制。
+- 纯度区（`core`、`kernel`、`content`、`meta`、`protocol`、`features/*/sim`、`features/*/rules`、`features/*/content.ts`、`features/*/protocol.ts`，以及 `modes/*/` 中除 `ui/` 以外的部分）禁止：`Math.random`、`Date`、`performance`、DOM 全局对象、超越函数（sin / cos / atan2 / exp / pow 等）。lint 强制。
 - 随机数统一使用带种子的 RNG，**按用途分流**（战斗、导演、地图生成等各自独立），避免无关改动改变其他系统的随机序列。
 - 模拟逻辑不依赖帧时间差。
 - 时间用整数 tick；数量类（资源、货物、血量、伤害）用千分单位整数，统一向下取整；只有几何量用浮点（ADR 0020）。
@@ -401,7 +400,7 @@ Rogue 奖励、前哨加成、相邻加成、补给不足减益、驻防加成�
 - **代码测试只管正确性**：确定性与状态哈希、场景行为、内容 schema 与引用完整性、运行时不变量（无 NaN、无悬空句柄）、阵营对称性。性能与平衡不写成代码测试，由评估框架负责（ADR 0024）。
 - **无头运行器** `runScenario(地图, 种子, 命令序列, tick 数, 探针) → 统计` 由测试与评估框架共用，不为评估另写模拟逻辑。
 - 测试直接调用 sim，不经 Worker。
-- 浏览器端到端检查由 Playwright 覆盖（[ADR 0041](../adr/0041-governance-and-indexes-v2.md)），包含基础冒烟（`e2e/smoke.spec.ts`）、指挥中心与存档/邮件/设置/强制指令模态（`e2e/hub.spec.ts`）、HUD/交互模式/小地图/多分辨率防重叠以及 3D↔2D 镜头过渡检查（`e2e/camera-transition.spec.ts` 等）；视觉回归通过 `npm run shots -- <label>` + `npm run shots:diff -- <label> base` 在本地核对逐像素差异，多局重开显存与主观美感仍列为人工验证项。
+- 浏览器端到端检查由 Playwright 覆盖（[ADR 0041](../adr/0041-governance-and-indexes-v2.md)），共 6 个套件：基础冒烟（`e2e/smoke.spec.ts`）、指挥中心与存档/邮件/设置/强制指令模态（`e2e/hub.spec.ts`）、HUD/交互模式/小地图/多分辨率防重叠（`e2e/hud-and-modes.spec.ts`）、3D↔2D 镜头过渡（`e2e/camera-transition.spec.ts`）、系统暂停菜单与改键（`e2e/system-menu.spec.ts`）以及 WebGL 上下文丢失恢复（`e2e/resilience.spec.ts`）；视觉回归通过 `npm run shots -- <label>` + `npm run shots:diff -- <label> base` 在本地核对逐像素差异，当前仍待实机体验的人工验证项（Human Gate）统一维护在 §1.4。
 
 ---
 
@@ -411,12 +410,12 @@ Rogue 奖励、前哨加成、相邻加成、补给不足减益、驻防加成�
 TS strict、ESLint、Prettier、Vitest、dependency-cruiser、knip、Playwright（浏览器冒烟与交互，仅 Chromium）、样式检查脚本（`check:styles`）、截图对比脚本（`shots` / `shots:diff`）、棘轮脚本（自写）、gen-index 脚本（自写）、文档检查脚本（自写）。引入新依赖前说明理由；版本优先选择发布满 7 天的版本，不用浮动范围。
 
 ### 11.2 CI
-`frontend.yml` 三个并行 job（[ADR 0042](../adr/0042-verification-segmentation-parallel-ci.md)），各自 checkout → setup-node（npm 缓存）→ `npm ci` 后只调 npm 脚本，与本地门禁同一份：**static** = `verify:static`（类型检查、lint（含纯度、i18n 字面量）、格式、依赖规则、knip、索引新鲜度、文档检查、`check:styles` 样式检查、棘轮）；**test** = `test`（vitest `unit` + `scenario` 两个 project，全对局/慢测试命名 `*.scenario.test.ts`）；**build** = `verify:build`（构建并校验 `static/` 无差异、包体积 ≤ 32MiB / 4MiB 预警）→ 生成物一致性检查 → Playwright 浏览器端到端检查（`npm run e2e`，含冒烟、HUD/模式/小地图/防重叠及 `camera-transition.spec.ts` 镜头过渡测试，服务真实 `static/` 产物）→ 失败时上传报告。本地 `npm run verify` 通过 `run-parallel.ts` 三路并发执行 `verify:static`、`test`、`verify:build`；lint/format/typecheck 有本地缓存（CI 冷跑）。评估运行器（`eval:perf`/`eval:balance`/`eval:locomotion`）与截图对比（`shots` / `shots:diff`）不进 CI 门槛；`eval/` 下的 `*.scenario.test.ts` 是普通测试，随 `npm run test` 进 CI。插件市场托管的 `verify.yml`（含 `neko-plugin check`）/ `release.yml` 保持模板原样。
+`frontend.yml` 三个并行 job（[ADR 0042](../adr/0042-verification-segmentation-parallel-ci.md)），各自 checkout → setup-node（npm 缓存）→ `npm ci` 后只调 npm 脚本，与本地门禁同一份：**static** = `verify:static`（类型检查、lint（含纯度、i18n 字面量）、格式、依赖规则、knip、索引新鲜度、文档检查、`check:styles` 样式检查、棘轮）；**test** = `test`（vitest `unit` + `scenario` 两个 project，全对局/慢测试命名 `*.scenario.test.ts`）；**build** = `verify:build`（`npm run build && npm run check:size`，校验包体积 ≤ 32MiB / 4MiB 预警）→ `static/` 生成物一致性检查（`git status --porcelain -- static`）→ Playwright 浏览器端到端检查（`npm run e2e:run`，覆盖全部 6 个 `e2e/*.spec.ts` 套件并服务真实 `static/` 产物）→ 失败时上传报告。本地 `npm run verify` 通过 `run-parallel.ts` 三路并发执行 `verify:static`、`test`、`verify:build`；lint/format/typecheck 有本地缓存（CI 冷跑）。评估运行器（`eval:perf`/`eval:balance`/`eval:locomotion`）与截图对比（`shots` / `shots:diff`）不进 CI 门槛；`eval/` 下的 `*.scenario.test.ts` 是普通测试，随 `npm run test` 进 CI。插件市场托管的 `verify.yml`（含 `neko-plugin check`）/ `release.yml` 保持模板原样。
 
 ### 11.3 防腐化机制
 腐化的根源是 AI 追求完成眼前任务，单次合理的改动不断累积。防线设在"累积"这一层：
 1. **参考实现**：M2、M3 写成示范代码（movement、pathing、logistics、construction 等）；仓库已有代码是最强的提示词。
-2. **棘轮指标**（基线文件 `frontend/ratchet.json` 入库，只许变好）：`asAny`、`tsIgnore`、`tsExpectError`、`eslintDisable` 计数（所有逃生口必须附理由）与 `longFiles` 超长文件数（>800 行计入，(600, 800] 仅警告；测试与 `test-world.ts`、`kernel/testing/` 豁免）。变差即 CI 失败，放宽基线必须在 diff 中显式出现。knip（未使用的导出 / 文件 / 依赖）是另一道独立门禁。
+2. **棘轮指标**（基线文件 `frontend/ratchet.json` 入库，只许变好；扫描 `src/`、`tooling/`、`eval/`、`e2e/`）：`asAny`、`tsIgnore`、`tsExpectError`、`eslintDisable`、`viMockReact`（严禁 `vi.mock('react')`，`0` 基线，见 [ADR 0065](../adr/0065-third-review-remediation-and-agent-guardrails.md)）计数（所有逃生口必须附理由）与 `longFiles` 超长文件数（>800 行计入，(600, 800] 仅警告；`*.test.ts(x)`、`*.spec.ts(x)`、`test-world.ts`、`kernel/testing/` 豁免超长文件统计）。变差即 CI 失败，放宽基线必须在 diff 中显式出现。knip（未使用的导出 / 文件 / 依赖）是另一道独立门禁。
 3. **公共接口清单**：`docs/generated/exports.md`（各公共桶的导出名、种类、注释首句）与 `docs/generated/contracts.md`（`Simulation.describe()` 清单：系统、组件写者、消息、通道）自动生成入库；PR 改动接口、kernel、protocol、依赖规则时在 diff 中显形，单独评审（以后配 CODEOWNERS，见 [ADR 0041](../adr/0041-governance-and-indexes-v2.md)）。
 4. **场景测试**作为客观验收标准。
 5. **先查索引再动手**：AGENTS.md 第一条；PR 模板含"复用了哪些已有抽象，为什么没有复用"。
@@ -435,7 +434,7 @@ TS strict、ESLint、Prettier、Vitest、dependency-cruiser、knip、Playwright�
 | 生成索引 | `docs/generated/` | agent 查询、评审 | 随代码生成 | 文件头"自动生成，勿手改"；CI diff 为空 |
 | 施工计划 | 不进主分支：个人 / agent 草稿放 `.plans/`（gitignore）；共享计划走 GitHub issue | 当次执行者 | 做完即扔 | Markdown 白名单 |
 
-- **Markdown 白名单**：只允许根目录的 `AGENTS.md`、`CLAUDE.md`、`README.md`、`CONTRIBUTING.md`，以及 `docs/{design,adr,generated}/`、`frontend/src/features/*/README.md`、`.github/**/*.md`。其他位置的 `.md`（如 agent 顺手生成的 `PLAN.md`、`NOTES.md`）由 CI 拦截。
+- **Markdown 白名单**：只允许根目录的 `AGENTS.md`、`CLAUDE.md`、`README.md`、`CONTRIBUTING.md`，以及 `docs/design/architecture.md`、`docs/design/game_design.md`、`docs/adr/*.md`（扁平）、`docs/generated/{adr-index,contracts,exports}.md`、`frontend/src/features/*/README.md`、`.github/**/*.md`。其他位置的 `.md`（如 agent 顺手生成的 `PLAN.md`、`NOTES.md`）由 CI 拦截。
 - **删除计划前先提炼**：架构与玩法机制决策 → ADR；总览与路线图变化 → `architecture.md`。PR 模板含勾选项。
 - **agent 阅读顺序**：`AGENTS.md` → 要改的功能的 `README.md` → `docs/generated/` 相关索引 → 按 ADR 索引查对应 ADR。给 agent 的文档要短、用祈使句、多放链接。
 - NEKO 宿主的通用插件文档只放链接，不复制。
@@ -451,18 +450,17 @@ TS strict、ESLint、Prettier、Vitest、dependency-cruiser、knip、Playwright�
 | 事项 | 状态 |
 |---|---|
 | 局外进度与存档位置 | 浏览器侧底座已由 `SaveStorage` 本地分槽存档+滚动备份（`frontline_td.v2.*`）与指挥中心落地（[ADR 0071](../adr/0071-meta-foundation-hub-lifecycle-and-local-saves.md)）；**宿主侧持久化适配器待定**：面板 iframe 共用插件服务器源，若端口回退变化（`_pick_fallback_port`）会导致 `localStorage` 随源失效，后续需通过 Python 薄壳或 SDK `PluginStore` / `data_path` 接入宿主插件数据目录与 zip 归档导出 |
-| 关闭 / 切换面板时 iframe 是否销毁 | 原型不处理；以后做存档时一并解决 |
+| 关闭 / 切换面板时 iframe 是否销毁 | 跨局档案与偏好已由 `SaveStorage` 持久化（[ADR 0071](../adr/0071-meta-foundation-hub-lifecycle-and-local-saves.md)），但**对局中途**状态尚未自动存盘/恢复，关闭或销毁 iframe 仍会丢失进行中对局；后续随宿主侧持久化一并评估 |
 | 具体规模数值（地图格数、预期单位数） | 随地图设计确定；全局单位按千级以上考虑（设计清单 D16，见 [ADR 0033](../adr/0033-design-checklist-referenced-items.md)），不设上限 |
 | 重复代码检测（jscpd）、许可证白名单检查、CODEOWNERS | 出现实际需要时引入 |
-| React 组件测试 | 已收口：采用纯 Node `renderToStaticMarkup` + 独立 `.ts` 辅助单测（`*.test.tsx`）与 Playwright E2E 共同保障，禁用 `jsdom` 与 `vi.mock('react')`（[ADR 0065](../adr/0065-third-review-remediation-and-agent-guardrails.md)） |
 | 平衡调试工具 | `eval:perf` / `eval:balance` 运行器与 `runScenario` 已就位；交互式调试工具未做 |
 | 物流后续：铁路（第二档道路）、线路剪枝与手动关闭、手动指派车辆、突袭怪破坏道路或车辆、多仓库与产地直供、道路同时加速单位移动 | 以后 |
 | 物流拓扑的节点集合增量重建：阻挡变化已按敏感集跳过（ADR 0030），节点增减仍整阵营重建 | 以后 |
-| 建筑废墟与节点修复：被毁建筑与节点目前不留废墟（据点废墟属占领机制，ADR 0038）；修理类别未实现（可调类别只有建造/生产） | 以后 |
+| 建筑废墟与节点修复：可建造非核心非占领建筑战毁后已留存休眠重建蓝图（[ADR 0069](../adr/0069-construction-lifecycle-pause-plan-rebuild-and-capture.md)，区别于占领据点废墟 ADR 0038）；修理类别未实现（可调类别只有建造/生产） | 以后 |
 | 车辆生产：每节点车数目前固定写在内容里 | 以后 |
 | 道路预览的排队量字段：快照暂无逐链排队量，预览暂以实载量代替 | 以后 |
 | PVP 联机（锁步、透视作弊风险）、对称 AI、感染模式 | 可能的方向；做的时候另写 ADR |
-| 事件可见性不过滤 | 已知限制（[ADR 0039](../adr/0039-vision-fog-of-war.md)）：事件以 `all` 下发，客户端表现层隐藏；如需按观察者过滤事件再定 |
+| 事件可见性过滤未全覆盖 | 已知限制（[ADR 0039](../adr/0039-vision-fog-of-war.md)）：目前 3 项事件（`construction.completed`、`construction.road_completed`、`kernel.command_rejected`）按 `issuer` 过滤，其余 8 项战斗/单位/移动/攻占事件仍以 `all` 下发由客户端表现层隐藏；如需按观察者全量过滤再定 |
 | 视野重算成本 | 以后；proto_01 实测约占系统时间 9.8%（ADR 0039），更大规模需重测 |
 | Rogue 奖励改变规则而不只是数值（奖励 = 给实体加组件或具名行为） | M4 未涉及，顺延；定时需与 ADR 0014 对齐 |
 | 通知与事件聚合：事件 → 聚合 → 通知，NEKO 解说读同一份 | 暂缓：当前 `ui/shell-panels.tsx` 的 `ToastsPanel` 已承接命令拒绝（`COMMAND_REJECTED`）与 Worker 致命报错展示，另有集结警告横幅与结束画面，尚无跨源聚合管线需求；引入 NEKO 解说等新消费者时再定 |
@@ -470,7 +468,7 @@ TS strict、ESLint、Prettier、Vitest、dependency-cruiser、knip、Playwright�
 | 复现包：构建 ID + 对局启动参数 + 命令日志 + 周期性状态哈希，Worker 崩溃时自动导出；与 PVP 不同步检测共用 | 以后 |
 | 热循环禁止分配对象（约定或 lint） | 依据评估框架的性能数据决定 |
 | 许可证：维持 MIT 还是改用 copyleft（设计清单 A7 未定，见 [ADR 0033](../adr/0033-design-checklist-referenced-items.md)） | 先维持 MIT（MIT 代码可并入将来的 GPL 版本，反向则需全体贡献者同意）；接受外部贡献前定下 |
-| 中立据点（开局无归属、可被双方夺取；玩家可建据点） | 以后；当前版本据点全部开局归敌方（ADR 0038） |
+| 中立据点（开局无归属、可被双方夺取；玩家可建据点） | 模拟与开局配置已支持 `neutralRuins`（[ADR 0069](../adr/0069-construction-lifecycle-pause-plan-rebuild-and-capture.md)），当前战区地图（`proto_01` / `canyon_02`）尚未摆放中立据点；玩家可建据点仍暂缓 |
 | 机器人攻占据点 | 以后；对拍机器人尚不占点，平衡数据主要量机器人短板（ADR 0038） |
 | 嵌套编组（小队套小队） | 以后；M4 小队是单层（ADR 0034） |
 | 延迟效果队列（ADR 0021） | 已实现但尚无生产使用方；首个使用方出现前保留 |

@@ -44,6 +44,7 @@
 
 - [ ] `npm run verify` 已通过
 - [ ] `npm run e2e` 已通过
+- [ ] 改动涉及 Python 薄壳或插件清单（`__init__.py` / `plugin.toml` / `pyproject.toml` / `tests/`）时，已运行 `uvx ruff==0.12.4 check --ignore-noqa --config ruff.toml .`、`pytest` 与 `uv run neko-plugin check frontline_td`
 - [ ] 若黄金哈希或视觉/性能基线发生变动，已在上方说明具体因果（未在不明原因时直接 `--update` 刷绿）
 - [ ] 改动涉及渲染 / 着色器 / 镜头 / 场景视觉时，已运行 `npm run shots -- <label>` + `npm run shots:diff -- <label> base` 核对像素差异
 - [ ] `static/` 与 `docs/generated/` 的生成变更已一并提交

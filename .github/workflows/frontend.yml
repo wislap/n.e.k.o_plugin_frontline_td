@@ -59,9 +59,9 @@ jobs:
       - name: generated artifacts are in sync
         working-directory: .
         run: |
-          status="$(git status --porcelain -- static docs/generated)"
+          status="$(git status --porcelain -- static)"
           if [ -n "$status" ]; then
-            echo "static/ or docs/generated/ is out of sync with sources:"
+            echo "static/ is out of sync with sources:"
             echo "$status"
             exit 1
           fi

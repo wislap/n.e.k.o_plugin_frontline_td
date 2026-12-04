@@ -54,8 +54,9 @@
    npm run verify   # 并行跑 verify:static、test（unit + scenario）、verify:build
    npm run e2e      # Playwright 浏览器端到端检查（首次需 npx playwright install chromium）
    ```
-4. 同步提交生成物：`npm run build` 更新的 `static/` 与 `npm run gen:index` 更新的 `docs/generated/`（切勿手改生成目录）。
-5. 按 [.github/PULL_REQUEST_TEMPLATE.md](.github/PULL_REQUEST_TEMPLATE.md) 如实填写关联 Issue、改动范围、复用的既有抽象与验证结果。
+4. 改动涉及 Python 薄壳或插件清单（`__init__.py`、`plugin.toml`、`pyproject.toml`、`tests/`）时，额外在插件目录运行 `uvx ruff==0.12.4 check --ignore-noqa --config ruff.toml .` 与 `pytest`，并在 N.E.K.O 仓库根目录运行 `uv run neko-plugin check frontline_td`。
+5. 同步提交生成物：`npm run build` 更新的 `static/` 与 `npm run gen:index` 更新的 `docs/generated/`（切勿手改生成目录）。
+6. 按 [.github/PULL_REQUEST_TEMPLATE.md](.github/PULL_REQUEST_TEMPLATE.md) 如实填写关联 Issue、改动范围、复用的既有抽象与验证结果。
 
 ### ADR 格式约定（仅限已在 Issue 对齐的架构级改动）
 - 文件平铺于 `docs/adr/NNNN-<kebab-slug>.md`，编号在合入前按最新 `main` 最大编号 `+1`，日期填写当天真实日期（`YYYY-MM-DD`）。

@@ -12,7 +12,7 @@
 - 部分取代：0028（引入后期处理库；`world.ts` 迁入 `client/`；3D 地表改用高度色阶与植被散射；3D↔2D 升级为 Dolly-Zoom 变焦过渡；右键选中小队成员走 `squads.order`）
 - 部分取代：0039（删除客户端 `FogLayer` 双层实例网格，改为 `FogOfWar` 数据纹理与着色器内联 `ftdFogApply`）
 - 部分取代：0042（`verify:static` 新增 `check:styles` 并与 `verify` 一并改为 `run-parallel.ts` 并发执行）
-- 部分取代：0048（`PinnableSubject` 新增 `multi_own`；`C`/`Delete` 支持切换退出拆除工具且按可取消建筑/路段分流；`useSnapshot` 改为基于 `client.subscribe` 的事件驱动首尾节流合并器）
+- 部分取代：0048（`PinnableSubject` 新增 `multi_own`；`C`/`Delete` 支持切换退出拆除工具且按可取消建筑/路段分流；`useSnapshotValue` 改为基于 `client.subscribe` 的事件驱动首尾节流合并器）
 - 部分取代：0049（淘汰三模式变色切角终端，统一为晴野固定信号黄无框胶囊主题；`HudShell` 扩至 8 槽位新增右侧 `RightRail` 并重排各面板槽位；`KeyGuideRail` 默认收起）
 - 部分取代：0050（建筑与单位升级为倒角 `MeshStandardMaterial` 与地基垫片/统一机器人网格；物流覆盖平面改为 `CoverUniforms` 着色器内联合成）
 - 部分取代：0051（从 Y-lift 栈移除迷雾与物流覆盖网格；`RoadToolLayer` 抬至 `0.090`、`CaptureLayer` 进度弧 `0.070`；过渡近裁面放宽为 `perspectiveTransitionClipPlanes`）
