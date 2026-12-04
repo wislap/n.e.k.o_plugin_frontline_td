@@ -2,10 +2,11 @@
 // damaged entities. Callers supply a collector that reads the latest
 // snapshot channels each frame; units and structures use the same layer.
 import { useRef, useState } from 'react';
-import { useFrame, useThree } from '@react-three/fiber';
+import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import type { SnapshotPair } from '../client/sim-client';
 import type { SimClient } from '../client/sim-client';
+import { activeSceneCameraRef } from './composer-ref';
 import { InstanceWriter } from './instance-writer';
 import { interpAlpha } from '../client/interpolate';
 import { terrainY } from '../client/world';
@@ -66,6 +67,7 @@ function writeHpBarInstances(
   fg: THREE.InstancedMesh,
   sink: PooledHpBarSink,
   heights: ArrayLike<number>,
+  ramps: ArrayLike<number> | undefined,
   mapWidth: number,
   mapHeight: number,
   cameraQuat: THREE.Quaternion,
@@ -79,7 +81,7 @@ function writeHpBarInstances(
     if (item === undefined) {
       continue;
     }
-    const y = terrainY(heights, mapWidth, mapHeight, item.x, item.y) + item.top + BAR_OFFSET;
+    const y = terrainY(heights, mapWidth, mapHeight, item.x, item.y, ramps) + item.top + BAR_OFFSET;
     // Background: full-width dark bar.
     writer.setQuat(bg, i, item.x, y, item.y, cameraQuat, item.w, 1, 1);
     // Foreground: width scaled by hp, left-aligned against the bg edge.
@@ -114,18 +116,19 @@ function writeHpBarInstances(
 export function HpBars({
   client,
   heights,
+  ramps,
   mapWidth,
   mapHeight,
   collect,
 }: {
   client: SimClient;
   heights: ArrayLike<number>;
+  ramps?: ArrayLike<number>;
   mapWidth: number;
   mapHeight: number;
   // Collects damaged entities from the snapshot pair each frame.
   collect: HpBarCollector;
 }) {
-  const camera = useThree((s) => s.camera);
   const [capacity, setCapacity] = useState(64);
   const bgRef = useRef<THREE.InstancedMesh>(null);
   const fgRef = useRef<THREE.InstancedMesh>(null);
@@ -134,7 +137,7 @@ export function HpBars({
   const offsetRef = useRef(new THREE.Vector3());
   const sinkRef = useRef(new PooledHpBarSink());
 
-  useFrame(() => {
+  useFrame((state) => {
     const bg = bgRef.current;
     const fg = fgRef.current;
     if (bg === null || fg === null) {
@@ -153,14 +156,16 @@ export function HpBars({
       setCapacity(next);
       return;
     }
+    const activeCamera = activeSceneCameraRef.current ?? state.camera;
     writeHpBarInstances(
       bg,
       fg,
       sink,
       heights,
+      ramps,
       mapWidth,
       mapHeight,
-      camera.quaternion,
+      activeCamera.quaternion,
       writerRef.current,
       colorRef.current,
       offsetRef.current,
@@ -176,7 +181,13 @@ export function HpBars({
         frustumCulled={false}
       >
         <planeGeometry args={[1, BAR_HEIGHT]} />
-        <meshBasicMaterial color={BAR_BG} transparent opacity={0.8} depthTest={false} />
+        <meshBasicMaterial
+          color={BAR_BG}
+          transparent
+          opacity={0.8}
+          depthTest={false}
+          depthWrite={false}
+        />
       </instancedMesh>
       <instancedMesh
         key={`fg-${capacity}`}
@@ -185,7 +196,7 @@ export function HpBars({
         frustumCulled={false}
       >
         <planeGeometry args={[1, BAR_HEIGHT * 0.7]} />
-        <meshBasicMaterial transparent opacity={0.95} depthTest={false} />
+        <meshBasicMaterial transparent opacity={0.95} depthTest={false} depthWrite={false} />
       </instancedMesh>
     </group>
   );

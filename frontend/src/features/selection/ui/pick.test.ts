@@ -364,4 +364,84 @@ describe('3D ray-volume picking', () => {
       subject: { kind: 'paused_placement', draftId: 5 },
     });
   });
+
+  it('picks the closer later-indexed structure without applying the 0.15 unit bias between structures', () => {
+    const heights = new Uint8Array(MAP_DIMS.width * MAP_DIMS.height);
+    // Two depots along the ray: handle 201 is slightly closer (z = 11.1 vs 11.0 => 0.1 ahead along -Z ray)
+    // than handle 200, which is listed earlier in the channel.
+    const structures: ConstructionStructures = {
+      handles: Float64Array.from([200, 201]),
+      kind: Uint16Array.from([DEPOT.index, DEPOT.index]),
+      x: Uint16Array.from([10, 10]),
+      y: Uint16Array.from([10, 12]),
+      faction: Uint16Array.from([OBSERVER, OBSERVER]),
+      state: Uint8Array.from([STATE_OPERATIONAL, STATE_OPERATIONAL]),
+      progressBp: Uint16Array.from([10000, 10000]),
+      hpBp: Uint16Array.from([10000, 10000]),
+      paidCostBp: Uint32Array.from([10000, 10000]),
+    };
+    const snap = snapshot({ [StructuresChannel.id]: structures });
+    // Ray from z=20 straight along -Z at y=0.5 hits handle 201 at t=6 and handle 200 at t=8,
+    // and also verify a tiny 0.05 gap using a paused placement 0.05 closer than a structure.
+    const ray = { origin: { x: 11, y: 0.5, z: 20 }, dir: { x: 0, y: 0, z: -1 } };
+    expect(
+      pickSubjectByRay(db, MAP_DIMS, heights, 0.5, ray, null, snap, OBSERVER, new Map()),
+    ).toEqual({
+      ownHandle: 201,
+      subject: { kind: 'own_structure', handle: 201 },
+    });
+
+    // Specifically test a <0.15 gap (t2 - t1 ≈ 0.042 < 0.15): handle 200 sits at z=[10..12]
+    // and paused placement sits immediately in front at z=[12..14] with the same height.
+    const depotHeight = DEPOT.visual.height;
+    const placements = [
+      {
+        id: 9,
+        kindId: DEPOT.id,
+        x: 10,
+        y: 12,
+        w: DEPOT.footprint.w,
+        h: DEPOT.footprint.h,
+        blueprint: false,
+        activate: false,
+        queuedAtTick: 1,
+        flushed: false,
+        flushedAtTick: null,
+      },
+    ];
+    const seamSnap = snapshot({
+      [StructuresChannel.id]: {
+        handles: Float64Array.from([200]),
+        kind: Uint16Array.from([DEPOT.index]),
+        x: Uint16Array.from([10]),
+        y: Uint16Array.from([10]),
+        faction: Uint16Array.from([OBSERVER]),
+        state: Uint8Array.from([STATE_OPERATIONAL]),
+        progressBp: Uint16Array.from([10000]),
+        hpBp: Uint16Array.from([10000]),
+        paidCostBp: Uint32Array.from([10000]),
+      },
+    });
+    const seamRay = {
+      origin: { x: 11, y: depotHeight + 0.02, z: 12.05 },
+      dir: { x: 0, y: -1, z: -1 },
+    };
+    const picked = pickSubjectByRay(
+      db,
+      MAP_DIMS,
+      heights,
+      0.5,
+      seamRay,
+      null,
+      seamSnap,
+      OBSERVER,
+      new Map(),
+      0.6,
+      placements,
+    );
+    expect(picked).toEqual({
+      ownHandle: null,
+      subject: { kind: 'paused_placement', draftId: 9 },
+    });
+  });
 });

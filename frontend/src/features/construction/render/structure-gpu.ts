@@ -285,6 +285,11 @@ export function ensureDimAttrs(
     }
     let attr = dimAttrs[s];
     if (attr === undefined || attr.count !== capacity) {
+      if (attr !== undefined && mesh.geometry.getAttribute('aDim') === attr) {
+        // Release the overwritten GPU VBO via WebGLGeometries' dispose hook
+        // before attaching the resized attribute.
+        mesh.geometry.dispose();
+      }
       attr = new THREE.InstancedBufferAttribute(new Float32Array(capacity).fill(1), 1);
       attr.setUsage(THREE.DynamicDrawUsage);
       mesh.geometry.setAttribute('aDim', attr);

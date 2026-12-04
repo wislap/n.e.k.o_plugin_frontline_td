@@ -199,14 +199,85 @@ export function installGpuInstrumentation(
   }
 
   // Passes and effects can be recreated when the debug toggles rebuild
-  // the composer children, so wrapping is re-checked every frame.
+  // the composer children, so wrapping is re-checked every frame and
+  // rebuilt passes/effects are restored and released immediately instead
+  // of being strongly retained until uninstall().
   const wrappedPasses = new WeakSet<Pass>();
   const wrappedEffects = new WeakSet<Effect>();
+  const passRestores: { ref: WeakRef<Pass>; original: Pass['render'] }[] = [];
+  const effectRestores: { ref: WeakRef<Effect>; original: Effect['update'] }[] = [];
+
+  function prunePassesAndEffects(activePasses: Set<Pass>, activeEffects: Set<Effect>): void {
+    let writeP = 0;
+    for (let i = 0; i < passRestores.length; i += 1) {
+      const entry = passRestores[i];
+      if (entry === undefined) {
+        continue;
+      }
+      const pass = entry.ref.deref();
+      if (pass === undefined) {
+        continue;
+      }
+      if (!activePasses.has(pass)) {
+        pass.render = entry.original;
+        wrappedPasses.delete(pass);
+        continue;
+      }
+      passRestores[writeP] = entry;
+      writeP += 1;
+    }
+    passRestores.length = writeP;
+
+    let writeE = 0;
+    for (let i = 0; i < effectRestores.length; i += 1) {
+      const entry = effectRestores[i];
+      if (entry === undefined) {
+        continue;
+      }
+      const effect = entry.ref.deref();
+      if (effect === undefined) {
+        continue;
+      }
+      if (!activeEffects.has(effect)) {
+        effect.update = entry.original;
+        wrappedEffects.delete(effect);
+        continue;
+      }
+      effectRestores[writeE] = entry;
+      writeE += 1;
+    }
+    effectRestores.length = writeE;
+  }
+
+  function restorePassesAndEffects(): void {
+    for (const entry of passRestores) {
+      const pass = entry.ref.deref();
+      if (pass !== undefined) {
+        pass.render = entry.original;
+        wrappedPasses.delete(pass);
+      }
+    }
+    passRestores.length = 0;
+    for (const entry of effectRestores) {
+      const effect = entry.ref.deref();
+      if (effect !== undefined) {
+        effect.update = entry.original;
+        wrappedEffects.delete(effect);
+      }
+    }
+    effectRestores.length = 0;
+  }
+
   function ensureWrapped(): void {
     const composer = getComposer();
     if (composer == null) {
+      if (passRestores.length > 0 || effectRestores.length > 0) {
+        restorePassesAndEffects();
+      }
       return;
     }
+    const activePasses = new Set<Pass>(composer.passes);
+    const activeEffects = new Set<Effect>();
     for (const pass of composer.passes) {
       if (!wrappedPasses.has(pass)) {
         wrappedPasses.add(pass);
@@ -221,13 +292,12 @@ export function installGpuInstrumentation(
           }
         };
         pass.render = wrapped;
-        restores.push(() => {
-          pass.render = original;
-        });
+        passRestores.push({ ref: new WeakRef(pass), original });
       }
       if (pass instanceof EffectPass) {
         const effects = (pass as unknown as { effects: Effect[] }).effects;
         for (const effect of effects) {
+          activeEffects.add(effect);
           if (wrappedEffects.has(effect)) {
             continue;
           }
@@ -243,12 +313,11 @@ export function installGpuInstrumentation(
             }
           };
           effect.update = wrapped;
-          restores.push(() => {
-            effect.update = original;
-          });
+          effectRestores.push({ ref: new WeakRef(effect), original });
         }
       }
     }
+    prunePassesAndEffects(activePasses, activeEffects);
   }
   ensureWrapped();
 
@@ -289,6 +358,7 @@ export function installGpuInstrumentation(
       }
       installed = false;
       restoreObjects();
+      restorePassesAndEffects();
       for (const restore of restores) {
         restore();
       }

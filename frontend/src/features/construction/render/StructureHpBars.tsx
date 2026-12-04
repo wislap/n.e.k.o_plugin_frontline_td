@@ -42,6 +42,7 @@ export function StructureHpBars({ ctx }: SceneLayerProps) {
     <HpBars
       client={ctx.client}
       heights={ctx.heights}
+      ramps={ctx.map.grid.ramps}
       mapWidth={ctx.map.grid.width}
       mapHeight={ctx.map.grid.height}
       collect={collect}

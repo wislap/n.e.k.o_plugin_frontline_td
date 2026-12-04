@@ -614,4 +614,100 @@ describe('collectSelectionHighlights', () => {
     );
     expect(crawlerRes.circles).toEqual([{ cx: 6.4, cy: 7.2, radius: 5.6, kind: 'weapon_own' }]);
   });
+
+  it('emits range/service/connect circles for paused placements and danger bracket under demolish hover', () => {
+    const snap = makeSnapshot();
+    const pausedPlacements = [
+      {
+        id: 7,
+        kindId: 'frontline_td:turret',
+        x: 4,
+        y: 5,
+        w: 1,
+        h: 1,
+        blueprint: false,
+        activate: false,
+        queuedAtTick: 1,
+        flushed: false,
+        flushedAtTick: null,
+      },
+      {
+        id: 8,
+        kindId: 'frontline_td:station',
+        x: 10,
+        y: 8,
+        w: 2,
+        h: 2,
+        blueprint: true,
+        activate: true,
+        queuedAtTick: 1,
+        flushed: false,
+        flushedAtTick: null,
+      },
+    ];
+
+    const turretDraft = collectSelectionHighlights(
+      baseInput({
+        snapshot: snap,
+        hovered: { kind: 'paused_placement', draftId: 7 },
+        pausedPlacements,
+      }),
+    );
+    expect(turretDraft.circles).toEqual([{ cx: 4.5, cy: 5.5, radius: 8, kind: 'weapon_own' }]);
+    expect(turretDraft.brackets).toEqual([{ x: 4, y: 5, w: 1, h: 1, tone: 'hover' }]);
+
+    const stationDraft = collectSelectionHighlights(
+      baseInput({
+        snapshot: snap,
+        pinned: { kind: 'paused_placement', draftId: 8 },
+        pausedPlacements,
+      }),
+    );
+    expect(stationDraft.circles).toEqual([
+      { cx: 11, cy: 9, radius: 4, kind: 'service' },
+      { cx: 11, cy: 9, radius: 20, kind: 'connect' },
+    ]);
+
+    const demolishDraft = collectSelectionHighlights(
+      baseInput({
+        snapshot: snap,
+        toolKind: 'demolish',
+        hovered: { kind: 'paused_placement', draftId: 7 },
+        pausedPlacements,
+      }),
+    );
+    expect(demolishDraft.brackets).toEqual([{ x: 4, y: 5, w: 1, h: 1, tone: 'danger' }]);
+  });
+
+  it('uses interpolated unit positions from units map for multi-unit group brackets', () => {
+    const denseUnits: DenseUnits = {
+      handles: new Float64Array([101, 102]),
+      x: new Float32Array([2, 6]),
+      y: new Float32Array([2, 6]),
+      kind: new Uint16Array([idxOfUnit('frontline_td:robot'), idxOfUnit('frontline_td:robot')]),
+      faction: new Uint16Array([1, 1]),
+      moving: new Uint8Array([1, 1]),
+      hpBp: new Uint16Array([10000, 10000]),
+      energyBp: new Uint16Array([10000, 10000]),
+    };
+    const snap = makeSnapshot({ channels: { [DenseUnitsChannel.id]: denseUnits } });
+    const units = new Map([
+      [101, { x: 2.5, y: 2.5, faction: 1 }],
+      [102, { x: 6.5, y: 6.5, faction: 1 }],
+    ]);
+    const res = collectSelectionHighlights(
+      baseInput({
+        snapshot: snap,
+        units,
+        selected: new Set([101, 102]),
+        unitGroupBracket: true,
+      }),
+    );
+    const pad = 0.9 * 0.7;
+    expect(res.brackets).toHaveLength(1);
+    expect(res.brackets[0]?.x).toBeCloseTo(2.5 - pad, 5);
+    expect(res.brackets[0]?.y).toBeCloseTo(2.5 - pad, 5);
+    expect(res.brackets[0]?.w).toBeCloseTo(4 + pad * 2, 5);
+    expect(res.brackets[0]?.h).toBeCloseTo(4 + pad * 2, 5);
+  });
 });

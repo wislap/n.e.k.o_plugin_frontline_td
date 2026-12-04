@@ -36,10 +36,11 @@ export function pickSubjectByRay(
   units: ReadonlyMap<number, { x: number; y: number; faction: number }>,
   radius = 0.6,
   pausedPlacements?: readonly PausedPlacement[],
+  ramps?: ArrayLike<number>,
 ): PickResult {
   const nRay = normalizeRay(ray);
   if (nRay !== null) {
-    const maxT = groundMaxT(nRay, groundHit, heights, mapDims, heightStep);
+    const maxT = groundMaxT(nRay, groundHit, heights, mapDims, heightStep, ramps);
     const unitKindByHandle = new Map<number, number>();
     const denseUnits = readChannel(snapshot, DenseUnitsChannel);
     if (denseUnits !== null) {
@@ -49,6 +50,7 @@ export function pickSubjectByRay(
     }
 
     let bestT = Infinity;
+    let bestIsUnit = false;
     let bestIsOwnUnit = false;
     let bestPick: PickResult | null = null;
 
@@ -57,7 +59,15 @@ export function pickSubjectByRay(
       const unitDef = kindIdx !== undefined ? db.units.byIndex(kindIdx) : undefined;
       const uRadius = unitDef?.radius ?? 0.35;
       const scale = unitDef?.visual.scale ?? 1;
-      const baseY = surfaceHeightAt(heights, mapDims.width, mapDims.height, u.x, u.y, heightStep);
+      const baseY = surfaceHeightAt(
+        heights,
+        mapDims.width,
+        mapDims.height,
+        u.x,
+        u.y,
+        heightStep,
+        ramps,
+      );
       const t = rayCylinderHitT(
         nRay,
         u.x,
@@ -72,6 +82,7 @@ export function pickSubjectByRay(
       const isOwn = u.faction === observer;
       if (t + 1e-6 < bestT || (Math.abs(t - bestT) <= 1e-6 && isOwn && !bestIsOwnUnit)) {
         bestT = t;
+        bestIsUnit = true;
         bestIsOwnUnit = isOwn;
         bestPick = isOwn
           ? { ownHandle: handle, subject: { kind: 'own_unit', handle } }
@@ -91,7 +102,15 @@ export function pickSubjectByRay(
         const sy = structures.y[i] ?? 0;
         const cx = sx + kind.footprint.w / 2;
         const cy = sy + kind.footprint.h / 2;
-        const baseY = surfaceHeightAt(heights, mapDims.width, mapDims.height, cx, cy, heightStep);
+        const baseY = surfaceHeightAt(
+          heights,
+          mapDims.width,
+          mapDims.height,
+          cx,
+          cy,
+          heightStep,
+          ramps,
+        );
         const state = structures.state[i] ?? 0;
         const full = kind.visual.height;
         const boxHeight =
@@ -112,11 +131,14 @@ export function pickSubjectByRay(
           sy + kind.footprint.h,
         );
         // Slightly favour an already-hit unit right in front of or standing
-        // inside a building pad when ray hits nearly overlap.
-        if (t === null || t > maxT || t >= bestT - 0.15) {
+        // inside a building pad when ray hits nearly overlap; never apply the
+        // bias between two structures or paused placements.
+        const threshold = bestIsUnit ? bestT - 0.15 : bestT;
+        if (t === null || t > maxT || t >= threshold) {
           continue;
         }
         bestT = t;
+        bestIsUnit = false;
         const handle = structures.handles[i] ?? 0;
         const faction = structures.faction[i] ?? 0;
         if (state === STATE_RUIN) {
@@ -140,7 +162,15 @@ export function pickSubjectByRay(
         }
         const cx = p.x + p.w / 2;
         const cy = p.y + p.h / 2;
-        const baseY = surfaceHeightAt(heights, mapDims.width, mapDims.height, cx, cy, heightStep);
+        const baseY = surfaceHeightAt(
+          heights,
+          mapDims.width,
+          mapDims.height,
+          cx,
+          cy,
+          heightStep,
+          ramps,
+        );
         const t = rayAabbHitT(
           nRay,
           p.x,
@@ -150,10 +180,12 @@ export function pickSubjectByRay(
           baseY + Math.max(0.35, kind.visual.height),
           p.y + p.h,
         );
-        if (t === null || t > maxT || t >= bestT - 0.15) {
+        const threshold = bestIsUnit ? bestT - 0.15 : bestT;
+        if (t === null || t > maxT || t >= threshold) {
           continue;
         }
         bestT = t;
+        bestIsUnit = false;
         bestPick = { ownHandle: null, subject: { kind: 'paused_placement', draftId: p.id } };
       }
     }

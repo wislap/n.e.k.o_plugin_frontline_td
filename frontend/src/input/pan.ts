@@ -61,7 +61,7 @@ export function createPanTracker(
       for (const code of held) {
         dir += bindings.rotate[code] ?? 0;
       }
-      return dir;
+      return Math.max(-1, Math.min(1, dir));
     },
     reset() {
       held.clear();

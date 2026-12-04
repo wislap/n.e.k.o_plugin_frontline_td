@@ -2,8 +2,7 @@
 // (place, demolish, road) suppress box drag and emit tool clicks on left
 // release and tool.exit on right release. In tool='none', left click/drag
 // selects, while right click issues move orders only in command mode.
-import type { PrimaryMode, SecondaryTool } from '../client/interaction-store';
-import type { Intent } from './intents';
+import type { Intent, PrimaryMode, SecondaryTool } from './intents';
 
 export const DRAG_THRESHOLD_PX = 4;
 
@@ -55,6 +54,7 @@ interface PointerTarget {
   setPointerCapture?(pointerId: number): void;
   releasePointerCapture?(pointerId: number): void;
   hasPointerCapture?(pointerId: number): boolean;
+  getBoundingClientRect?(): { left: number; top: number; right: number; bottom: number };
 }
 
 export interface PointerContext {
@@ -92,9 +92,23 @@ export function installPointer(
   let panning = false;
   let orbiting = false;
   let leftWhileDown = false;
+  let downContext: PointerContext = { mode: 'command', tool: 'none' };
 
   const currentContext = (): PointerContext =>
     options.getContext?.() ?? { mode: 'command', tool: 'none' };
+
+  const isInsideTarget = (event: PointLike): boolean => {
+    if (target.getBoundingClientRect === undefined) {
+      return false;
+    }
+    const r = target.getBoundingClientRect();
+    return (
+      event.clientX >= r.left &&
+      event.clientX <= r.right &&
+      event.clientY >= r.top &&
+      event.clientY <= r.bottom
+    );
+  };
 
   const blocked = (): boolean => options.isBlocked?.() === true;
 
@@ -137,6 +151,7 @@ export function installPointer(
       return;
     }
     leftWhileDown = false;
+    downContext = currentContext();
     const pos = getPos(event);
     downButton = event.button;
     downX = pos.x;
@@ -177,11 +192,14 @@ export function installPointer(
       }
       return;
     }
-    leftWhileDown = false;
     const pos = getPos(event);
     if (downButton === -1) {
+      leftWhileDown = false;
       dispatch({ kind: 'cursor.move', x: pos.x, y: pos.y });
       return;
+    }
+    if (target.getBoundingClientRect !== undefined) {
+      leftWhileDown = !isInsideTarget(event);
     }
     if (orbiting) {
       dispatch({ kind: 'camera.orbit_px', dx: pos.x - lastX, dy: pos.y - lastY });
@@ -203,7 +221,7 @@ export function installPointer(
     }
     if (
       downButton === 0 &&
-      currentContext().tool === 'none' &&
+      downContext.tool === 'none' &&
       (boxing || dragExceeded(pos.x - downX, pos.y - downY))
     ) {
       boxing = true;
@@ -221,13 +239,16 @@ export function installPointer(
     if (event.button !== downButton) {
       return;
     }
+    if (target.getBoundingClientRect !== undefined && !isInsideTarget(event)) {
+      leftWhileDown = true;
+    }
     if (orbiting || panning) {
       resetDrag();
       return;
     }
     const pos = getPos(event);
     const additive = event.shiftKey;
-    const { mode, tool } = currentContext();
+    const { mode, tool } = downContext;
     if (tool === 'place') {
       if (downButton === 0) {
         dispatch({ kind: 'build.place', x: pos.x, y: pos.y, blueprint: additive });
@@ -271,7 +292,7 @@ export function installPointer(
   };
 
   const wheel = (event: WheelEventLike): void => {
-    if (blocked()) {
+    if (blocked() || event.deltaY === 0) {
       return;
     }
     event.preventDefault();

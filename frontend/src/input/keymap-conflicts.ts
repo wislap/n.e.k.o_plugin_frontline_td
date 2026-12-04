@@ -41,6 +41,7 @@ export type ResetActionResult =
   | {
       readonly status: 'conflict';
       readonly conflict: SlotConflict;
+      readonly affectedActionIds: readonly string[];
       readonly forceOverrides: KeybindingOverrides;
     };
 
@@ -357,10 +358,26 @@ export function evaluateResetAction(
       }
     }
   }
+  const forceOverrides = sanitizeOverrides(forcedDraft);
+  const affectedActionIds: string[] = [conflict.actionId];
+  for (const other of KEY_ACTIONS) {
+    if (other.id === actionId || other.id === conflict.actionId) {
+      continue;
+    }
+    const before = withoutAction[other.id];
+    if (before === undefined) {
+      continue;
+    }
+    const after = forceOverrides[other.id];
+    if (after === undefined || !sameChordList(before, after)) {
+      affectedActionIds.push(other.id);
+    }
+  }
   return {
     status: 'conflict',
     conflict,
-    forceOverrides: sanitizeOverrides(forcedDraft),
+    affectedActionIds,
+    forceOverrides,
   };
 }
 

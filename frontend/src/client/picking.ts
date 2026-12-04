@@ -2,7 +2,7 @@
 // then bisect six times. Exact when the camera looks straight down
 // (tactical), height-aware for the pitched spectate camera. Pure over the
 // ray and the height grid so it is unit-testable.
-import { HEIGHT_STEP } from './world';
+import { HEIGHT_STEP, terrainY } from './world';
 
 interface Vec3 {
   x: number;
@@ -35,13 +35,9 @@ export function surfaceHeightAt(
   x: number,
   y: number,
   heightStep: number,
+  ramps?: ArrayLike<number>,
 ): number {
-  const cx = Math.floor(x);
-  const cy = Math.floor(y);
-  if (cx < 0 || cy < 0 || cx >= width || cy >= height) {
-    return 0;
-  }
-  return (heights[cy * width + cx] ?? 0) * heightStep;
+  return terrainY(heights, width, height, x, y, ramps, heightStep);
 }
 
 export function rayAabbHitT(
@@ -131,6 +127,7 @@ export function groundMaxT(
   heights: ArrayLike<number>,
   mapDims: { width: number; height: number },
   heightStep: number,
+  ramps?: ArrayLike<number>,
 ): number {
   if (groundHit === null) {
     return Number.POSITIVE_INFINITY;
@@ -142,6 +139,7 @@ export function groundMaxT(
     groundHit.x,
     groundHit.y,
     heightStep,
+    ramps,
   );
   return (
     Math.hypot(groundHit.x - ray.origin.x, gy - ray.origin.y, groundHit.y - ray.origin.z) + 0.35
@@ -157,6 +155,7 @@ export function pickGround(
   width: number,
   height: number,
   heightStep: number = HEIGHT_STEP,
+  ramps?: ArrayLike<number>,
 ): { x: number; y: number } | null {
   const horiz = Math.hypot(ray.dir.x, ray.dir.z);
   // A ray with no horizontal or downward component can never cross the
@@ -183,7 +182,7 @@ export function pickGround(
     if (cx < 0 || cy < 0 || cx >= width || cy >= height) {
       return null;
     }
-    return (heights[cy * width + cx] ?? 0) * heightStep;
+    return terrainY(heights, width, height, px, pz, ramps, heightStep);
   };
 
   let prevT = 0;

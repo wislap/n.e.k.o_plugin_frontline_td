@@ -143,20 +143,14 @@ const demolishClick = defineCanvasIntentHandler({
   id: 'construction.demolish_click',
   kind: 'demolish.click',
   handle(intent, env) {
-    const { width: mapWidth, height: mapHeight } = env.map.grid;
+    const { width: mapWidth, height: mapHeight, ramps } = env.map.grid;
     const ray: Ray = env.rayAt(intent.x, intent.y);
-    const ground = pickGround(ray, env.heights, mapWidth, mapHeight);
+    const ground = pickGround(ray, env.heights, mapWidth, mapHeight, HEIGHT_STEP, ramps);
     const paused = useRuntimeStore.getState().stats?.paused === true;
-    if (
-      paused &&
-      ground !== null &&
-      usePausePlanStore.getState().removePlacementAt(ground.x, ground.y)
-    ) {
-      useToastStore.getState().push('info', i18n.t('hud.pause_undone'), 'pause-undone');
-      return;
-    }
     const latest = env.client.snapshots().latest;
     const observer = latest?.observer ?? -1;
+    const plan = usePausePlanStore.getState();
+    const pausedPlacements = paused ? plan.placements : undefined;
     const hit = pickDemolishableByRay(
       env.db,
       { width: mapWidth, height: mapHeight },
@@ -167,36 +161,44 @@ const demolishClick = defineCanvasIntentHandler({
       latest,
       observer,
       CLICK_RADIUS_CELLS,
+      pausedPlacements,
+      ramps,
     );
-    if (hit !== null) {
-      if (paused) {
-        const plan = usePausePlanStore.getState();
-        if (plan.cancels.includes(hit.handle)) {
-          const blockingDraftId = findOverlappingDraftIdForHandle(
-            latest,
-            env.db,
-            plan.placements,
-            hit.handle,
-          );
-          if (blockingDraftId !== null && plan.removePlacementById(blockingDraftId)) {
-            useToastStore.getState().push('info', i18n.t('hud.pause_undone'), 'pause-undone');
-            return;
-          }
-        }
-        const op = plan.toggleCancel(hit.handle);
-        useToastStore
-          .getState()
-          .push(
-            'info',
-            i18n.t(op === 'added' ? 'hud.queued_paused' : 'hud.pause_undone'),
-            op === 'added' ? 'queued-paused' : 'pause-undone',
-          );
-      } else {
-        env.client.submit({
-          type: CancelCommand.type,
-          payload: { targets: [hit.handle] },
-        });
+    if (hit === null) {
+      return;
+    }
+    if (hit.pausedDraftId !== undefined) {
+      if (plan.removePlacementById(hit.pausedDraftId)) {
+        useToastStore.getState().push('info', i18n.t('hud.pause_undone'), 'pause-undone');
       }
+      return;
+    }
+    if (paused) {
+      if (plan.cancels.includes(hit.handle)) {
+        const blockingDraftId = findOverlappingDraftIdForHandle(
+          latest,
+          env.db,
+          plan.placements,
+          hit.handle,
+        );
+        if (blockingDraftId !== null && plan.removePlacementById(blockingDraftId)) {
+          useToastStore.getState().push('info', i18n.t('hud.pause_undone'), 'pause-undone');
+          return;
+        }
+      }
+      const op = plan.toggleCancel(hit.handle);
+      useToastStore
+        .getState()
+        .push(
+          'info',
+          i18n.t(op === 'added' ? 'hud.queued_paused' : 'hud.pause_undone'),
+          op === 'added' ? 'queued-paused' : 'pause-undone',
+        );
+    } else {
+      env.client.submit({
+        type: CancelCommand.type,
+        payload: { targets: [hit.handle] },
+      });
     }
   },
 });

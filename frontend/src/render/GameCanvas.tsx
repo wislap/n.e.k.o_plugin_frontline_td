@@ -28,6 +28,7 @@ import { CameraRig } from './camera/CameraRig';
 import { activeSceneCameraRef, effectComposerRef } from './composer-ref';
 import { installGpuInstrumentation, type GpuInstrumentation } from './gpu-instrument';
 import { createCoverUniforms } from './cover-uniforms';
+import { OVERLAY_Y } from './overlay-elevation';
 import type { SceneContext, SceneLayerDef } from './scene';
 import { createFogUniforms } from './shaders';
 import { makeDispatch } from './input-dispatch';
@@ -199,6 +200,10 @@ function InputBridge({
     onPointerCancelReadyRef.current = onPointerCancelReady;
   }, [onPointerCancelReady]);
   const size = useThree((s) => s.size);
+  const sizeRef = useRef(size);
+  useEffect(() => {
+    sizeRef.current = size;
+  }, [size]);
   const { client, db, heights } = ctx;
   useEffect(() => {
     const el = gl.domElement;
@@ -209,8 +214,8 @@ function InputBridge({
         map: ctx.map,
         heights,
         isHostile: ctx.isHostile,
-        camera: () => cameraRef.current,
-        size,
+        camera: () => activeSceneCameraRef.current ?? cameraRef.current,
+        size: () => sizeRef.current,
         rect: () => el.getBoundingClientRect(),
       },
       canvasIntents,
@@ -237,7 +242,7 @@ function InputBridge({
       pointer.detach();
       router.setCanvasHandler(null);
     };
-  }, [gl, size, client, db, heights, ctx.map, ctx.isHostile, canvasIntents, router]);
+  }, [gl, client, db, heights, ctx.map, ctx.isHostile, canvasIntents, router]);
 
   return null;
 }
@@ -263,11 +268,11 @@ function MoveMarker({ ctx }: { ctx: SceneContext }) {
   if (marker === null) {
     return null;
   }
-  const y = terrainY(heights, mapWidth, mapHeight, marker.x, marker.y);
+  const y = terrainY(heights, mapWidth, mapHeight, marker.x, marker.y, ctx.map.grid.ramps);
   return (
     <mesh
       ref={ref}
-      position={[marker.x, y + 0.065, marker.y]}
+      position={[marker.x, y + OVERLAY_Y.moveMarker, marker.y]}
       rotation={[-Math.PI / 2, 0, 0]}
       frustumCulled={false}
     >

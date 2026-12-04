@@ -9,6 +9,7 @@ import { useUiStore } from '../../client/ui-store';
 import { cameraTransitionState } from '../camera-transition';
 import type { SceneLayerProps } from '../scene';
 import { isSoftwareRenderer } from './software-gl';
+import { TACTICAL_BG } from './ThemeBackground';
 import { VISUAL } from './visual';
 import type { RenderVisual } from './visual';
 
@@ -127,6 +128,8 @@ function applyPmremEnvironment(
 const TACTICAL_SCENE_FOG_HEX = '#141a18';
 let tacticalSceneFogColor: THREE.Color | null = null;
 let baseSceneFogColor: THREE.Color | null = null;
+let tacticalSceneBgColor: THREE.Color | null = null;
+let baseSceneBgColor: THREE.Color | null = null;
 
 function updateSceneFog(
   scene: THREE.Scene,
@@ -136,8 +139,16 @@ function updateSceneFog(
   nearF: number,
   farF: number,
   hazeColor: string,
+  bottomBgColor: string,
   info2dActive: boolean,
+  info2d: number,
 ): void {
+  if (scene.background instanceof THREE.Color) {
+    const baseBg = (baseSceneBgColor ??= new THREE.Color());
+    const tacticalBg = (tacticalSceneBgColor ??= new THREE.Color(TACTICAL_BG));
+    baseBg.set(bottomBgColor);
+    scene.background.copy(baseBg).lerp(tacticalBg, info2dActive ? info2d : 0);
+  }
   const fog = scene.fog;
   if (fog === null || !(fog instanceof THREE.Fog)) {
     return;
@@ -179,9 +190,15 @@ function syncShadowTransition(
   }
 }
 
-function applySceneBackground(scene: THREE.Scene, haze: string, extent: number): () => void {
+function applySceneBackground(
+  scene: THREE.Scene,
+  haze: string,
+  bottomBg: string,
+  extent: number,
+): () => void {
   const prev = scene.background;
   const prevFog = scene.fog;
+  scene.background = new THREE.Color(bottomBg);
   if (haze !== '') {
     scene.fog = new THREE.Fog(new THREE.Color(haze), extent * 0.9, extent * 2.6);
   }
@@ -220,8 +237,8 @@ export function SceneLighting({ ctx }: SceneLayerProps) {
   const diag = Math.hypot(mapWidth, mapHeight);
 
   useEffect(() => {
-    return applySceneBackground(scene, theme.background.haze, diag * 0.5);
-  }, [scene, theme.background.haze, diag]);
+    return applySceneBackground(scene, theme.background.haze, theme.background.bottom, diag * 0.5);
+  }, [scene, theme.background.haze, theme.background.bottom, diag]);
 
   // Sync fog range, fog tint, and directional shadow intensity/autoUpdate with
   // the per-frame camera transition state without toggling castShadow.
@@ -234,7 +251,9 @@ export function SceneLighting({ ctx }: SceneLayerProps) {
       theme.hazeNear,
       theme.hazeFar,
       theme.background.haze,
+      theme.background.bottom,
       theme.info2d && useUiStore.getState().info2d,
+      cameraTransitionState.info2d,
     );
     syncShadowTransition(gl, sunRef.current, effectiveShadows, cameraTransitionState.blend);
   });

@@ -595,6 +595,7 @@ interface KeybindingEntryBase {
   readonly descKey: string;
   readonly actions?: readonly string[];
   readonly keys: string;
+  readonly keysKey?: string;
 }
 
 export interface KeybindingGroup {
@@ -608,8 +609,8 @@ function bindingEntry(descKey: string, actions: readonly string[]): KeybindingEn
   return { descKey, actions, keys: formatChords(chords) };
 }
 
-function staticEntry(descKey: string, keys: string): KeybindingEntryBase {
-  return { descKey, keys };
+function staticEntry(descKey: string, keys: string, keysKey: string): KeybindingEntryBase {
+  return { descKey, keys, keysKey };
 }
 
 export const KEYBINDING_GROUPS: readonly KeybindingGroup[] = [
@@ -624,14 +625,15 @@ export const KEYBINDING_GROUPS: readonly KeybindingGroup[] = [
         descKey: 'help.key.pan',
         actions: ['camera.pan_up', 'camera.pan_left', 'camera.pan_down', 'camera.pan_right'],
         keys: 'WASD / Arrows',
+        keysKey: 'help.gesture.wasd_arrows',
       },
       {
         descKey: 'help.key.rotate_camera',
         actions: ['camera.rotate_ccw', 'camera.rotate_cw'],
         keys: 'Q / E',
       },
-      staticEntry('help.key.orbit_camera', 'MMB / Alt+Drag'),
-      staticEntry('help.key.grab_pan', 'Shift+MMB'),
+      staticEntry('help.key.orbit_camera', 'MMB / Alt+Drag', 'help.gesture.orbit_camera'),
+      staticEntry('help.key.grab_pan', 'Shift+MMB', 'help.gesture.grab_pan'),
       bindingEntry('help.key.reset_north', ['global.reset_north']),
       bindingEntry('help.key.modes', [
         'global.mode_command',
@@ -656,8 +658,8 @@ export const KEYBINDING_GROUPS: readonly KeybindingGroup[] = [
         'help.key.squad_create',
         COMMAND_ACTIONS.filter((a) => a.id.startsWith('command.squad_create.')).map((a) => a.id),
       ),
-      staticEntry('help.key.move', 'Right-click'),
-      staticEntry('help.key.guard', 'Ctrl+Right-click'),
+      staticEntry('help.key.move', 'Right-click', 'help.gesture.right_click'),
+      staticEntry('help.key.guard', 'Ctrl+Right-click', 'help.gesture.ctrl_right_click'),
     ],
   },
   {
@@ -668,10 +670,10 @@ export const KEYBINDING_GROUPS: readonly KeybindingGroup[] = [
         'help.key.build_category',
         BUILD_ACTIONS.filter((a) => a.id.startsWith('build.category.')).map((a) => a.id),
       ),
-      staticEntry('help.key.place_blueprint', 'Shift+Click'),
+      staticEntry('help.key.place_blueprint', 'Shift+Click', 'help.gesture.shift_click'),
       bindingEntry('help.key.activate', ['build.activate']),
       bindingEntry('help.key.demolish', ['build.demolish']),
-      staticEntry('help.key.exit_tool', 'Right-click'),
+      staticEntry('help.key.exit_tool', 'Right-click', 'help.gesture.right_click'),
     ],
   },
   {
@@ -679,9 +681,9 @@ export const KEYBINDING_GROUPS: readonly KeybindingGroup[] = [
     mode: 'logistics',
     entries: [
       bindingEntry('help.key.road_tool', ['logistics.road_toggle']),
-      staticEntry('help.key.road_toggle_link', 'Shift+Click'),
+      staticEntry('help.key.road_toggle_link', 'Shift+Click', 'help.gesture.shift_click'),
       bindingEntry('help.key.road_confirm', ['logistics.road_confirm']),
-      staticEntry('help.key.exit_tool', 'Right-click'),
+      staticEntry('help.key.exit_tool', 'Right-click', 'help.gesture.right_click'),
     ],
   },
 ];
@@ -708,12 +710,12 @@ export function keybindingGroups(resolved: ResolvedKeybindings): readonly Keybin
       }
       if (entry.descKey === 'help.key.pan') {
         if (isDefaultPanFamily(resolved)) {
-          return { ...entry, keys: 'WASD / Arrows' };
+          return { ...entry, keys: 'WASD / Arrows', keysKey: 'help.gesture.wasd_arrows' };
         }
         const primary = entry.actions
           .map((id) => formatPrimaryChord(resolved.byAction.get(id) ?? []))
           .filter((s) => s.length > 0);
-        return { ...entry, keys: primary.join('/') };
+        return { descKey: entry.descKey, actions: entry.actions, keys: primary.join('/') };
       }
       if (entry.descKey === 'help.key.rotate_camera') {
         const primary = entry.actions
@@ -744,12 +746,43 @@ export function keybindingGroups(resolved: ResolvedKeybindings): readonly Keybin
 export const MOUSE_GESTURE_ENTRIES: readonly {
   readonly groupKey: string;
   readonly keys: string;
+  readonly keysKey: string;
   readonly descKey: string;
 }[] = [
-  { groupKey: 'help.group.global', keys: 'MMB / Alt+Drag', descKey: 'help.key.orbit_camera' },
-  { groupKey: 'help.group.global', keys: 'Shift+MMB', descKey: 'help.key.grab_pan' },
-  { groupKey: 'help.group.command', keys: 'Right-click', descKey: 'help.key.move' },
-  { groupKey: 'help.group.command', keys: 'Ctrl+Right-click', descKey: 'help.key.guard' },
-  { groupKey: 'help.group.build', keys: 'Shift+Click', descKey: 'help.key.place_blueprint' },
-  { groupKey: 'help.group.logistics', keys: 'Shift+Click', descKey: 'help.key.road_toggle_link' },
+  {
+    groupKey: 'help.group.global',
+    keys: 'MMB / Alt+Drag',
+    keysKey: 'help.gesture.orbit_camera',
+    descKey: 'help.key.orbit_camera',
+  },
+  {
+    groupKey: 'help.group.global',
+    keys: 'Shift+MMB',
+    keysKey: 'help.gesture.grab_pan',
+    descKey: 'help.key.grab_pan',
+  },
+  {
+    groupKey: 'help.group.command',
+    keys: 'Right-click',
+    keysKey: 'help.gesture.right_click',
+    descKey: 'help.key.move',
+  },
+  {
+    groupKey: 'help.group.command',
+    keys: 'Ctrl+Right-click',
+    keysKey: 'help.gesture.ctrl_right_click',
+    descKey: 'help.key.guard',
+  },
+  {
+    groupKey: 'help.group.build',
+    keys: 'Shift+Click',
+    keysKey: 'help.gesture.shift_click',
+    descKey: 'help.key.place_blueprint',
+  },
+  {
+    groupKey: 'help.group.logistics',
+    keys: 'Shift+Click',
+    keysKey: 'help.gesture.shift_click',
+    descKey: 'help.key.road_toggle_link',
+  },
 ];

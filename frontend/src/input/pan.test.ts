@@ -39,4 +39,18 @@ describe('pan tracker', () => {
     t.handleKeyUp('KeyE');
     expect(t.yawDelta()).toBe(0);
   });
+
+  it('clamps yawDelta to [-1, 1] when multiple rotate keys in the same direction are held', () => {
+    const t = createPanTracker(() => ({
+      pan: {},
+      rotate: { KeyE: 1, KeyR: 1, KeyQ: -1, KeyT: -1 },
+    }));
+    t.handleKeyDown('KeyE');
+    t.handleKeyDown('KeyR');
+    expect(t.yawDelta()).toBe(1);
+    t.reset();
+    t.handleKeyDown('KeyQ');
+    t.handleKeyDown('KeyT');
+    expect(t.yawDelta()).toBe(-1);
+  });
 });

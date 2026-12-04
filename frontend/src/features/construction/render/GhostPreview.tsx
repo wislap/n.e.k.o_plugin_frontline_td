@@ -18,6 +18,7 @@ import {
   createLineBuffer,
   type LineBuffer,
 } from '../../../render/line-buffer';
+import { OVERLAY_Y } from '../../../render/overlay-elevation';
 import type { SceneLayerProps } from '../../../render/scene';
 import { VISUAL } from '../../../render/theme/index';
 import { bindGeometry, useGpuResource } from '../../../render/use-gpu-resource';
@@ -178,7 +179,9 @@ function updateGhostFrame(t: GhostFrameTargets): void {
       for (let dx = 0; dx < w && idx < count; dx++) {
         const cxCell = tx + dx + 0.5;
         const cyCell = ty + dy + 0.5;
-        const cellY = terrainY(t.heights, mapWidth, mapHeight, cxCell, cyCell) + 0.095;
+        const cellY =
+          terrainY(t.heights, mapWidth, mapHeight, cxCell, cyCell, t.map.grid.ramps) +
+          OVERLAY_Y.pauseMarker;
         t.writer.setFlat(t.cellMesh, idx, cxCell, cellY, cyCell, 1, 1);
         const cellVal = t.cellScratch[idx];
         t.color.set(cellVal === 1 ? t.connectColor : cellVal === 2 ? t.warnColor : t.invalidColor);
@@ -202,7 +205,7 @@ function updateGhostFrame(t: GhostFrameTargets): void {
 
   const cx = tx + w / 2;
   const cy = ty + h / 2;
-  const groundY = terrainY(t.heights, mapWidth, mapHeight, cx, cy);
+  const groundY = terrainY(t.heights, mapWidth, mapHeight, cx, cy, t.map.grid.ramps);
   const height = structureKindHeight(t.db, kind.index);
   bindGeometry(t.box, t.geos[kind.visual.silhouette]);
   t.box.position.set(cx, groundY, cy);
@@ -214,7 +217,7 @@ function updateGhostFrame(t: GhostFrameTargets): void {
   if (kind.node !== undefined) {
     // Connect radius is stored in cost units (cells × 10).
     const radius = kind.node.connect / 10;
-    t.connectRing.position.set(cx, groundY + 0.06, cy);
+    t.connectRing.position.set(cx, groundY + OVERLAY_Y.ghostConnectRing, cy);
     t.connectRing.scale.set(radius, radius, 1);
 
     // Dashed predicted links to own completed nodes inside the radius.
@@ -241,10 +244,11 @@ function updateGhostFrame(t: GhostFrameTargets): void {
         }
         const base = segs * 6;
         positions[base] = cx;
-        positions[base + 1] = groundY + 0.062;
+        positions[base + 1] = groundY + OVERLAY_Y.ghostLink;
         positions[base + 2] = cy;
         positions[base + 3] = ox;
-        positions[base + 4] = terrainY(t.heights, mapWidth, mapHeight, ox, oy) + 0.062;
+        positions[base + 4] =
+          terrainY(t.heights, mapWidth, mapHeight, ox, oy, t.map.grid.ramps) + OVERLAY_Y.ghostLink;
         positions[base + 5] = oy;
         segs += 1;
       }
@@ -264,9 +268,9 @@ function updateGhostFrame(t: GhostFrameTargets): void {
   t.serviceDisc.visible = hasService;
   if (kind.node !== undefined && kind.node.service > 0) {
     const sr = kind.node.service;
-    t.serviceRing.position.set(cx, groundY + 0.059, cy);
+    t.serviceRing.position.set(cx, groundY + OVERLAY_Y.ghostServiceRing, cy);
     t.serviceRing.scale.set(sr, sr, 1);
-    t.serviceDisc.position.set(cx, groundY + 0.058, cy);
+    t.serviceDisc.position.set(cx, groundY + OVERLAY_Y.ghostServiceDisc, cy);
     t.serviceDisc.scale.set(sr, sr, 1);
   }
 
@@ -274,7 +278,7 @@ function updateGhostFrame(t: GhostFrameTargets): void {
   const hasWeapon = wr > 0;
   t.weaponRing.visible = hasWeapon;
   if (hasWeapon) {
-    t.weaponRing.position.set(cx, groundY + 0.061, cy);
+    t.weaponRing.position.set(cx, groundY + OVERLAY_Y.ghostWeaponRing, cy);
     t.weaponRing.scale.set(wr, wr, 1);
     t.dashWeaponMat.uniforms.uColor.value.set(
       canClick ? (ghost.code === 'units_in_way' ? t.warnColor : t.accentColor) : t.invalidColor,
@@ -380,7 +384,7 @@ function updatePendingGhosts(
         const cx = (structures.x[i] ?? 0) + kind.footprint.w / 2;
         const cy = (structures.y[i] ?? 0) + kind.footprint.h / 2;
         // Sit above foundation pads (top at groundY + 0.08) so markers stay clearly visible.
-        const my = terrainY(heights, mapWidth, mapHeight, cx, cy) + 0.095;
+        const my = terrainY(heights, mapWidth, mapHeight, cx, cy) + OVERLAY_Y.pauseMarker;
         writer.setFlat(markerMesh, markerIdx, cx, my, cy, kind.footprint.w, kind.footprint.h);
         color.set(hex);
         markerMesh.setColorAt(markerIdx, color);

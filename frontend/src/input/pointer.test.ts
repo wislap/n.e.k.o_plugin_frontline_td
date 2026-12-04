@@ -120,7 +120,7 @@ describe('pointer modes and secondary tools', () => {
     ]);
   });
 
-  it('defers cursor.leave across middle-button drag release and suppresses if pointermove/enter returns', () => {
+  it('defers cursor.leave across middle-button drag release, keeps it on OOB move, and clears when returning inside bounds or on pointerenter', () => {
     const { target, intents } = makePointer(() => ({ mode: 'build', tool: 'place' }));
 
     // pointerdown -> pointerleave -> pointerup emits deferred cursor.leave.
@@ -136,19 +136,48 @@ describe('pointer modes and secondary tools', () => {
     target.fire('pointerup', { button: 1, clientX: -50, clientY: -50, shiftKey: false });
     expect(intents).toEqual([{ kind: 'cursor.leave' }]);
 
-    // pointerdown -> pointerleave -> pointermove -> pointerup does NOT emit cursor.leave.
+    // Captured OOB pointermove after pointerleave MUST NOT clear leftWhileDown.
     intents.length = 0;
-    target.fire('pointerdown', {
+    const boundedTarget = fakeTarget() as FakeTarget & {
+      getBoundingClientRect(): { left: number; top: number; right: number; bottom: number };
+    };
+    boundedTarget.getBoundingClientRect = () => ({ left: 0, top: 0, right: 100, bottom: 100 });
+    const boundedIntents: Intent[] = [];
+    installPointer(
+      boundedTarget,
+      (i) => boundedIntents.push(i),
+      () => undefined,
+      (e) => ({ x: (e as { clientX: number }).clientX, y: (e as { clientY: number }).clientY }),
+      { getContext: () => ({ mode: 'build', tool: 'place' }) },
+    );
+    boundedTarget.fire('pointerdown', {
       button: 1,
       clientX: 10,
       clientY: 10,
       shiftKey: false,
       preventDefault() {},
     });
-    target.fire('pointerleave', {});
-    target.fire('pointermove', { clientX: 20, clientY: 20, shiftKey: false });
-    target.fire('pointerup', { button: 1, clientX: 20, clientY: 20, shiftKey: false });
-    expect(intents).toEqual([{ kind: 'camera.orbit_px', dx: 10, dy: 10 }]);
+    boundedTarget.fire('pointerleave', {});
+    boundedTarget.fire('pointermove', { clientX: -20, clientY: -20, shiftKey: false });
+    boundedTarget.fire('pointerup', { button: 1, clientX: -20, clientY: -20, shiftKey: false });
+    expect(boundedIntents).toEqual([
+      { kind: 'camera.orbit_px', dx: -30, dy: -30 },
+      { kind: 'cursor.leave' },
+    ]);
+
+    // Returning inside canvas bounds before pointerup suppresses cursor.leave.
+    boundedIntents.length = 0;
+    boundedTarget.fire('pointerdown', {
+      button: 1,
+      clientX: 10,
+      clientY: 10,
+      shiftKey: false,
+      preventDefault() {},
+    });
+    boundedTarget.fire('pointerleave', {});
+    boundedTarget.fire('pointermove', { clientX: 20, clientY: 20, shiftKey: false });
+    boundedTarget.fire('pointerup', { button: 1, clientX: 20, clientY: 20, shiftKey: false });
+    expect(boundedIntents).toEqual([{ kind: 'camera.orbit_px', dx: 10, dy: 10 }]);
 
     // pointerdown -> pointerleave -> pointerenter -> pointerup does NOT emit cursor.leave.
     intents.length = 0;
@@ -163,6 +192,42 @@ describe('pointer modes and secondary tools', () => {
     target.fire('pointerenter', {});
     target.fire('pointerup', { button: 0, clientX: 10, clientY: 10, shiftKey: false });
     expect(intents).toEqual([{ kind: 'build.place', x: 10, y: 10, blueprint: false }]);
+  });
+
+  it('latches mode and tool on pointerdown so mid-drag tool switches do not emit wrong release intents', () => {
+    let ctx: PointerContext = { mode: 'command', tool: 'none' };
+    const { target, intents } = makePointer(() => ctx);
+    target.fire('pointerdown', {
+      button: 0,
+      clientX: 0,
+      clientY: 0,
+      shiftKey: false,
+      preventDefault() {},
+    });
+    target.fire('pointermove', { clientX: 25, clientY: 25, shiftKey: false });
+    // Tool switches to demolish mid-box-drag.
+    ctx = { mode: 'build', tool: 'demolish' };
+    target.fire('pointerup', { button: 0, clientX: 25, clientY: 25, shiftKey: false });
+    expect(intents).toEqual([
+      { kind: 'select.box', x0: 0, y0: 0, x1: 25, y1: 25, additive: false },
+    ]);
+  });
+
+  it('ignores horizontal-only wheel events (deltaY === 0)', () => {
+    const { target, intents } = makePointer(() => ({ mode: 'command', tool: 'none' }));
+    let prevented = false;
+    target.fire('wheel', {
+      deltaX: 40,
+      deltaY: 0,
+      clientX: 50,
+      clientY: 50,
+      shiftKey: false,
+      preventDefault() {
+        prevented = true;
+      },
+    });
+    expect(prevented).toBe(false);
+    expect(intents).toEqual([]);
   });
 
   it('emits deferred cursor.leave when pointercancel or lostpointercapture aborts after pointerleave', () => {

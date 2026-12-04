@@ -2,6 +2,12 @@
 // (ADR 0048: input -> intent -> command).
 export type PrimaryMode = 'command' | 'build' | 'logistics';
 
+export type SecondaryTool =
+  | { kind: 'none' }
+  | { kind: 'place'; structureKindId: string }
+  | { kind: 'demolish' }
+  | { kind: 'road' };
+
 export type SettingsTabId = 'general' | 'graphics' | 'controls';
 
 export type Intent =

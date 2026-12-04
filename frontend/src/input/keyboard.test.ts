@@ -1,8 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import type { PrimaryMode } from '../client/interaction-store';
-import type { Intent } from './intents';
+import type { Intent, PrimaryMode } from './intents';
 import { installKeyboard, intentForKey } from './keyboard';
-import { KEYBINDING_GROUPS } from './keymap';
+import { KEYBINDING_GROUPS, resolveKeybindings } from './keymap';
 
 function event(
   overrides: Partial<{
@@ -135,6 +134,16 @@ describe('intentForKey', () => {
       intentForKey(event({ code: 'Slash', shiftKey: true, altKey: true }), 'command'),
     ).toBeNull();
     expect(intentForKey(event({ code: 'Slash' }), 'command')).toBeNull();
+    // '?' takes precedence over Shift-stripped bare bindings (e.g. German Shift+Minus or bare Slash rebind).
+    expect(intentForKey(event({ code: 'Minus', key: '?', shiftKey: true }), 'command')).toEqual({
+      kind: 'ui.toggle_keymap_help',
+    });
+    const slashRebound = resolveKeybindings({ 'global.pause': [{ code: 'Slash' }] });
+    expect(
+      intentForKey(event({ code: 'Slash', key: '?', shiftKey: true }), 'command', slashRebound),
+    ).toEqual({
+      kind: 'ui.toggle_keymap_help',
+    });
   });
 
   it('modified keys only fire modifier-aware intents — Ctrl+C is not demolish', () => {
@@ -317,6 +326,30 @@ describe('installKeyboard', () => {
       },
     } as unknown as Event);
     expect(composingPrevented).toBe(false);
+    expect(intents).toHaveLength(2);
+
+    // Modified, already-defaultPrevented, or IME 'Process' Escape events are ignored while blocked.
+    for (const extra of [
+      { defaultPrevented: true },
+      { key: 'Process' },
+      { ctrlKey: true },
+      { metaKey: true },
+      { altKey: true },
+      { shiftKey: true },
+    ]) {
+      let prevented = false;
+      listeners.get('keydown')?.({
+        code: 'Escape',
+        repeat: false,
+        isComposing: false,
+        target: null,
+        ...extra,
+        preventDefault() {
+          prevented = true;
+        },
+      } as unknown as Event);
+      expect(prevented, JSON.stringify(extra)).toBe(false);
+    }
     expect(intents).toHaveLength(2);
 
     uninstall();

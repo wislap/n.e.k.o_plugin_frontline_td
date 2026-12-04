@@ -24,11 +24,13 @@ import {
 import type { SceneLayerProps } from '../../../render/scene';
 import { VISUAL } from '../../../render/theme/index';
 import { InstanceWriter } from '../../../render/instance-writer';
+import { OVERLAY_Y } from '../../../render/overlay-elevation';
 import { markBuilt, useGpuResource } from '../../../render/use-gpu-resource';
 import { terrainY } from '../../../client/world';
 import {
   StructuresChannel,
   STATE_OPERATIONAL,
+  STATE_RUIN,
   type ConstructionStructures,
 } from '../../construction/protocol';
 import { LogisticsNetworkChannel, SERVICE_LAYER_ID, type LogisticsNetwork } from '../protocol';
@@ -42,7 +44,10 @@ const LINK_WARN_COLOR = new THREE.Color(VISUAL.markers.warn);
 const MAX_LINK_VERTS = 8192;
 const RING_CAP = 64;
 const RING_SEGMENTS = 48;
-const LIFT = 0.05;
+const LINK_LIFT = OVERLAY_Y.logisticsLink;
+const RING_LIFT = OVERLAY_Y.logisticsRing;
+// Matches SelectionHighlightLayer's cap on selected structure range/service rings.
+const SELECTION_HIGHLIGHT_CIRCLE_CAP = 8;
 
 function uploadServiceCoverage(
   texture: THREE.DataTexture,
@@ -88,6 +93,7 @@ function updateLinks(
   width: number,
   height: number,
   heights: ArrayLike<number>,
+  ramps: ArrayLike<number>,
   scratchColor: THREE.Color,
   dashTime: number,
   linkColor: THREE.Color,
@@ -135,10 +141,10 @@ function updateLinks(
         const by = Math.floor(cb / width) + 0.5;
         const base = verts * 3;
         linkPos[base] = ax;
-        linkPos[base + 1] = terrainY(heights, width, height, ax, ay) + LIFT;
+        linkPos[base + 1] = terrainY(heights, width, height, ax, ay, ramps) + LINK_LIFT;
         linkPos[base + 2] = ay;
         linkPos[base + 3] = bx;
-        linkPos[base + 4] = terrainY(heights, width, height, bx, by) + LIFT;
+        linkPos[base + 4] = terrainY(heights, width, height, bx, by, ramps) + LINK_LIFT;
         linkPos[base + 5] = by;
         linkCol[base] = scratchColor.r;
         linkCol[base + 1] = scratchColor.g;
@@ -154,6 +160,59 @@ function updateLinks(
   linkLines.visible = verts > 0;
 }
 
+function collectSelectionHighlightServiceHandles(
+  structures: ConstructionStructures | undefined,
+  observer: number,
+  db: ContentDb,
+  selected: ReadonlySet<number>,
+  hovered: { kind: string; handle?: number } | null,
+  pinned: { kind: string; handle?: number } | null,
+  out: Set<number>,
+): void {
+  out.clear();
+  if (structures === undefined) {
+    return;
+  }
+  const focus =
+    hovered !== null && hovered.kind !== 'cell' && hovered.kind !== 'multi_own' ? hovered : pinned;
+  let focusHandle: number | null = null;
+  if (focus !== null && focus.kind === 'own_structure' && focus.handle !== undefined) {
+    focusHandle = focus.handle;
+    out.add(focus.handle);
+  }
+  if (selected.size === 0) {
+    return;
+  }
+  let count = 0;
+  for (let i = 0; i < structures.handles.length; i++) {
+    if (count >= SELECTION_HIGHLIGHT_CIRCLE_CAP) {
+      break;
+    }
+    const handle = structures.handles[i] ?? 0;
+    if (
+      handle === focusHandle ||
+      !selected.has(handle) ||
+      (structures.faction[i] ?? 0) !== observer ||
+      (structures.state[i] ?? 0) === STATE_RUIN
+    ) {
+      continue;
+    }
+    const st = db.structures.byIndex(structures.kind[i] ?? 0);
+    if (st === undefined) {
+      continue;
+    }
+    const emitsWeapon = st.weapon !== undefined && st.weapon.range > 0;
+    const emitsService = st.node !== undefined && st.node.service > 0;
+    const emitsConnect = st.node !== undefined && st.node.connect > 0;
+    if (emitsWeapon || emitsService || emitsConnect) {
+      count += 1;
+      if (emitsService) {
+        out.add(handle);
+      }
+    }
+  }
+}
+
 function updateRings(
   rings: THREE.InstancedMesh,
   structures: ConstructionStructures | undefined,
@@ -162,20 +221,27 @@ function updateRings(
   width: number,
   height: number,
   heights: ArrayLike<number>,
+  ramps: ArrayLike<number>,
   writer: InstanceWriter,
   focus: ReadonlySet<number> | null,
-): void {
+  excluded: ReadonlySet<number>,
+): number {
   let ringCount = 0;
   if (structures !== undefined) {
     for (let i = 0; i < structures.handles.length; i++) {
+      if (ringCount >= RING_CAP) {
+        break;
+      }
+      const handle = structures.handles[i] ?? 0;
       if (
         (structures.faction[i] ?? 0) !== observer ||
         (structures.state[i] ?? 0) !== STATE_OPERATIONAL
       ) {
         continue;
       }
-      // Themed: range rings only on hovered/pinned/selected structures.
-      if (focus !== null && !focus.has(structures.handles[i] ?? 0)) {
+      // Themed: range rings only on hovered/pinned/selected structures,
+      // skipping nodes whose service ring is already rendered by SelectionHighlightLayer.
+      if ((focus !== null && !focus.has(handle)) || excluded.has(handle)) {
         continue;
       }
       const kind = db.structures.byIndex(structures.kind[i] ?? 0);
@@ -190,7 +256,7 @@ function updateRings(
         rings,
         ringCount,
         cx,
-        terrainY(heights, width, height, cx, cy) + LIFT + 0.002,
+        terrainY(heights, width, height, cx, cy, ramps) + RING_LIFT,
         cy,
         kind.node.service,
         kind.node.service,
@@ -203,6 +269,7 @@ function updateRings(
   if (ringCount > 0) {
     rings.instanceMatrix.needsUpdate = true;
   }
+  return ringCount;
 }
 
 export function LogisticsOverlay({ ctx }: SceneLayerProps) {
@@ -244,6 +311,24 @@ export function LogisticsOverlay({ ctx }: SceneLayerProps) {
   const ringDashMatRef = useRef<DashRingMaterial | null>(null);
   const ringDashMat = useMemo(() => createDashRingMaterial(theme.markers.accent), [theme]);
   const focusSetRef = useRef(new Set<number>());
+  const excludedSetRef = useRef(new Set<number>());
+  const ringCacheRef = useRef<{
+    structures: ConstructionStructures | undefined;
+    heights: ArrayLike<number> | null;
+    selected: ReadonlySet<number> | null;
+    hovered: unknown;
+    pinned: unknown;
+    highlightsVisible: boolean;
+    count: number;
+  }>({
+    structures: undefined,
+    heights: null,
+    selected: null,
+    hovered: null,
+    pinned: null,
+    highlightsVisible: true,
+    count: 0,
+  });
 
   useEffect(() => {
     return () => {
@@ -287,7 +372,7 @@ export function LogisticsOverlay({ ctx }: SceneLayerProps) {
       return;
     }
 
-    const { width, height } = map.grid;
+    const { width, height, ramps } = map.grid;
     const observer = latest.observer;
     const service = readLayer(latest, `${SERVICE_LAYER_ID}#${observer}`) ?? undefined;
     if (service === undefined) {
@@ -314,38 +399,77 @@ export function LogisticsOverlay({ ctx }: SceneLayerProps) {
       width,
       height,
       heights,
+      ramps,
       colorRef.current,
       renderNowMs() / 1000,
       linkColorRef.current,
     );
     {
-      const focusSet = focusSetRef.current;
-      focusSet.clear();
-      for (const h of useSelectionStore.getState().selected) {
-        focusSet.add(h);
-      }
+      const selected = useSelectionStore.getState().selected;
       const inspector = useInspectorStore.getState();
-      const subjectHandle = (s: { kind: string } | null): number | null =>
-        s !== null && 'handle' in s ? (s.handle as number) : null;
-      const hHandle = subjectHandle(inspector.hovered);
-      const pHandle = subjectHandle(inspector.pinned);
-      if (hHandle !== null) {
-        focusSet.add(hHandle);
+      const highlightsVisible = !useUiStore
+        .getState()
+        .hiddenSceneLayers.has('selection.highlights');
+      const rc = ringCacheRef.current;
+      if (
+        rc.structures === structures &&
+        rc.heights === heights &&
+        rc.selected === selected &&
+        rc.hovered === inspector.hovered &&
+        rc.pinned === inspector.pinned &&
+        rc.highlightsVisible === highlightsVisible
+      ) {
+        rings.visible = rc.count > 0;
+      } else {
+        const focusSet = focusSetRef.current;
+        focusSet.clear();
+        for (const h of selected) {
+          focusSet.add(h);
+        }
+        const subjectHandle = (s: { kind: string } | null): number | null =>
+          s !== null && 'handle' in s ? (s.handle as number) : null;
+        const hHandle = subjectHandle(inspector.hovered);
+        const pHandle = subjectHandle(inspector.pinned);
+        if (hHandle !== null) {
+          focusSet.add(hHandle);
+        }
+        if (pHandle !== null) {
+          focusSet.add(pHandle);
+        }
+        const excluded = excludedSetRef.current;
+        if (highlightsVisible) {
+          collectSelectionHighlightServiceHandles(
+            structures,
+            observer,
+            db,
+            selected,
+            inspector.hovered,
+            inspector.pinned,
+            excluded,
+          );
+        } else {
+          excluded.clear();
+        }
+        rc.count = updateRings(
+          rings,
+          structures,
+          observer,
+          db,
+          width,
+          height,
+          heights,
+          ramps,
+          writerRef.current,
+          focusSet,
+          excluded,
+        );
+        rc.structures = structures;
+        rc.heights = heights;
+        rc.selected = selected;
+        rc.hovered = inspector.hovered;
+        rc.pinned = inspector.pinned;
+        rc.highlightsVisible = highlightsVisible;
       }
-      if (pHandle !== null) {
-        focusSet.add(pHandle);
-      }
-      updateRings(
-        rings,
-        structures,
-        observer,
-        db,
-        width,
-        height,
-        heights,
-        writerRef.current,
-        focusSet,
-      );
     }
   });
 

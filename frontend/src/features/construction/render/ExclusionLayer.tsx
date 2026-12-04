@@ -9,6 +9,7 @@ import { useInteractionStore } from '../../../client/interaction-store';
 import type { ContentDb } from '../../../content/index';
 import { createDashRingMaterial } from '../../../render/dash-ring';
 import { InstanceWriter } from '../../../render/instance-writer';
+import { OVERLAY_Y } from '../../../render/overlay-elevation';
 import type { SceneLayerProps } from '../../../render/scene';
 import { VISUAL } from '../../../render/theme/index';
 import { useGpuResource } from '../../../render/use-gpu-resource';
@@ -21,7 +22,7 @@ import { readChannel } from '../../../core/index';
 const RING_COLOR = VISUAL.markers.danger;
 const RING_SEGMENTS = 64;
 const INITIAL_CAPACITY = 32;
-const LIFT = 0.07;
+const LIFT = OVERLAY_Y.exclusionRing;
 
 interface ExclusionCache {
   structures: ConstructionStructures | undefined;
@@ -35,7 +36,7 @@ interface ExclusionCache {
 
 export function ExclusionLayer({ ctx }: SceneLayerProps) {
   const { client, db, heights, isHostile } = ctx;
-  const { width: mapWidth, height: mapHeight } = ctx.map.grid;
+  const { width: mapWidth, height: mapHeight, ramps } = ctx.map.grid;
   const [capacity, setCapacity] = useState(INITIAL_CAPACITY);
 
   const ringGeo = useMemo(() => new THREE.RingGeometry(0.8, 1, RING_SEGMENTS), []);
@@ -102,7 +103,7 @@ export function ExclusionLayer({ ctx }: SceneLayerProps) {
       if (c === undefined) {
         continue;
       }
-      const y = terrainY(heights, mapWidth, mapHeight, c.cx, c.cy) + LIFT;
+      const y = terrainY(heights, mapWidth, mapHeight, c.cx, c.cy, ramps) + LIFT;
       writer.setFlat(mesh, count, c.cx, y, c.cy, c.r, c.r);
       count += 1;
     }
