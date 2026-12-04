@@ -1,9 +1,10 @@
 // Audit Mail drawer showing dispatch logs with unread dot and mark-read action.
 import { useRef } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useOverlayStore } from '../../client/overlay-store';
 import { IconClose } from '../icons';
 import { ActionButton, cx } from '../kit/index';
-import { useHubModalFocusTrap } from './DirectiveOfferModal';
+import { useModalFocusTrap } from '../use-modal-focus-trap';
 import styles from './MailDrawer.module.css';
 import type { MailInstanceView } from './types';
 
@@ -12,22 +13,71 @@ export interface MailDrawerProps {
   readonly unreadCount: number;
   readonly onMarkMailRead: (instanceId: string) => void;
   readonly onClose: () => void;
+  readonly zIndex?: number | undefined;
+  readonly isTopMost?: boolean | undefined;
+  readonly inert?: boolean | undefined;
 }
 
-export function MailDrawer({ mails, unreadCount, onMarkMailRead, onClose }: MailDrawerProps) {
+function resolveMailParams(
+  rawParams: Readonly<Record<string, string | number>> | undefined,
+  translate: (key: string, fallback: string) => string,
+): Record<string, string | number> {
+  const params: Record<string, string | number> = rawParams !== undefined ? { ...rawParams } : {};
+  const scenarioTitleKey = rawParams?.['scenarioTitleKey'];
+  if (typeof scenarioTitleKey === 'string' && scenarioTitleKey.length > 0) {
+    const legacyScenario = rawParams?.['scenario'];
+    params['scenario'] = translate(
+      scenarioTitleKey,
+      typeof legacyScenario === 'string' ? legacyScenario : scenarioTitleKey,
+    );
+  }
+  const projectTitleKey = rawParams?.['projectTitleKey'];
+  if (typeof projectTitleKey === 'string' && projectTitleKey.length > 0) {
+    const legacyProject = rawParams?.['project'];
+    params['project'] = translate(
+      projectTitleKey,
+      typeof legacyProject === 'string' ? legacyProject : projectTitleKey,
+    );
+  }
+  return params;
+}
+
+export function MailDrawer({
+  mails,
+  unreadCount,
+  onMarkMailRead,
+  onClose,
+  zIndex: zIndexProp,
+  isTopMost: isTopMostProp,
+  inert: inertProp,
+}: MailDrawerProps) {
   const { t } = useTranslation();
   const drawerRef = useRef<HTMLElement>(null);
-  useHubModalFocusTrap(drawerRef, 'hub-mail');
+  const stack = useOverlayStore((s) => s.stack);
+  const stackIdx = stack.findIndex((e) => e.id === 'hub-mail');
+  const zIndex = zIndexProp ?? (stackIdx >= 0 ? 1000 + stackIdx * 10 : 1000);
+  const isTopMost =
+    isTopMostProp ??
+    (stackIdx >= 0 ? stack[stack.length - 1]?.id === 'hub-mail' : stack.length === 0);
+  const isInert = inertProp ?? !isTopMost;
+
+  useModalFocusTrap({ containerRef: drawerRef, active: true, isTopMost });
+
+  const translateKey = (key: string, fallback: string): string =>
+    t(key, { defaultValue: fallback });
 
   return (
     <div
       className={styles['backdrop']}
+      style={{ zIndex }}
+      inert={isInert}
+      aria-hidden={isInert || undefined}
       role="dialog"
       aria-modal="true"
       aria-label={t('hub.mail.title')}
       data-testid="hub-mail-drawer"
       onClick={(e) => {
-        if (e.target === e.currentTarget) {
+        if (isTopMost && e.target === e.currentTarget) {
           onClose();
         }
       }}
@@ -52,7 +102,7 @@ export function MailDrawer({ mails, unreadCount, onMarkMailRead, onClose }: Mail
             <p className={styles['empty']}>{t('hub.mail.empty')}</p>
           ) : (
             mails.map((mail) => {
-              const params = mail.params ?? {};
+              const params = resolveMailParams(mail.params, translateKey);
               return (
                 <article
                   key={mail.instanceId}

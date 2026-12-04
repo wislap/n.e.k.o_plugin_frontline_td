@@ -107,9 +107,9 @@
   background: linear-gradient(
     90deg,
     var(--pause-scrim-start) 0%,
-    var(--pause-scrim-mid) 34%,
-    var(--pause-scrim-fade) 62%,
-    transparent 82%
+    var(--pause-scrim-mid) 42%,
+    var(--pause-scrim-fade) 68%,
+    transparent 86%
   );
   transition: opacity 180ms cubic-bezier(0.22, 1, 0.36, 1);
 }
@@ -123,6 +123,12 @@
   transition: opacity 180ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
+.scrimSettingsHub {
+  background: var(--hig-backdrop-wash-hub);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+}
+
 .scrimVisible {
   opacity: 1;
   animation: scrimFadeIn 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
@@ -133,8 +139,10 @@
 .pauseFloat {
   position: fixed;
   left: 44px;
-  top: max(36px, calc(50vh - 172px));
+  top: max(28px, calc(50vh - 172px));
   width: min(300px, calc(100vw - 88px));
+  max-height: calc(100vh - 56px);
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
   pointer-events: auto;

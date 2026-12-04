@@ -1,10 +1,11 @@
-// EndScreen unit tests: verifies MatchSummaryChannel outcome rendering, zero
-// empty settlement strip, and Decision 4c-A forced return-to-claim CTA.
+// EndScreen unit tests: verifies MatchSummaryChannel outcome rendering, dialog
+// ARIA/stack-order contract, zero empty settlement strip, and Decision 4c-A
+// forced return-to-claim CTA.
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it, vi } from 'vitest';
-import { toFactionId, toTick, type Snapshot } from '../../../core/index';
-import { MatchSummaryChannel, type MatchSetup, type WorkerToMain } from '../../../protocol/index';
-import { createSimClient, type WorkerLike } from '../../../client/sim-client';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { toFactionId, toTick, type Snapshot } from '../core/index';
+import { MatchSummaryChannel, type MatchSetup, type WorkerToMain } from '../protocol/index';
+import { createSimClient, type WorkerLike } from '../client/sim-client';
 
 vi.mock('zustand', async () => {
   const { createStore } = await import('zustand/vanilla');
@@ -36,6 +37,7 @@ vi.mock('react-i18next', () => ({
   }),
 }));
 
+const { useOverlayStore } = await import('../client/overlay-store');
 const { EndScreen } = await import('./EndScreen');
 
 function fakeWorker(): WorkerLike & { emit(message: WorkerToMain): void } {
@@ -106,7 +108,11 @@ function endedSnapshot(
 }
 
 describe('EndScreen', () => {
-  it('shows MatchSummaryChannel stats on victory without stats.probes lag', () => {
+  beforeEach(() => {
+    useOverlayStore.getState().reset();
+  });
+
+  it('shows MatchSummaryChannel stats with accessible dialog semantics without stats.probes lag', () => {
     const worker = fakeWorker();
     const client = createSimClient(worker);
     client.start({} as MatchSetup);
@@ -117,6 +123,10 @@ describe('EndScreen', () => {
     });
 
     const html = renderToStaticMarkup(<EndScreen client={client} onRestart={() => undefined} />);
+    expect(html).toContain('role="dialog"');
+    expect(html).toContain('aria-modal="true"');
+    expect(html).toContain('aria-label="end.victory"');
+    expect(html).toContain('z-index:1000');
     expect(html).toContain('end.victory');
     expect(html).toContain('end.units:5');
     expect(html).toContain('end.structures:4');
@@ -125,6 +135,33 @@ describe('EndScreen', () => {
     expect(html).toContain('end.stock.material:1200');
     expect(html).not.toContain('end.waves:0');
     expect(html).not.toContain('data-testid="end-settlement-summary"');
+  });
+
+  it('derives stack-ordered z-index and marks EndScreen inert when another overlay stacks above it', () => {
+    const worker = fakeWorker();
+    const client = createSimClient(worker);
+    client.start({} as MatchSetup);
+    worker.emit({
+      kind: 'snapshot',
+      sessionId: 1,
+      snapshot: endedSnapshot(1, 1, 2400),
+    });
+
+    const store = useOverlayStore.getState();
+    store.openEndScreen();
+    expect(store.popDismissible()).toBe(false);
+    expect(store.topOverlay()?.id).toBe('end-screen');
+
+    const topHtml = renderToStaticMarkup(<EndScreen client={client} onRestart={() => undefined} />);
+    expect(topHtml).toContain('z-index:1000');
+    expect(topHtml).not.toContain('inert=""');
+
+    store.openSettings('general', { standalone: true });
+    const buriedHtml = renderToStaticMarkup(
+      <EndScreen client={client} onRestart={() => undefined} />,
+    );
+    expect(buriedHtml).toContain('z-index:1000');
+    expect(buriedHtml).toContain('inert=""');
   });
 
   it('shows defeat and hides empty settlement strip when rewardCredits is 0 and no flags', () => {

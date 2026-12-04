@@ -10,7 +10,7 @@ import { useBoxStore } from './box-store';
 import { cursorState } from './cursor';
 import { useInspectorStore } from './inspector-store';
 import { installOverlayPauseBridge } from './overlay-pause';
-import { useOverlayStore } from './overlay-store';
+import { isOverlayTopMost, overlayZIndex, useOverlayStore } from './overlay-store';
 import { useRuntimeStore } from './runtime-store';
 import { resetClientState } from './session';
 import type { SimClient } from './sim-client';
@@ -175,6 +175,33 @@ describe('overlayStore', () => {
     store.openHubOverlay('hub-directive-offer', { dismissible: false });
     store.closeAll(true);
     expect(useOverlayStore.getState().stack).toEqual([]);
+  });
+
+  it('tracks non-dismissible end-screen overlay and stack-ordered zIndex/topMost helpers', () => {
+    const store = useOverlayStore.getState();
+    store.openEndScreen();
+    expect(useOverlayStore.getState().topOverlay()).toEqual({
+      id: 'end-screen',
+      blocksInput: true,
+      pausesSim: false,
+      dismissible: false,
+    });
+    expect(useOverlayStore.getState().hasInputBlocker()).toBe(true);
+    expect(useOverlayStore.getState().hasSimPauseLock()).toBe(false);
+    expect(store.popDismissible()).toBe(false);
+    expect(store.consumeEscape()).toBe(false);
+    expect(overlayZIndex(useOverlayStore.getState().stack, 'end-screen')).toBe(1000);
+    expect(isOverlayTopMost(useOverlayStore.getState().stack, 'end-screen')).toBe(true);
+
+    store.openSettings('general', { standalone: true });
+    const stack = useOverlayStore.getState().stack;
+    expect(overlayZIndex(stack, 'end-screen')).toBe(1000);
+    expect(overlayZIndex(stack, 'settings')).toBe(1010);
+    expect(isOverlayTopMost(stack, 'end-screen')).toBe(false);
+    expect(isOverlayTopMost(stack, 'settings')).toBe(true);
+
+    store.closeEndScreen();
+    expect(useOverlayStore.getState().stack.map((e) => e.id)).toEqual(['settings']);
   });
 });
 

@@ -500,6 +500,27 @@
   cursor: not-allowed;
 }
 
+@media (max-height: 680px) {
+  .workspace {
+    padding-bottom: 0;
+  }
+  .leftPane {
+    padding-bottom: 14px;
+  }
+  .deployBar {
+    position: sticky;
+    bottom: 0;
+    z-index: 2;
+    padding: 14px 0;
+    background: linear-gradient(
+      180deg,
+      transparent 0%,
+      var(--surface-bg) 32%,
+      var(--surface-bg) 100%
+    );
+  }
+}
+
 @media (max-width: 900px) {
   .saveTopBtn {
     max-width: 200px;
@@ -515,6 +536,9 @@
   }
   .workspace {
     grid-template-columns: 1fr;
+  }
+  .leftPane {
+    padding-bottom: 0;
   }
   .sectorCard {
     grid-template-columns: 112px minmax(0, 1fr);

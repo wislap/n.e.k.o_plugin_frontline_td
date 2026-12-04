@@ -1,101 +1,46 @@
 // Forced 3-choice campaign directive offer modal after conquering a sector.
-import { useEffect, useRef, type RefObject } from 'react';
+import { useRef } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useOverlayStore, type HubOverlayId } from '../../client/overlay-store';
+import { useOverlayStore } from '../../client/overlay-store';
 import type { ContentId } from '../../core/index';
 import { ActionButton } from '../kit/index';
+import { useModalFocusTrap } from '../use-modal-focus-trap';
 import styles from './DirectiveOfferModal.module.css';
 import type { HubDirectiveOfferView } from './types';
-
-const FOCUSABLE_SELECTOR =
-  'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [href], [tabindex]:not([tabindex="-1"])';
-
-function getFocusableElements(container: HTMLElement): HTMLElement[] {
-  return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
-    (el) => el.closest('[inert], [hidden]') === null && el.tabIndex >= 0,
-  );
-}
-
-export function useHubModalFocusTrap(
-  containerRef: RefObject<HTMLElement | null>,
-  overlayId: HubOverlayId,
-  initialFocusRef?: RefObject<HTMLElement | null>,
-): boolean {
-  const isTopMost = useOverlayStore((s) => s.stack[s.stack.length - 1]?.id === overlayId);
-
-  useEffect(() => {
-    const prev =
-      typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
-        ? document.activeElement
-        : null;
-    const container = containerRef.current;
-    if (container !== null) {
-      const target = initialFocusRef?.current ?? getFocusableElements(container)[0];
-      target?.focus();
-    }
-    return () => {
-      if (prev !== null && prev.isConnected) {
-        prev.focus();
-      }
-    };
-  }, [containerRef, initialFocusRef]);
-
-  useEffect(() => {
-    if (!isTopMost) {
-      return;
-    }
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key !== 'Tab' || event.defaultPrevented) {
-        return;
-      }
-      const container = containerRef.current;
-      if (container === null) {
-        return;
-      }
-      const focusables = getFocusableElements(container);
-      if (focusables.length === 0) {
-        event.preventDefault();
-        return;
-      }
-      const first = focusables[0];
-      const last = focusables[focusables.length - 1];
-      if (first === undefined || last === undefined) {
-        return;
-      }
-      const active = document.activeElement;
-      const inside = active instanceof HTMLElement && container.contains(active);
-      if (event.shiftKey) {
-        if (!inside || active === first) {
-          event.preventDefault();
-          last.focus();
-        }
-      } else if (!inside || active === last) {
-        event.preventDefault();
-        first.focus();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => {
-      window.removeEventListener('keydown', onKeyDown);
-    };
-  }, [containerRef, isTopMost]);
-
-  return isTopMost;
-}
 
 export interface DirectiveOfferModalProps {
   readonly offer: HubDirectiveOfferView;
   readonly onChooseDirective: (directiveId: ContentId) => void;
+  readonly zIndex?: number | undefined;
+  readonly isTopMost?: boolean | undefined;
+  readonly inert?: boolean | undefined;
 }
 
-export function DirectiveOfferModal({ offer, onChooseDirective }: DirectiveOfferModalProps) {
+export function DirectiveOfferModal({
+  offer,
+  onChooseDirective,
+  zIndex: zIndexProp,
+  isTopMost: isTopMostProp,
+  inert: inertProp,
+}: DirectiveOfferModalProps) {
   const { t } = useTranslation();
   const dialogRef = useRef<HTMLDivElement>(null);
-  useHubModalFocusTrap(dialogRef, 'hub-directive-offer');
+  const stack = useOverlayStore((s) => s.stack);
+  const stackIdx = stack.findIndex((e) => e.id === 'hub-directive-offer');
+  const zIndex = zIndexProp ?? (stackIdx >= 0 ? 1000 + stackIdx * 10 : 1000);
+  const isTopMost =
+    isTopMostProp ??
+    (stackIdx >= 0 ? stack[stack.length - 1]?.id === 'hub-directive-offer' : stack.length === 0);
+  const isInert = inertProp ?? !isTopMost;
+
+  useModalFocusTrap({ containerRef: dialogRef, active: true, isTopMost });
 
   return (
     <div
       className={styles['backdrop']}
+      style={{ zIndex }}
+      inert={isInert}
+      aria-hidden={isInert || undefined}
       role="dialog"
       aria-modal="true"
       aria-label={t('hub.offer.title')}

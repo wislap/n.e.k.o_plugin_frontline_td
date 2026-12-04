@@ -10,19 +10,12 @@ import { useInteractionStore } from '../client/interaction-store';
 import { useKeybindingStore } from '../client/keybinding-store';
 import { clearTransientInput, installOverlayPauseBridge } from '../client/overlay-pause';
 import { useOverlayStore } from '../client/overlay-store';
-import {
-  applyBootstrapPreferences,
-  flushPreferencesWrite,
-  hydratePreferences,
-} from '../client/preferences';
+import { applyBootstrapPreferences, flushPreferencesOnPageHide } from '../client/preferences';
 import { useRuntimeStore } from '../client/runtime-store';
 import { createSimClient } from '../client/sim-client';
-import { loadContent, loadMetaCatalog, type ResolvedMap } from '../content/index';
-import {
-  createLocalPreferencesStorage,
-  createLocalSaveStorage,
-  createNoopSaveStorage,
-} from '../host/storage';
+import { loadContent, type ResolvedMap } from '../content/index';
+import { loadMetaCatalog } from '../content/meta';
+import { createLocalSaveStorage, createNoopSaveStorage } from '../host/storage';
 import { installVisibilityPause } from '../host/visibility';
 import type { Intent } from '../input/intents';
 import { installKeyboard } from '../input/keyboard';
@@ -34,7 +27,10 @@ import { createIntentRouter } from './dispatch';
 import { createDefaultSaveSlot } from './hub-save-controller';
 import {
   centerOnStart,
+  createFreshSlotProfile,
+  isGameInputBlocked,
   isMatchEndedSnapshot,
+  projectSaveSlots,
   sanitizeLoadedSlot,
   type MatchInputBridge,
 } from './hub-view-model';
@@ -131,18 +127,12 @@ async function boot(): Promise<void> {
   const storage = capture !== null ? createNoopSaveStorage() : createLocalSaveStorage();
   const bootState = await storage.bootstrap();
 
-  if (capture !== null) {
-    hydratePreferences(createLocalPreferencesStorage(), (overrides) => {
-      useKeybindingStore.getState().hydrate(overrides);
-    });
-  } else {
-    applyBootstrapPreferences(bootState.prefs, storage, (overrides) => {
-      useKeybindingStore.getState().hydrate(overrides);
-    });
-  }
+  applyBootstrapPreferences(bootState.prefs, storage, (overrides) => {
+    useKeybindingStore.getState().hydrate(overrides);
+  });
 
   window.addEventListener('pagehide', () => {
-    void flushPreferencesWrite();
+    flushPreferencesOnPageHide();
   });
 
   const client = createSimClient(
@@ -154,11 +144,7 @@ async function boot(): Promise<void> {
   const isMatchEnded = (): boolean =>
     bridge.getScreen() === 'match' && isMatchEndedSnapshot(client.snapshots().latest);
 
-  const isGameInputBlocked = (): boolean =>
-    bridge.getScreen() !== 'match' ||
-    useOverlayStore.getState().hasInputBlocker() ||
-    isMatchEnded() ||
-    bridge.isWebglContextLost();
+  const isInputBlocked = (): boolean => isGameInputBlocked(bridge, client);
 
   const pauseBridge = installOverlayPauseBridge({
     client,
@@ -196,9 +182,9 @@ async function boot(): Promise<void> {
       cursorState.setShift(held);
     },
     () => useKeybindingStore.getState().resolved,
-    isGameInputBlocked,
+    isInputBlocked,
   );
-  installPanTracking(window, panTracker, isGameInputBlocked);
+  installPanTracking(window, panTracker, isInputBlocked);
 
   // Auto-pause when the tab hides; never auto-resumes (M3 E5 / ADR 0032).
   // Pause even during the initial 250ms boot window before the first stats tick arrives.
@@ -240,6 +226,7 @@ async function boot(): Promise<void> {
     const emptyHub: InitialHubState = {
       activeSaveId: null,
       saves: [],
+      corruptedSaveIds: [],
       backupsBySaveId: {},
       profile: createDefaultProfile(),
       readOnlyReason: null,
@@ -257,6 +244,7 @@ async function boot(): Promise<void> {
         router={router}
         pauseBridge={pauseBridge}
         bridge={bridge}
+        isInputBlocked={isInputBlocked}
         captureMode
         initialHub={emptyHub}
         initialMatch={{ setup, map }}
@@ -266,6 +254,7 @@ async function boot(): Promise<void> {
   }
 
   let initialHub: InitialHubState;
+  const nowIso = new Date().toISOString();
   if (bootState.saves.length === 0 && bootState.corruptedSaveIds.length === 0) {
     const displayName = i18n.t('hub.save.default_slot_name', {
       number: 1,
@@ -276,13 +265,14 @@ async function boot(): Promise<void> {
       metaCatalog,
       'slot_1',
       displayName,
-      new Date().toISOString(),
+      nowIso,
     );
     if (created.ok) {
       await storage.setActiveSave(created.slot.saveId);
       initialHub = {
         activeSaveId: created.slot.saveId,
         saves: created.saves,
+        corruptedSaveIds: [],
         backupsBySaveId: { [created.slot.saveId]: created.slot.backups },
         profile: created.slot.profile,
         readOnlyReason: null,
@@ -293,8 +283,9 @@ async function boot(): Promise<void> {
       initialHub = {
         activeSaveId: null,
         saves: [],
+        corruptedSaveIds: [],
         backupsBySaveId: {},
-        profile: createDefaultProfile(),
+        profile: createFreshSlotProfile(metaCatalog, nowIso),
         readOnlyReason: null,
         needsPreMigrateBackup: false,
         storageError: created.errorKey,
@@ -303,6 +294,7 @@ async function boot(): Promise<void> {
   } else {
     const activeSaveId =
       bootState.activeSaveId ??
+      bootState.saves.find((s) => !s.corrupted)?.meta.saveId ??
       bootState.saves[0]?.meta.saveId ??
       bootState.corruptedSaveIds[0] ??
       null;
@@ -324,11 +316,19 @@ async function boot(): Promise<void> {
             bootState.activeMeta?.schemaVersion,
           )
         : null;
+    const initialBackups = activeSaveId !== null ? { [activeSaveId]: bootState.activeBackups } : {};
+    const projected = projectSaveSlots(bootState.saves, {
+      corruptedSaveIds: bootState.corruptedSaveIds,
+      activeSaveId,
+      activeReadOnlyReason: loaded?.readOnlyReason ?? null,
+      backupsBySaveId: initialBackups,
+    });
     initialHub = {
       activeSaveId,
-      saves: bootState.saves,
-      backupsBySaveId: activeSaveId !== null ? { [activeSaveId]: bootState.activeBackups } : {},
-      profile: loaded?.profile ?? createDefaultProfile(),
+      saves: projected.saves,
+      corruptedSaveIds: projected.corruptedSaveIds,
+      backupsBySaveId: initialBackups,
+      profile: loaded?.profile ?? createFreshSlotProfile(metaCatalog, nowIso),
       readOnlyReason: loaded?.readOnlyReason ?? null,
       incompatibleSaveWarning: loaded?.warning,
       needsPreMigrateBackup: loaded?.needsPreMigrateBackup ?? false,
@@ -349,6 +349,7 @@ async function boot(): Promise<void> {
       router={router}
       pauseBridge={pauseBridge}
       bridge={bridge}
+      isInputBlocked={isInputBlocked}
       captureMode={false}
       initialHub={initialHub}
     />,

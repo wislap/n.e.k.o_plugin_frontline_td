@@ -6,8 +6,10 @@ import { clearTransientInput, type OverlayPauseBridge } from '../client/overlay-
 import { useOverlayStore } from '../client/overlay-store';
 import { resetClientState } from '../client/session';
 import type { SimClient } from '../client/sim-client';
-import type { ContentDb, MetaCatalog, ResolvedMap } from '../content/index';
+import { localName, type ContentDb, type ResolvedMap } from '../content/index';
+import type { MetaCatalog } from '../content/meta';
 import type { ContentId } from '../core/index';
+import { usePausePlanStore } from '../features/construction/ui/index';
 import type { BackupReason, SaveSlotInfo, SaveStorage, StorageBackendKind } from '../host/storage';
 import type { PanTracker } from '../input/pan';
 import {
@@ -20,6 +22,7 @@ import {
 } from '../meta/index';
 import { defaultSetup } from '../modes/assault/index';
 import type { MatchSetup } from '../protocol/index';
+import { ErrorBoundary } from '../ui/ErrorBoundary';
 import { HubScreen, type EndSettlementSummary } from '../ui/hub/index';
 import { SystemMenu } from '../ui/system-menu/SystemMenu';
 import { App } from './App';
@@ -30,7 +33,9 @@ import {
   buildHubViewModel,
   buildMapPreviewCache,
   centerOnStart,
+  isGameInputBlocked,
   isMatchEndedSnapshot,
+  projectSaveSlots,
   startDefaultCampaign,
   type HubSlotState,
   type LoadedSaveSlot,
@@ -55,6 +60,7 @@ interface AppRootProps {
   readonly router: AppIntentRouter;
   readonly pauseBridge: OverlayPauseBridge;
   readonly bridge: MatchInputBridge;
+  readonly isInputBlocked?: (() => boolean) | undefined;
   readonly captureMode: boolean;
   readonly initialHub: InitialHubState;
   readonly initialMatch?: InitialMatchState | undefined;
@@ -76,6 +82,7 @@ export function AppRoot({
   router,
   pauseBridge,
   bridge,
+  isInputBlocked,
   captureMode,
   initialHub,
   initialMatch,
@@ -98,6 +105,13 @@ export function AppRoot({
   const [settlementSummary, setSettlementSummary] = useState<EndSettlementSummary | null>(null);
   const [hub, setHub] = useState<HubSlotState>(initialHub);
   const [selectedScenarioId, setSelectedScenarioId] = useState<ContentId | null>(null);
+  const pauseDraftCount = usePausePlanStore(
+    (s) =>
+      s.placements.filter((p) => !p.flushed).length +
+      s.activates.length +
+      s.deactivates.length +
+      s.cancels.length,
+  );
 
   const hubRef = useRef(hub);
   const activeScenarioIdRef = useRef(activeScenarioId);
@@ -137,19 +151,30 @@ export function AppRoot({
     (slot: LoadedSaveSlot, saves: readonly SaveSlotInfo[]): void => {
       const overlay = useOverlayStore.getState();
       overlay.closeHubOverlay('hub-mail');
-      if (slot.profile.activeCampaign?.pendingOffer !== null) {
+      const pendingOffer = slot.profile.activeCampaign?.pendingOffer;
+      if (pendingOffer !== null && pendingOffer !== undefined) {
         overlay.closeHubOverlay('hub-save-manager');
       }
-      applyHubUpdate((prev) => ({
-        activeSaveId: slot.saveId,
-        saves,
-        backupsBySaveId: { ...prev.backupsBySaveId, [slot.saveId]: slot.backups },
-        profile: slot.profile,
-        readOnlyReason: slot.readOnlyReason,
-        incompatibleSaveWarning: slot.warning,
-        needsPreMigrateBackup: slot.needsPreMigrateBackup,
-        storageError: null,
-      }));
+      applyHubUpdate((prev) => {
+        const nextBackups = { ...prev.backupsBySaveId, [slot.saveId]: slot.backups };
+        const projected = projectSaveSlots(saves, {
+          corruptedSaveIds: saves.filter((s) => s.corrupted).map((s) => s.meta.saveId),
+          activeSaveId: slot.saveId,
+          activeReadOnlyReason: slot.readOnlyReason,
+          backupsBySaveId: nextBackups,
+        });
+        return {
+          activeSaveId: slot.saveId,
+          saves: projected.saves,
+          corruptedSaveIds: projected.corruptedSaveIds,
+          backupsBySaveId: nextBackups,
+          profile: slot.profile,
+          readOnlyReason: slot.readOnlyReason,
+          incompatibleSaveWarning: slot.warning,
+          needsPreMigrateBackup: slot.needsPreMigrateBackup,
+          storageError: null,
+        };
+      });
       setSelectedScenarioId(null);
     },
     [applyHubUpdate],
@@ -181,7 +206,10 @@ export function AppRoot({
       applyHubUpdate((prev) =>
         prev.readOnlyReason !== null ? prev : { ...prev, profile: next, storageError: null },
       );
-      void saveController.persistProfile(next, persistOpts);
+      void saveController.persistProfile(next, {
+        ...persistOpts,
+        rollbackProfile: current.profile,
+      });
     },
     [applyHubUpdate, saveController],
   );
@@ -213,8 +241,10 @@ export function AppRoot({
     wasEndedRef.current = false;
     bridge.setWebglContextLost(false);
     clearWebglEscInterceptor();
-    resetClientState();
+    // Call pauseBridge.onRestart() BEFORE resetClientState() so resetting
+    // useOverlayStore never auto-resumes the old sim at pre-restart speed (ARCH-05).
     pauseBridge.onRestart();
+    resetClientState();
     clearTransientInput(panTracker);
     cancelCanvasPointerRef.current?.();
     router.resetLastDigit();
@@ -298,7 +328,9 @@ export function AppRoot({
         pauseBridge.cancelAutoResume();
         clearTransientInput(panTracker);
         cancelCanvasPointerRef.current?.();
-        useOverlayStore.getState().closeAll(true);
+        const overlay = useOverlayStore.getState();
+        overlay.closeAll(true);
+        overlay.openEndScreen();
       }
       const currentKey = matchKeyRef.current;
       const scenarioId = activeScenarioIdRef.current;
@@ -310,8 +342,9 @@ export function AppRoot({
       ) {
         return;
       }
+      const prevProfile = hubRef.current.profile;
       const settled = applyMatchSettlement(
-        hubRef.current.profile,
+        prevProfile,
         metaCatalog,
         scenarioId,
         latest,
@@ -332,6 +365,7 @@ export function AppRoot({
       });
       void saveController.persistProfile(settled.profile, {
         backupReason: settled.campaignCompleted ? 'campaign_end' : 'match_end',
+        rollbackProfile: prevProfile,
       });
     });
   }, [
@@ -368,38 +402,49 @@ export function AppRoot({
     );
   }, [metaCatalog, updateProfile]);
 
+  const resolvedIsInputBlocked = useCallback(
+    () => (isInputBlocked !== undefined ? isInputBlocked() : isGameInputBlocked(bridge, client)),
+    [bridge, client, isInputBlocked],
+  );
+
   const activeSlot = hub.saves.find((s) => s.meta.saveId === hub.activeSaveId);
   const saveDisplayName = activeSlot?.meta.displayName ?? hub.activeSaveId ?? '';
   const isEphemeralBackend = storageBackend === 'ephemeral' || storageBackend === 'noop';
+  const isMatchView = screen === 'match' && activeMatch !== null;
+
+  const localizedMapName = useMemo(() => {
+    if (!isMatchView) return undefined;
+    const scenario =
+      (activeScenarioId !== null ? metaCatalog.scenarios.byId(activeScenarioId) : undefined) ??
+      metaCatalog.scenarios.list.find((s) => s.mapId === activeMatch.map.id);
+    const mapLocal = localName(activeMatch.map.id);
+    const titleKey = scenario?.titleKey ?? `hub.sector.${mapLocal}.title`;
+    return t(titleKey, { defaultValue: mapLocal });
+  }, [activeMatch, activeScenarioId, isMatchView, metaCatalog.scenarios, t]);
 
   return (
-    <IntentContext.Provider value={router}>
-      {screen === 'match' && activeMatch !== null ? (
-        <App
-          key={matchKey}
-          client={client}
-          db={db}
-          map={activeMatch.map}
-          panTracker={panTracker}
-          onRestart={restartMatch}
-          onExitToHub={captureMode ? undefined : exitToHub}
-          settlementSummary={settlementSummary}
-          hasPendingOffer={hasPendingOffer}
-          isHostile={activeMatch.isHostile}
-          isInputBlocked={() =>
-            bridge.getScreen() !== 'match' ||
-            useOverlayStore.getState().hasInputBlocker() ||
-            wasEndedRef.current ||
-            bridge.isWebglContextLost()
-          }
-          onPointerCancelReady={(cancel) => {
-            cancelCanvasPointerRef.current = cancel;
-          }}
-          onContextLost={handleContextLost}
-          onContextRestored={handleContextRestored}
-        />
-      ) : (
-        <>
+    <ErrorBoundary onRestart={isMatchView ? restartMatch : undefined}>
+      <IntentContext.Provider value={router}>
+        {isMatchView ? (
+          <App
+            key={matchKey}
+            client={client}
+            db={db}
+            map={activeMatch.map}
+            panTracker={panTracker}
+            onRestart={restartMatch}
+            onExitToHub={captureMode ? undefined : exitToHub}
+            settlementSummary={settlementSummary}
+            hasPendingOffer={hasPendingOffer}
+            isHostile={activeMatch.isHostile}
+            isInputBlocked={resolvedIsInputBlocked}
+            onPointerCancelReady={(cancel) => {
+              cancelCanvasPointerRef.current = cancel;
+            }}
+            onContextLost={handleContextLost}
+            onContextRestored={handleContextRestored}
+          />
+        ) : (
           <HubScreen
             {...hubModel}
             activeSaveId={hub.activeSaveId}
@@ -440,9 +485,14 @@ export function AppRoot({
             onDeleteSave={saveController.deleteSave}
             onRequestBackups={saveController.requestBackups}
           />
-          <SystemMenu onRestart={restartMatch} />
-        </>
-      )}
-    </IntentContext.Provider>
+        )}
+        <SystemMenu
+          onRestart={restartMatch}
+          onExitToHub={isMatchView && !captureMode ? exitToHub : undefined}
+          mapName={localizedMapName}
+          pauseDraftCount={isMatchView ? pauseDraftCount : 0}
+        />
+      </IntentContext.Provider>
+    </ErrorBoundary>
   );
 }

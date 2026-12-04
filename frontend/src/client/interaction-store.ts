@@ -4,16 +4,10 @@
 // confirmation. Road-link selection lives in features/logistics'
 // road-tool store (ADR 0062).
 import { create } from 'zustand';
-import type { PrimaryMode } from '../input/intents';
+import type { PrimaryMode, SecondaryTool } from '../input/intents';
 import { useSelectionStore } from './selection-store';
 
-export type { PrimaryMode };
-
-export type SecondaryTool =
-  | { kind: 'none' }
-  | { kind: 'place'; structureKindId: string }
-  | { kind: 'demolish' }
-  | { kind: 'road' };
+export type { PrimaryMode, SecondaryTool };
 
 interface DemolishConfirmState {
   targetKey: string;

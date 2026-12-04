@@ -1,18 +1,38 @@
 // Multi-save slot & rolling backup manager modal (ADR 0071):
 // supports create, switch, inline rename (Enter + IME safe), manual backup,
-// timestamped restore, delete, and unified useOverlayStore Esc/Tab focus trap.
-import { useEffect, useRef, useState, type KeyboardEvent, type SyntheticEvent } from 'react';
+// timestamped restore, delete, corrupted-slot recovery, and unified focus trap.
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type SyntheticEvent,
+} from 'react';
 import { useTranslation } from 'react-i18next';
 import { useOverlayStore } from '../../client/overlay-store';
 import type { BackupRecord } from '../../host/storage';
 import { IconClose } from '../icons';
 import { ActionButton, cx } from '../kit/index';
-import { useHubModalFocusTrap } from './DirectiveOfferModal';
+import { useModalFocusTrap } from '../use-modal-focus-trap';
 import styles from './SaveManagerModal.module.css';
 import type { SaveManagerModalProps } from './types';
 
 const MAX_DISPLAY_NAME_LEN = 40;
 type SaveErrorKey = 'hub.save.error_empty_name' | 'hub.save.error_long_name';
+
+type ActiveSlotAction =
+  | { readonly kind: 'none' }
+  | {
+      readonly kind: 'rename';
+      readonly saveId: string;
+      readonly draft: string;
+      readonly errorKey: SaveErrorKey | null;
+    }
+  | { readonly kind: 'delete'; readonly saveId: string }
+  | { readonly kind: 'restore'; readonly saveId: string; readonly backupId: string };
+
+const IDLE_ACTION: ActiveSlotAction = { kind: 'none' };
 
 function nameErrorKey(trimmed: string): SaveErrorKey | null {
   if (trimmed.length === 0) return 'hub.save.error_empty_name';
@@ -27,19 +47,37 @@ export function SaveManagerModal(props: SaveManagerModalProps) {
   const { t } = useTranslation();
   const dialogRef = useRef<HTMLDivElement>(null);
   const renameInputRef = useRef<HTMLInputElement>(null);
+  const mountedRef = useRef(true);
   const [newName, setNewName] = useState('');
   const [formErrorKey, setFormErrorKey] = useState<SaveErrorKey | null>(null);
-  const [renamingSaveId, setRenamingSaveId] = useState<string | null>(null);
-  const [renameDraft, setRenameDraft] = useState('');
-  const [renameErrorKey, setRenameErrorKey] = useState<SaveErrorKey | null>(null);
-  const [expandedSaveId, setExpandedSaveId] = useState<string | null>(props.activeSaveId);
-  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
-  const [confirmRestoreKey, setConfirmRestoreKey] = useState<string | null>(null);
+  const [activeAction, setActiveAction] = useState<ActiveSlotAction>(IDLE_ACTION);
+  const [expandedSaveId, setExpandedSaveId] = useState<string | null>(
+    () => props.activeSaveId ?? props.saves.find((s) => s.corrupted)?.meta.saveId ?? null,
+  );
+  const [backupLoadState, setBackupLoadState] = useState<
+    Readonly<Record<string, 'loading' | 'loaded'>>
+  >({});
   const [actionError, setActionError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const isTopMost = useHubModalFocusTrap(dialogRef, 'hub-save-manager');
+  const stack = useOverlayStore((s) => s.stack);
+  const stackIdx = stack.findIndex((e) => e.id === 'hub-save-manager');
+  const zIndex = props.zIndex ?? (stackIdx >= 0 ? 1000 + stackIdx * 10 : 1000);
+  const isTopMost =
+    props.isTopMost ??
+    (stackIdx >= 0 ? stack[stack.length - 1]?.id === 'hub-save-manager' : stack.length === 0);
+  const isInert = props.inert ?? !isTopMost;
 
+  useModalFocusTrap({ containerRef: dialogRef, active: true, isTopMost });
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const renamingSaveId = activeAction.kind === 'rename' ? activeAction.saveId : null;
   useEffect(() => {
     if (renamingSaveId !== null) {
       renameInputRef.current?.focus();
@@ -47,23 +85,51 @@ export function SaveManagerModal(props: SaveManagerModalProps) {
   }, [renamingSaveId]);
 
   useEffect(() => {
-    const active =
-      renamingSaveId !== null || confirmDeleteId !== null || confirmRestoreKey !== null;
-    if (!isTopMost || !active) return;
+    if (!isTopMost || activeAction.kind === 'none') return;
     return useOverlayStore.getState().registerEscapeInterceptor(() => {
-      if (renamingSaveId !== null) {
-        setRenamingSaveId(null);
-        setRenameErrorKey(null);
-      } else if (confirmDeleteId !== null) {
-        setConfirmDeleteId(null);
-      } else if (confirmRestoreKey !== null) {
-        setConfirmRestoreKey(null);
-      } else {
-        return false;
-      }
+      setActiveAction(IDLE_ACTION);
       return true;
     });
-  }, [confirmDeleteId, confirmRestoreKey, isTopMost, renamingSaveId]);
+  }, [activeAction.kind, isTopMost]);
+
+  const { onRequestBackups } = props;
+  const inflightBackupsRef = useRef<Set<string>>(new Set());
+  const fetchBackupsAsync = useCallback(
+    (saveId: string): void => {
+      if (onRequestBackups === undefined || inflightBackupsRef.current.has(saveId)) return;
+      inflightBackupsRef.current.add(saveId);
+      void Promise.resolve(onRequestBackups(saveId))
+        .catch((err: unknown) => {
+          if (mountedRef.current) {
+            setActionError(err instanceof Error ? err.message : String(err));
+          }
+        })
+        .finally(() => {
+          inflightBackupsRef.current.delete(saveId);
+          if (mountedRef.current) {
+            setBackupLoadState((prev) =>
+              prev[saveId] === 'loaded' ? prev : { ...prev, [saveId]: 'loaded' },
+            );
+          }
+        });
+    },
+    [onRequestBackups],
+  );
+
+  // Hydrate backups for the initially expanded (e.g. active or corrupted) slot when missing.
+  const expandedHasBackups =
+    expandedSaveId !== null && props.backupsBySaveId[expandedSaveId] !== undefined;
+  const expandedLoadState = expandedSaveId !== null ? backupLoadState[expandedSaveId] : undefined;
+  useEffect(() => {
+    if (
+      expandedSaveId !== null &&
+      !expandedHasBackups &&
+      expandedLoadState === undefined &&
+      onRequestBackups !== undefined
+    ) {
+      fetchBackupsAsync(expandedSaveId);
+    }
+  }, [expandedHasBackups, expandedLoadState, expandedSaveId, onRequestBackups, fetchBackupsAsync]);
 
   const runAction = async (fn: () => Promise<string | null>): Promise<boolean> => {
     setBusy(true);
@@ -106,16 +172,22 @@ export function SaveManagerModal(props: SaveManagerModalProps) {
     e.preventDefault();
     submitName(newName, setFormErrorKey, props.onCreateSave, () => {
       setNewName('');
+      setActiveAction(IDLE_ACTION);
     });
   };
 
   const handleRenameSubmit = (saveId: string): void => {
+    if (activeAction.kind !== 'rename' || activeAction.saveId !== saveId) return;
     submitName(
-      renameDraft,
-      setRenameErrorKey,
+      activeAction.draft,
+      (errorKey) => {
+        setActiveAction((prev) =>
+          prev.kind === 'rename' && prev.saveId === saveId ? { ...prev, errorKey } : prev,
+        );
+      },
       (name) => props.onRenameSave(saveId, name),
       () => {
-        setRenamingSaveId(null);
+        setActiveAction(IDLE_ACTION);
       },
     );
   };
@@ -123,87 +195,96 @@ export function SaveManagerModal(props: SaveManagerModalProps) {
   const toggleBackups = (saveId: string): void => {
     if (expandedSaveId === saveId) {
       setExpandedSaveId(null);
+      if (activeAction.kind === 'restore' && activeAction.saveId === saveId) {
+        setActiveAction(IDLE_ACTION);
+      }
       return;
     }
     setExpandedSaveId(saveId);
-    if (props.onRequestBackups !== undefined) {
-      void Promise.resolve(props.onRequestBackups(saveId)).catch((err: unknown) => {
-        setActionError(err instanceof Error ? err.message : String(err));
-      });
+    if (props.backupsBySaveId[saveId] === undefined && onRequestBackups !== undefined) {
+      setBackupLoadState((prev) =>
+        prev[saveId] === 'loading' ? prev : { ...prev, [saveId]: 'loading' },
+      );
     }
+    fetchBackupsAsync(saveId);
   };
 
   const act = (fn: () => Promise<string | null>) => (): void => {
+    setActiveAction(IDLE_ACTION);
     void runAction(fn);
   };
   const startRename = (id: string, name: string) => (): void => {
-    setRenamingSaveId(id);
-    setRenameDraft(name);
-    setRenameErrorKey(null);
+    setActiveAction({ kind: 'rename', saveId: id, draft: name, errorKey: null });
   };
-  const cancelConfirmDelete = (): void => {
-    setConfirmDeleteId(null);
-  };
-  const cancelRename = (): void => {
-    setRenamingSaveId(null);
-    setRenameErrorKey(null);
+  const clearActiveAction = (): void => {
+    setActiveAction(IDLE_ACTION);
   };
   const restoreBackup = (id: string, backupId: string): void => {
     void runAction(() => props.onRestoreBackup(id, backupId));
   };
-  const clearConfirmRestore = (): void => {
-    setConfirmRestoreKey(null);
-  };
-  const renderBackups = (saveId: string, backups: readonly BackupRecord[]) =>
-    backups.length === 0 ? (
-      <p className={styles['empty']}>{t('hub.save.no_backups')}</p>
-    ) : (
-      backups.map((b) => {
-        const key = `${saveId}:${b.backupId}`;
-        return (
-          <div key={b.backupId} className={styles['backupRow']}>
-            <div className={styles['backupInfo']}>
-              <span>{b.createdAt}</span>
-              <span className={styles['reasonBadge']}>
-                {t(`hub.save.backup_reason.${b.reason}`)}
-              </span>
-              <span>{t('hub.save.revision', { rev: b.revision })}</span>
-            </div>
-            {confirmRestoreKey === key ? (
-              <div className={styles['inlineBtns']}>
-                <ActionButton variant="ghost" size="sm" onClick={clearConfirmRestore}>
-                  {t('menu.cancel')}
-                </ActionButton>
-                <ActionButton
-                  variant="primary"
-                  size="sm"
-                  disabled={busy}
-                  onClick={() => {
-                    clearConfirmRestore();
-                    restoreBackup(saveId, b.backupId);
-                  }}
-                >
-                  {t('hub.save.restore_confirm_btn')}
-                </ActionButton>
-              </div>
-            ) : (
+  const renderBackups = (saveId: string, backupsEntry: readonly BackupRecord[] | undefined) => {
+    const loadState = backupLoadState[saveId];
+    const isLoading =
+      backupsEntry === undefined &&
+      (loadState === 'loading' || (loadState !== 'loaded' && onRequestBackups !== undefined));
+    if (isLoading) {
+      return (
+        <p className={styles['empty']} data-testid="save-backups-loading">
+          {t('hub.save.backups_loading', { defaultValue: 'Loading backups…' })}
+        </p>
+      );
+    }
+    const backups = backupsEntry ?? [];
+    if (backups.length === 0) {
+      return <p className={styles['empty']}>{t('hub.save.no_backups')}</p>;
+    }
+    return backups.map((b) => {
+      const confirmingRestore =
+        activeAction.kind === 'restore' &&
+        activeAction.saveId === saveId &&
+        activeAction.backupId === b.backupId;
+      return (
+        <div key={b.backupId} className={styles['backupRow']}>
+          <div className={styles['backupInfo']}>
+            <span>{b.createdAt}</span>
+            <span className={styles['reasonBadge']}>{t(`hub.save.backup_reason.${b.reason}`)}</span>
+            <span>{t('hub.save.revision', { rev: b.revision })}</span>
+          </div>
+          {confirmingRestore ? (
+            <div className={styles['inlineBtns']}>
+              <ActionButton variant="ghost" size="sm" onClick={clearActiveAction}>
+                {t('menu.cancel')}
+              </ActionButton>
               <ActionButton
-                variant="default"
+                variant="primary"
                 size="sm"
                 disabled={busy}
                 onClick={() => {
-                  setConfirmRestoreKey(key);
+                  setActiveAction(IDLE_ACTION);
+                  restoreBackup(saveId, b.backupId);
                 }}
               >
-                {t('hub.save.restore_btn')}
+                {t('hub.save.restore_confirm_btn')}
               </ActionButton>
-            )}
-          </div>
-        );
-      })
-    );
+            </div>
+          ) : (
+            <ActionButton
+              variant="default"
+              size="sm"
+              disabled={busy}
+              onClick={() => {
+                setActiveAction({ kind: 'restore', saveId, backupId: b.backupId });
+              }}
+            >
+              {t('hub.save.restore_btn')}
+            </ActionButton>
+          )}
+        </div>
+      );
+    });
+  };
   const confirmDelete = (id: string) => (): void => {
-    setConfirmDeleteId(null);
+    setActiveAction(IDLE_ACTION);
     void runAction(() => props.onDeleteSave(id));
   };
   const displayedError = actionError ?? props.storageError ?? null;
@@ -215,12 +296,15 @@ export function SaveManagerModal(props: SaveManagerModalProps) {
   return (
     <div
       className={styles['backdrop']}
+      style={{ zIndex }}
+      inert={isInert}
+      aria-hidden={isInert || undefined}
       role="dialog"
       aria-modal="true"
       aria-label={t('hub.save.manager_title')}
       data-testid="hub-save-manager-modal"
       onClick={(e) => {
-        if (e.target === e.currentTarget) props.onClose();
+        if (isTopMost && e.target === e.currentTarget) props.onClose();
       }}
     >
       <div ref={dialogRef} className={styles['dialog']}>
@@ -281,16 +365,28 @@ export function SaveManagerModal(props: SaveManagerModalProps) {
           {props.saves.length === 0 ? (
             <p className={styles['empty']}>{t('hub.save.empty_slots')}</p>
           ) : (
-            props.saves.map(({ meta, backupCount }) => {
+            props.saves.map(({ meta, backupCount, corrupted }) => {
               const isActive = meta.saveId === props.activeSaveId;
-              const isSlotReadOnly = meta.schemaVersion > 1 || (isActive && activeReadOnly);
+              const isCorrupted = corrupted || (isActive && props.readOnlyReason === 'corrupted');
+              const isSlotReadOnly =
+                isCorrupted || meta.schemaVersion > 1 || (isActive && activeReadOnly);
               const isExpanded = expandedSaveId === meta.saveId;
-              const backups = props.backupsBySaveId[meta.saveId] ?? [];
+              const backupsEntry = props.backupsBySaveId[meta.saveId];
+              const knownBackupCount = Math.max(backupCount, backupsEntry?.length ?? 0);
+              const isRenaming =
+                activeAction.kind === 'rename' && activeAction.saveId === meta.saveId;
+              const isDeleting =
+                activeAction.kind === 'delete' && activeAction.saveId === meta.saveId;
 
               return (
                 <article
                   key={meta.saveId}
-                  className={cx(styles['slotCard'], isActive && styles['slotCardActive'])}
+                  data-save-corrupted={isCorrupted ? 'true' : undefined}
+                  className={cx(
+                    styles['slotCard'],
+                    isActive && styles['slotCardActive'],
+                    isCorrupted && styles['slotCardCorrupted'],
+                  )}
                 >
                   <div className={styles['slotTop']}>
                     <div className={styles['slotMeta']}>
@@ -298,6 +394,11 @@ export function SaveManagerModal(props: SaveManagerModalProps) {
                         <span className={styles['slotName']}>{meta.displayName}</span>
                         {isActive && (
                           <span className={styles['activeTag']}>{t('hub.save.active_badge')}</span>
+                        )}
+                        {isCorrupted && (
+                          <span className={styles['corruptedTag']}>
+                            {t('hub.save.corrupted_badge', { defaultValue: 'Corrupted' })}
+                          </span>
                         )}
                         {isSlotReadOnly && (
                           <span className={styles['readonlyTag']}>
@@ -351,15 +452,15 @@ export function SaveManagerModal(props: SaveManagerModalProps) {
                         }}
                       >
                         {t('hub.save.backups_toggle', {
-                          count: Math.max(backupCount, backups.length),
+                          count: knownBackupCount,
                         })}
                       </ActionButton>
                       <ActionButton
                         variant="danger"
                         size="sm"
-                        disabled={busy || props.saves.length <= 1}
+                        disabled={busy || (props.saves.length <= 1 && !isCorrupted)}
                         onClick={() => {
-                          setConfirmDeleteId(meta.saveId);
+                          setActiveAction({ kind: 'delete', saveId: meta.saveId });
                         }}
                       >
                         {t('hub.save.delete_btn')}
@@ -367,13 +468,13 @@ export function SaveManagerModal(props: SaveManagerModalProps) {
                     </div>
                   </div>
 
-                  {renamingSaveId === meta.saveId && (
+                  {isRenaming && (
                     <div className={styles['renameRow']}>
                       <input
                         ref={renameInputRef}
                         type="text"
                         className={styles['input']}
-                        value={renameDraft}
+                        value={activeAction.draft}
                         maxLength={MAX_DISPLAY_NAME_LEN + 8}
                         aria-label={t('hub.save.rename_input_aria')}
                         onKeyDown={(e) => {
@@ -383,8 +484,12 @@ export function SaveManagerModal(props: SaveManagerModalProps) {
                           }
                         }}
                         onChange={(e) => {
-                          setRenameDraft(e.target.value);
-                          if (renameErrorKey !== null) setRenameErrorKey(null);
+                          const nextDraft = e.target.value;
+                          setActiveAction((prev) =>
+                            prev.kind === 'rename' && prev.saveId === meta.saveId
+                              ? { ...prev, draft: nextDraft, errorKey: null }
+                              : prev,
+                          );
                         }}
                       />
                       <ActionButton
@@ -397,22 +502,22 @@ export function SaveManagerModal(props: SaveManagerModalProps) {
                       >
                         {t('hub.save.save_name_btn')}
                       </ActionButton>
-                      <ActionButton variant="ghost" size="sm" onClick={cancelRename}>
+                      <ActionButton variant="ghost" size="sm" onClick={clearActiveAction}>
                         {t('menu.cancel')}
                       </ActionButton>
-                      {renameErrorKey !== null && (
+                      {activeAction.errorKey !== null && (
                         <p className={styles['errorText']} role="alert">
-                          {t(renameErrorKey)}
+                          {t(activeAction.errorKey)}
                         </p>
                       )}
                     </div>
                   )}
 
-                  {confirmDeleteId === meta.saveId && (
+                  {isDeleting && (
                     <div className={styles['inlineConfirm']} role="alert">
                       <span>{t('hub.save.delete_confirm', { name: meta.displayName })}</span>
                       <div className={styles['inlineBtns']}>
-                        <ActionButton variant="ghost" size="sm" onClick={cancelConfirmDelete}>
+                        <ActionButton variant="ghost" size="sm" onClick={clearActiveAction}>
                           {t('menu.cancel')}
                         </ActionButton>
                         <ActionButton
@@ -429,7 +534,7 @@ export function SaveManagerModal(props: SaveManagerModalProps) {
 
                   {isExpanded && (
                     <div className={styles['backupsPanel']}>
-                      {renderBackups(meta.saveId, backups)}
+                      {renderBackups(meta.saveId, backupsEntry)}
                     </div>
                   )}
                 </article>

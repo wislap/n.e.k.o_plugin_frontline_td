@@ -2,7 +2,8 @@
 // DirectiveOfferModal, SaveManagerModal, MailDrawer, read-only isolation, and locale parity.
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { loadContent, loadMetaCatalog, localName } from '../../content/index';
+import { loadContent, localName } from '../../content/index';
+import { loadMetaCatalog } from '../../content/meta';
 import { contentId } from '../../core/index';
 import { buildMapPreview } from '../../client/map-preview';
 import type { BackupRecord, SaveSlotInfo } from '../../host/storage';
@@ -126,6 +127,7 @@ function buildTestProps(): HubScreenProps & {
         },
       },
       backupCount: 1,
+      corrupted: false,
     },
   ];
 
@@ -254,6 +256,8 @@ describe('HubScreen & Hub modals markup', () => {
     expect(futureHtml).toMatch(/data-testid="hub-deploy-btn"[^>]*disabled/);
     expect(futureHtml).toContain('slot_future');
     expect(futureHtml).toContain('99');
+    expect(futureHtml).toContain('read-only mode');
+    expect(futureHtml).not.toContain('loaded default profile safely');
     expect(futureHtml).toContain(en.hub.save.ephemeral_badge);
 
     const corruptedHtml = renderToStaticMarkup(
@@ -331,6 +335,19 @@ describe('HubScreen & Hub modals markup', () => {
             read: false,
             receivedAt: '2026-12-03T11:00:00.000Z',
           },
+          {
+            instanceId: 'frontline_td:mail_sector_failed:2026-12-03T11:30:00.000Z:2',
+            mailId: contentId('frontline_td:mail_sector_failed'),
+            subjectKey: 'hub.mail.items.sector_failed.subject',
+            bodyKey: 'hub.mail.items.sector_failed.body',
+            senderKey: 'hub.mail.items.sector_failed.sender',
+            params: {
+              scenarioId: contentId('frontline_td:sector_canyon_02'),
+              scenarioTitleKey: 'hub.sector.canyon_02.title',
+            },
+            read: true,
+            receivedAt: '2026-12-03T11:30:00.000Z',
+          },
         ]}
         unreadCount={2}
         onMarkMailRead={vi.fn()}
@@ -340,8 +357,49 @@ describe('HubScreen & Hub modals markup', () => {
     expect(mailHtml).toContain('data-testid="hub-mail-drawer"');
     expect(mailHtml).toContain('2026-12-03T10:00:00.000Z');
     expect(mailHtml).toContain('Outpost Ridge · 01');
+    expect(mailHtml).toContain('Twin Canyon · 02');
     expect(mailHtml).toContain('100');
     expect(mailHtml).not.toContain('aria-pressed');
+  });
+
+  it('renders corrupted sole slot with corrupted badge, enabled Delete, and backups loading state', () => {
+    const props = buildTestProps();
+    const firstSave = props.saves[0];
+    if (firstSave === undefined) throw new Error('missing save fixture');
+    const corruptedSaves: SaveSlotInfo[] = [{ ...firstSave, corrupted: true }];
+    const html = renderToStaticMarkup(
+      <SaveManagerModal
+        saves={corruptedSaves}
+        activeSaveId={props.activeSaveId}
+        storageBackend="local"
+        isEphemeralBackend={false}
+        readOnlyReason="corrupted"
+        backupsBySaveId={{}}
+        onCreateSave={props.onCreateSave}
+        onSwitchSave={props.onSwitchSave}
+        onRenameSave={props.onRenameSave}
+        onCreateBackup={props.onCreateBackup}
+        onRestoreBackup={props.onRestoreBackup}
+        onDeleteSave={props.onDeleteSave}
+        onRequestBackups={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    expect(html).toContain('data-save-corrupted="true"');
+    expect(html).toContain('data-testid="save-backups-loading"');
+    expect(html).not.toMatch(/disabled=""[^>]*>Delete<\/button>/);
+  });
+
+  it('assigns stack-ordered zIndex and inert to non-top Hub overlays', () => {
+    useOverlayStore.getState().openHubOverlay('hub-save-manager', { dismissible: true });
+    useOverlayStore.getState().openHubOverlay('hub-mail', { dismissible: true });
+    const props = buildTestProps();
+    const html = renderToStaticMarkup(<HubScreen {...props} />);
+    expect(html).toMatch(
+      /style="z-index:1000"[^>]*inert=""[^>]*data-testid="hub-save-manager-modal"/,
+    );
+    expect(html).toMatch(/style="z-index:1010"[^>]*data-testid="hub-mail-drawer"/);
+    expect(html).not.toMatch(/inert=""[^>]*data-testid="hub-mail-drawer"/);
   });
 
   it('renders MapThumbnail with dynamic aspectRatio and crisp point markers', () => {

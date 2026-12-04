@@ -7,13 +7,10 @@ import type { ContentDb, ResolvedMap } from '../content/index';
 import { HudShell } from './HudShell';
 import styles from './HudShell.module.css';
 import type { HudContext, HudPanelGroups, HudSlot } from './hud-panels';
-import { SystemMenu } from './system-menu/SystemMenu';
 
 function defaultIsHostile(observer: number, faction: number): boolean {
   return faction !== 0 && faction !== observer;
 }
-
-function noopRestart(): void {}
 
 export function Hud({
   client,
@@ -22,10 +19,6 @@ export function Hud({
   isHostile,
   modeUi,
   panels,
-  onRestart,
-  onExitToHub,
-  mapName,
-  pauseDraftCount,
 }: {
   client: SimClient;
   db: ContentDb;
@@ -33,10 +26,6 @@ export function Hud({
   isHostile?: ((observer: number, faction: number) => boolean) | undefined;
   modeUi?: ReactNode | undefined;
   panels: HudPanelGroups;
-  onRestart?: (() => void) | undefined;
-  onExitToHub?: (() => void) | undefined;
-  mapName?: string | undefined;
-  pauseDraftCount?: number | undefined;
 }) {
   const primaryMode = useInteractionStore((s) => s.mode);
   const overlayOpen = useOverlayStore((s) => s.stack.length > 0);
@@ -70,12 +59,6 @@ export function Hud({
         bottomRight={renderSlot('bottomRight')}
       />
       {modeUi}
-      <SystemMenu
-        onRestart={onRestart ?? noopRestart}
-        onExitToHub={onExitToHub}
-        mapName={mapName}
-        pauseDraftCount={pauseDraftCount}
-      />
       {box !== null && (
         <div
           className={styles['marqueeBox']}

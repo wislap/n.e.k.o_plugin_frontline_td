@@ -1,5 +1,5 @@
 // Apple HIG Frosted Light form primitives & unified header for System Settings (ADR 0070).
-import type { ReactNode } from 'react';
+import { useRef, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useOverlayStore } from '../../client/overlay-store';
 import { IconClose } from '../icons';
@@ -122,18 +122,72 @@ export function FieldSegmented<T extends string>({
   readonly ariaLabel: string;
   readonly onChange: (next: T) => void;
 }) {
+  const btnRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const enabledIndices = items.reduce<number[]>((acc, item, index) => {
+    if (item.disabled !== true) {
+      acc.push(index);
+    }
+    return acc;
+  }, []);
+  const activeIndex = items.findIndex((item) => item.value === value && item.disabled !== true);
+  const tabbableIndex = activeIndex >= 0 ? activeIndex : (enabledIndices[0] ?? -1);
+
+  const handleKeyDown = (
+    event: ReactKeyboardEvent<HTMLButtonElement>,
+    currentIndex: number,
+  ): void => {
+    if (enabledIndices.length === 0) {
+      return;
+    }
+    const pos = enabledIndices.indexOf(currentIndex);
+    if (pos < 0) {
+      return;
+    }
+    let nextPos: number | null = null;
+    if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
+      nextPos = (pos + 1) % enabledIndices.length;
+    } else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') {
+      nextPos = (pos - 1 + enabledIndices.length) % enabledIndices.length;
+    } else if (event.key === 'Home') {
+      nextPos = 0;
+    } else if (event.key === 'End') {
+      nextPos = enabledIndices.length - 1;
+    }
+    if (nextPos === null) {
+      return;
+    }
+    const targetIndex = enabledIndices[nextPos];
+    if (targetIndex === undefined) {
+      return;
+    }
+    const targetItem = items[targetIndex];
+    if (targetItem === undefined) {
+      return;
+    }
+    event.preventDefault();
+    onChange(targetItem.value);
+    btnRefs.current[targetIndex]?.focus();
+  };
+
   return (
     <div className={styles['segTrack']} role="radiogroup" aria-label={ariaLabel}>
-      {items.map((item) => {
+      {items.map((item, index) => {
         const active = item.value === value;
         return (
           <button
             key={item.value}
+            ref={(el) => {
+              btnRefs.current[index] = el;
+            }}
             type="button"
             role="radio"
             aria-checked={active}
+            tabIndex={index === tabbableIndex ? 0 : -1}
             disabled={item.disabled}
             className={cx(styles['segBtn'], active && styles['segBtnActive'])}
+            onKeyDown={(event) => {
+              handleKeyDown(event, index);
+            }}
             onClick={() => {
               onChange(item.value);
             }}

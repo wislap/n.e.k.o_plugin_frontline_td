@@ -4,8 +4,11 @@
 import { create } from 'zustand';
 import type { SettingsTabId } from '../input/intents';
 
-type SystemOverlayId = 'pause' | 'settings';
+type SystemOverlayId = 'pause' | 'settings' | 'end-screen';
 export type HubOverlayId = 'hub-save-manager' | 'hub-mail' | 'hub-directive-offer';
+
+const OVERLAY_BASE_Z_INDEX = 1000;
+const OVERLAY_Z_STEP = 10;
 
 export interface OverlayEntry {
   readonly id: SystemOverlayId | HubOverlayId | (string & {});
@@ -13,6 +16,15 @@ export interface OverlayEntry {
   readonly pausesSim: boolean;
   readonly dismissible: boolean;
   readonly tab?: SettingsTabId;
+}
+
+export function overlayZIndex(stack: readonly OverlayEntry[], id: OverlayEntry['id']): number {
+  const index = stack.findIndex((entry) => entry.id === id);
+  return index < 0 ? OVERLAY_BASE_Z_INDEX : OVERLAY_BASE_Z_INDEX + index * OVERLAY_Z_STEP;
+}
+
+export function isOverlayTopMost(stack: readonly OverlayEntry[], id: OverlayEntry['id']): boolean {
+  return stack.length > 0 && stack[stack.length - 1]?.id === id;
 }
 
 export type EscapeInterceptor = () => boolean;
@@ -23,6 +35,8 @@ export interface OverlayState {
   readonly activeTab: SettingsTabId;
   openPause(): void;
   openSettings(tab?: SettingsTabId, options?: { standalone?: boolean }): void;
+  openEndScreen(): void;
+  closeEndScreen(): void;
   openHubOverlay(id: HubOverlayId, opts?: { readonly dismissible?: boolean }): void;
   closeHubOverlay(id: HubOverlayId): void;
   setSettingsTab(tab: SettingsTabId): void;
@@ -43,6 +57,13 @@ const PAUSE_ENTRY: OverlayEntry = {
   blocksInput: true,
   pausesSim: true,
   dismissible: true,
+};
+
+const END_SCREEN_ENTRY: OverlayEntry = {
+  id: 'end-screen',
+  blocksInput: true,
+  pausesSim: false,
+  dismissible: false,
 };
 
 function makeSettingsEntry(tab: SettingsTabId): OverlayEntry {
@@ -96,6 +117,15 @@ export const useOverlayStore = create<OverlayState>()((set, get) => {
             makeSettingsEntry(targetTab),
           ),
         };
+      });
+    },
+    openEndScreen: () => {
+      set((s) => ({ stack: upsertTop(s.stack, END_SCREEN_ENTRY) }));
+    },
+    closeEndScreen: () => {
+      set((s) => {
+        const next = s.stack.filter((e) => e.id !== 'end-screen');
+        return next.length === s.stack.length ? s : { stack: next };
       });
     },
     openHubOverlay: (id, opts) => {

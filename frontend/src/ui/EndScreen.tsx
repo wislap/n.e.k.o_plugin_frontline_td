@@ -1,16 +1,18 @@
-// Assault match end overlay (M4): once MatchSummaryChannel reports `ended`,
-// shows the observer-relative outcome, match duration, and faction summary
-// counters in a frosted obsidian debrief card; Decision 4c-A routes pending
-// directive offers directly to the Command Hub. Uses useSnapshotValue.
-import { useCallback } from 'react';
+// Match end overlay (M4 / ARCH-05): once MatchSummaryChannel reports `ended`,
+// registers a non-dismissible `'end-screen'` overlay (receding + making HudShell
+// inert), traps Tab focus inside the frosted debrief dialog, and shows
+// observer-relative outcome, duration, summary counters, and settlement CTA.
+import { useCallback, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
-import { formatClock, matchOutcome } from '../../../client/match-info';
-import type { SimClient, SnapshotPair } from '../../../client/sim-client';
-import { useSnapshotValue } from '../../../client/use-snapshot';
-import { readChannel } from '../../../core/index';
-import { MatchSummaryChannel, type MatchSummary } from '../../../protocol/index';
-import type { EndSettlementSummary } from '../../../ui/hub/types';
-import { ActionButton, TacticalPanel, cx } from '../../../ui/kit/index';
+import { formatClock, matchOutcome } from '../client/match-info';
+import { isOverlayTopMost, overlayZIndex, useOverlayStore } from '../client/overlay-store';
+import type { SimClient, SnapshotPair } from '../client/sim-client';
+import { useSnapshotValue } from '../client/use-snapshot';
+import { readChannel } from '../core/index';
+import { MatchSummaryChannel, type MatchSummary } from '../protocol/index';
+import type { EndSettlementSummary } from './hub/index';
+import { ActionButton, TacticalPanel, cx } from './kit/index';
+import { useModalFocusTrap } from './use-modal-focus-trap';
 import styles from './EndScreen.module.css';
 
 interface EndSlice {
@@ -42,6 +44,8 @@ export function EndScreen({
   hasPendingOffer?: boolean | undefined;
 }) {
   const { t } = useTranslation();
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const stack = useOverlayStore((s) => s.stack);
 
   const selectEnd = useCallback((pair: SnapshotPair): EndSlice => {
     const latest = pair.latest;
@@ -57,6 +61,37 @@ export function EndScreen({
     end.summary !== null ? { ended: end.summary.ended ? 1 : 0, winner: end.summary.winner } : null,
     end.observer,
   );
+  const ended = end.summary !== null && outcome !== null;
+
+  useEffect(() => {
+    const store = useOverlayStore.getState();
+    if (ended) {
+      if (!store.stack.some((entry) => entry.id === 'end-screen')) {
+        store.openEndScreen();
+      }
+    } else if (store.stack.some((entry) => entry.id === 'end-screen')) {
+      store.closeEndScreen();
+    }
+  }, [ended]);
+
+  useEffect(() => {
+    return () => {
+      const store = useOverlayStore.getState();
+      if (store.stack.some((entry) => entry.id === 'end-screen')) {
+        store.closeEndScreen();
+      }
+    };
+  }, []);
+
+  const inStack = stack.some((entry) => entry.id === 'end-screen');
+  const isTopMost = inStack ? isOverlayTopMost(stack, 'end-screen') : stack.length === 0;
+  const zIndex = overlayZIndex(stack, 'end-screen');
+
+  useModalFocusTrap({
+    containerRef: dialogRef,
+    active: ended,
+    isTopMost,
+  });
 
   if (end.summary === null || outcome === null) {
     return null;
@@ -82,7 +117,16 @@ export function EndScreen({
   const panelTone = outcome === 'defeat' ? 'danger' : outcome === 'draw' ? 'warn' : 'mode';
 
   return (
-    <div className={styles['backdrop']}>
+    <div
+      ref={dialogRef}
+      className={styles['backdrop']}
+      role="dialog"
+      aria-modal="true"
+      aria-label={t(`end.${outcome}`)}
+      data-overlay-id="end-screen"
+      style={{ zIndex }}
+      inert={!isTopMost || undefined}
+    >
       <TacticalPanel
         tone={panelTone}
         className={cx(styles['card'], styles[`outcome-${outcome}`])}

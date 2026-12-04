@@ -1,9 +1,9 @@
 // Command Hub shell (ADR 0071): displays save slot status, read-only recovery
 // isolation, audit mail, project progress, sector cards, doctrines, and Deploy.
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { formatClock } from '../../client/match-info';
-import { useOverlayStore } from '../../client/overlay-store';
+import { useOverlayStore, type HubOverlayId, type OverlayEntry } from '../../client/overlay-store';
 import { ActionButton, cx } from '../kit/index';
 import { DirectiveOfferModal } from './DirectiveOfferModal';
 import styles from './HubScreen.module.css';
@@ -75,26 +75,26 @@ function SectorCard({
   );
 }
 
+function resolveOverlayLayer(
+  stack: readonly OverlayEntry[],
+  id: HubOverlayId,
+): { readonly zIndex: number; readonly isTopMost: boolean; readonly inert: boolean } {
+  const idx = stack.findIndex((e) => e.id === id);
+  const zIndex = idx >= 0 ? 1000 + idx * 10 : 1000;
+  const isTopMost = idx >= 0 ? stack[stack.length - 1]?.id === id : stack.length === 0;
+  return { zIndex, isTopMost, inert: !isTopMost };
+}
+
 export function HubScreen(props: HubScreenProps) {
   const { t } = useTranslation();
   const stack = useOverlayStore((s) => s.stack);
-  const [confirmAbandon, setConfirmAbandon] = useState(false);
+  const [confirmAbandonSaveId, setConfirmAbandonSaveId] = useState<string | null>(null);
+  const activeSaveKey = props.activeSaveId ?? '';
+  const confirmAbandon = confirmAbandonSaveId !== null && confirmAbandonSaveId === activeSaveKey;
 
-  const anyOverlayOpen = stack.length > 0;
+  const anyOverlayOpen = stack.length > 0 || props.pendingOffer !== null;
   const saveOpen = stack.some((e) => e.id === 'hub-save-manager');
   const mailOpen = stack.some((e) => e.id === 'hub-mail');
-  const hasOffer = props.pendingOffer !== null;
-
-  useEffect(() => {
-    const store = useOverlayStore.getState();
-    if (hasOffer) {
-      if (!store.stack.some((e) => e.id === 'hub-directive-offer')) {
-        store.openHubOverlay('hub-directive-offer', { dismissible: false });
-      }
-    } else if (store.stack.some((e) => e.id === 'hub-directive-offer')) {
-      store.closeHubOverlay('hub-directive-offer');
-    }
-  }, [hasOffer]);
 
   const tr = (key: string): string => t(key, { defaultValue: key });
   const isReadOnly =
@@ -114,6 +114,7 @@ export function HubScreen(props: HubScreenProps) {
       ? tr(selectedSector.lockedReasonKey)
       : t('hub.sector.locked');
   const openSaveManager = (): void => {
+    setConfirmAbandonSaveId(null);
     useOverlayStore.getState().openHubOverlay('hub-save-manager', { dismissible: true });
   };
   const openMailDrawer = (): void => {
@@ -129,14 +130,17 @@ export function HubScreen(props: HubScreenProps) {
   const recoveryMessage =
     props.readOnlyReason === 'corrupted'
       ? t('hub.save.corrupted_warning', { saveId: props.activeSaveId ?? '' })
-      : props.readOnlyReason === 'future_version' && props.incompatibleSaveWarning === undefined
-        ? t('hub.save.future_version_warning', { saveId: props.activeSaveId ?? '', version: '?' })
+      : props.readOnlyReason === 'future_version'
+        ? t('hub.save.future_version_warning', {
+            saveId: props.incompatibleSaveWarning?.saveId ?? props.activeSaveId ?? '',
+            version: props.incompatibleSaveWarning?.version ?? '?',
+          })
         : t('hub.save.incompatible_warning', {
             saveId: props.incompatibleSaveWarning?.saveId ?? props.activeSaveId ?? '',
             version: props.incompatibleSaveWarning?.version ?? '?',
           });
   const cancelAbandon = (): void => {
-    setConfirmAbandon(false);
+    setConfirmAbandonSaveId(null);
   };
 
   return (
@@ -275,7 +279,7 @@ export function HubScreen(props: HubScreenProps) {
                           size="sm"
                           disabled={isReadOnly}
                           onClick={() => {
-                            setConfirmAbandon(false);
+                            setConfirmAbandonSaveId(null);
                             props.onAbandonProject();
                           }}
                         >
@@ -292,7 +296,7 @@ export function HubScreen(props: HubScreenProps) {
                         if (proj.completed) {
                           props.onStartNewProject();
                         } else {
-                          setConfirmAbandon(true);
+                          setConfirmAbandonSaveId(activeSaveKey);
                         }
                       }}
                     >
@@ -430,15 +434,23 @@ export function HubScreen(props: HubScreenProps) {
         <DirectiveOfferModal
           offer={props.pendingOffer}
           onChooseDirective={props.onChooseDirective}
+          {...resolveOverlayLayer(stack, 'hub-directive-offer')}
         />
       )}
-      {saveOpen && <SaveManagerModal {...props} onClose={closeSaveManager} />}
+      {saveOpen && (
+        <SaveManagerModal
+          {...props}
+          onClose={closeSaveManager}
+          {...resolveOverlayLayer(stack, 'hub-save-manager')}
+        />
+      )}
       {mailOpen && (
         <MailDrawer
           mails={props.mails}
           unreadCount={props.unreadMailCount}
           onMarkMailRead={props.onMarkMailRead}
           onClose={closeMailDrawer}
+          {...resolveOverlayLayer(stack, 'hub-mail')}
         />
       )}
     </>
