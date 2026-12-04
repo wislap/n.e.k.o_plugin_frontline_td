@@ -1,5 +1,5 @@
 import type { ContentId } from '../core/index';
-import type { MetaCatalog, ScenarioDef } from '../content/index';
+import type { MetaCatalog, ScenarioDef } from '../content/meta';
 import type { MatchOutcome, MatchSummary } from '../protocol/index';
 import {
   CREDITS_CURRENCY_KEY,
@@ -207,17 +207,22 @@ export function settleMatch(
       const isSectorUnlocked = before.unlocked.includes(ctx.scenarioId);
       const alreadyConquered = campaign.conqueredSectors.includes(ctx.scenarioId);
 
+      let sectorCredits = 0;
+      let completionCredits = 0;
+
       if (outcome === 'victory' && isSectorUnlocked) {
         if (!alreadyConquered) {
           nextConquered = [...campaign.conqueredSectors, ctx.scenarioId];
-          rewardCredits += Math.max(0, Math.trunc(project.sectorRewardCredits));
+          sectorCredits = Math.max(0, Math.trunc(project.sectorRewardCredits));
         }
 
         const after = resolveAvailableSectors(project, nextConquered);
         if (!before.completed && after.completed) {
           campaignCompleted = true;
-          rewardCredits += Math.max(0, Math.trunc(project.completionRewardCredits));
+          completionCredits = Math.max(0, Math.trunc(project.completionRewardCredits));
         }
+
+        rewardCredits += sectorCredits + completionCredits;
 
         if (after.completed) {
           nextPendingOffer = null;
@@ -238,28 +243,44 @@ export function settleMatch(
         }
       }
 
-      const pushProjectMail = (mailId: ContentId): void => {
+      const pushProjectMail = (
+        mailId: ContentId,
+        params: Readonly<Record<string, string | number>>,
+      ): void => {
         if (metaCatalog.mails.byId(mailId) === undefined) {
           return;
         }
-        nextMailInbox = appendMailInstance(nextMailInbox, mailId, ctx.nowIso, {
-          scenario: ctx.scenarioId,
-          credits: rewardCredits,
-        });
+        nextMailInbox = appendMailInstance(nextMailInbox, mailId, ctx.nowIso, params);
       };
 
       if (outcome === 'victory') {
-        if (rewardCredits > 0) {
-          pushProjectMail(project.mails.sectorCleared);
+        if (sectorCredits > 0) {
+          pushProjectMail(project.mails.sectorCleared, {
+            scenarioId: scenario.id,
+            scenarioTitleKey: scenario.titleKey,
+            credits: sectorCredits,
+          });
         }
       } else if (outcome === 'draw') {
-        pushProjectMail(project.mails.sectorDraw);
+        pushProjectMail(project.mails.sectorDraw, {
+          scenarioId: scenario.id,
+          scenarioTitleKey: scenario.titleKey,
+        });
       } else {
-        pushProjectMail(project.mails.sectorFailed);
+        pushProjectMail(project.mails.sectorFailed, {
+          scenarioId: scenario.id,
+          scenarioTitleKey: scenario.titleKey,
+        });
       }
 
       if (campaignCompleted) {
-        pushProjectMail(project.mails.projectComplete);
+        pushProjectMail(project.mails.projectComplete, {
+          projectId: project.id,
+          projectTitleKey: project.titleKey,
+          scenarioId: scenario.id,
+          scenarioTitleKey: scenario.titleKey,
+          credits: completionCredits,
+        });
       }
     }
 

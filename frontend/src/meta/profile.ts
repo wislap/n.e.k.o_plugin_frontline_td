@@ -1,6 +1,7 @@
 import { parseContentId } from '../core/index';
 import type { ContentId } from '../core/index';
-import type { ContentDb, MetaCatalog } from '../content/index';
+import type { ContentDb } from '../content/index';
+import type { MetaCatalog } from '../content/meta';
 import type { MatchOutcome } from '../protocol/index';
 import { validateEquippedDoctrines } from './rules';
 
@@ -392,7 +393,10 @@ export function sanitizeProfile(
     return { profile: createDefaultProfile(), corrupted: true, sanitizedDroppedIds: false };
   }
 
-  const rawPerm = isPlainObject(raw['permanent']) ? raw['permanent'] : {};
+  if (!isPlainObject(raw['permanent'])) {
+    return { profile: createDefaultProfile(), corrupted: true, sanitizedDroppedIds: false };
+  }
+  const rawPerm = raw['permanent'];
   const rawStats = isPlainObject(rawPerm['stats']) ? rawPerm['stats'] : {};
   const tracker: DropTracker = { dropped: false };
   const unlockSets = collectValidUnlockSets(simDb, metaCatalog);

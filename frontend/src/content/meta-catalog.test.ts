@@ -1,5 +1,16 @@
 import { describe, expect, it } from 'vitest';
-import { contentId, evaluateStat, getStatDef, toFactionId } from '../core/index';
+import {
+  checkFootprintTerrain,
+  contentId,
+  evaluateFootprintTerrain,
+  evaluateStat,
+  getStatDef,
+  isSurfaceBuildableForClass,
+  overlapsAnyRect,
+  rectsOverlap,
+  toFactionId,
+} from '../core/index';
+import type { FootprintTerrainView } from '../core/index';
 import { CaptureSpeed } from '../features/capture/protocol';
 import {
   AttackDamage,
@@ -15,12 +26,14 @@ import { MoveSpeed } from '../features/movement/protocol';
 import { ProductionSpeed } from '../features/production/protocol';
 import { VisionRange } from '../features/vision/protocol';
 import { must } from '../testing/index';
-import { composeBaseScenarioSetup } from './compose-setup';
+import * as simContentBarrel from './index';
+import * as metaContentBarrel from './meta';
+import { composeBaseScenarioSetup } from './meta';
 import { proto01 } from './frontline_td/maps/proto_01';
-import { loadContent } from './load';
+import { loadContent } from './index';
 import { META_CATALOG_CONTENT, loadMetaCatalog } from './meta-catalog';
 import type { MetaCatalogSource } from './meta-catalog';
-import type { CampaignProjectDef, ModifierPackDef, ScenarioDef } from './meta-schema';
+import type { CampaignProjectDef, ModifierPackDef, ScenarioDef } from './meta';
 import { BASE_PACK_CONTENT, basePackManifest } from './packs';
 
 function metaWith(overrides: Partial<MetaCatalogSource>): MetaCatalogSource {
@@ -39,6 +52,12 @@ describe('ContentDb / MetaCatalog split & basePackManifest', () => {
     const manifest = basePackManifest();
     expect(manifest.id).toBe('frontline_td');
     expect(manifest.contentHash).toMatch(/^[0-9a-f]{16}$/);
+
+    // ARCH-04: sim content barrel must not re-export meta helpers; meta barrel owns them.
+    expect('loadMetaCatalog' in simContentBarrel).toBe(false);
+    expect('composeBaseScenarioSetup' in simContentBarrel).toBe(false);
+    expect(typeof metaContentBarrel.loadMetaCatalog).toBe('function');
+    expect(typeof metaContentBarrel.composeBaseScenarioSetup).toBe('function');
   });
 
   it('loads scenarios, doctrineGroups, modifierPacks, projects, and mails sorted alphabetically', () => {
@@ -618,5 +637,41 @@ describe('loadMetaCatalog cross-reference validation', () => {
         }),
       ),
     ).toThrow(/unknown mail/);
+  });
+});
+
+describe('core/placement-footprint shared validation (ARCH-08)', () => {
+  it('evaluates bounds, passability, ramps, flatness, deposit, and rect overlap consistently', () => {
+    const view: FootprintTerrainView = {
+      width: 6,
+      height: 6,
+      passable: (x, y) => !(x === 3 && y === 0),
+      heightAt: (x, y) => (x === 0 && y === 3 ? 2 : 1),
+      isRamp: (x, y) => x === 4 && y === 4,
+      depositAt: (x, y) => (x === 1 && y === 1 ? 5 : -1),
+    };
+
+    expect(evaluateFootprintTerrain({ x: 0, y: 0, w: 2, h: 2 }, view, -1).ok).toBe(true);
+    expect(checkFootprintTerrain({ x: 0, y: 0, w: 2, h: 2 }, view, 5)).toBe('ok');
+    expect(checkFootprintTerrain({ x: 0, y: 0, w: 2, h: 2 }, view, 7)).toBe('needs_deposit');
+    expect(checkFootprintTerrain({ x: 5, y: 0, w: 2, h: 2 }, view, -1)).toBe('out_of_bounds');
+    expect(checkFootprintTerrain({ x: 0, y: 0, w: 0, h: 2 }, view, -1)).toBe('out_of_bounds');
+    expect(checkFootprintTerrain({ x: 2, y: 0, w: 2, h: 2 }, view, -1)).toBe('terrain');
+    expect(checkFootprintTerrain({ x: 3, y: 3, w: 2, h: 2 }, view, -1)).toBe('terrain');
+    expect(checkFootprintTerrain({ x: 0, y: 2, w: 2, h: 2 }, view, -1)).toBe('uneven');
+
+    expect(isSurfaceBuildableForClass({ costs: [10], visual: 'meadow' }, 0)).toBe(true);
+    expect(isSurfaceBuildableForClass({ costs: [30], visual: 'shallow_water' }, 0)).toBe(false);
+    expect(isSurfaceBuildableForClass({ costs: [-1], visual: 'rock' }, 0)).toBe(false);
+    expect(isSurfaceBuildableForClass(undefined, 0)).toBe(false);
+
+    expect(rectsOverlap({ x: 0, y: 0, w: 2, h: 2 }, { x: 1, y: 1, w: 2, h: 2 })).toBe(true);
+    expect(rectsOverlap({ x: 0, y: 0, w: 2, h: 2 }, { x: 2, y: 0, w: 2, h: 2 })).toBe(false);
+    expect(
+      overlapsAnyRect({ x: 1, y: 1, w: 2, h: 2 }, [
+        { x: 5, y: 5, w: 1, h: 1 },
+        { x: 2, y: 2, w: 1, h: 1 },
+      ]),
+    ).toBe(true);
   });
 });
