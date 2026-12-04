@@ -1,5 +1,4 @@
 import { useEffect } from 'react';
-import { useTranslation } from 'react-i18next';
 import type { SimClient } from '../client/sim-client';
 import { localName, type ContentDb, type ResolvedMap } from '../content/index';
 import type { PanTracker } from '../input/pan';
@@ -7,12 +6,13 @@ import { subscribeGhostSync, usePausePlanStore } from '../features/construction/
 import { readTerrainHeights } from '../features/terrain/render/index';
 import { EndScreen } from '../modes/assault/ui/EndScreen';
 import { GameCanvas } from '../render/GameCanvas';
+import type { EndSettlementSummary } from '../ui/hub/index';
+import { ErrorBoundary } from '../ui/ErrorBoundary';
+import { Hud } from '../ui/Hud';
 import { CANVAS_INTENTS } from './canvas-intents';
 import { HUD_PANELS } from './hud-panels';
 import { SCENE_LAYERS } from './scene-layers';
 import { subscribeSelectionPruning } from './selection-pruning';
-import { ErrorBoundary } from '../ui/ErrorBoundary';
-import { Hud } from '../ui/Hud';
 
 export function App({
   client,
@@ -20,6 +20,9 @@ export function App({
   map,
   panTracker,
   onRestart,
+  onExitToHub,
+  settlementSummary,
+  hasPendingOffer,
   isHostile,
   isInputBlocked,
   onPointerCancelReady,
@@ -31,6 +34,9 @@ export function App({
   map: ResolvedMap;
   panTracker: PanTracker;
   onRestart: () => void;
+  onExitToHub?: (() => void) | undefined;
+  settlementSummary?: EndSettlementSummary | null | undefined;
+  hasPendingOffer?: boolean | undefined;
   // Hostility from the match relations (observer, faction) → bool.
   isHostile: (observer: number, faction: number) => boolean;
   isInputBlocked?: (() => boolean) | undefined;
@@ -38,7 +44,6 @@ export function App({
   onContextLost?: (() => void) | undefined;
   onContextRestored?: (() => void) | undefined;
 }) {
-  const { t } = useTranslation();
   const pauseDraftCount = usePausePlanStore(
     (s) =>
       s.placements.filter((p) => !p.flushed).length +
@@ -46,10 +51,6 @@ export function App({
       s.deactivates.length +
       s.cancels.length,
   );
-
-  useEffect(() => {
-    document.title = t('app.title');
-  }, [t]);
 
   useEffect(() => subscribeSelectionPruning(client), [client]);
   useEffect(() => subscribeGhostSync({ client, db, map, isHostile }), [client, db, map, isHostile]);
@@ -76,9 +77,18 @@ export function App({
           db={db}
           map={map}
           isHostile={isHostile}
-          modeUi={<EndScreen client={client} onRestart={onRestart} />}
+          modeUi={
+            <EndScreen
+              client={client}
+              onRestart={onRestart}
+              onExitToHub={onExitToHub}
+              settlementSummary={settlementSummary}
+              hasPendingOffer={hasPendingOffer}
+            />
+          }
           panels={HUD_PANELS}
           onRestart={onRestart}
+          onExitToHub={onExitToHub}
           mapName={localName(map.id)}
           pauseDraftCount={pauseDraftCount}
         />

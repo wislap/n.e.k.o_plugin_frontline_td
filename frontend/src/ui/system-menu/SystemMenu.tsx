@@ -17,12 +17,14 @@ import styles from './SystemMenu.module.css';
 
 export interface SystemMenuProps {
   readonly onRestart: () => void;
+  readonly onExitToHub?: (() => void) | undefined;
   readonly mapName?: string | undefined;
   readonly pauseDraftCount?: number | undefined;
 }
 
 type OverlayView = 'pause' | 'settings';
 type MotionDir = 'open' | 'forward' | 'back';
+type ConfirmKind = 'restart' | 'exit';
 
 interface LeavingLayer {
   readonly view: OverlayView;
@@ -31,7 +33,8 @@ interface LeavingLayer {
   readonly tick: number;
 }
 
-const HUB_ITEMS = ['resume', 'settings', 'restart'] as const;
+const HUB_ITEMS_BASE = ['resume', 'settings', 'restart'] as const;
+const HUB_ITEMS_WITH_EXIT = ['resume', 'settings', 'restart', 'exit'] as const;
 const EXIT_DURATION_MS = 185;
 const FOCUSABLE_SELECTOR =
   'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [href], [tabindex]:not([tabindex="-1"])';
@@ -56,6 +59,7 @@ function buildTelemetry(mapName: string | undefined, tick: number): string {
 
 function PauseHubCard({
   onRestart,
+  onExitToHub,
   mapName,
   pauseDraftCount = 0,
   dir,
@@ -72,12 +76,16 @@ function PauseHubCard({
   const liveWillResume = useOverlayStore((s) => s.willResumeOnClose);
   const escKey = useActionPrimaryKey('global.escape');
   const liveTick = useRuntimeStore((s) => s.stats?.tick ?? 0);
-  const [confirmRestart, setConfirmRestart] = useState(false);
+  const [confirmAction, setConfirmAction] = useState<ConfirmKind | null>(null);
   const [focusedIndex, setFocusedIndex] = useState(0);
   const cardRef = useRef<HTMLElement>(null);
-  const itemRefs = useRef<(HTMLButtonElement | null)[]>([null, null, null]);
-  const cancelConfirmRef = useRef<HTMLButtonElement>(null);
-  const wasConfirmRef = useRef(false);
+  const itemRefs = useRef<(HTMLButtonElement | null)[]>([null, null, null, null]);
+  const cancelConfirmRefs = useRef<Record<ConfirmKind, HTMLButtonElement | null>>({
+    restart: null,
+    exit: null,
+  });
+  const lastConfirmRef = useRef<ConfirmKind | null>(null);
+  const hubItems = onExitToHub !== undefined ? HUB_ITEMS_WITH_EXIT : HUB_ITEMS_BASE;
 
   const willResumeOnClose = frozenWillResume ?? liveWillResume;
   const tick = frozenTick ?? liveTick;
@@ -93,27 +101,28 @@ function PauseHubCard({
     if (isLeaving) {
       return;
     }
-    if (confirmRestart) {
-      wasConfirmRef.current = true;
-      cancelConfirmRef.current?.focus();
-    } else if (wasConfirmRef.current) {
-      wasConfirmRef.current = false;
-      itemRefs.current[2]?.focus();
+    if (confirmAction !== null) {
+      lastConfirmRef.current = confirmAction;
+      cancelConfirmRefs.current[confirmAction]?.focus();
+    } else if (lastConfirmRef.current !== null) {
+      const targetIndex = lastConfirmRef.current === 'exit' ? 3 : 2;
+      lastConfirmRef.current = null;
+      itemRefs.current[targetIndex]?.focus();
     }
-  }, [confirmRestart, isLeaving]);
+  }, [confirmAction, isLeaving]);
 
   useEffect(() => {
-    if (!confirmRestart || isLeaving) {
+    if (confirmAction === null || isLeaving) {
       return;
     }
     return useOverlayStore.getState().registerEscapeInterceptor(() => {
-      setConfirmRestart(false);
+      setConfirmAction(null);
       return true;
     });
-  }, [confirmRestart, isLeaving]);
+  }, [confirmAction, isLeaving]);
 
   useEffect(() => {
-    if (confirmRestart || isLeaving) {
+    if (confirmAction !== null || isLeaving) {
       return;
     }
     const onKeyDown = (event: KeyboardEvent): void => {
@@ -122,12 +131,12 @@ function PauseHubCard({
       }
       if (event.code === 'ArrowDown') {
         event.preventDefault();
-        const next = (focusedIndex + 1) % HUB_ITEMS.length;
+        const next = (focusedIndex + 1) % hubItems.length;
         setFocusedIndex(next);
         itemRefs.current[next]?.focus();
       } else if (event.code === 'ArrowUp') {
         event.preventDefault();
-        const next = (focusedIndex - 1 + HUB_ITEMS.length) % HUB_ITEMS.length;
+        const next = (focusedIndex - 1 + hubItems.length) % hubItems.length;
         setFocusedIndex(next);
         itemRefs.current[next]?.focus();
       } else if (event.code === 'Enter') {
@@ -143,7 +152,7 @@ function PauseHubCard({
     return () => {
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [confirmRestart, focusedIndex, isLeaving]);
+  }, [confirmAction, focusedIndex, hubItems.length, isLeaving]);
 
   const tacticalPaused = !willResumeOnClose;
   const telemetry = buildTelemetry(mapName, tick);
@@ -153,6 +162,62 @@ function PauseHubCard({
     : dir === 'back'
       ? styles['pauseEnterBack']
       : styles['pauseEnterOpen'];
+
+  const renderConfirmDrawer = (kind: ConfirmKind) => {
+    const open = confirmAction === kind;
+    return (
+      <div
+        className={cx(styles['confirmCollapse'], open && styles['confirmCollapseOpen'])}
+        aria-hidden={!open}
+        inert={!open}
+      >
+        <div className={styles['confirmCollapseInner']}>
+          <div className={styles['confirmBox']} role={open ? 'alert' : undefined}>
+            <p className={styles['confirmText']}>
+              {t(kind === 'exit' ? 'menu.exit_to_hub_confirm_hint' : 'menu.restart_confirm_hint')}
+            </p>
+            <div className={styles['confirmRow']}>
+              <button
+                ref={(el) => {
+                  cancelConfirmRefs.current[kind] = el;
+                }}
+                type="button"
+                className={styles['pauseConfirmCancel']}
+                onClick={() => {
+                  setConfirmAction(null);
+                }}
+              >
+                {t('menu.cancel')}
+              </button>
+              <button
+                type="button"
+                className={styles['pauseConfirmDanger']}
+                onClick={() => {
+                  setConfirmAction(null);
+                  if (kind === 'exit') {
+                    onExitToHub?.();
+                  } else {
+                    onRestart();
+                  }
+                }}
+              >
+                {t(kind === 'exit' ? 'menu.exit_to_hub_confirm_btn' : 'menu.restart_confirm_btn')}
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  const focusHandlers = (index: number) => ({
+    onFocus: () => {
+      setFocusedIndex(index);
+    },
+    onMouseEnter: () => {
+      setFocusedIndex(index);
+    },
+  });
 
   return (
     <aside ref={cardRef} className={cx(styles['pauseFloat'], motionClass)}>
@@ -175,17 +240,12 @@ function PauseHubCard({
           ref={(el) => {
             itemRefs.current[0] = el;
           }}
+          {...focusHandlers(0)}
           type="button"
           className={cx(
             styles['hubPrimaryBtn'],
             focusedIndex === 0 && styles['hubPrimaryBtnActive'],
           )}
-          onFocus={() => {
-            setFocusedIndex(0);
-          }}
-          onMouseEnter={() => {
-            setFocusedIndex(0);
-          }}
           onClick={() => {
             useOverlayStore.getState().closeAll();
           }}
@@ -198,14 +258,9 @@ function PauseHubCard({
           ref={(el) => {
             itemRefs.current[1] = el;
           }}
+          {...focusHandlers(1)}
           type="button"
           className={cx(styles['hubRowBtn'], focusedIndex === 1 && styles['hubRowBtnActive'])}
-          onFocus={() => {
-            setFocusedIndex(1);
-          }}
-          onMouseEnter={() => {
-            setFocusedIndex(1);
-          }}
           onClick={() => {
             useOverlayStore.getState().openSettings();
           }}
@@ -213,56 +268,50 @@ function PauseHubCard({
           <span>{t('menu.settings')}</span>
         </button>
 
-        {confirmRestart ? (
-          <div className={styles['confirmBox']} role="alert">
-            <p className={styles['confirmText']}>{t('menu.restart_confirm_hint')}</p>
-            <div className={styles['confirmRow']}>
-              <button
-                ref={cancelConfirmRef}
-                type="button"
-                className={styles['pauseConfirmCancel']}
-                onClick={() => {
-                  setConfirmRestart(false);
-                }}
-              >
-                {t('menu.cancel')}
-              </button>
-              <button
-                type="button"
-                className={styles['pauseConfirmDanger']}
-                onClick={() => {
-                  setConfirmRestart(false);
-                  onRestart();
-                }}
-              >
-                {t('menu.restart_confirm_btn')}
-              </button>
-            </div>
-          </div>
-        ) : (
+        <div className={styles['hubActionGroup']}>
           <button
             ref={(el) => {
               itemRefs.current[2] = el;
             }}
+            {...focusHandlers(2)}
             type="button"
+            aria-expanded={confirmAction === 'restart'}
             className={cx(
               styles['hubRowBtn'],
               styles['hubRowDanger'],
               focusedIndex === 2 && styles['hubRowBtnActive'],
-              focusedIndex === 2 && styles['hubRowDangerActive'],
+              (focusedIndex === 2 || confirmAction === 'restart') && styles['hubRowDangerActive'],
             )}
-            onFocus={() => {
-              setFocusedIndex(2);
-            }}
-            onMouseEnter={() => {
-              setFocusedIndex(2);
-            }}
             onClick={() => {
-              setConfirmRestart(true);
+              setConfirmAction((prev) => (prev === 'restart' ? null : 'restart'));
             }}
           >
             <span>{t('menu.restart')}</span>
           </button>
+          {renderConfirmDrawer('restart')}
+        </div>
+
+        {onExitToHub !== undefined && (
+          <div className={styles['hubActionGroup']}>
+            <button
+              ref={(el) => {
+                itemRefs.current[3] = el;
+              }}
+              {...focusHandlers(3)}
+              type="button"
+              aria-expanded={confirmAction === 'exit'}
+              className={cx(
+                styles['hubRowBtn'],
+                (focusedIndex === 3 || confirmAction === 'exit') && styles['hubRowBtnActive'],
+              )}
+              onClick={() => {
+                setConfirmAction((prev) => (prev === 'exit' ? null : 'exit'));
+              }}
+            >
+              <span>{t('menu.exit_to_hub')}</span>
+            </button>
+            {renderConfirmDrawer('exit')}
+          </div>
         )}
       </div>
     </aside>
@@ -277,6 +326,7 @@ function SettingsWorkspace({
   readonly isLeaving: boolean;
 }) {
   const { t } = useTranslation();
+  const hasPauseUnderneath = useOverlayStore((s) => s.stack.some((e) => e.id === 'pause'));
   const escKey = useActionPrimaryKey('global.escape');
   const isWide = tab === 'controls';
   const section = SETTINGS_SECTIONS.find((entry) => entry.id === tab) ?? SETTINGS_SECTIONS[0];
@@ -334,7 +384,7 @@ function SettingsWorkspace({
         >
           <span className={styles['backLabel']}>
             <IconChevronLeft size={12} />
-            <span>{t('settings.back_to_pause')}</span>
+            <span>{t(hasPauseUnderneath ? 'settings.back_to_pause' : 'settings.back')}</span>
           </span>
           <span className={styles['railEscPill']}>{escKey}</span>
         </button>
@@ -382,7 +432,11 @@ function SettingsWorkspace({
             isLeaving || section === undefined ? undefined : `settings-tab-${section.id}`
           }
         >
-          {section !== undefined && <section.Component />}
+          {section !== undefined && (
+            <div key={section.id} className={isLeaving ? undefined : styles['sectionContent']}>
+              <section.Component />
+            </div>
+          )}
         </div>
       </main>
     </div>
