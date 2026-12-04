@@ -66,12 +66,12 @@ export function finishDemolition(
       })
       .filter((r) => r.milli > 0);
     spawnSalvage(ctx, (fac.id[id] ?? 0) as FactionId, pos.x[id] ?? 0, pos.y[id] ?? 0, refunds);
+    env.pendingDespawn.add(id);
     // Capture points never vanish from the map: demolishing a buildable
     // capture structure collapses it back into a neutral blocking ruin.
     if (kind.capture !== undefined) {
       spawnRuin(env, ctx, kind, sx, sy);
     } else {
-      env.pendingDespawn.add(id);
       setFootprintBlocked(env, kind, sx, sy, false);
     }
   }
@@ -100,10 +100,10 @@ export function cancelSite(
       pos.y[id] ?? 0,
       siteRefund(ctx, id),
     );
+    env.pendingDespawn.add(id);
     if (kind.capture !== undefined) {
       spawnRuin(env, ctx, kind, sx, sy);
     } else {
-      env.pendingDespawn.add(id);
       setFootprintBlocked(env, kind, sx, sy, false);
     }
   }

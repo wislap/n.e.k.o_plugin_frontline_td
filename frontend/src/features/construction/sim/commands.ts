@@ -26,7 +26,7 @@ import {
   Structure,
 } from './components';
 import type { ConstructionEnv } from './env';
-import { placementRule, placementView } from './env';
+import { hasRawBlockedFootprint, hostileExclusionHit, placementRule, placementView } from './env';
 import { cancelSite } from './lifecycle';
 import { cancelRoadSegment } from './roads';
 import {
@@ -72,7 +72,29 @@ export function registerConstructionCommands(
     if (!payload.blueprint) {
       const rc = checkRange(rule, payload.x, payload.y, view);
       if (rc !== 'ok') {
+        if (
+          rc === 'hostile_zone' &&
+          env.visible !== undefined &&
+          !hostileExclusionHit(
+            env,
+            ctx,
+            issuer,
+            payload.x + Math.floor(rule.w / 2),
+            payload.y + Math.floor(rule.h / 2),
+            true,
+          )
+        ) {
+          ctx.reject('no_vision');
+          return;
+        }
         ctx.reject(rc);
+        return;
+      }
+      // Authoritative raw occupancy guard: placementView.blocked() masks fogged
+      // cells so unseen enemies aren't leaked during footprint checks, but a
+      // direct live spawn must never overlap an unseen structure on a fog edge.
+      if (hasRawBlockedFootprint(env, kind, payload.x, payload.y)) {
+        ctx.reject('no_vision');
         return;
       }
       if (moversInside(ctx, kind, payload.x, payload.y)) {
@@ -110,6 +132,7 @@ export function registerConstructionCommands(
       const id = ctx.resolve(h as EntityHandle);
       if (
         id === null ||
+        ctx.isPendingDespawn(id) ||
         !ctx.has(Blueprint, id) ||
         (fac.id[id] ?? 0) !== issuer ||
         (bp.activated[id] ?? 0) !== 0
@@ -149,6 +172,7 @@ export function registerConstructionCommands(
       const id = ctx.resolve(h as EntityHandle);
       if (
         id === null ||
+        ctx.isPendingDespawn(id) ||
         !ctx.has(Blueprint, id) ||
         (fac.id[id] ?? 0) !== issuer ||
         (bp.activated[id] ?? 0) !== 1
@@ -181,7 +205,7 @@ export function registerConstructionCommands(
     for (const h of new Set(payload.targets)) {
       const handle = h as EntityHandle;
       const id = ctx.resolve(handle);
-      if (id === null || (fac.id[id] ?? -1) !== issuer) {
+      if (id === null || ctx.isPendingDespawn(id) || (fac.id[id] ?? -1) !== issuer) {
         continue;
       }
       if (ctx.has(RoadSegment, id)) {

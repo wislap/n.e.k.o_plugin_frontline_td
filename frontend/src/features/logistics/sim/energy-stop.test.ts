@@ -8,6 +8,8 @@ import type { EntityHandle, FactionModifierInput } from '../../../core/index';
 import { evaluateStat, toTick } from '../../../core/index';
 import type { SimModule } from '../../../kernel/index';
 import { MoveCommand, MoveSpeed, Position } from '../../movement/sim/index';
+import { ConsumeIntent } from '../protocol';
+import { EnergyEmptyModifier } from './components';
 import { CYCLE, ENERGY, F1, buildWorld, moverParts, nodeParts, run, storeInit } from './test-world';
 
 const db = loadContent();
@@ -95,5 +97,42 @@ describe('energy blackout is a hard stop', () => {
 
     expect(buildCase(60000)).toBeGreaterThan(1.5);
     expect(buildCase(0)).toBe(0);
+  });
+
+  it('applies EnergyEmptyModifier immediately on non-cycle ConsumeIntent 0-crossing (P1-03)', () => {
+    const w = buildWorld({
+      rows: FLAT,
+      entities: [
+        { parts: nodeParts(4, 4, WAREHOUSE) },
+        {
+          parts: moverParts(6, 6, storeInit([{ cargo: ENERGY, cap: 60000, amt: 1000, cls: 0 }])),
+        },
+      ],
+    });
+    w.modules.push({
+      id: 'frontline_td:test.drain_energy_mid_cycle',
+      install(builder) {
+        builder.system({
+          id: 'frontline_td:test.drain_energy_mid_cycle.sys',
+          phase: 'resolve',
+          emits: [ConsumeIntent],
+          run(ctx) {
+            if (ctx.tick === 3) {
+              ctx.emit(ConsumeIntent, {
+                handle: Number(w.handles[1] ?? 0),
+                cargo: ENERGY,
+                amount: 1000,
+              });
+            }
+          },
+        });
+      },
+    });
+    w.open();
+    // Run to tick 4 (mid-cycle, well before tick 20 allocate): ConsumeIntent on tick 3
+    // must sync EnergyEmptyModifier immediately at end of tick 3.
+    run(w.sim, 4);
+    const insp = w.sim.inspect(F1, w.handles[1] ?? (0 as EntityHandle));
+    expect(insp?.modifiers.map((m) => m.source)).toContain(EnergyEmptyModifier.id);
   });
 });

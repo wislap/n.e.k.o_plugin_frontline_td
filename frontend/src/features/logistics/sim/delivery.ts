@@ -13,6 +13,7 @@ import {
   UNMET_NO_STOCK,
 } from '../protocol';
 import { INF, firstBrokePayer, qMax, travelCost, treePath, type BudgetTree } from './alloc';
+import { isLiveOperationalNode } from './attach';
 import { CARGO_SLOTS, CargoStore } from './components';
 import type { Attach, FactionState, LogisticsEnv } from './env';
 import { chargeLastMile, chargeLink, flowTree, type Demand, type DirFlow } from './flow';
@@ -46,7 +47,7 @@ export function pickBetterFailure(
 export function pathAllocationCap(
   topo: FactionTopo,
   flow: DirFlow,
-  capDir: readonly number[],
+  capBySide: readonly number[],
   red: readonly number[],
   path: readonly { payer: number; link: number }[],
   attach: Attach,
@@ -61,10 +62,12 @@ export function pathAllocationCap(
     if (l === undefined) {
       continue;
     }
-    // Cap this allocation at the payer's remaining budget share AND
-    // the link's remaining intercepted volume for the cycle.
+    // Cap this allocation at the active traversal payer's remaining budget
+    // share AND that payer's remaining intercepted volume for the cycle.
+    const side: 0 | 1 = payer === l.a ? 0 : 1;
+    const slot = link * 2 + side;
     const payerQ = qMax(flow.budgets[payer] ?? 0, l.cost, nodeLoads[payer] ?? 1, l.m);
-    const linkLeft = Math.max(0, (capDir[link] ?? 0) - (flow.vol[link] ?? 0));
+    const linkLeft = Math.max(0, (capBySide[slot] ?? 0) - (flow.sideVol[slot] ?? 0));
     const qm = Math.min(payerQ, linkLeft);
     if (qm < capQ) {
       capQ = qm;
@@ -95,9 +98,8 @@ export function deliverDemandToTarget(
   topo: FactionTopo,
   state: FactionState,
   full: BudgetTree,
-  fullB: readonly number[],
   outF: DirFlow,
-  capOut: readonly number[],
+  capBySide: readonly number[],
   red: readonly number[],
   nodeLoads: readonly number[],
   d: Demand,
@@ -158,7 +160,7 @@ export function deliverDemandToTarget(
       const { capQ, bneck, intercepted } = pathAllocationCap(
         topo,
         outF,
-        capOut,
+        capBySide,
         red,
         path,
         attach,
@@ -182,7 +184,8 @@ export function deliverDemandToTarget(
         if (l === undefined) {
           continue;
         }
-        chargeLink(outF, fullB, payer, link, travelCost(l.cost, q, nodeLoads[payer] ?? 1, l.m), q);
+        const side: 0 | 1 = payer === l.a ? 0 : 1;
+        chargeLink(outF, payer, link, side, travelCost(l.cost, q, nodeLoads[payer] ?? 1, l.m), q);
       }
       if (attach.lastMile > 0) {
         chargeLastMile(
@@ -199,10 +202,15 @@ export function deliverDemandToTarget(
     if (need <= 0) {
       break;
     }
-    const nodeId = topo.nodes[attach.node]?.id;
-    if (nodeId === undefined || !ctx.has(CargoStore, nodeId as EntityId)) {
+    const node = topo.nodes[attach.node];
+    if (
+      node === undefined ||
+      !isLiveOperationalNode(ctx, node) ||
+      !ctx.has(CargoStore, node.id as EntityId)
+    ) {
       continue;
     }
+    const nodeId = node.id;
     for (let i = 0; i < CARGO_SLOTS && need > 0; i++) {
       if (nodeId === d.id && i === d.slot) {
         continue;

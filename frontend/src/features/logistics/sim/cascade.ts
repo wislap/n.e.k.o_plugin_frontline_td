@@ -4,6 +4,7 @@
 import type { EntityId } from '../../../core/index';
 import type { SystemContext } from '../../../kernel/index';
 import { CARGO_RESERVE } from '../protocol';
+import { isLiveOperationalNode } from './attach';
 import { CARGO_SLOTS, CargoStore, FixedAttach, LogisticsNode, SiteStore } from './components';
 import type { Attach, LogisticsEnv } from './env';
 import { sget } from './slots';
@@ -73,7 +74,7 @@ export function nodeCanSupplyEnergy(
   lastMile: number,
 ): boolean {
   const node = topo.nodes[nodeIdx];
-  if (node === undefined) {
+  if (node === undefined || !isLiveOperationalNode(ctx, node)) {
     return false;
   }
   if (node.vehicles <= 0 && lastMile > 0) {

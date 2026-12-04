@@ -31,6 +31,8 @@ import type { ConstructionEnv } from './env';
 import {
   footprintCells,
   freeReservation,
+  hasRawBlockedFootprint,
+  hostileExclusionHit,
   ownStructureAt,
   placementRule,
   placementView,
@@ -153,6 +155,9 @@ export function moversInside(
   const x1 = x + kind.footprint.w;
   const y1 = y + kind.footprint.h;
   for (const id of ctx.query([Mover, Position])) {
+    if (ctx.isPendingDespawn(id as EntityId)) {
+      continue;
+    }
     const px = pos.x[id] ?? 0;
     const py = pos.y[id] ?? 0;
     if (px >= x && px < x1 && py >= y && py < y1) {
@@ -253,6 +258,9 @@ function visibleMoverInside(
   const x1 = x + kind.footprint.w;
   const y1 = y + kind.footprint.h;
   for (const id of ctx.query([Mover, Position])) {
+    if (ctx.isPendingDespawn(id as EntityId)) {
+      continue;
+    }
     const px = pos.x[id] ?? 0;
     const py = pos.y[id] ?? 0;
     if (px >= x && px < x1 && py >= y && py < y1) {
@@ -299,11 +307,24 @@ export function sanitizeWaitingReason(
   ) {
     return 'no_vision';
   }
+  if (
+    rawReason === 'hostile_zone' &&
+    !hostileExclusionHit(
+      env,
+      ctx,
+      observer,
+      x + Math.floor(kind.footprint.w / 2),
+      y + Math.floor(kind.footprint.h / 2),
+      true,
+    )
+  ) {
+    return 'no_vision';
+  }
   return rawReason;
 }
 
 // Can a build start here for this faction? Returns null when it can, or
-// the first blocking reason (footprint, then range, then movers).
+// the first blocking reason (footprint, then range, then raw occupancy, then movers).
 // `exceptId` ignores that blueprint's own reservation.
 export function buildBlocker(
   env: ConstructionEnv,
@@ -334,6 +355,9 @@ export function buildBlocker(
   const rc = checkRange(rule, x, y, view);
   if (rc !== 'ok') {
     return rc;
+  }
+  if (hasRawBlockedFootprint(env, kind, x, y)) {
+    return 'occupied';
   }
   return moversInside(ctx, kind, x, y) ? 'units_in_way' : null;
 }

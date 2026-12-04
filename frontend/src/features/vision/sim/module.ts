@@ -241,7 +241,10 @@ export function createVisionModule(
           const factions = ctx.factions();
           const sources: { f: number; cx: number; cy: number; r: number }[] = [];
           for (const id of ctx.query([Vision, Faction, InWorld])) {
-            if (ctx.has(UnderConstruction, id as EntityId)) {
+            if (
+              ctx.has(UnderConstruction, id as EntityId) ||
+              ctx.isPendingDespawn(id as EntityId)
+            ) {
               continue;
             }
             const baseRadius = vis.radius[id] ?? 0;
@@ -287,6 +290,32 @@ export function createVisionModule(
           }
         };
 
+        const pruneDeadMemory = (ctx: SystemContext, factions: readonly FactionId[]): void => {
+          for (const f of factions) {
+            const mem = memoryOf(Number(f));
+            for (const [handleKey, row] of [...mem.entries()]) {
+              // Keyed by EntityHandle (ADR 0040): recycled entity IDs do not
+              // collide with or overwrite remembered dead structures.
+              const live = ctx.resolve(handleKey as EntityHandle);
+              if (
+                live !== null &&
+                !ctx.isPendingDespawn(live) &&
+                ctx.has(Structure, live) &&
+                ctx.has(InWorld, live)
+              ) {
+                continue;
+              }
+              const kind = db.structures.byIndex(row.kind);
+              if (
+                kind !== undefined &&
+                footprintVisible(ctx, f, row.x, row.y, kind.footprint.w, kind.footprint.h)
+              ) {
+                mem.delete(handleKey);
+              }
+            }
+          }
+        };
+
         builder.system({
           id: 'frontline_td:vision.recompute',
           phase: 'capture_fog',
@@ -295,6 +324,10 @@ export function createVisionModule(
             const fac = ctx.read(Faction);
             const st = ctx.read(Structure);
             const factions = ctx.factions();
+            // Prune dead entries against pre-downgrade visibility first so
+            // mutual kills do not leave permanent phantom ghosts after the
+            // sight disc downgrades 2 -> 1.
+            pruneDeadMemory(ctx, factions);
             stampSightDiscs(ctx);
 
             // Memory: (re)record non-own structures with any visible
@@ -304,6 +337,9 @@ export function createVisionModule(
             for (const f of factions) {
               const mem = memoryOf(Number(f));
               for (const id of ctx.query([Structure, InWorld])) {
+                if (ctx.isPendingDespawn(id as EntityId)) {
+                  continue;
+                }
                 // Ruins carry no Faction — record them as faction 0
                 // instead of reading a recycled slot (ADR 0040).
                 const owner = ctx.has(Faction, id as EntityId) ? (fac.id[id] ?? 0) : 0;
@@ -330,22 +366,9 @@ export function createVisionModule(
                   });
                 }
               }
-              for (const [handleKey, row] of [...mem.entries()]) {
-                // Keyed by EntityHandle (ADR 0040): recycled entity IDs do not
-                // collide with or overwrite remembered dead structures.
-                const live = ctx.resolve(handleKey as EntityHandle);
-                if (live !== null && ctx.has(Structure, live) && ctx.has(InWorld, live)) {
-                  continue;
-                }
-                const kind = db.structures.byIndex(row.kind);
-                if (
-                  kind !== undefined &&
-                  footprintVisible(ctx, f, row.x, row.y, kind.footprint.w, kind.footprint.h)
-                ) {
-                  mem.delete(handleKey);
-                }
-              }
             }
+            // Drop dead entries newly revealed by the updated sight discs.
+            pruneDeadMemory(ctx, factions);
             seeded = true;
           },
         });

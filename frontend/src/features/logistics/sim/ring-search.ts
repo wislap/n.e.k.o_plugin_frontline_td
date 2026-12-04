@@ -5,12 +5,15 @@
 // rebuild neither allocates per node nor recomputes edge costs across
 // the overlapping searches. Distances and expansion order are
 // bit-identical to the generic pathing dijkstra.
+import type { EntityHandle } from '../../../core/index';
 import { UNREACHABLE, DIR_ORDER } from '../../pathing/sim/index';
 import type { TerrainApi } from '../../terrain/sim/index';
 
 export interface TopoNode {
   // Entity id; also the deterministic sort key.
   id: number;
+  // Generational handle captured when the node was collected (omitted on synthetic/unit-test nodes).
+  handle?: EntityHandle;
   x: number;
   y: number;
   // Path-cost bound for links (cost units).

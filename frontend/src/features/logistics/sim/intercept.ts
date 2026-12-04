@@ -2,7 +2,7 @@
 // in-world interceptors whose position lies within corridorWidth of any
 // polyline cell centre, with a bounding-box prefilter. The sum is an
 // integer accumulation in entity-id query order — order-independent.
-import type { FactionId } from '../../../core/index';
+import type { EntityId, FactionId } from '../../../core/index';
 import type { SystemContext } from '../../../kernel/index';
 import { Faction, InWorld } from '../../../kernel/index';
 import { Position } from '../../movement/sim/index';
@@ -24,7 +24,10 @@ export function interceptReductions(
   const fac = ctx.read(Faction);
   const units: { x: number; y: number; s: number }[] = [];
   for (const id of ctx.query([Interceptor, Position, InWorld, Faction])) {
-    if (!ctx.isHostile(faction, (fac.id[id] ?? 0) as FactionId)) {
+    if (
+      ctx.isPendingDespawn(id as EntityId) ||
+      !ctx.isHostile(faction, (fac.id[id] ?? 0) as FactionId)
+    ) {
       continue;
     }
     units.push({ x: pos.x[id] ?? 0, y: pos.y[id] ?? 0, s: inter.strengthBp[id] ?? 0 });

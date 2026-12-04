@@ -15,6 +15,7 @@ import {
   UNMET_NONE,
 } from '../protocol';
 import { CARGO_SLOTS, CargoStore, EMPTY_CARGO, SiteStore } from './components';
+import { syncEntityEnergyModifiers } from './cycle';
 import type { LogisticsEnv } from './env';
 import { sget, sset, type CargoView } from './slots';
 
@@ -32,7 +33,7 @@ function convertCompletedSites(
   let siteOut: WriteView<{ kind: 'u16'; converted: 'u8' }> | null = null;
   const targetSync = ctx.modifierEpoch() + 1;
   for (const id of sites) {
-    if ((site.converted[id] ?? 0) === 1) {
+    if ((site.converted[id] ?? 0) === 1 || ctx.isPendingDespawn(id as EntityId)) {
       continue;
     }
     const eid = id as EntityId;
@@ -76,6 +77,9 @@ export function registerResolve(builder: SimBuilder, env: LogisticsEnv, db: Cont
     const store = ctx.write(targetEnv.cargoW);
     for (const id of ctx.query([CargoStore])) {
       const eid = id as EntityId;
+      if (ctx.isPendingDespawn(eid)) {
+        continue;
+      }
       const hasEntityMod = hasAnyEntityMod && ctx.hasEntityModifier(CargoCapacity, eid);
       if ((store.syncedEpoch[id] ?? 0) === targetSync && !hasEntityMod) {
         continue;
@@ -133,22 +137,42 @@ export function registerResolve(builder: SimBuilder, env: LogisticsEnv, db: Cont
     run(ctx) {
       convertCompletedSites(ctx, env, db);
       syncCargoCapacities(ctx, env);
+      env.syncServiceLayer(ctx);
       const store = ctx.write(env.cargoW);
+      const energyTouched = new Set<EntityId>();
       for (const p of ctx.read(ConsumeIntent)) {
         const id = ctx.resolve(p.handle as EntityHandle);
-        if (id === null || !ctx.has(CargoStore, id)) {
+        if (id === null || ctx.isPendingDespawn(id) || !ctx.has(CargoStore, id)) {
           continue;
         }
         for (let i = 0; i < CARGO_SLOTS; i++) {
           if (sget(store, 'cargo', i, id) === p.cargo && sget(store, 'amt', i, id) > 0) {
-            sset(store, 'amt', i, id, Math.max(0, sget(store, 'amt', i, id) - p.amount));
+            const nextAmt = Math.max(0, sget(store, 'amt', i, id) - p.amount);
+            sset(store, 'amt', i, id, nextAmt);
+            const flags = sget(store, 'flags', i, id);
+            const cap = sget(store, 'cap', i, id);
+            if ((flags & SLOT_EXPORT) === 0 && nextAmt < cap && sget(store, 'since', i, id) === 0) {
+              sset(store, 'since', i, id, ctx.tick + 1);
+            }
+            if (p.cargo === env.energyIdx && (flags & SLOT_EXPORT) === 0) {
+              energyTouched.add(id);
+            }
             break;
           }
         }
       }
+      // On non-cycle ticks, sync blackout/low energy modifiers immediately on
+      // ConsumeIntent depletion (ADR 0068 hard-stop); cycle ticks run full
+      // syncEnergyModifiers right after allocation in the same phase.
+      if (energyTouched.size > 0 && ctx.tick % env.cfg.cycleTicks !== 0) {
+        const sorted = [...energyTouched].sort((a, b) => a - b);
+        for (const eid of sorted) {
+          syncEntityEnergyModifiers(env, ctx, store, eid);
+        }
+      }
       for (const p of ctx.read(DepositIntent)) {
         const id = ctx.resolve(p.handle as EntityHandle);
-        if (id === null || !ctx.has(CargoStore, id)) {
+        if (id === null || ctx.isPendingDespawn(id) || !ctx.has(CargoStore, id)) {
           continue;
         }
         for (let i = 0; i < CARGO_SLOTS; i++) {
@@ -169,6 +193,9 @@ export function registerResolve(builder: SimBuilder, env: LogisticsEnv, db: Cont
       }
       // Remove SiteStore marker once UnderConstruction is gone and operational slots are live.
       for (const id of ctx.query([SiteStore], [UnderConstruction])) {
+        if (ctx.isPendingDespawn(id as EntityId)) {
+          continue;
+        }
         const handle = ctx.handleOf(id as EntityId);
         if (handle !== null) {
           ctx.removeComponent(env.siteW, handle);

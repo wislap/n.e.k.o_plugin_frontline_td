@@ -303,4 +303,59 @@ describe('construction.upgrade_links', () => {
     expect(rw.projects.built.length).toBe(2);
     expect(rw.segments.handles.length).toBe(2);
   });
+
+  it('aborts and cleans up road project with salvage refund when upstream node dies (P1-06)', () => {
+    let killUpstream = false;
+    const w = roadWorld({
+      stock: 500,
+      extraModules: [
+        {
+          id: 'frontline_td:test.kill_road_upstream',
+          install(builder) {
+            builder.system({
+              id: 'frontline_td:test.kill_road_upstream.sys',
+              phase: 'cleanup',
+              run(ctx) {
+                if (killUpstream && w.handles[0] !== undefined) {
+                  killUpstream = false;
+                  ctx.despawn(w.handles[0]);
+                }
+              },
+            });
+          },
+        },
+      ],
+    });
+    upgrade(w);
+    const seg = runToSegment(w);
+    expect(seg).toBeGreaterThan(0);
+    // Let logistics deliver some materials to the segment before killing upstream.
+    run(w, CYCLE * 2);
+    killUpstream = true;
+    run(w, 3);
+    expect(w.roadworks().segments.handles.length).toBe(0);
+    expect(w.roadworks().projects.built.length).toBe(0);
+    expect(w.salvage().handles.length).toBe(1);
+  });
+
+  it('re-filters already-paved cells inside spawnRoadSegment so overlapping upgrades never double-charge (P1-06)', () => {
+    const w = roadWorld({ stock: 500 });
+    upgrade(w);
+    const seg = runToSegment(w);
+    expect(seg).toBeGreaterThan(0);
+    const initialCells = [...w.roadworks().projects.cells];
+    expect(initialCells.length).toBeGreaterThan(8);
+    // Externally pave ALL remaining cells after the first segment (cells 8..end) to level 1
+    // simulating a concurrent overlapping upgrade finishing them first.
+    const tailCells = initialCells.slice(8).map((c) => ({ x: c % W, y: (c / W) | 0 }));
+    w.logistics.pave(tailCells, 1);
+
+    // Run until segment 0 finishes: spawnRoadSegment must filter out the already-paved tail
+    // and end the project immediately without spawning a 2nd segment or charging extra material!
+    for (let t = 0; t < CYCLE * 8 && w.roadworks().projects.built.length > 0; t++) {
+      w.sim.step();
+    }
+    expect(w.roadworks().segments.handles.length).toBe(0);
+    expect(w.roadworks().projects.built.length).toBe(0);
+  });
 });

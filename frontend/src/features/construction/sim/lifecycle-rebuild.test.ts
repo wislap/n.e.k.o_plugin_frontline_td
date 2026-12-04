@@ -5,7 +5,7 @@ import type { EntityHandle } from '../../../core/index';
 import { COMMAND_REJECTED, toTick } from '../../../core/index';
 import type { SimModule } from '../../../kernel/index';
 import { createSimulation, Faction, InWorld, restoreSimulation } from '../../../kernel/index';
-import { DamageIntent } from '../../combat/protocol';
+import { CombatDied, DamageIntent } from '../../combat/protocol';
 import { createCombatModule, structureParts as combatStructureParts } from '../../combat/sim/index';
 import { captureRuinParts } from '../../capture/sim/index';
 import { structureParts as productionStructureParts } from '../../production/sim/index';
@@ -857,5 +857,354 @@ describe('3-tier vision placement validation & fog-sanitized waitingReason (ADR 
       run(w, CYCLE * 3);
       expect(slotAmount(baseHandle)).toBeGreaterThanOrEqual(baseStockBefore);
     }
+  });
+
+  it('rejects fog-edge multi-cell overlap with no_vision and masks unseen hostile_zone (P1-01, P1-07)', () => {
+    const W = 36;
+    const H = 20;
+    const rows = Array.from({ length: H }, () => '.'.repeat(W));
+    const grid = makeGrid(rows);
+    const groundId = DB.surfaces.byId('frontline_td:ground')?.index ?? 0;
+    grid.surfaces.fill(groundId);
+
+    const terrain = createTerrainModule(grid, DB.surfaces.list);
+    const pathing = createPathingModule(terrain.api, DB.movementClasses.list.length);
+    terrain.api.onBlockedChange((c) => {
+      pathing.api.invalidateCells(c);
+    });
+    const movement = createMovementModule(terrain.api, pathing.api);
+    const F2 = 2 as typeof F1;
+    // F1 base is 4x4 at (2,8) -> centre (4,10), vision 12 -> sees up to x=16 at y=10 (x=17 is fog!).
+    // F2 turret at (17,10) sits just outside F1 vision (x=17, dx=13 > 12).
+    // F2 outpost at (26,10) sits deep in fog (exclusion 12 reaches x=16 at y=10!).
+    const starts = [
+      {
+        faction: F1,
+        units: [],
+        structures: [{ kind: BASE.index, x: 2, y: 8 }],
+        stock: new Map([[MATERIAL, 200]]),
+      },
+      {
+        faction: F2,
+        units: [],
+        structures: [
+          { kind: TURRET.index, x: 17, y: 10 },
+          { kind: OUTPOST.index, x: 26, y: 10 },
+        ],
+        stock: new Map([[MATERIAL, 200]]),
+      },
+    ];
+    const logistics = createLogisticsModule(DB, terrain.api, { starts });
+    terrain.api.onBlockedChange((c, b) => {
+      logistics.blockersChanged(c, b);
+    });
+    const vision = createVisionModule(DB, grid);
+    // Temporary F1 scout at (17,10) explores (17,10)-(17,11) at tick 0 then despawns at tick 1
+    // BEFORE F2's turret spawns at tick 7, so (17,10) is explored fog with an unseen enemy turret!
+    const scoutModule: SimModule = {
+      id: 'frontline_td:test.fog_edge_scout',
+      install(builder) {
+        let scout: EntityHandle | null = null;
+        builder.onStart((ctx) => {
+          scout = ctx.spawn([
+            [Faction, { id: F1 }],
+            [InWorld],
+            [Position, { x: 17, y: 10 }],
+            ...unitVisionParts({ vision: 3 } as never),
+          ]);
+        });
+        builder.system({
+          id: 'frontline_td:test.fog_edge_scout.step',
+          phase: 'command',
+          run(ctx) {
+            if (ctx.tick === 1 && scout !== null) {
+              ctx.despawn(scout);
+              scout = null;
+            }
+          },
+        });
+      },
+    };
+    const startsNoTurret = [
+      {
+        faction: F1,
+        units: [],
+        structures: [{ kind: BASE.index, x: 2, y: 8 }],
+        stock: new Map([[MATERIAL, 200]]),
+      },
+      {
+        faction: F2,
+        units: [],
+        structures: [{ kind: OUTPOST.index, x: 26, y: 10 }],
+        stock: new Map([[MATERIAL, 200]]),
+      },
+    ];
+    const construction = createConstructionModule(DB, terrain.api, logistics, {
+      structureParts: [logisticsStructureParts, structureVisionParts],
+      starts: startsNoTurret,
+      visible: vision.api.visible,
+      explored: vision.api.explored,
+      rememberedOccupied: vision.api.rememberedOccupied,
+    });
+    const sim = createSimulation(
+      {
+        seed: 2,
+        factions: [
+          { id: F1, vision: 'fog', unlocks: [] },
+          { id: F2, vision: 'fog', unlocks: [] },
+        ],
+        relations: [{ a: F1, b: F2, relation: 'hostile' }],
+        grid: { width: W, height: H },
+        rngStreams: [],
+        controllers: [],
+      },
+      [
+        terrain.module,
+        pathing.module,
+        movement,
+        logistics,
+        construction,
+        vision.module,
+        scoutModule,
+      ],
+    );
+    // Run to tick 7: scout despawned, vision recomputed at tick 5 -> (16,10) visible (2), (17,10) explored fog (1).
+    for (let t = 0; t < 7; t++) {
+      sim.step();
+    }
+    const rejections = () =>
+      sim
+        .snapshot(F1)
+        .events.filter((e) => e.type === COMMAND_REJECTED.type)
+        .map((e) => (e.payload as { reason: string }).reason);
+
+    // 1) Unseen hostile exclusion (P1-07 / H-EB-11(3)): F2 operational outpost at (26,10) is in F1 fog
+    //    (centre 27.5,11.5; distance to (16,10) is ~11.1 <= 12). Direct placement at (16,10) must reject
+    //    'no_vision' instead of leaking 'hostile_zone'!
+    sim.submit({
+      tick: toTick(sim.tick + 1),
+      issuer: F1,
+      type: PlaceCommand.type,
+      payload: { kind: STATION.id, x: 15, y: 10, blueprint: false },
+    });
+    sim.step();
+    sim.step();
+    expect(rejections()).toEqual(['no_vision']);
+
+    // 2) Fog-edge multi-cell overlap (P1-01 / H-EB-01): put F2 turret directly at (17,10) (in F1 explored fog)
+    //    outside any outpost exclusion by testing on a second minimal sim without the outpost.
+    const terrain2 = createTerrainModule(grid, DB.surfaces.list);
+    const pathing2 = createPathingModule(terrain2.api, DB.movementClasses.list.length);
+    terrain2.api.onBlockedChange((c) => {
+      pathing2.api.invalidateCells(c);
+    });
+    const movement2 = createMovementModule(terrain2.api, pathing2.api);
+    const starts2 = [
+      {
+        faction: F1,
+        units: [],
+        structures: [{ kind: BASE.index, x: 2, y: 8 }],
+        stock: new Map([[MATERIAL, 200]]),
+      },
+      {
+        faction: F2,
+        units: [],
+        structures: [{ kind: BASE.index, x: 20, y: 8 }],
+        stock: new Map([[MATERIAL, 200]]),
+      },
+    ];
+    const logistics2 = createLogisticsModule(DB, terrain2.api, { starts: starts2 });
+    terrain2.api.onBlockedChange((c, b) => {
+      logistics2.blockersChanged(c, b);
+    });
+    const vision2 = createVisionModule(DB, grid);
+    const scout2: SimModule = {
+      id: 'frontline_td:test.fog_edge_scout2',
+      install(builder) {
+        let scout: EntityHandle | null = null;
+        builder.onStart((ctx) => {
+          scout = ctx.spawn([
+            [Faction, { id: F1 }],
+            [InWorld],
+            [Position, { x: 17, y: 10 }],
+            ...unitVisionParts({ vision: 3 } as never),
+          ]);
+        });
+        builder.system({
+          id: 'frontline_td:test.fog_edge_scout2.step',
+          phase: 'command',
+          run(ctx) {
+            if (ctx.tick === 1 && scout !== null) {
+              ctx.despawn(scout);
+              scout = null;
+            }
+          },
+        });
+      },
+    };
+    const construction2 = createConstructionModule(DB, terrain2.api, logistics2, {
+      structureParts: [logisticsStructureParts, structureVisionParts],
+      starts: starts2,
+      visible: vision2.api.visible,
+      explored: vision2.api.explored,
+      rememberedOccupied: vision2.api.rememberedOccupied,
+    });
+    const sim2 = createSimulation(
+      {
+        seed: 3,
+        factions: [
+          { id: F1, vision: 'fog', unlocks: [] },
+          { id: F2, vision: 'fog', unlocks: [] },
+        ],
+        relations: [{ a: F1, b: F2, relation: 'hostile' }],
+        grid: { width: W, height: H },
+        rngStreams: [],
+        controllers: [],
+      },
+      [
+        terrain2.module,
+        pathing2.module,
+        movement2,
+        logistics2,
+        construction2,
+        vision2.module,
+        scout2,
+      ],
+    );
+    for (let t = 0; t < 7; t++) {
+      sim2.step();
+    }
+    // F2 secretly places turret at (17,10) inside F1 explored fog (vis=1), while (16,10) is visible (vis=2).
+    sim2.submit({
+      tick: toTick(sim2.tick + 1),
+      issuer: F2,
+      type: PlaceCommand.type,
+      payload: { kind: TURRET.id, x: 17, y: 10, blueprint: false },
+    });
+    sim2.step();
+    sim2.step();
+    expect(terrain2.api.blocked(17, 10)).toBe(true);
+    // F1 tries to place 2x2 station at (16,10) straddling visible (16,10) and fogged (17,10):
+    // must reject 'no_vision' and NOT spawn overlapping F2's unseen turret!
+    sim2.submit({
+      tick: toTick(sim2.tick + 1),
+      issuer: F1,
+      type: PlaceCommand.type,
+      payload: { kind: STATION.id, x: 16, y: 10, blueprint: false },
+    });
+    sim2.step();
+    sim2.step();
+    const rej2 = sim2
+      .snapshot(F1)
+      .events.filter((e) => e.type === COMMAND_REJECTED.type)
+      .map((e) => (e.payload as { reason: string }).reason);
+    expect(rej2).toEqual(['no_vision']);
+    expect(terrain2.api.blocked(16, 10)).toBe(false);
+  });
+
+  it('skips pending-despawn entities in construction.free_dead and construction.progress (P1-02)', () => {
+    const rows = Array.from({ length: 16 }, () => '.'.repeat(24));
+    let killTarget: EntityHandle | null = null;
+    let killAtTick = -1;
+    const combatKiller: SimModule = {
+      id: 'frontline_td:test.combat_killer_p1_02',
+      install(builder) {
+        builder.system({
+          id: 'frontline_td:test.combat_killer_p1_02.resolve',
+          phase: 'resolve',
+          emits: [CombatDied],
+          run(ctx) {
+            if (killTarget !== null && ctx.tick === killAtTick) {
+              ctx.emit(CombatDied, { handle: Number(killTarget), faction: 1 });
+            }
+          },
+        });
+        builder.system({
+          id: 'frontline_td:test.combat_killer_p1_02.despawn',
+          phase: 'cleanup',
+          run(ctx) {
+            if (killTarget !== null && ctx.tick === killAtTick) {
+              const target = killTarget;
+              killTarget = null;
+              killAtTick = -1;
+              if (ctx.isValid(target)) {
+                ctx.despawn(target);
+              }
+            }
+          },
+        });
+      },
+    };
+    const w = buildWorld({
+      rows,
+      factions: [1],
+      starts: [
+        {
+          faction: F1,
+          units: [],
+          structures: [
+            { kind: BASE.index, x: 2, y: 2 },
+            { kind: TURRET.index, x: 10, y: 2 },
+          ],
+          stock: new Map([[MATERIAL, 200]]),
+        },
+      ],
+      extraModules: [combatKiller],
+    });
+    w.open();
+
+    // Case 1: Same-tick Cancel(site) + Place(replacement site) + CombatDied on old site.
+    w.issue(PlaceCommand.type, { kind: TURRET.id, x: 8, y: 8, blueprint: false });
+    run(w, 2);
+    const st1 = w.structures(F1);
+    const oldSiteIdx = [...st1.handles].findIndex(
+      (_, i) => st1.x[i] === 8 && st1.y[i] === 8 && st1.state[i] === STATE_SITE,
+    );
+    expect(oldSiteIdx).toBeGreaterThanOrEqual(0);
+    const oldSiteHandle = st1.handles[oldSiteIdx] as EntityHandle;
+
+    const sameTick = toTick(w.sim.tick + 1);
+    w.sim.submit({
+      tick: sameTick,
+      issuer: F1,
+      type: CancelCommand.type,
+      payload: { targets: [oldSiteHandle] },
+    });
+    w.sim.submit({
+      tick: sameTick,
+      issuer: F1,
+      type: PlaceCommand.type,
+      payload: { kind: TURRET.id, x: 8, y: 8, blueprint: false },
+    });
+    // Trigger CombatDied for the cancelled old site on that exact tick!
+    killTarget = oldSiteHandle;
+    killAtTick = Number(sameTick);
+    run(w, 2);
+    // Replacement site must remain blocked and NO phantom rebuild blueprint may exist at (8,8).
+    expect(w.terrain.blocked(8, 8)).toBe(true);
+    const stAfter = w.structures(F1);
+    const rebuildAt88 = [...stAfter.handles].filter(
+      (_, i) =>
+        stAfter.x[i] === 8 &&
+        stAfter.y[i] === 8 &&
+        (stAfter.flags?.[i] ?? 0) === STRUCT_FLAG_REBUILD,
+    );
+    expect(rebuildAt88).toHaveLength(0);
+
+    // Case 2: Killing a demolishing turret on its final tick must NOT award free salvage.
+    const turretIdx = [...stAfter.handles].findIndex(
+      (_, i) => stAfter.x[i] === 10 && stAfter.y[i] === 2 && stAfter.state[i] === STATE_OPERATIONAL,
+    );
+    expect(turretIdx).toBeGreaterThanOrEqual(0);
+    const turretHandle = stAfter.handles[turretIdx] as EntityHandle;
+    const demolishTicks = TURRET.build?.demolishTicks ?? 60;
+    w.issue(CancelCommand.type, { targets: [turretHandle] });
+    // Advance until 1 tick before demolition completes, then kill it in combat on its final tick.
+    run(w, demolishTicks);
+    const salvageBefore = w.salvage(F1).handles.length;
+    killTarget = turretHandle;
+    killAtTick = Number(w.sim.tick);
+    run(w, 2);
+    expect(w.salvage(F1).handles.length).toBe(salvageBefore);
   });
 });

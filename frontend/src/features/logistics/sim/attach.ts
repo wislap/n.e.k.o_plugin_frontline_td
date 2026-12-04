@@ -1,9 +1,9 @@
 // Topology derivation helpers: collect the operational node set, rebuild
 // a faction's topology, and attach a store entity to its nearest node.
-import type { EntityId, FactionId } from '../../../core/index';
+import type { EntityHandle, EntityId, FactionId } from '../../../core/index';
 import { packHandle } from '../../../core/index';
 import type { SystemContext } from '../../../kernel/index';
-import { Faction, InWorld, OPERATIONAL_EXCLUDE } from '../../../kernel/index';
+import { Faction, InWorld, OPERATIONAL_EXCLUDE, UnderConstruction } from '../../../kernel/index';
 import { Position } from '../../movement/sim/index';
 import type { TerrainApi } from '../../terrain/sim/index';
 import { FixedAttach, LogisticsNode, SiteStore } from './components';
@@ -16,11 +16,41 @@ export function collectNodeIds(ctx: SystemContext, faction: number): number[] {
   const ids = ctx.query([LogisticsNode, Position, Faction, InWorld], OPERATIONAL_EXCLUDE);
   const out: number[] = [];
   for (const id of ids) {
-    if ((fac.id[id] ?? 0) === faction) {
+    if ((fac.id[id] ?? 0) === faction && !ctx.isPendingDespawn(id as EntityId)) {
       out.push(id);
     }
   }
   return out;
+}
+
+export function collectNodeHandles(ctx: SystemContext, ids: readonly number[]): number[] {
+  return ids.map((id) => Number(ctx.handleOf(id as EntityId) ?? 0));
+}
+
+export function handlesEqual(a: readonly number[] | undefined, b: readonly number[]): boolean {
+  return a !== undefined && a.length === b.length && a.every((v, i) => v === b[i]);
+}
+
+// Validates that a cached TopoNode still resolves to the exact same live,
+// non-despawning, non-demolishing LogisticsNode entity.
+export function isLiveOperationalNode(ctx: SystemContext, node: TopoNode): boolean {
+  const h = node.handle;
+  if (h !== undefined && Number(h) !== 0) {
+    const resolved = ctx.resolve(h);
+    return (
+      resolved !== null &&
+      !ctx.isPendingDespawn(resolved) &&
+      ctx.has(LogisticsNode, resolved) &&
+      !ctx.has(UnderConstruction, resolved)
+    );
+  }
+  const eid = node.id as EntityId;
+  return (
+    ctx.handleOf(eid) !== null &&
+    !ctx.isPendingDespawn(eid) &&
+    ctx.has(LogisticsNode, eid) &&
+    !ctx.has(UnderConstruction, eid)
+  );
 }
 
 // Read TopoNode data for the given node entity ids.
@@ -29,6 +59,7 @@ export function nodeListOf(ctx: SystemContext, ids: readonly number[]): TopoNode
   const pos = ctx.read(Position);
   return ids.map((id) => ({
     id,
+    handle: ctx.handleOf(id as EntityId) ?? (0 as EntityHandle),
     x: pos.x[id] ?? 0,
     y: pos.y[id] ?? 0,
     connect: node.connect[id] ?? 0,
@@ -40,11 +71,33 @@ export function nodeListOf(ctx: SystemContext, ids: readonly number[]): TopoNode
   }));
 }
 
+export function writeServiceLayerIfChanged(
+  env: LogisticsEnv,
+  ctx: SystemContext,
+  faction: number,
+  covered: Uint8Array,
+): void {
+  const cur = ctx.layer(env.layerW.layer, faction as FactionId);
+  let differed = cur.length !== covered.length;
+  if (!differed) {
+    for (let k = 0; k < covered.length; k++) {
+      if (cur[k] !== covered[k]) {
+        differed = true;
+        break;
+      }
+    }
+  }
+  if (differed) {
+    ctx.writeLayer(env.layerW, faction as FactionId).set(covered);
+  }
+}
+
 export function rebuildTopo(
   env: LogisticsEnv,
   ctx: SystemContext,
   faction: number,
   ids: number[],
+  handles: number[],
 ): void {
   const nodes = nodeListOf(ctx, ids);
   const topo = buildFactionTopo(
@@ -56,20 +109,8 @@ export function rebuildTopo(
     env.roadVersion,
   );
   env.topos.set(faction, topo);
-  env.topoNodeIds.set(faction, ids);
-  const cur = ctx.layer(env.layerW.layer, faction as FactionId);
-  let differed = cur.length !== topo.covered.length;
-  if (!differed) {
-    for (let k = 0; k < topo.covered.length; k++) {
-      if (cur[k] !== topo.covered[k]) {
-        differed = true;
-        break;
-      }
-    }
-  }
-  if (differed) {
-    ctx.writeLayer(env.layerW, faction as FactionId).set(topo.covered);
-  }
+  env.topoNodeHandles.set(faction, handles);
+  writeServiceLayerIfChanged(env, ctx, faction, topo.covered);
 }
 
 // The best completed node a hypothetical site `site` would link to:
@@ -120,14 +161,23 @@ export function attachOf(
     // Pinned attachment (road segments): the stored node must still be
     // alive with the same generation and still be a topo node.
     const fa = ctx.read(FixedAttach);
-    const target = ctx.resolve(packHandle(fa.node[id] ?? 0, fa.gen[id] ?? 0));
-    if (target === null) {
+    const fixedHandle = packHandle(fa.node[id] ?? 0, fa.gen[id] ?? 0);
+    const target = ctx.resolve(fixedHandle);
+    if (target === null || ctx.isPendingDespawn(target)) {
       return null;
     }
-    const idx = topo.nodes.findIndex((n) => n.id === target);
+    const idx = topo.nodes.findIndex(
+      (n) =>
+        n.id === target &&
+        (n.handle === undefined || Number(n.handle) === 0 || n.handle === fixedHandle),
+    );
     return idx < 0 ? null : { node: idx, lastMile: fa.lastMile[id] ?? 0 };
   }
-  const selfIdx = topo.nodes.findIndex((n) => n.id === id);
+  const selfHandle = ctx.handleOf(id as EntityId);
+  const selfIdx = topo.nodes.findIndex(
+    (n) =>
+      n.id === id && (n.handle === undefined || Number(n.handle) === 0 || n.handle === selfHandle),
+  );
   if (selfIdx >= 0) {
     // Self-attachment: an operational node entity attaches to itself.
     return { node: selfIdx, lastMile: 0 };

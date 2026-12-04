@@ -3,13 +3,15 @@
 // overlay), the lazy per-link multiplier refresh and the upgrade query
 // used by construction. Roads only change link multipliers — routing and
 // connectivity always stay on terrain step costs.
-import type { EntityHandle, EntityId, FactionId, Serializable } from '../../../core/index';
+import type { EntityHandle, FactionId, Serializable } from '../../../core/index';
 import { handleGeneration, handleId } from '../../../core/index';
-import { defineGridLayer } from '../../../kernel/index';
+import { defineGridLayer, UnderConstruction } from '../../../kernel/index';
 import type { SystemContext } from '../../../kernel/index';
 import { UNREACHABLE } from '../../pathing/sim/index';
 import { ROAD_LAYER_ID } from '../protocol';
 import { fullTree } from './alloc';
+import { isLiveOperationalNode } from './attach';
+import { LogisticsNode } from './components';
 import type { LogisticsEnv } from './env';
 import type { FactionTopo } from './topology';
 import { linkMultiplier } from './topology';
@@ -85,23 +87,44 @@ export function linkPath(
   a: number,
   b: number,
 ): LinkPath | null {
-  env.ensureToposHydrated(ctx);
-  const topo = env.topos.get(faction);
+  const handleA = a as EntityHandle;
+  const handleB = b as EntityHandle;
+  const idA = ctx.resolve(handleA);
+  const idB = ctx.resolve(handleB);
+  if (
+    idA === null ||
+    idB === null ||
+    ctx.isPendingDespawn(idA) ||
+    ctx.isPendingDespawn(idB) ||
+    !ctx.has(LogisticsNode, idA) ||
+    !ctx.has(LogisticsNode, idB) ||
+    ctx.has(UnderConstruction, idA) ||
+    ctx.has(UnderConstruction, idB)
+  ) {
+    return null;
+  }
+  const topo = env.freshTopo(ctx, faction);
   if (topo === undefined) {
     return null;
   }
-  const idA = ctx.resolve(a as EntityHandle);
-  const idB = ctx.resolve(b as EntityHandle);
-  if (idA === null || idB === null) {
-    return null;
-  }
-  const idxA = topo.nodes.findIndex((n) => n.id === idA);
-  const idxB = topo.nodes.findIndex((n) => n.id === idB);
+  refreshMultipliers(env, topo);
+  const idxA = topo.nodes.findIndex((n) => n.handle === handleA);
+  const idxB = topo.nodes.findIndex((n) => n.handle === handleB);
   const li = topo.links.findIndex(
     (l) => (l.a === idxA && l.b === idxB) || (l.a === idxB && l.b === idxA),
   );
   const link = topo.links[li];
   if (idxA < 0 || idxB < 0 || link === undefined) {
+    return null;
+  }
+  const nodeAObj = topo.nodes[link.a];
+  const nodeBObj = topo.nodes[link.b];
+  if (
+    nodeAObj === undefined ||
+    nodeBObj === undefined ||
+    !isLiveOperationalNode(ctx, nodeAObj) ||
+    !isLiveOperationalNode(ctx, nodeBObj)
+  ) {
     return null;
   }
   // Upstream = the end nearer the warehouse on the full tree; distance
@@ -119,10 +142,18 @@ export function linkPath(
     const step = forward ? (link.steps[k] ?? 0) : (link.steps[cells.length - k] ?? 0);
     cum[k] = (cum[k - 1] ?? 0) + step;
   }
-  const upstream = ctx.handleOf(topo.nodes[upstreamIdx]?.id as EntityId);
-  const handleA = ctx.handleOf(topo.nodes[link.a]?.id as EntityId);
-  const handleB = ctx.handleOf(topo.nodes[link.b]?.id as EntityId);
-  if (upstream === null || handleA === null || handleB === null) {
+  const upstreamObj = topo.nodes[upstreamIdx];
+  const upstream = upstreamObj?.handle;
+  const outA = nodeAObj.handle;
+  const outB = nodeBObj.handle;
+  if (
+    upstream === undefined ||
+    Number(upstream) === 0 ||
+    outA === undefined ||
+    Number(outA) === 0 ||
+    outB === undefined ||
+    Number(outB) === 0
+  ) {
     return null;
   }
   return {
@@ -131,8 +162,8 @@ export function linkPath(
     cum,
     roads: cells.map((c) => env.roads[c] ?? 0),
     upstream: Number(upstream),
-    nodeA: Number(handleA),
-    nodeB: Number(handleB),
+    nodeA: Number(outA),
+    nodeB: Number(outB),
   };
 }
 
