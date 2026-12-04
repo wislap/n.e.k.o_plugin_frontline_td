@@ -22,6 +22,8 @@ function makeFakeClient(): SimClient & { speeds: number[]; toggles: number } {
     toggles: 0,
     start: vi.fn(),
     restart: vi.fn(),
+    stop: vi.fn(),
+    isRunning: () => true,
     submit: vi.fn(),
     setSpeedIndex: (index: number) => {
       speeds.push(index);
@@ -122,6 +124,57 @@ describe('overlayStore', () => {
     store.closeAll(true);
     expect(useOverlayStore.getState().stack).toEqual([]);
     expect(useOverlayStore.getState().hasInputBlocker()).toBe(false);
+  });
+
+  it('manages Hub overlays with dismissible rules and standalone settings stacking without pause', () => {
+    const store = useOverlayStore.getState();
+
+    // Dismissible Hub modal opens with blocksInput: true, pausesSim: false.
+    store.openHubOverlay('hub-save-manager');
+    expect(useOverlayStore.getState().topOverlay()).toEqual({
+      id: 'hub-save-manager',
+      blocksInput: true,
+      pausesSim: false,
+      dismissible: true,
+    });
+    expect(useOverlayStore.getState().hasInputBlocker()).toBe(true);
+    expect(useOverlayStore.getState().hasSimPauseLock()).toBe(false);
+
+    // Opening standalone settings on top of a Hub modal must NOT insert 'pause'.
+    store.openSettings('graphics', { standalone: true });
+    expect(useOverlayStore.getState().stack.map((e) => e.id)).toEqual([
+      'hub-save-manager',
+      'settings',
+    ]);
+    expect(store.popDismissible()).toBe(true);
+    expect(useOverlayStore.getState().stack.map((e) => e.id)).toEqual(['hub-save-manager']);
+    expect(store.popDismissible()).toBe(true);
+    expect(useOverlayStore.getState().stack).toEqual([]);
+
+    // Non-dismissible hub-directive-offer cannot be popped by Esc or closeAll(false).
+    store.openHubOverlay('hub-directive-offer', { dismissible: false });
+    store.openHubOverlay('hub-mail');
+    expect(useOverlayStore.getState().stack.map((e) => e.id)).toEqual([
+      'hub-directive-offer',
+      'hub-mail',
+    ]);
+
+    expect(store.popDismissible()).toBe(true);
+    expect(useOverlayStore.getState().stack.map((e) => e.id)).toEqual(['hub-directive-offer']);
+    expect(store.popDismissible()).toBe(false);
+    expect(store.consumeEscape()).toBe(false);
+    expect(useOverlayStore.getState().stack.map((e) => e.id)).toEqual(['hub-directive-offer']);
+
+    store.closeAll(false);
+    expect(useOverlayStore.getState().stack.map((e) => e.id)).toEqual(['hub-directive-offer']);
+
+    // Explicit closeHubOverlay and closeAll(true) both clear non-dismissible Hub overlays.
+    store.closeHubOverlay('hub-directive-offer');
+    expect(useOverlayStore.getState().stack).toEqual([]);
+
+    store.openHubOverlay('hub-directive-offer', { dismissible: false });
+    store.closeAll(true);
+    expect(useOverlayStore.getState().stack).toEqual([]);
   });
 });
 

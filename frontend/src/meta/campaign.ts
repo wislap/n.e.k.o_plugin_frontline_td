@@ -1,0 +1,367 @@
+import type { ContentId } from '../core/index';
+import type { MetaCatalog, ScenarioDef } from '../content/index';
+import type { MatchOutcome, MatchSummary } from '../protocol/index';
+import {
+  CREDITS_CURRENCY_KEY,
+  MAX_SECTOR_HISTORY,
+  appendMailInstance,
+  normalizeSeed,
+  type ActiveCampaignV1,
+  type PlayerProfileV1,
+  type ScenarioRecord,
+} from './profile';
+import { drawDirectiveChoices, resolveAvailableSectors, validateEquippedDoctrines } from './rules';
+
+export interface StartCampaignParams {
+  readonly projectId: ContentId;
+  readonly campaignId: string;
+  readonly seed: number;
+  readonly startedAt: string;
+  readonly onboardingMailId?: ContentId;
+}
+
+export interface SettleMatchContext {
+  readonly scenarioId: ContentId;
+  readonly summary: MatchSummary;
+  readonly nowIso: string;
+  readonly offerSeed: number;
+}
+
+export interface SettleMatchResult {
+  readonly profile: PlayerProfileV1;
+  readonly outcome: MatchOutcome;
+  readonly rewardCredits: number;
+  readonly offerGenerated: boolean;
+  readonly campaignCompleted: boolean;
+}
+
+export function startCampaign(
+  profile: PlayerProfileV1,
+  metaCatalog: MetaCatalog,
+  params: StartCampaignParams,
+): PlayerProfileV1 {
+  const project = metaCatalog.projects.byId(params.projectId);
+  if (project === undefined) {
+    throw new Error(`unknown campaign project '${params.projectId}'`);
+  }
+
+  let nextMailInbox = profile.permanent.mailInbox;
+  if (
+    params.onboardingMailId !== undefined &&
+    metaCatalog.mails.byId(params.onboardingMailId) !== undefined
+  ) {
+    nextMailInbox = appendMailInstance(nextMailInbox, params.onboardingMailId, params.startedAt);
+  }
+
+  return {
+    ...profile,
+    permanent: {
+      ...profile.permanent,
+      mailInbox: nextMailInbox,
+    },
+    activeCampaign: {
+      campaignId: params.campaignId,
+      projectId: project.id,
+      seed: normalizeSeed(params.seed),
+      startedAt: params.startedAt,
+      conqueredSectors: [],
+      activeDirectives: [],
+      pendingOffer: null,
+      sectorHistory: [],
+    },
+  };
+}
+
+export function equipDoctrine(
+  profile: PlayerProfileV1,
+  metaCatalog: MetaCatalog,
+  doctrineId: ContentId,
+  options?: { readonly toggle?: boolean },
+): PlayerProfileV1 {
+  const pack = metaCatalog.modifierPacks.byId(doctrineId);
+  if (pack === undefined || pack.kind !== 'doctrine') {
+    return profile;
+  }
+
+  const clean = validateEquippedDoctrines(profile.permanent.equippedDoctrines, metaCatalog);
+  const alreadyEquipped = clean.includes(pack.id);
+  if (alreadyEquipped) {
+    if (options?.toggle === false) {
+      return profile;
+    }
+    return {
+      ...profile,
+      permanent: {
+        ...profile.permanent,
+        equippedDoctrines: clean.filter((id) => id !== pack.id),
+      },
+    };
+  }
+
+  const targetGroup = pack.exclusiveGroup ?? pack.id;
+  const remaining = clean.filter((id) => {
+    const existing = metaCatalog.modifierPacks.byId(id);
+    if (existing === undefined) return false;
+    return (existing.exclusiveGroup ?? existing.id) !== targetGroup;
+  });
+
+  return {
+    ...profile,
+    permanent: {
+      ...profile.permanent,
+      equippedDoctrines: validateEquippedDoctrines([...remaining, pack.id], metaCatalog),
+    },
+  };
+}
+
+function resolveMatchOutcome(scenario: ScenarioDef, summary: MatchSummary): MatchOutcome {
+  if (summary.winner < 0) {
+    return 'draw';
+  }
+  const localFaction = scenario.factions.find((f) => f.controller === 'local');
+  if (localFaction !== undefined) {
+    if (Number(localFaction.id) === summary.winner) {
+      return 'victory';
+    }
+    const alliedWinner = scenario.relations.some(
+      (rel) =>
+        rel.relation === 'allied' &&
+        ((Number(rel.a) === Number(localFaction.id) && Number(rel.b) === summary.winner) ||
+          (Number(rel.b) === Number(localFaction.id) && Number(rel.a) === summary.winner)),
+    );
+    return alliedWinner ? 'victory' : 'defeat';
+  }
+  const firstFaction = summary.factions[0];
+  if (firstFaction !== undefined) {
+    return Number(firstFaction.faction) === summary.winner ? 'victory' : 'defeat';
+  }
+  return 'defeat';
+}
+
+export function settleMatch(
+  profile: PlayerProfileV1,
+  metaCatalog: MetaCatalog,
+  ctx: SettleMatchContext,
+): SettleMatchResult {
+  const scenario = metaCatalog.scenarios.byId(ctx.scenarioId);
+  if (!ctx.summary.ended || scenario === undefined) {
+    return {
+      profile,
+      outcome: 'defeat',
+      rewardCredits: 0,
+      offerGenerated: false,
+      campaignCompleted: false,
+    };
+  }
+
+  const outcome = resolveMatchOutcome(scenario, ctx.summary);
+  const matchTicks = Math.max(0, Math.trunc(ctx.summary.tick));
+
+  const prevRecord = profile.permanent.records[ctx.scenarioId];
+  const nextRecord: ScenarioRecord = {
+    attempts: (prevRecord?.attempts ?? 0) + 1,
+    wins: (prevRecord?.wins ?? 0) + (outcome === 'victory' ? 1 : 0),
+    bestTicks:
+      outcome === 'victory'
+        ? prevRecord?.bestTicks !== null && prevRecord?.bestTicks !== undefined
+          ? Math.min(prevRecord.bestTicks, matchTicks)
+          : matchTicks
+        : (prevRecord?.bestTicks ?? null),
+    lastPlayedAt: ctx.nowIso,
+  };
+
+  let rewardCredits = 0;
+  let offerGenerated = false;
+  let campaignCompleted = false;
+  let nextCampaign: ActiveCampaignV1 | null = profile.activeCampaign;
+  let nextMailInbox = [...profile.permanent.mailInbox];
+
+  if (profile.activeCampaign !== null) {
+    const campaign = profile.activeCampaign;
+    const project = metaCatalog.projects.byId(campaign.projectId);
+    const isProjectSector =
+      project !== undefined && project.sectors.some((s) => s.scenarioId === ctx.scenarioId);
+
+    let nextHistory = campaign.sectorHistory;
+    if (isProjectSector) {
+      const appended = [
+        ...campaign.sectorHistory,
+        {
+          scenarioId: ctx.scenarioId,
+          outcome,
+          tick: matchTicks,
+          playedAt: ctx.nowIso,
+        },
+      ];
+      nextHistory =
+        appended.length > MAX_SECTOR_HISTORY
+          ? appended.slice(appended.length - MAX_SECTOR_HISTORY)
+          : appended;
+    }
+
+    let nextConquered = [...campaign.conqueredSectors];
+    let nextPendingOffer = campaign.pendingOffer;
+
+    if (project !== undefined && isProjectSector) {
+      const before = resolveAvailableSectors(project, campaign.conqueredSectors);
+      const isSectorUnlocked = before.unlocked.includes(ctx.scenarioId);
+      const alreadyConquered = campaign.conqueredSectors.includes(ctx.scenarioId);
+
+      if (outcome === 'victory' && isSectorUnlocked) {
+        if (!alreadyConquered) {
+          nextConquered = [...campaign.conqueredSectors, ctx.scenarioId];
+          rewardCredits += Math.max(0, Math.trunc(project.sectorRewardCredits));
+        }
+
+        const after = resolveAvailableSectors(project, nextConquered);
+        if (!before.completed && after.completed) {
+          campaignCompleted = true;
+          rewardCredits += Math.max(0, Math.trunc(project.completionRewardCredits));
+        }
+
+        if (after.completed) {
+          nextPendingOffer = null;
+        } else if (!alreadyConquered && campaign.pendingOffer === null) {
+          const choices = drawDirectiveChoices(
+            project.directivePool,
+            campaign.activeDirectives,
+            ctx.offerSeed,
+            3,
+          );
+          if (choices.length > 0) {
+            nextPendingOffer = {
+              scenarioId: ctx.scenarioId,
+              choices,
+            };
+            offerGenerated = true;
+          }
+        }
+      }
+
+      const pushProjectMail = (mailId: ContentId): void => {
+        if (metaCatalog.mails.byId(mailId) === undefined) {
+          return;
+        }
+        nextMailInbox = appendMailInstance(nextMailInbox, mailId, ctx.nowIso, {
+          scenario: ctx.scenarioId,
+          credits: rewardCredits,
+        });
+      };
+
+      if (outcome === 'victory') {
+        if (rewardCredits > 0) {
+          pushProjectMail(project.mails.sectorCleared);
+        }
+      } else if (outcome === 'draw') {
+        pushProjectMail(project.mails.sectorDraw);
+      } else {
+        pushProjectMail(project.mails.sectorFailed);
+      }
+
+      if (campaignCompleted) {
+        pushProjectMail(project.mails.projectComplete);
+      }
+    }
+
+    nextCampaign = {
+      ...campaign,
+      conqueredSectors: nextConquered,
+      pendingOffer: nextPendingOffer,
+      sectorHistory: nextHistory,
+    };
+  }
+
+  const prevCredits = profile.permanent.currencies[CREDITS_CURRENCY_KEY] ?? 0;
+  const nextProfile: PlayerProfileV1 = {
+    ...profile,
+    permanent: {
+      ...profile.permanent,
+      currencies: {
+        ...profile.permanent.currencies,
+        [CREDITS_CURRENCY_KEY]: prevCredits + rewardCredits,
+      },
+      records: {
+        ...profile.permanent.records,
+        [ctx.scenarioId]: nextRecord,
+      },
+      mailInbox: nextMailInbox,
+      stats: {
+        matchesPlayed: profile.permanent.stats.matchesPlayed + 1,
+        matchesWon: profile.permanent.stats.matchesWon + (outcome === 'victory' ? 1 : 0),
+        campaignsCompleted:
+          profile.permanent.stats.campaignsCompleted + (campaignCompleted ? 1 : 0),
+        totalTicksPlayed: profile.permanent.stats.totalTicksPlayed + matchTicks,
+      },
+    },
+    activeCampaign: nextCampaign,
+  };
+
+  return {
+    profile: nextProfile,
+    outcome,
+    rewardCredits,
+    offerGenerated,
+    campaignCompleted,
+  };
+}
+
+export function chooseDirective(
+  profile: PlayerProfileV1,
+  metaCatalog: MetaCatalog,
+  directiveId: ContentId,
+): PlayerProfileV1 {
+  const campaign = profile.activeCampaign;
+  if (campaign === null || campaign.pendingOffer === null) {
+    return profile;
+  }
+  if (!campaign.pendingOffer.choices.includes(directiveId)) {
+    return profile;
+  }
+  const pack = metaCatalog.modifierPacks.byId(directiveId);
+  if (pack === undefined || pack.kind !== 'directive') {
+    return profile;
+  }
+
+  const nextDirectives = campaign.activeDirectives.includes(directiveId)
+    ? campaign.activeDirectives
+    : [...campaign.activeDirectives, directiveId];
+
+  return {
+    ...profile,
+    activeCampaign: {
+      ...campaign,
+      activeDirectives: nextDirectives,
+      pendingOffer: null,
+    },
+  };
+}
+
+export function markMailRead(profile: PlayerProfileV1, instanceId: string): PlayerProfileV1 {
+  const idx = profile.permanent.mailInbox.findIndex((entry) => entry.instanceId === instanceId);
+  if (idx < 0) {
+    return profile;
+  }
+  const entry = profile.permanent.mailInbox[idx];
+  if (entry === undefined || entry.read) {
+    return profile;
+  }
+  return {
+    ...profile,
+    permanent: {
+      ...profile.permanent,
+      mailInbox: profile.permanent.mailInbox.map((item, i) =>
+        i === idx ? { ...item, read: true } : item,
+      ),
+    },
+  };
+}
+
+export function abandonCampaign(profile: PlayerProfileV1): PlayerProfileV1 {
+  if (profile.activeCampaign === null) {
+    return profile;
+  }
+  return {
+    ...profile,
+    activeCampaign: null,
+  };
+}

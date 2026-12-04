@@ -4,6 +4,7 @@ const CORE = 'src/core/';
 const KERNEL = 'src/kernel/';
 const CONTENT = 'src/content/';
 const PROTOCOL = 'src/protocol/';
+const META = 'src/meta/';
 
 // Feature-relative escape hatches used in the sim / rules rules below.
 const SIM_PUBLIC =
@@ -48,6 +49,49 @@ const config: IConfiguration = {
         path: '^src/',
         pathNot: `^(${CORE}|${KERNEL})`,
       },
+    },
+    {
+      name: 'meta-deps',
+      severity: 'error',
+      comment:
+        'src/meta may only import src/meta, src/core/index.ts, src/content/index.ts and src/protocol/index.ts.',
+      from: { path: `^${META}` },
+      to: {
+        path: '^src/',
+        pathNot: '^src/(meta/|core/index[.]ts$|content/index[.]ts$|protocol/index[.]ts$)',
+      },
+    },
+    {
+      name: 'content-deps',
+      severity: 'error',
+      comment:
+        'src/content may only import src/content, src/core/index.ts, src/protocol/index.ts, and features/*/content.ts or features/*/protocol.ts.',
+      from: { path: `^${CONTENT}` },
+      to: {
+        path: '^src/',
+        pathNot:
+          `^(${CONTENT}|src/testing/|src/core/index[.]ts$|src/protocol/index[.]ts$|` +
+          'src/features/[^/]+/(content|protocol)[.]ts$)',
+      },
+    },
+    {
+      name: 'protocol-deps',
+      severity: 'error',
+      comment:
+        'src/protocol may only import src/protocol, src/core/index.ts, and features/*/protocol.ts.',
+      from: { path: `^${PROTOCOL}`, pathNot: '\\.test\\.tsx?$' },
+      to: {
+        path: '^src/',
+        pathNot: `^(${PROTOCOL}|src/core/index[.]ts$|src/features/[^/]+/protocol[.]ts$)`,
+      },
+    },
+    {
+      name: 'sim-worker-not-to-meta',
+      severity: 'error',
+      comment:
+        'sim-worker, resolve-setup, and sim-registry must not import src/meta/ or main-thread meta catalog/setup compilers.',
+      from: { path: '^src/app/(sim-worker|resolve-setup|sim-registry)[.]ts$' },
+      to: { path: '^src/(meta/|content/(meta-catalog|compose-setup)[.]ts$)' },
     },
     {
       name: 'sim-deps',
@@ -119,13 +163,20 @@ const config: IConfiguration = {
       to: { path: '^src/app/' },
     },
     {
+      name: 'not-to-meta',
+      severity: 'error',
+      comment: 'Only src/app and src/meta may import src/meta.',
+      from: { path: '^src/', pathNot: '^src/(app|meta)/' },
+      to: { path: `^${META}` },
+    },
+    {
       name: 'no-npm-in-sim-layer',
       severity: 'error',
       comment:
-        'R9: core, content, protocol, features sim/rules/content/protocol and non-UI modes may not import' +
+        'R9: core, content, protocol, meta, features sim/rules/content/protocol and non-UI modes may not import' +
         ' npm packages; kernel may only import bitecs (ADR 0007/0009).',
       from: {
-        path: `^(${CORE}|${CONTENT}|${PROTOCOL}|src/features/[^/]+/(sim|rules)/|src/features/[^/]+/(content|protocol)[.]ts$|src/modes/[^/]+/(?!ui/))`,
+        path: `^(${CORE}|${CONTENT}|${PROTOCOL}|${META}|src/features/[^/]+/(sim|rules)/|src/features/[^/]+/(content|protocol)[.]ts$|src/modes/[^/]+/(?!ui/))`,
       },
       to: { dependencyTypes: ['npm'] },
     },

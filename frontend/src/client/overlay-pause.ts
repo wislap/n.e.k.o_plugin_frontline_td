@@ -29,10 +29,12 @@ export function installOverlayPauseBridge({
   client,
   panTracker,
   onInputBlocked,
+  isMatchActive = () => true,
 }: {
   readonly client: SimClient;
   readonly panTracker: PanTracker;
   readonly onInputBlocked?: () => void;
+  readonly isMatchActive?: () => boolean;
 }): OverlayPauseBridge {
   let prevBlocked = useOverlayStore.getState().hasInputBlocker();
   let prevPauseLock = useOverlayStore.getState().hasSimPauseLock();
@@ -50,6 +52,11 @@ export function installOverlayPauseBridge({
     const pauseLock = state.hasSimPauseLock();
     if (!prevPauseLock && pauseLock) {
       prevPauseLock = pauseLock;
+      if (!isMatchActive()) {
+        savedSpeedIndex = null;
+        state.setWillResumeOnClose(false);
+        return;
+      }
       const stats = useRuntimeStore.getState().stats;
       if (stats === null) {
         // Boot race before the first worker stats message arrives: assume 1x running.
@@ -68,7 +75,7 @@ export function installOverlayPauseBridge({
       const speedToRestore = savedSpeedIndex;
       savedSpeedIndex = null;
       state.setWillResumeOnClose(false);
-      if (speedToRestore !== null) {
+      if (speedToRestore !== null && isMatchActive()) {
         client.setSpeedIndex(speedToRestore);
       }
     } else {
@@ -90,9 +97,10 @@ export function installOverlayPauseBridge({
     },
     onRestart(): void {
       savedSpeedIndex = null;
-      prevBlocked = false;
-      prevPauseLock = false;
-      useOverlayStore.getState().setWillResumeOnClose(false);
+      const state = useOverlayStore.getState();
+      prevBlocked = state.hasInputBlocker();
+      prevPauseLock = state.hasSimPauseLock();
+      state.setWillResumeOnClose(false);
     },
     dispose(): void {
       unsub();

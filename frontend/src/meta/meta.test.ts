@@ -1,0 +1,586 @@
+import { describe, expect, it } from 'vitest';
+import { contentId, toFactionId } from '../core/index';
+import { loadContent, loadMetaCatalog } from '../content/index';
+import type {
+  CampaignProjectDef,
+  ContentDb,
+  MetaCatalog,
+  ModifierPackDef,
+  ResolvedMap,
+  ScenarioDef,
+} from '../content/index';
+import { parseMatchSetup } from '../protocol/index';
+import type { MatchSummary } from '../protocol/index';
+import {
+  abandonCampaign,
+  buildSaveSummary,
+  chooseDirective,
+  composeMatchSetup,
+  createDefaultProfile,
+  CREDITS_CURRENCY_KEY,
+  drawDirectiveChoices,
+  equipDoctrine,
+  markMailRead,
+  MAX_MAIL_INBOX,
+  MAX_SECTOR_HISTORY,
+  resolveAvailableSectors,
+  resolveBorderBonusesForSector,
+  resolveDoctrineGroups,
+  sanitizeProfile,
+  settleMatch,
+  startCampaign,
+  validateEquippedDoctrines,
+} from './index';
+import type {
+  ActiveCampaignV1,
+  AvailableSectorsResult,
+  DefaultProfileOptions,
+  DirectiveOfferV1,
+  MailInstanceV1,
+  PermanentProfileV1,
+  PlayerProfileV1,
+  ProfileSaveSummary,
+  ProfileStatsV1,
+  ResolvedDoctrineGroup,
+  SanitizeProfileResult,
+  ScenarioRecord,
+  SectorOutcomeV1,
+  SettleMatchContext,
+  SettleMatchResult,
+  StartCampaignParams,
+} from './index';
+
+function makeRegistry<T extends { readonly id: string; readonly index?: number }>(
+  items: readonly T[],
+) {
+  const byId = new Map(items.map((item) => [item.id, item]));
+  return {
+    byId: (id: string) => byId.get(id),
+    byIndex: (index: number) => items[index],
+    list: items,
+  };
+}
+
+function makeSummary(winner: number, tick: number, ended = true): MatchSummary {
+  const f = {
+    unitsAlive: 0,
+    structuresAlive: 0,
+    wavesLaunched: 0,
+    capturesCompleted: 0,
+    constructionsCompleted: 0,
+    roadSegmentsCompleted: 0,
+    lowestCoreHpBp: 0,
+    stock: {},
+    lossesByTag: {},
+  };
+  return {
+    ended,
+    winner,
+    tick: tick as MatchSummary['tick'],
+    factions: [
+      { ...f, faction: toFactionId(1), unitsAlive: 5, structuresAlive: 1, lowestCoreHpBp: 9000 },
+      { ...f, faction: toFactionId(2), wavesLaunched: 2 },
+    ],
+  };
+}
+
+function loadFixtures() {
+  const simDb = loadContent();
+  const meta = loadMetaCatalog(simDb);
+  const project = meta.projects.list[0];
+  const [s0, s1] = meta.scenarios.list;
+  const mail = meta.mails.list[0];
+  const doctrines = meta.modifierPacks.list.filter((p) => p.kind === 'doctrine');
+  const directives = meta.modifierPacks.list.filter((p) => p.kind === 'directive');
+  const docA = doctrines[0];
+  const docB = doctrines.find(
+    (d) => d.id !== docA?.id && d.exclusiveGroup === docA?.exclusiveGroup,
+  );
+  if (!project || !s0 || !s1 || !mail || !docA || !docB || directives.length < 2)
+    throw new Error('missing fixture');
+  return { simDb, meta, project, s0, s1, mail, docA, docB, directives };
+}
+
+describe('meta/profile', () => {
+  it('creates default profile with optional starter campaign and onboarding mail', () => {
+    const { project, mail } = loadFixtures();
+    const empty: PlayerProfileV1 = createDefaultProfile();
+    expect(empty.schemaVersion).toBe(1);
+    expect(empty.activeCampaign).toBeNull();
+    expect(empty.permanent.simUnlocks).toEqual([]);
+    expect(empty.permanent.metaUnlocks).toEqual([]);
+    expect(empty.permanent.equippedDoctrines).toEqual([]);
+    expect(empty.permanent.mailInbox).toEqual([]);
+
+    const opts: DefaultProfileOptions = {
+      initialProjectId: project.id,
+      starterMailId: mail.id,
+      nowIso: 't0',
+      campaignId: 'camp_init',
+      seed: 42,
+    };
+    const seeded = createDefaultProfile(opts);
+    const campaign: ActiveCampaignV1 | null = seeded.activeCampaign;
+    const perm: PermanentProfileV1 = seeded.permanent;
+    const stats: ProfileStatsV1 = perm.stats;
+    const firstMail: MailInstanceV1 | undefined = perm.mailInbox[0];
+    expect(campaign?.projectId).toBe(project.id);
+    expect(stats.matchesPlayed).toBe(0);
+    expect(firstMail).toEqual({
+      instanceId: `${mail.id}:t0:1`,
+      mailId: mail.id,
+      receivedAt: 't0',
+      read: false,
+    });
+    const summary: ProfileSaveSummary = buildSaveSummary(seeded);
+    expect(summary).toEqual({
+      activeProjectId: project.id,
+      conqueredCount: 0,
+      matchesWon: 0,
+      totalTicksPlayed: 0,
+    });
+  });
+
+  it('distinguishes future schemaVersion from corrupted inputs', () => {
+    const { simDb, meta } = loadFixtures();
+    const futureNum: SanitizeProfileResult = sanitizeProfile(
+      { schemaVersion: 3, permanent: { currencies: { credits: 999 } } },
+      simDb,
+      meta,
+    );
+    expect(futureNum.incompatibleFutureVersion).toBe(3);
+    expect(futureNum.corrupted).toBeUndefined();
+    expect(futureNum.sanitizedDroppedIds).toBe(false);
+    expect(futureNum.profile.permanent.currencies[CREDITS_CURRENCY_KEY]).toBe(0);
+
+    const futureStr = sanitizeProfile({ schemaVersion: '2' }, simDb, meta);
+    expect(futureStr.incompatibleFutureVersion).toBe(2);
+    expect(futureStr.corrupted).toBeUndefined();
+
+    for (const bad of [
+      null,
+      [],
+      { schemaVersion: '1' },
+      { schemaVersion: 0 },
+      { schemaVersion: -2 },
+      { schemaVersion: Number.NaN },
+      { schemaVersion: Number.POSITIVE_INFINITY },
+      { schemaVersion: true },
+      {},
+    ]) {
+      const res = sanitizeProfile(bad, simDb, meta);
+      expect(res.corrupted).toBe(true);
+      expect(res.incompatibleFutureVersion).toBeUndefined();
+      expect(res.sanitizedDroppedIds).toBe(false);
+    }
+  });
+
+  it('separates unlock domains, guards prototype keys, enforces invariants, and caps history/inbox', () => {
+    const { simDb, meta, project, s0, mail, docA, docB, directives } = loadFixtures();
+    const [dirA, dirB] = directives;
+    const firstUnit = simDb.units.list[0];
+    const firstStructure = simDb.structures.list[0];
+    if (!firstUnit || !firstStructure || !dirA || !dirB) throw new Error('missing fixture');
+
+    const reqUnlock =
+      simDb.structures.list.find((s) => s.requiresUnlock)?.requiresUnlock ??
+      simDb.units.list.find((u) => u.requiresUnlock)?.requiresUnlock;
+    const currenciesRaw = JSON.parse(
+      '{"credits":-50,"bonus":12.9,"   ":99,"__proto__":500,"constructor":7,"prototype":8}',
+    ) as Record<string, unknown>;
+    const manyMails = Array.from({ length: MAX_MAIL_INBOX + 5 }, (_, i) => ({
+      instanceId: `${mail.id}:t:${i + 1}`,
+      mailId: mail.id,
+      receivedAt: `t${i}`,
+      read: false,
+    }));
+    const manyHistory = Array.from({ length: MAX_SECTOR_HISTORY + 4 }, (_, i) => ({
+      scenarioId: s0.id,
+      outcome: 'victory',
+      tick: 100 + i,
+      playedAt: `t${i}`,
+    }));
+
+    const res = sanitizeProfile(
+      {
+        schemaVersion: 1,
+        permanent: {
+          simUnlocks: [firstStructure.id, firstUnit.id, docA.id, ...(reqUnlock ? [reqUnlock] : [])],
+          metaUnlocks: [docA.id, project.id, s0.id, firstUnit.id],
+          currencies: currenciesRaw,
+          equippedDoctrines: [docA.id, docB.id, dirA.id],
+          records: {
+            [s0.id]: { attempts: 1, wins: 0, bestTicks: 120, lastPlayedAt: 123 },
+            'frontline_td:fake': { attempts: 5, wins: 2, bestTicks: 100, lastPlayedAt: null },
+          },
+          mailInbox: [
+            ...manyMails,
+            { instanceId: 'bad:1', mailId: 'frontline_td:fake_mail', receivedAt: 'x', read: false },
+          ],
+          stats: {
+            matchesPlayed: -3,
+            matchesWon: 4.8,
+            campaignsCompleted: Number.NaN,
+            totalTicksPlayed: 500,
+          },
+        },
+        activeCampaign: {
+          campaignId: 'c1',
+          projectId: project.id,
+          seed: -7,
+          startedAt: 't0',
+          conqueredSectors: [s0.id, 'frontline_td:fake_sector', s0.id],
+          activeDirectives: [dirA.id, docA.id, dirA.id],
+          pendingOffer: { scenarioId: s0.id, choices: [dirA.id, dirB.id, 'frontline_td:fake_dir'] },
+          sectorHistory: [
+            ...manyHistory,
+            { scenarioId: 'frontline_td:fake', outcome: 'victory', tick: 10, playedAt: '' },
+          ],
+        },
+      },
+      simDb,
+      meta,
+    );
+
+    expect(res.sanitizedDroppedIds).toBe(true);
+    expect(res.profile.permanent.simUnlocks).toEqual(reqUnlock !== undefined ? [reqUnlock] : []);
+    expect(res.profile.permanent.metaUnlocks).toEqual([docA.id, project.id, s0.id].sort());
+    expect(res.profile.permanent.currencies).toEqual({ credits: 0, bonus: 12 });
+    expect(
+      Object.prototype.hasOwnProperty.call(res.profile.permanent.currencies, 'constructor'),
+    ).toBe(false);
+    expect(res.profile.permanent.equippedDoctrines).toEqual([docB.id]);
+    expect(res.profile.permanent.records[s0.id]).toEqual({
+      attempts: 1,
+      wins: 0,
+      bestTicks: null,
+      lastPlayedAt: null,
+    });
+    expect(res.profile.permanent.mailInbox).toHaveLength(MAX_MAIL_INBOX);
+    expect(res.profile.permanent.mailInbox[0]?.instanceId).toBe(`${mail.id}:t:6`);
+    expect(res.profile.permanent.stats).toEqual({
+      matchesPlayed: 4,
+      matchesWon: 4,
+      campaignsCompleted: 0,
+      totalTicksPlayed: 500,
+    });
+    expect(res.profile.activeCampaign?.sectorHistory).toHaveLength(MAX_SECTOR_HISTORY);
+    expect(res.profile.activeCampaign?.sectorHistory[0]?.tick).toBe(104);
+
+    const droppedCampaign = sanitizeProfile(
+      { schemaVersion: 1, activeCampaign: { projectId: 'frontline_td:unknown_project' } },
+      simDb,
+      meta,
+    );
+    expect(droppedCampaign.profile.activeCampaign).toBeNull();
+    expect(droppedCampaign.sanitizedDroppedIds).toBe(true);
+  });
+});
+
+describe('meta/rules', () => {
+  it('validates doctrines, resolves explicit groups, directed borders, and directives', () => {
+    const { meta, project, s0, s1, docA, docB, directives } = loadFixtures();
+    const directive = directives[0];
+    const bonusA = meta.modifierPacks.list.find((p) => p.kind === 'border_bonus');
+    if (!directive || !bonusA) throw new Error('missing fixture');
+
+    const validated = validateEquippedDoctrines(
+      [docA.id, docB.id, directive.id, 'frontline_td:nope'],
+      meta,
+    );
+    expect(validated).toEqual([docB.id]);
+
+    const groups: ResolvedDoctrineGroup[] = resolveDoctrineGroups(meta, validated);
+    expect(groups.map((g) => g.groupId)).toEqual(meta.doctrineGroups.list.map((g) => g.id));
+    const matched = groups.find((g) => g.groupId === docB.exclusiveGroup);
+    expect(matched?.titleKey).toBe(meta.doctrineGroups.byId(docB.exclusiveGroup ?? '')?.titleKey);
+    expect(matched?.equippedId).toBe(docB.id);
+
+    const directed: CampaignProjectDef = {
+      ...project,
+      sectors: [
+        {
+          scenarioId: s0.id,
+          isStart: true,
+          neighbors: [{ targetScenarioId: s1.id, borderBonusPackId: bonusA.id }],
+        },
+        { scenarioId: s1.id, isStart: false, neighbors: [] },
+      ],
+    };
+    const initial: AvailableSectorsResult = resolveAvailableSectors(directed, []);
+    expect(initial.unlocked).toEqual([s0.id]);
+    expect(resolveBorderBonusesForSector(directed, s1.id, [])).toEqual([]);
+    expect(resolveAvailableSectors(directed, [s0.id]).unlocked).toEqual([s0.id, s1.id]);
+    expect(resolveBorderBonusesForSector(directed, s1.id, [s0.id])).toEqual([bonusA.id]);
+    expect(resolveBorderBonusesForSector(directed, s0.id, [s1.id])).toEqual([]);
+    expect(resolveAvailableSectors(directed, [s0.id, s1.id]).completed).toBe(true);
+
+    const poolFirst = project.directivePool[0];
+    if (!poolFirst) throw new Error('missing directive');
+    const drawA = drawDirectiveChoices(project.directivePool, [poolFirst], 12345, 3);
+    expect(drawA).toEqual(drawDirectiveChoices(project.directivePool, [poolFirst], 12345, 3));
+    expect(drawA).toHaveLength(3);
+    expect(drawA).not.toContain(poolFirst);
+    expect(drawDirectiveChoices(project.directivePool, project.directivePool, 12345, 3)).toEqual(
+      [],
+    );
+  });
+});
+
+describe('meta/compiler', () => {
+  it('validates anchor_structure terrain/deposit, avoids phantom stock 0, and isolates simUnlocks', () => {
+    const { simDb: baseSimDb, meta: baseMeta, s0: baseScenario } = loadFixtures();
+    const baseMap = baseSimDb.maps.list[0];
+    const depot = baseSimDb.structures.list.find(
+      (s) => s.footprint.w === 2 && s.footprint.h === 2 && (s.requiresDeposit ?? -1) < 0,
+    );
+    const miner = baseSimDb.structures.list.find((s) => (s.requiresDeposit ?? -1) >= 0);
+    const rock = baseSimDb.surfaces.list.find((s) => !s.costs.some((c) => c >= 0));
+    const ground = baseSimDb.surfaces.list.find(
+      (s) => s.costs.some((c) => c >= 0) && s.deposit === undefined,
+    );
+    const ore = baseSimDb.surfaces.list.find((s) => s.deposit !== undefined);
+    const material = baseSimDb.cargos.byId('frontline_td:material');
+    const ammo = baseSimDb.cargos.byId('frontline_td:ammo');
+    const docGroup = baseMeta.doctrineGroups.list[0];
+    if (!baseMap || !depot || !miner || !rock || !ground || !ore || !material || !ammo || !docGroup)
+      throw new Error('missing fixture');
+
+    const surfaces = new Uint16Array(baseMap.grid.surfaces);
+    const heights = new Uint8Array(baseMap.grid.heights);
+    const ramps = new Uint8Array(baseMap.grid.ramps);
+    for (const [bx, mode] of [
+      [1, 'ok'],
+      [5, 'rock'],
+      [9, 'uneven'],
+      [13, 'ramp'],
+      [17, 'ore'],
+    ] as const) {
+      for (let dy = 0; dy < 2; dy++) {
+        for (let dx = 0; dx < 2; dx++) {
+          const idx = (1 + dy) * baseMap.width + (bx + dx);
+          surfaces[idx] =
+            mode === 'rock' && dx === 0 && dy === 0
+              ? rock.index
+              : mode === 'ore'
+                ? ore.index
+                : ground.index;
+          heights[idx] = mode === 'uneven' && dx === 1 ? 1 : 0;
+          ramps[idx] = mode === 'ramp' && dx === 0 && dy === 0 ? 1 : 0;
+        }
+      }
+    }
+
+    const syntheticMap: ResolvedMap = {
+      ...baseMap,
+      grid: { ...baseMap.grid, surfaces, heights, ramps },
+      points: {
+        ...baseMap.points,
+        valid_ground: { x: 1, y: 1 },
+        on_rock: { x: 5, y: 1 },
+        on_uneven: { x: 9, y: 1 },
+        on_ramp: { x: 13, y: 1 },
+        on_ore: { x: 17, y: 1 },
+        oob: { x: baseMap.width - 1, y: baseMap.height - 1 },
+        overlap: baseMap.points['player_start'] ?? { x: 4, y: 4 },
+      },
+    };
+    const testScenario: ScenarioDef = {
+      ...baseScenario,
+      factions: baseScenario.factions.map((f) =>
+        f.controller === 'local' ? { ...f, stock: { [material.id]: 50 } } : f,
+      ),
+    };
+    const statId = contentId('frontline_td:unit.speed');
+    const syntheticPack: ModifierPackDef = {
+      id: contentId('test:synthetic_doctrine'),
+      kind: 'doctrine',
+      exclusiveGroup: docGroup.id,
+      titleKey: 't',
+      descKey: 'd',
+      effects: [
+        { kind: 'unlock', target: 'player', unlockId: contentId('test:unlock.pack') },
+        { kind: 'stock_delta', target: 'player', cargo: material.id, delta: -999_999 },
+        { kind: 'stock_delta', target: 'player', cargo: ammo.id, delta: -20 },
+        ...(['valid_ground', 'on_rock', 'on_uneven', 'on_ramp', 'oob', 'overlap'] as const).map(
+          (point) => ({
+            kind: 'anchor_structure' as const,
+            target: 'player' as const,
+            point,
+            structure: depot.id,
+          }),
+        ),
+        { kind: 'anchor_structure', target: 'player', point: 'valid_ground', structure: miner.id },
+        { kind: 'anchor_structure', target: 'player', point: 'on_ore', structure: miner.id },
+        { kind: 'modifier', target: 'enemy', stat: statId, op: 'rate_bp', value: -500 },
+        { kind: 'modifier', target: 'all', stat: statId, op: 'add', value: 1 },
+      ],
+    };
+
+    const simDb: ContentDb = { ...baseSimDb, maps: makeRegistry([syntheticMap]) };
+    const meta: MetaCatalog = { ...baseMeta, modifierPacks: makeRegistry([syntheticPack]) };
+    const baseProfile = createDefaultProfile();
+    const profile: PlayerProfileV1 = {
+      ...baseProfile,
+      permanent: {
+        ...baseProfile.permanent,
+        equippedDoctrines: [syntheticPack.id],
+        simUnlocks: [contentId('test:unlock.sim')],
+        metaUnlocks: [contentId('test:unlock.meta_only')],
+      },
+    };
+
+    const setup = composeMatchSetup(simDb, meta, testScenario, profile, { seed: 99 });
+    expect(parseMatchSetup(setup).ok).toBe(true);
+    const localFaction = setup.factions.find((f) => f.controller === 'local');
+    const enemyFaction = setup.factions.find((f) => f.controller === 'director');
+    if (!localFaction || !enemyFaction) throw new Error('missing faction');
+
+    const baseLocalCount =
+      testScenario.factions.find((f) => f.controller === 'local')?.structures.length ?? 0;
+    expect(localFaction.start?.structures ?? []).toHaveLength(baseLocalCount + 2);
+    expect(localFaction.start?.structures?.some((s) => s.x === 1 && s.y === 1)).toBe(true);
+    expect(localFaction.start?.structures?.some((s) => s.x === 17 && s.y === 1)).toBe(true);
+    expect(localFaction.start?.stock?.[material.id]).toBe(0);
+    expect(Object.prototype.hasOwnProperty.call(localFaction.start?.stock ?? {}, ammo.id)).toBe(
+      false,
+    );
+    expect(localFaction.carryIn.unlocks).toEqual([
+      contentId('test:unlock.pack'),
+      contentId('test:unlock.sim'),
+    ]);
+    expect(enemyFaction.carryIn.unlocks).toEqual([]);
+    expect(localFaction.carryIn.modifiers).toHaveLength(1);
+    expect(enemyFaction.carryIn.modifiers).toHaveLength(2);
+  });
+});
+
+describe('meta/campaign', () => {
+  it('handles start, equip/toggle, settle (allied/draw/defeat/locked/replay/complete), and mail read', () => {
+    const { meta, project: baseProject, s0, s1, docA, docB } = loadFixtures();
+    const project: CampaignProjectDef = {
+      ...baseProject,
+      sectors: [
+        { scenarioId: s0.id, isStart: true, neighbors: [{ targetScenarioId: s1.id }] },
+        { scenarioId: s1.id, isStart: false, neighbors: [] },
+      ],
+    };
+    const alliedScenario: ScenarioDef = {
+      ...s0,
+      factions: [
+        ...s0.factions,
+        { id: toFactionId(3), controller: 'none', structures: [], units: [] },
+      ],
+      relations: [...s0.relations, { a: toFactionId(1), b: toFactionId(3), relation: 'allied' }],
+    };
+    const testMeta: MetaCatalog = {
+      ...meta,
+      projects: makeRegistry([project]),
+      scenarios: makeRegistry([alliedScenario, s1]),
+    };
+
+    const startParams: StartCampaignParams = {
+      projectId: project.id,
+      campaignId: 'run_1',
+      seed: 101,
+      startedAt: 't0',
+      onboardingMailId: project.mails.onboarding,
+    };
+    let profile = startCampaign(createDefaultProfile(), testMeta, startParams);
+    const onboardMail = profile.permanent.mailInbox[0];
+    if (onboardMail) profile = markMailRead(profile, onboardMail.instanceId);
+    expect(profile.permanent.mailInbox[0]?.read).toBe(true);
+
+    profile = equipDoctrine(profile, testMeta, docA.id);
+    expect(profile.permanent.equippedDoctrines).toEqual([docA.id]);
+    profile = equipDoctrine(profile, testMeta, docB.id);
+    expect(profile.permanent.equippedDoctrines).toEqual([docB.id]);
+    profile = equipDoctrine(profile, testMeta, docB.id);
+    expect(profile.permanent.equippedDoctrines).toEqual([]);
+
+    expect(
+      settleMatch(profile, testMeta, {
+        scenarioId: s0.id,
+        summary: makeSummary(1, 50, false),
+        nowIso: 't0',
+        offerSeed: 1,
+      }).profile,
+    ).toBe(profile);
+
+    const lockedWin = settleMatch(profile, testMeta, {
+      scenarioId: s1.id,
+      summary: makeSummary(1, 200),
+      nowIso: 't1',
+      offerSeed: 2,
+    });
+    profile = lockedWin.profile;
+    expect(lockedWin.rewardCredits).toBe(0);
+    expect(profile.activeCampaign?.conqueredSectors).toEqual([]);
+
+    profile = settleMatch(profile, testMeta, {
+      scenarioId: s0.id,
+      summary: makeSummary(-1, 150),
+      nowIso: 't2',
+      offerSeed: 3,
+    }).profile;
+    expect(profile.permanent.mailInbox.at(-1)?.mailId).toBe(project.mails.sectorDraw);
+
+    const defeatCtx: SettleMatchContext = {
+      scenarioId: s0.id,
+      summary: makeSummary(2, 400),
+      nowIso: 't3',
+      offerSeed: 4,
+    };
+    const defeatRes: SettleMatchResult = settleMatch(profile, testMeta, defeatCtx);
+    profile = defeatRes.profile;
+    expect(defeatRes.outcome).toBe('defeat');
+    expect(profile.permanent.mailInbox.at(-1)?.mailId).toBe(project.mails.sectorFailed);
+
+    const win1 = settleMatch(profile, testMeta, {
+      scenarioId: s0.id,
+      summary: makeSummary(3, 300),
+      nowIso: 't4',
+      offerSeed: 5,
+    });
+    profile = win1.profile;
+    expect(win1.outcome).toBe('victory');
+    expect(win1.rewardCredits).toBe(project.sectorRewardCredits);
+    expect(win1.offerGenerated).toBe(true);
+    expect(profile.permanent.mailInbox.at(-1)?.mailId).toBe(project.mails.sectorCleared);
+    expect(profile.permanent.mailInbox.at(-1)?.params).toEqual({
+      scenario: s0.id,
+      credits: project.sectorRewardCredits,
+    });
+
+    const mailCountBeforeReplay = profile.permanent.mailInbox.length;
+    const offerBeforeReplay: DirectiveOfferV1 | null = profile.activeCampaign?.pendingOffer ?? null;
+    const replay = settleMatch(profile, testMeta, {
+      scenarioId: s0.id,
+      summary: makeSummary(1, 220),
+      nowIso: 't5',
+      offerSeed: 6,
+    });
+    profile = replay.profile;
+    expect(replay.rewardCredits).toBe(0);
+    expect(profile.permanent.mailInbox).toHaveLength(mailCountBeforeReplay);
+    expect(profile.activeCampaign?.pendingOffer).toEqual(offerBeforeReplay);
+
+    const choice = offerBeforeReplay?.choices[0];
+    if (choice) profile = chooseDirective(profile, testMeta, choice);
+    const complete = settleMatch(profile, testMeta, {
+      scenarioId: s1.id,
+      summary: makeSummary(1, 280),
+      nowIso: 't6',
+      offerSeed: 7,
+    });
+    profile = complete.profile;
+    expect(complete.campaignCompleted).toBe(true);
+    expect(profile.activeCampaign?.pendingOffer).toBeNull();
+    expect(profile.permanent.mailInbox.at(-1)?.mailId).toBe(project.mails.projectComplete);
+    const rec: ScenarioRecord | undefined = profile.permanent.records[s0.id];
+    const hist: SectorOutcomeV1 | undefined = profile.activeCampaign?.sectorHistory.at(-1);
+    expect(rec?.bestTicks).toBe(220);
+    expect(hist?.scenarioId).toBe(s1.id);
+    expect(abandonCampaign(profile).activeCampaign).toBeNull();
+  });
+});

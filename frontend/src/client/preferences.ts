@@ -2,7 +2,11 @@
 // (language, graphics quality, keybindings) from per-match client state,
 // sanitizes persisted payloads, and skips reads/writes in ?capture= mode.
 import i18n from 'i18next';
-import { createLocalPreferencesStorage, type PreferencesStorage } from '../host/storage';
+import {
+  createLocalPreferencesStorage,
+  type PreferencesStorage,
+  type SaveStorage,
+} from '../host/storage';
 import { DEFAULT_OVERRIDES, type KeybindingOverrides } from '../input/keymap';
 import { sanitizeOverrides } from '../input/keymap-conflicts';
 import { getCapture } from './capture-mode';
@@ -138,18 +142,106 @@ export function sanitizePreferences(raw: unknown): UserPreferencesV1 {
   };
 }
 
-let activeStorage: PreferencesStorage = createLocalPreferencesStorage();
+const PREFS_WRITE_DEBOUNCE_MS = 200;
+
+type SyncPrefsSink = (value: UserPreferencesV1) => void;
+type AsyncPrefsSink = (value: UserPreferencesV1) => Promise<void>;
+
+let activeSyncSink: SyncPrefsSink | null = (value) => {
+  createLocalPreferencesStorage().save(value);
+};
+let activeAsyncSink: AsyncPrefsSink | null = null;
+let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingWrite: UserPreferencesV1 | null = null;
+let inFlightWrite: Promise<void> | null = null;
+let writeEpoch = 0;
+
 let currentPrefs: UserPreferencesV1 = {
   schemaVersion: 1,
   graphics: DEFAULT_GRAPHICS,
   keybindings: DEFAULT_OVERRIDES,
 };
 
+function resetPendingWrites(): void {
+  if (debounceTimer !== null) {
+    clearTimeout(debounceTimer);
+    debounceTimer = null;
+  }
+  pendingWrite = null;
+  writeEpoch += 1;
+}
+
+async function pumpAsyncWrite(): Promise<void> {
+  if (inFlightWrite !== null) {
+    return inFlightWrite;
+  }
+  const run = async () => {
+    while (pendingWrite !== null && activeAsyncSink !== null && debounceTimer === null) {
+      const snapshot = pendingWrite;
+      const sink = activeAsyncSink;
+      const epoch = writeEpoch;
+      pendingWrite = null;
+      try {
+        await Promise.resolve(sink(snapshot));
+      } catch {
+        // Storage write failures must never surface as unhandled rejections in sync UI setters.
+      }
+      if (epoch !== writeEpoch) {
+        break;
+      }
+    }
+  };
+  const promise = run().finally(() => {
+    if (inFlightWrite === promise) {
+      inFlightWrite = null;
+    }
+  });
+  inFlightWrite = promise;
+  return promise;
+}
+
 function persistCurrent(): void {
   if (getCapture() !== null) {
     return;
   }
-  activeStorage.save(currentPrefs);
+  if (activeSyncSink !== null) {
+    activeSyncSink(currentPrefs);
+    return;
+  }
+  if (activeAsyncSink === null) {
+    return;
+  }
+  pendingWrite = currentPrefs;
+  if (debounceTimer !== null) {
+    clearTimeout(debounceTimer);
+  }
+  debounceTimer = setTimeout(() => {
+    debounceTimer = null;
+    void pumpAsyncWrite();
+  }, PREFS_WRITE_DEBOUNCE_MS);
+}
+
+export async function flushPreferencesWrite(): Promise<void> {
+  if (getCapture() !== null) {
+    return;
+  }
+  while (
+    debounceTimer !== null ||
+    inFlightWrite !== null ||
+    (pendingWrite !== null && activeAsyncSink !== null)
+  ) {
+    if (debounceTimer !== null) {
+      clearTimeout(debounceTimer);
+      debounceTimer = null;
+    }
+    if (inFlightWrite !== null) {
+      await inFlightWrite;
+      continue;
+    }
+    if (pendingWrite !== null && activeAsyncSink !== null) {
+      await pumpAsyncWrite();
+    }
+  }
 }
 
 function applyGraphicsToUiStore(graphics: GraphicsPreferences): void {
@@ -168,11 +260,10 @@ function readGraphicsFromUiStore(): GraphicsPreferences {
   };
 }
 
-export function hydratePreferences(
-  storage: PreferencesStorage = createLocalPreferencesStorage(),
+function applyResolvedPreferences(
+  loadRaw: () => unknown,
   onKeybindings?: (overrides: KeybindingOverrides) => void,
 ): UserPreferencesV1 {
-  activeStorage = storage;
   if (getCapture() !== null) {
     currentPrefs = {
       schemaVersion: 1,
@@ -183,13 +274,36 @@ export function hydratePreferences(
     onKeybindings?.(DEFAULT_OVERRIDES);
     return currentPrefs;
   }
-  currentPrefs = sanitizePreferences(activeStorage.load());
+  currentPrefs = sanitizePreferences(loadRaw());
   if (currentPrefs.language !== undefined && i18n.language !== currentPrefs.language) {
     void i18n.changeLanguage(currentPrefs.language);
   }
   applyGraphicsToUiStore(currentPrefs.graphics);
   onKeybindings?.(currentPrefs.keybindings);
   return currentPrefs;
+}
+
+export function hydratePreferences(
+  storage: PreferencesStorage = createLocalPreferencesStorage(),
+  onKeybindings?: (overrides: KeybindingOverrides) => void,
+): UserPreferencesV1 {
+  resetPendingWrites();
+  activeAsyncSink = null;
+  activeSyncSink = (value) => {
+    storage.save(value);
+  };
+  return applyResolvedPreferences(() => storage.load(), onKeybindings);
+}
+
+export function applyBootstrapPreferences(
+  raw: unknown,
+  storage: Pick<SaveStorage, 'writePrefs'>,
+  onKeybindings?: (overrides: KeybindingOverrides) => void,
+): UserPreferencesV1 {
+  resetPendingWrites();
+  activeSyncSink = null;
+  activeAsyncSink = (value) => storage.writePrefs(value);
+  return applyResolvedPreferences(() => raw, onKeybindings);
 }
 
 export function setLanguagePreference(language: SupportedLanguage): void {

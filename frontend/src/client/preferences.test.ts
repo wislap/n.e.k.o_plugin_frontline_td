@@ -3,9 +3,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createLocalPreferencesStorage, type PreferencesStorage } from '../host/storage';
 import {
+  applyBootstrapPreferences,
   applyGraphicsPreset,
   DEFAULT_GRAPHICS,
   detectGraphicsPreset,
+  flushPreferencesWrite,
   GRAPHICS_PRESETS,
   hydratePreferences,
   patchGraphicsPreference,
@@ -243,5 +245,156 @@ describe('preferences', () => {
     expect(() => {
       patchGraphicsPreference({ info2d: false });
     }).not.toThrow();
+  });
+
+  it('hydrates from SaveStorage bootstrap payload and routes writes safely', async () => {
+    const written: unknown[] = [];
+    const onKeybindings = vi.fn();
+    const hydrated = applyBootstrapPreferences(
+      {
+        schemaVersion: 1,
+        language: 'en',
+        graphics: {
+          renderCost: { ...DEFAULT_GRAPHICS.renderCost, n8ao: false },
+          grassDensity: 0.5,
+          info2d: false,
+        },
+        keybindings: { 'global.pause': [{ code: 'KeyP' }] },
+      },
+      {
+        writePrefs: (value) => {
+          written.push(value);
+          return Promise.resolve();
+        },
+      },
+      onKeybindings,
+    );
+
+    expect(hydrated.language).toBe('en');
+    expect(useUiStore.getState().info2d).toBe(false);
+    expect(useUiStore.getState().grassDensity).toBe(0.5);
+    expect(onKeybindings).toHaveBeenCalledWith({ 'global.pause': [{ code: 'KeyP' }] });
+
+    patchGraphicsPreference({ grassDensity: 0.25 });
+    expect(written).toHaveLength(0);
+    await flushPreferencesWrite();
+    expect(written).toHaveLength(1);
+    expect(written[0]).toMatchObject({
+      graphics: { grassDensity: 0.25, info2d: false },
+    });
+
+    // Rejections from SaveStorage.writePrefs must be swallowed without unhandledRejection.
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      applyBootstrapPreferences(null, {
+        writePrefs: () => Promise.reject(new Error('disk full')),
+      });
+      applyGraphicsPreset('low');
+      await flushPreferencesWrite();
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
+  it('coalesces 5 rapid patchGraphicsPreference calls behind 200ms debounce + single-flight queue', async () => {
+    vi.useFakeTimers();
+    try {
+      const written: unknown[] = [];
+      applyBootstrapPreferences(null, {
+        writePrefs: (value) => {
+          written.push(value);
+          return Promise.resolve();
+        },
+      });
+
+      patchGraphicsPreference({ grassDensity: 0.1 });
+      patchGraphicsPreference({ grassDensity: 0.2 });
+      patchGraphicsPreference({ grassDensity: 0.3 });
+      patchGraphicsPreference({ grassDensity: 0.4 });
+      patchGraphicsPreference({ grassDensity: 0.55 });
+
+      expect(written).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(199);
+      expect(written).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(written).toHaveLength(1);
+      expect(written[0]).toMatchObject({ graphics: { grassDensity: 0.55 } });
+
+      // Single-flight + flushPreferencesWrite: a change made while a write is in-flight
+      // waits for the in-flight write to settle and flushes the latest snapshot once.
+      let resolveFirst!: () => void;
+      let calls = 0;
+      const flushedDensities: number[] = [];
+      applyBootstrapPreferences(null, {
+        writePrefs: (value) => {
+          calls += 1;
+          const v = value as { graphics: { grassDensity: number } };
+          flushedDensities.push(v.graphics.grassDensity);
+          if (calls === 1) {
+            return new Promise<void>((resolve) => {
+              resolveFirst = resolve;
+            });
+          }
+          return Promise.resolve();
+        },
+      });
+
+      patchGraphicsPreference({ grassDensity: 0.2 });
+      await vi.advanceTimersByTimeAsync(200);
+      expect(calls).toBe(1);
+
+      patchGraphicsPreference({ grassDensity: 0.7 });
+      patchGraphicsPreference({ grassDensity: 0.85 });
+      let flushDone = false;
+      const flushPromise = flushPreferencesWrite().then(() => {
+        flushDone = true;
+      });
+      await Promise.resolve();
+      expect(calls).toBe(1);
+      expect(flushDone).toBe(false);
+
+      resolveFirst();
+      await flushPromise;
+      expect(flushDone).toBe(true);
+      expect(calls).toBe(2);
+      expect(flushedDensities).toEqual([0.2, 0.85]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('skips applyBootstrapPreferences writes in ?capture= mode', async () => {
+    vi.resetModules();
+    vi.stubGlobal('location', { search: '?capture=open' });
+    await import('../i18n');
+    const prefsMod = await import('./preferences');
+    const writeSpy = vi.fn(() => Promise.resolve());
+    const onKeybindings = vi.fn();
+
+    const hydrated = prefsMod.applyBootstrapPreferences(
+      {
+        schemaVersion: 1,
+        language: 'en',
+        graphics: {
+          renderCost: prefsMod.GRAPHICS_PRESETS.low.renderCost,
+          grassDensity: 0,
+          info2d: false,
+        },
+      },
+      { writePrefs: writeSpy },
+      onKeybindings,
+    );
+
+    expect(hydrated.graphics).toEqual(prefsMod.DEFAULT_GRAPHICS);
+    expect(onKeybindings).toHaveBeenCalledWith({});
+    prefsMod.applyGraphicsPreset('low');
+    await prefsMod.flushPreferencesWrite();
+    expect(writeSpy).not.toHaveBeenCalled();
+    vi.resetModules();
   });
 });

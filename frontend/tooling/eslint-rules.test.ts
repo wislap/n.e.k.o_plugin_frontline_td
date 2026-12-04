@@ -49,6 +49,7 @@ const PURITY_ZONES = [
   'src/kernel/x.ts',
   'src/content/x.ts',
   'src/protocol/x.ts',
+  'src/meta/x.ts',
   'src/features/alpha/sim/x.ts',
   'src/features/alpha/rules/x.ts',
   'src/modes/m1/x.ts',
@@ -194,6 +195,36 @@ describe('network globals', () => {
     const ruleIds = await ruleIdsFor(
       'src/host/net.ts',
       'export const f = () => { fetch("/x"); window.fetch("/y"); navigator.sendBeacon("/z"); return new WebSocket("wss://x"); };\n',
+    );
+    expect(ruleIds).not.toContain('no-restricted-globals');
+    expect(ruleIds).not.toContain('no-restricted-properties');
+  });
+
+  it.each([
+    'src/ui/x.tsx',
+    'src/client/x.ts',
+    'src/render/x.ts',
+    'src/app/x.ts',
+    'src/input/x.ts',
+    'src/modes/m1/ui/x.tsx',
+  ])('flags localStorage and sessionStorage in browser code %s', async (filePath) => {
+    const globalIds = await ruleIdsFor(
+      filePath,
+      'export const a = () => localStorage.getItem("k");\nexport const b = () => sessionStorage.getItem("k");\n',
+    );
+    expect(globalIds).toContain('no-restricted-globals');
+
+    const propIds = await ruleIdsFor(
+      filePath,
+      'export const a = () => window.localStorage.getItem("k");\nexport const b = () => globalThis.sessionStorage.getItem("k");\nexport const c = () => self.localStorage.getItem("k");\n',
+    );
+    expect(propIds).toContain('no-restricted-properties');
+  });
+
+  it('allows localStorage and sessionStorage inside host/', async () => {
+    const ruleIds = await ruleIdsFor(
+      'src/host/storage.ts',
+      'export const f = () => { window.sessionStorage.getItem("b"); return localStorage.getItem("a"); };\n',
     );
     expect(ruleIds).not.toContain('no-restricted-globals');
     expect(ruleIds).not.toContain('no-restricted-properties');
