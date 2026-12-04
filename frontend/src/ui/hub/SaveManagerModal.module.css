@@ -142,6 +142,7 @@
   overflow-wrap: anywhere;
 }
 
+.corruptedTag,
 .readonlyTag {
   padding: 1px 7px;
   border-radius: var(--radius-btn);
@@ -150,6 +151,10 @@
   color: var(--semantic-danger-text);
   font-size: var(--text-xs);
   font-weight: 700;
+}
+
+.slotCardCorrupted {
+  border-color: var(--semantic-danger-glow);
 }
 
 .activeTag {

@@ -25,11 +25,13 @@ vi.mock('zustand', async () => {
 await import('../i18n');
 const { useOverlayStore } = await import('../client/overlay-store');
 const { resetClientState } = await import('../client/session');
-const { loadContent, loadMetaCatalog } = await import('../content/index');
+const { loadContent } = await import('../content/index');
+const { loadMetaCatalog } = await import('../content/meta');
 const { contentId, toFactionId, toTick } = await import('../core/index');
 const { createLocalSaveStorage, createNoopSaveStorage } = await import('../host/storage');
 const { createPanTracker } = await import('../input/pan');
-const { abandonCampaign, chooseDirective, equipDoctrine } = await import('../meta/index');
+const { abandonCampaign, buildSaveSummary, chooseDirective, equipDoctrine } =
+  await import('../meta/index');
 const { MatchSummaryChannel } = await import('../protocol/index');
 const { AppRoot } = await import('./AppRoot');
 const { createIntentRouter } = await import('./dispatch');
@@ -41,6 +43,7 @@ const {
   buildMapPreviewCache,
   createFreshSlotProfile,
   isMatchEndedSnapshot,
+  projectSaveSlots,
   sanitizeLoadedSlot,
 } = await import('./hub-view-model');
 
@@ -484,5 +487,225 @@ describe('hub-view-model & AppRoot', () => {
       }),
     );
     expect(settingsHtml).toContain('data-system-overlay="settings"');
+  });
+
+  it('rolls back optimistic profile on conflict/quota, aborts write on pre_migrate backup failure, cancels on switchSave, and deletes corrupted sole slots (ARCH-02)', async () => {
+    const mem = makeMemStorage();
+    let clock = 0;
+    const storage = createLocalSaveStorage({
+      storage: mem,
+      now: () => `2026-12-03T13:00:${String(++clock).padStart(2, '0')}Z`,
+    });
+
+    const created = await createDefaultSaveSlot(
+      storage,
+      metaCatalog,
+      'slot_1',
+      'Alpha',
+      '2026-12-03T13:00:00Z',
+    );
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+
+    let state: HubSlotState = {
+      activeSaveId: created.slot.saveId,
+      saves: created.saves,
+      corruptedSaveIds: [],
+      backupsBySaveId: { slot_1: [] },
+      profile: created.slot.profile,
+      readOnlyReason: null,
+      needsPreMigrateBackup: false,
+      storageError: null,
+    };
+
+    const controller = createHubSaveController(
+      {
+        storage,
+        simDb,
+        metaCatalog,
+        captureMode: false,
+        now: () => `2026-12-03T13:00:${String(++clock).padStart(2, '0')}Z`,
+      },
+      {
+        getHub: () => state,
+        commitSlot: (slot: LoadedSaveSlot, saves: readonly SaveSlotInfo[]) => {
+          state = {
+            activeSaveId: slot.saveId,
+            saves,
+            corruptedSaveIds: saves.filter((s) => s.corrupted).map((s) => s.meta.saveId),
+            backupsBySaveId: { ...state.backupsBySaveId, [slot.saveId]: slot.backups },
+            profile: slot.profile,
+            readOnlyReason: slot.readOnlyReason,
+            incompatibleSaveWarning: slot.warning,
+            needsPreMigrateBackup: slot.needsPreMigrateBackup,
+            storageError: null,
+          };
+        },
+        updateHub: (fn) => {
+          state = fn(state);
+        },
+        defaultSlotName: () => 'Slot 1',
+      },
+    );
+
+    // Simulate another tab writing revision 2 directly to storage while this tab holds rev 1.
+    const committedProfile = state.profile;
+    const remoteProfile = equipDoctrine(
+      committedProfile,
+      metaCatalog,
+      contentId('frontline_td:doctrine_fortified_line'),
+    );
+    const remoteRes = await storage.writeSave(
+      'slot_1',
+      remoteProfile,
+      {
+        displayName: 'Alpha',
+        schemaVersion: 1,
+        summary: buildSaveSummary(remoteProfile),
+      },
+      { expectedRevision: 1 },
+    );
+    expect(remoteRes.ok).toBe(true);
+
+    // Local optimistic edit conflicts with rev 2 -> reloads remoteProfile, syncs revision to 2, and surfaces conflict error.
+    const localOptimistic = equipDoctrine(
+      committedProfile,
+      metaCatalog,
+      contentId('frontline_td:doctrine_heavy_hub'),
+    );
+    state = { ...state, profile: localOptimistic };
+    expect(
+      await controller.persistProfile(localOptimistic, { rollbackProfile: committedProfile }),
+    ).toBe('hub.save.error_conflict');
+    expect(state.storageError).toBe('hub.save.error_conflict');
+    expect(state.profile.permanent.equippedDoctrines).toEqual(
+      remoteProfile.permanent.equippedDoctrines,
+    );
+
+    // Next persist succeeds because revision was resynced to 2 (tab is NOT permanently locked).
+    const nextEdit = equipDoctrine(
+      state.profile,
+      metaCatalog,
+      contentId('frontline_td:doctrine_heavy_hub'),
+    );
+    state = { ...state, profile: nextEdit };
+    expect(await controller.persistProfile(nextEdit)).toBeNull();
+    expect(state.storageError).toBeNull();
+
+    // On quota failure, optimistic hub.profile rolls back to stored profile.
+    const beforeQuota = state.profile;
+    const quotaOptimistic = abandonCampaign(beforeQuota);
+    state = { ...state, profile: quotaOptimistic };
+    const quotaSpy = vi
+      .spyOn(storage, 'writeSave')
+      .mockResolvedValueOnce({ ok: false, reason: 'quota' });
+    expect(await controller.persistProfile(quotaOptimistic, { rollbackProfile: beforeQuota })).toBe(
+      'hub.save.error_quota',
+    );
+    expect(state.storageError).toBe('hub.save.error_quota');
+    expect(state.profile.activeCampaign).not.toBeNull();
+    quotaSpy.mockRestore();
+
+    // If pre_migrate backup returns null, keep needsPreMigrateBackup: true, set storageError, and abort writeSave.
+    state = { ...state, needsPreMigrateBackup: true };
+    const preBackupSpy = vi.spyOn(storage, 'createBackup').mockResolvedValueOnce(null);
+    const writeGuardSpy = vi.spyOn(storage, 'writeSave');
+    expect(await controller.persistProfile(beforeQuota)).toBe('hub.save.error_unavailable');
+    expect(state.needsPreMigrateBackup).toBe(true);
+    expect(state.storageError).toBe('hub.save.error_unavailable');
+    expect(writeGuardSpy).not.toHaveBeenCalled();
+    preBackupSpy.mockRestore();
+    writeGuardSpy.mockRestore();
+    state = { ...state, needsPreMigrateBackup: false, storageError: null };
+
+    // Queued persistProfile followed immediately by switchSave cancels the queued persist.
+    expect(await controller.createSave('Bravo')).toBeNull();
+    expect(state.activeSaveId).toBe('slot_2');
+    const writeOnSwitchSpy = vi.spyOn(storage, 'writeSave');
+    const [pErr, sErr] = await Promise.all([
+      controller.persistProfile(abandonCampaign(state.profile)),
+      controller.switchSave('slot_1'),
+    ]);
+    expect(pErr).toBeNull();
+    expect(sErr).toBeNull();
+    expect(writeOnSwitchSpy).not.toHaveBeenCalled();
+    expect(state.activeSaveId).toBe('slot_1');
+    writeOnSwitchSpy.mockRestore();
+
+    // Corrupted sole slot can be deleted and cleanly replaced with a fresh slot_1, and projectSaveSlots projects corrupted metadata.
+    expect(await controller.deleteSave('slot_2')).toBeNull();
+    mem.setItem('frontline_td.v2.save.slot_1.profile', '{corrupted');
+    const boot = await storage.bootstrap();
+    const projected = projectSaveSlots(boot.saves, {
+      corruptedSaveIds: boot.corruptedSaveIds,
+      activeSaveId: 'slot_1',
+      activeReadOnlyReason: 'corrupted',
+    });
+    expect(projected.corruptedSaveIds).toEqual(['slot_1']);
+    expect(projected.saves[0]?.corrupted).toBe(true);
+    expect(allocateNextSaveId(projected.saves, projected.corruptedSaveIds)).toBe('slot_2');
+
+    state = {
+      ...state,
+      activeSaveId: 'slot_1',
+      saves: projected.saves,
+      corruptedSaveIds: projected.corruptedSaveIds,
+      readOnlyReason: 'corrupted',
+    };
+    expect(await controller.deleteSave('slot_1')).toBeNull();
+    expect(state.activeSaveId).toBe('slot_1');
+    expect(state.readOnlyReason).toBeNull();
+    expect(state.saves).toHaveLength(1);
+    expect(state.saves[0]?.corrupted).toBe(false);
+  });
+
+  it('passes localized sector title (never raw PROTO_01) to single SystemMenu in match view (V-UI-02)', () => {
+    const client = fakeClient();
+    const router = createIntentRouter({ client, db: simDb });
+    const bridge = makeBridge();
+    const profile = createFreshSlotProfile(metaCatalog, '2026-12-03T10:00:00Z');
+    const protoMap = simDb.maps.byId('frontline_td:proto_01');
+    expect(protoMap).toBeDefined();
+    if (protoMap === undefined) return;
+
+    useOverlayStore.getState().openPause();
+    const html = renderToStaticMarkup(
+      createElement(AppRoot, {
+        db: simDb,
+        metaCatalog,
+        client,
+        storage: createNoopSaveStorage(),
+        storageBackend: 'noop',
+        panTracker: createPanTracker(),
+        router,
+        pauseBridge: fakePauseBridge(),
+        bridge,
+        captureMode: false,
+        initialHub: {
+          activeSaveId: 'slot_1',
+          saves: [],
+          backupsBySaveId: {},
+          profile,
+          readOnlyReason: null,
+          needsPreMigrateBackup: false,
+          storageError: null,
+        },
+        initialMatch: {
+          setup: {
+            formatVersion: 1,
+            seed: 1,
+            packs: [],
+            factions: [],
+            relations: [],
+            mapId: protoMap.id,
+          },
+          map: protoMap,
+          scenarioId: SECTOR_PROTO,
+        },
+      }),
+    );
+
+    expect(html).not.toContain('PROTO_01');
+    expect(html).toContain('data-system-overlay="pause"');
   });
 });

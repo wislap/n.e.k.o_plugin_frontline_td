@@ -1,5 +1,6 @@
-// Serialized save-slot controller & slot creation helpers for AppRoot (ADR 0071).
-import type { ContentDb, MetaCatalog } from '../content/index';
+// Serialized save-slot controller & slot creation helpers for AppRoot (ADR 0071 / ARCH-02).
+import type { ContentDb } from '../content/index';
+import type { MetaCatalog } from '../content/meta';
 import {
   isValidSaveId,
   type BackupReason,
@@ -12,6 +13,7 @@ import {
 import { buildSaveSummary, type PlayerProfileV1 } from '../meta/index';
 import {
   createFreshSlotProfile,
+  projectSaveSlots,
   sanitizeLoadedSlot,
   type HubSlotState,
   type LoadedSaveSlot,
@@ -91,7 +93,10 @@ export interface HubSaveBindings {
 
 interface PendingPersist {
   readonly targetSaveId: string;
+  readonly slotEpoch: number;
+  canceled: boolean;
   profile: PlayerProfileV1;
+  readonly rollbackProfile?: PlayerProfileV1 | undefined;
   backupReason?: BackupReason;
   preWriteBackupReason?: BackupReason;
   readonly resolvers: ((err: string | null) => void)[];
@@ -115,8 +120,27 @@ export function createHubSaveController(
     return bindings;
   };
   const revisionsBySaveId = new Map<string, number>();
+  const lastCommittedProfileBySaveId = new Map<string, PlayerProfileV1>();
+  let slotEpoch = 0;
   let pendingPersist: PendingPersist | null = null;
   let queue: Promise<void> = Promise.resolve();
+
+  const resolvePendingEntry = (entry: PendingPersist, err: string | null): void => {
+    const resolvers = entry.resolvers.splice(0);
+    for (const r of resolvers) r(err);
+  };
+
+  const isStaleEntry = (entry: PendingPersist): boolean =>
+    entry.canceled || entry.slotEpoch !== slotEpoch;
+
+  const cancelPendingPersist = (targetSaveId?: string): void => {
+    if (pendingPersist === null) return;
+    if (targetSaveId !== undefined && pendingPersist.targetSaveId !== targetSaveId) return;
+    const canceled = pendingPersist;
+    canceled.canceled = true;
+    pendingPersist = null;
+    resolvePendingEntry(canceled, null);
+  };
 
   const run = <T>(task: (b: HubSaveBindings) => Promise<T>): Promise<T> => {
     const invoke = () => task(getB());
@@ -136,7 +160,7 @@ export function createHubSaveController(
   const toSlot = (saveId: string, read: SaveReadResult): LoadedSaveSlot => {
     const rev = read.meta?.revision ?? 0;
     revisionsBySaveId.set(saveId, rev);
-    return sanitizeLoadedSlot(
+    const slot = sanitizeLoadedSlot(
       saveId,
       read.profile,
       !read.exists || read.corrupted,
@@ -146,6 +170,10 @@ export function createHubSaveController(
       rev,
       read.meta?.schemaVersion,
     );
+    if (slot.readOnlyReason === null) {
+      lastCommittedProfileBySaveId.set(saveId, slot.profile);
+    }
+    return slot;
   };
 
   const syncSlot = async (
@@ -160,16 +188,27 @@ export function createHubSaveController(
       given ?? (withBackups ? storage.listBackups(saveId) : Promise.resolve(null)),
     ]);
     for (const s of saves) {
-      if (!revisionsBySaveId.has(s.meta.saveId))
+      if (!revisionsBySaveId.has(s.meta.saveId)) {
         revisionsBySaveId.set(s.meta.saveId, s.meta.revision);
+      }
     }
-    b.updateHub((prev) => ({
-      ...prev,
-      saves,
-      backupsBySaveId:
-        backups !== null ? { ...prev.backupsBySaveId, [saveId]: backups } : prev.backupsBySaveId,
-      ...(clearError ? { storageError: null } : {}),
-    }));
+    b.updateHub((prev) => {
+      const nextBackups =
+        backups !== null ? { ...prev.backupsBySaveId, [saveId]: backups } : prev.backupsBySaveId;
+      const projected = projectSaveSlots(saves, {
+        corruptedSaveIds: saves.filter((s) => s.corrupted).map((s) => s.meta.saveId),
+        activeSaveId: prev.activeSaveId,
+        activeReadOnlyReason: prev.readOnlyReason,
+        backupsBySaveId: nextBackups,
+      });
+      return {
+        ...prev,
+        saves: projected.saves,
+        corruptedSaveIds: projected.corruptedSaveIds,
+        backupsBySaveId: nextBackups,
+        ...(clearError ? { storageError: null } : {}),
+      };
+    });
   };
 
   const loadAndApply = async (
@@ -181,34 +220,130 @@ export function createHubSaveController(
     if (read.error !== undefined) return saveWriteErrorKey(read.error);
     if (!read.exists) return saveWriteErrorKey('unavailable');
     await storage.setActiveSave(saveId);
-    b.commitSlot(toSlot(saveId, read), nextSaves ?? (await storage.listSaves()));
+    slotEpoch += 1;
+    const slot = toSlot(saveId, read);
+    const rawSaves = nextSaves ?? (await storage.listSaves());
+    const projected = projectSaveSlots(rawSaves, {
+      corruptedSaveIds: rawSaves.filter((s) => s.corrupted).map((s) => s.meta.saveId),
+      activeSaveId: slot.saveId,
+      activeReadOnlyReason: slot.readOnlyReason,
+      backupsBySaveId: { [slot.saveId]: slot.backups },
+    });
+    b.commitSlot(slot, projected.saves);
     return null;
+  };
+
+  const resyncAfterWriteFailure = async (
+    b: HubSaveBindings,
+    entry: PendingPersist,
+    errKey: string,
+    opts?: {
+      readonly conflictCurrentRevision?: number | undefined;
+      readonly keepNeedsPreMigrateBackup?: boolean | undefined;
+    },
+  ): Promise<void> => {
+    if (opts?.conflictCurrentRevision !== undefined) {
+      revisionsBySaveId.set(entry.targetSaveId, opts.conflictCurrentRevision);
+    }
+    const [read, saves] = await Promise.all([
+      storage.readSave(entry.targetSaveId),
+      storage.listSaves(),
+    ]);
+    if (entry.canceled || entry.slotEpoch !== slotEpoch) {
+      return;
+    }
+    if (read.exists && read.error === undefined) {
+      const reloaded = toSlot(entry.targetSaveId, read);
+      const syncedRev =
+        opts?.conflictCurrentRevision !== undefined
+          ? Math.max(reloaded.revision, opts.conflictCurrentRevision)
+          : reloaded.revision;
+      revisionsBySaveId.set(entry.targetSaveId, syncedRev);
+      b.updateHub((prev) => {
+        if (prev.activeSaveId !== entry.targetSaveId) return prev;
+        const nextBackups = { ...prev.backupsBySaveId, [reloaded.saveId]: reloaded.backups };
+        const projected = projectSaveSlots(saves, {
+          corruptedSaveIds: saves.filter((s) => s.corrupted).map((s) => s.meta.saveId),
+          activeSaveId: reloaded.saveId,
+          activeReadOnlyReason: reloaded.readOnlyReason,
+          backupsBySaveId: nextBackups,
+        });
+        return {
+          ...prev,
+          saves: projected.saves,
+          corruptedSaveIds: projected.corruptedSaveIds,
+          backupsBySaveId: nextBackups,
+          profile: reloaded.profile,
+          readOnlyReason: reloaded.readOnlyReason,
+          incompatibleSaveWarning: reloaded.warning,
+          needsPreMigrateBackup:
+            opts?.keepNeedsPreMigrateBackup === true ? true : reloaded.needsPreMigrateBackup,
+          storageError: errKey,
+        };
+      });
+      return;
+    }
+    const fallbackProfile =
+      entry.rollbackProfile ?? lastCommittedProfileBySaveId.get(entry.targetSaveId);
+    b.updateHub((prev) =>
+      prev.activeSaveId !== entry.targetSaveId
+        ? prev
+        : {
+            ...prev,
+            saves,
+            ...(fallbackProfile !== undefined ? { profile: fallbackProfile } : {}),
+            ...(opts?.keepNeedsPreMigrateBackup === true ? { needsPreMigrateBackup: true } : {}),
+            storageError: errKey,
+          },
+    );
   };
 
   const flushPersist = async (
     b: HubSaveBindings,
     entry: PendingPersist,
   ): Promise<string | null> => {
+    if (isStaleEntry(entry)) {
+      return null;
+    }
     const liveHub = b.getHub();
     if (liveHub.activeSaveId !== entry.targetSaveId || liveHub.readOnlyReason !== null) {
       return null;
     }
     let createdBackup = false;
     if (liveHub.needsPreMigrateBackup) {
-      if ((await storage.createBackup(entry.targetSaveId, 'pre_migrate')) !== null) {
-        createdBackup = true;
+      const preMigrate = await storage.createBackup(entry.targetSaveId, 'pre_migrate');
+      if (isStaleEntry(entry)) {
+        return null;
       }
+      if (preMigrate === null) {
+        const errKey = saveWriteErrorKey('unavailable');
+        await resyncAfterWriteFailure(b, entry, errKey, { keepNeedsPreMigrateBackup: true });
+        return errKey;
+      }
+      createdBackup = true;
       b.updateHub((prev) =>
         prev.activeSaveId === entry.targetSaveId ? { ...prev, needsPreMigrateBackup: false } : prev,
       );
     }
     if (entry.preWriteBackupReason !== undefined) {
-      if ((await storage.createBackup(entry.targetSaveId, entry.preWriteBackupReason)) !== null) {
+      const preWrite = await storage.createBackup(entry.targetSaveId, entry.preWriteBackupReason);
+      if (isStaleEntry(entry)) {
+        return null;
+      }
+      if (preWrite !== null) {
         createdBackup = true;
       }
     }
-    const slot = liveHub.saves.find((s) => s.meta.saveId === entry.targetSaveId);
-    const expectedRevision = revFor(entry.targetSaveId, liveHub.saves);
+    const latestHub = b.getHub();
+    if (
+      isStaleEntry(entry) ||
+      latestHub.activeSaveId !== entry.targetSaveId ||
+      latestHub.readOnlyReason !== null
+    ) {
+      return null;
+    }
+    const slot = latestHub.saves.find((s) => s.meta.saveId === entry.targetSaveId);
+    const expectedRevision = revFor(entry.targetSaveId, latestHub.saves);
     const res = await storage.writeSave(
       entry.targetSaveId,
       entry.profile,
@@ -220,10 +355,18 @@ export function createHubSaveController(
     );
     if (!res.ok) {
       const errKey = saveWriteErrorKey(res.reason);
-      b.updateHub((prev) => ({ ...prev, storageError: errKey }));
+      await resyncAfterWriteFailure(b, entry, errKey, {
+        ...(res.reason === 'conflict' && res.currentRevision !== undefined
+          ? { conflictCurrentRevision: res.currentRevision }
+          : {}),
+      });
       return errKey;
     }
     revisionsBySaveId.set(entry.targetSaveId, res.meta.revision);
+    lastCommittedProfileBySaveId.set(entry.targetSaveId, entry.profile);
+    if (isStaleEntry(entry)) {
+      return null;
+    }
     await syncSlot(
       b,
       entry.targetSaveId,
@@ -240,15 +383,25 @@ export function createHubSaveController(
     },
     persistProfile(
       nextProfile: PlayerProfileV1,
-      opts?: { readonly backupReason?: BackupReason; readonly preWriteBackupReason?: BackupReason },
+      opts?: {
+        readonly backupReason?: BackupReason;
+        readonly preWriteBackupReason?: BackupReason;
+        readonly rollbackProfile?: PlayerProfileV1;
+      },
     ): Promise<string | null> {
       const hub = getB().getHub();
       if (captureMode || hub.activeSaveId === null || hub.readOnlyReason !== null) {
         return Promise.resolve(null);
       }
       const targetSaveId = hub.activeSaveId;
+      const captureEpoch = slotEpoch;
       return new Promise<string | null>((resolve) => {
-        if (pendingPersist !== null && pendingPersist.targetSaveId === targetSaveId) {
+        if (
+          pendingPersist !== null &&
+          !pendingPersist.canceled &&
+          pendingPersist.targetSaveId === targetSaveId &&
+          pendingPersist.slotEpoch === captureEpoch
+        ) {
           pendingPersist.profile = nextProfile;
           if (opts?.backupReason !== undefined && pendingPersist.backupReason !== 'campaign_end') {
             pendingPersist.backupReason = opts.backupReason;
@@ -261,7 +414,11 @@ export function createHubSaveController(
         }
         const entry: PendingPersist = {
           targetSaveId,
+          slotEpoch: captureEpoch,
+          canceled: false,
           profile: nextProfile,
+          rollbackProfile:
+            opts?.rollbackProfile ?? lastCommittedProfileBySaveId.get(targetSaveId) ?? hub.profile,
           ...(opts?.backupReason !== undefined ? { backupReason: opts.backupReason } : {}),
           ...(opts?.preWriteBackupReason !== undefined
             ? { preWriteBackupReason: opts.preWriteBackupReason }
@@ -269,25 +426,31 @@ export function createHubSaveController(
           resolvers: [resolve],
         };
         pendingPersist = entry;
-        const resolveAll = (err: string | null) => {
-          for (const r of entry.resolvers) r(err);
-        };
         void run(async (b) => {
           if (pendingPersist === entry) pendingPersist = null;
-          resolveAll(await flushPersist(b, entry));
+          if (entry.canceled || entry.slotEpoch !== slotEpoch) {
+            resolvePendingEntry(entry, null);
+            return;
+          }
+          resolvePendingEntry(entry, await flushPersist(b, entry));
         }).catch((err: unknown) => {
           const msg = err instanceof Error ? err.message : String(err);
           getB().updateHub((prev) => ({ ...prev, storageError: msg }));
-          resolveAll(msg);
+          resolvePendingEntry(entry, msg);
         });
       });
     },
-    createSave: (displayName: string) =>
-      run(async (b) => {
+    createSave: (displayName: string) => {
+      cancelPendingPersist();
+      return run(async (b) => {
         const hub = b.getHub();
+        const extraTakenIds = [
+          ...(hub.activeSaveId !== null ? [hub.activeSaveId] : []),
+          ...(hub.corruptedSaveIds ?? []),
+        ];
         const saveId = allocateNextSaveId(
           hub.saves,
-          hub.activeSaveId !== null ? [hub.activeSaveId] : undefined,
+          extraTakenIds.length > 0 ? extraTakenIds : undefined,
         );
         const created = await createDefaultSaveSlot(
           storage,
@@ -297,16 +460,29 @@ export function createHubSaveController(
           now(),
         );
         if (!created.ok) return created.errorKey;
+        slotEpoch += 1;
         revisionsBySaveId.set(saveId, created.slot.revision);
+        lastCommittedProfileBySaveId.set(saveId, created.slot.profile);
         await storage.setActiveSave(saveId);
         b.commitSlot(created.slot, created.saves);
         return null;
-      }),
-    switchSave: (saveId: string) => run((b) => loadAndApply(b, saveId)),
+      });
+    },
+    switchSave: (saveId: string) => {
+      cancelPendingPersist();
+      slotEpoch += 1;
+      return run((b) => loadAndApply(b, saveId));
+    },
     renameSave: (saveId: string, displayName: string) =>
       run(async (b) => {
         const res = await storage.renameSave(saveId, displayName, revFor(saveId, b.getHub().saves));
-        if (!res.ok) return saveWriteErrorKey(res.reason);
+        if (!res.ok) {
+          if (res.reason === 'conflict' && res.currentRevision !== undefined) {
+            revisionsBySaveId.set(saveId, res.currentRevision);
+            await syncSlot(b, saveId, false);
+          }
+          return saveWriteErrorKey(res.reason);
+        }
         revisionsBySaveId.set(saveId, res.meta.revision);
         await syncSlot(b, saveId, false);
         return null;
@@ -318,33 +494,55 @@ export function createHubSaveController(
         await syncSlot(b, saveId, true);
         return null;
       }),
-    restoreBackup: (saveId: string, backupId: string) =>
-      run(async (b) => {
+    restoreBackup: (saveId: string, backupId: string) => {
+      if (bindings?.getHub().activeSaveId === saveId) {
+        cancelPendingPersist(saveId);
+        slotEpoch += 1;
+      }
+      return run(async (b) => {
         const restored = await storage.restoreBackup(saveId, backupId);
         if (restored.error !== undefined) return saveWriteErrorKey(restored.error);
         if (!restored.exists) return saveWriteErrorKey('unavailable');
         if (saveId === b.getHub().activeSaveId) {
+          cancelPendingPersist(saveId);
+          slotEpoch += 1;
           await storage.setActiveSave(saveId);
-          b.commitSlot(toSlot(saveId, restored), await storage.listSaves());
+          const slot = toSlot(saveId, restored);
+          const saves = await storage.listSaves();
+          const projected = projectSaveSlots(saves, {
+            corruptedSaveIds: saves.filter((s) => s.corrupted).map((s) => s.meta.saveId),
+            activeSaveId: slot.saveId,
+            activeReadOnlyReason: slot.readOnlyReason,
+            backupsBySaveId: { [slot.saveId]: slot.backups },
+          });
+          b.commitSlot(slot, projected.saves);
         } else {
           if (restored.meta !== null) revisionsBySaveId.set(saveId, restored.meta.revision);
           await syncSlot(b, saveId, true, restored.backups);
         }
         return null;
-      }),
-    deleteSave: (saveId: string) =>
-      run(async (b) => {
-        if (pendingPersist !== null && pendingPersist.targetSaveId === saveId) {
-          const canceled = pendingPersist;
-          pendingPersist = null;
-          for (const r of canceled.resolvers) r(null);
+      });
+    },
+    deleteSave: (saveId: string) => {
+      cancelPendingPersist(saveId);
+      if (bindings?.getHub().activeSaveId === saveId) {
+        slotEpoch += 1;
+      }
+      return run(async (b) => {
+        cancelPendingPersist(saveId);
+        const wasActive = saveId === b.getHub().activeSaveId;
+        if (wasActive) {
+          slotEpoch += 1;
         }
         await storage.deleteSave(saveId);
         revisionsBySaveId.delete(saveId);
+        lastCommittedProfileBySaveId.delete(saveId);
         const saves = await storage.listSaves();
+        const remainingCorruptedIds = saves.filter((s) => s.corrupted).map((s) => s.meta.saveId);
         b.updateHub((prev) => ({
           ...prev,
           saves,
+          corruptedSaveIds: remainingCorruptedIds,
           backupsBySaveId: Object.fromEntries(
             Object.entries(prev.backupsBySaveId).filter(([id]) => id !== saveId),
           ),
@@ -357,15 +555,37 @@ export function createHubSaveController(
             b.defaultSlotName(),
             now(),
           );
-          if (!created.ok) return created.errorKey;
+          if (!created.ok) {
+            slotEpoch += 1;
+            const fallbackProfile = createFreshSlotProfile(metaCatalog, now());
+            b.updateHub((prev) => ({
+              ...prev,
+              activeSaveId: null,
+              saves: [],
+              corruptedSaveIds: [],
+              backupsBySaveId: {},
+              profile: fallbackProfile,
+              readOnlyReason: null,
+              incompatibleSaveWarning: undefined,
+              needsPreMigrateBackup: false,
+              storageError: created.errorKey,
+            }));
+            return created.errorKey;
+          }
+          slotEpoch += 1;
           revisionsBySaveId.set('slot_1', created.slot.revision);
+          lastCommittedProfileBySaveId.set('slot_1', created.slot.profile);
           await storage.setActiveSave('slot_1');
           b.commitSlot(created.slot, created.saves);
-        } else if (saveId === b.getHub().activeSaveId && saves[0] !== undefined) {
-          return loadAndApply(b, saves[0].meta.saveId, saves);
+        } else if (wasActive) {
+          const nextTarget = saves.find((s) => !s.corrupted) ?? saves[0];
+          if (nextTarget !== undefined) {
+            return loadAndApply(b, nextTarget.meta.saveId, saves);
+          }
         }
         return null;
-      }),
+      });
+    },
     requestBackups: (saveId: string) => run((b) => syncSlot(b, saveId, true)),
   };
 }

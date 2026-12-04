@@ -25,8 +25,16 @@
 
 .card {
   width: min(440px, 100%);
+  max-height: calc(100vh - 32px);
+  overflow-y: auto;
   box-shadow: var(--shadow-elevated);
   animation: modalIn 220ms var(--ease-snap);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .card {
+    animation: none;
+  }
 }
 
 .body {

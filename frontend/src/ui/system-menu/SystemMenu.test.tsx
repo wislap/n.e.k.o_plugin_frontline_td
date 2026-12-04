@@ -133,5 +133,23 @@ describe('SystemMenu markup', () => {
     expect(standaloneHtml).toContain('data-system-overlay="settings"');
     expect(standaloneHtml).toContain('<span>Back</span>');
     expect(standaloneHtml).not.toContain('<span>Pause</span>');
+    expect(standaloneHtml).toContain('scrimSettingsHub');
+    expect(standaloneHtml).toContain('tabindex="0"');
+    expect(standaloneHtml).toContain('tabindex="-1"');
+  });
+
+  it('applies stack-ordered zIndex and inert when another overlay is stacked above SystemMenu', () => {
+    useOverlayStore.getState().openSettings('general');
+    const stackedHtml = renderToStaticMarkup(<SystemMenu onRestart={vi.fn()} mapName="proto_01" />);
+    // pause (index 0) + settings (index 1) -> z-index: 1010, top-most (not inert)
+    expect(stackedHtml).toContain('style="z-index:1010"');
+    expect(stackedHtml).not.toMatch(/style="z-index:1010"[^>]*inert=""/);
+
+    useOverlayStore.getState().openHubOverlay('hub-save-manager', { dismissible: true });
+    const obscuredHtml = renderToStaticMarkup(
+      <SystemMenu onRestart={vi.fn()} mapName="proto_01" />,
+    );
+    expect(obscuredHtml).toContain('style="z-index:1010"');
+    expect(obscuredHtml).toMatch(/style="z-index:1010"[^>]*inert=""/);
   });
 });

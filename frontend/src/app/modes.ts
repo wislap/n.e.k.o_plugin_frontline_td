@@ -12,7 +12,7 @@ import {
   assaultDirector,
   assaultEnded,
   assaultModules,
-} from '../modes/assault/index';
+} from '../modes/assault/runtime';
 
 interface ModeModuleContext {
   db: ContentDb;

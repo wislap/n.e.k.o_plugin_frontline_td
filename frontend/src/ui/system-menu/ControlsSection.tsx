@@ -41,6 +41,7 @@ interface NoticeState {
 }
 
 const FALLBACK_ESC_CHORD = { code: 'Escape' } as const;
+const COMPACT_CONTROLS_MEDIA = '(max-width: 860px)';
 
 const CATEGORIES: readonly { readonly id: CategoryFilter; readonly labelKey: string }[] = [
   { id: 'all', labelKey: 'build.category.all' },
@@ -97,17 +98,49 @@ export function ControlsSection() {
   const [capturing, setCapturing] = useState<CaptureTarget | null>(null);
   const [notice, setNotice] = useState<NoticeState | null>(null);
   const [confirmResetAll, setConfirmResetAll] = useState(false);
+  const [isCompactWidth, setIsCompactWidth] = useState<boolean>(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia(COMPACT_CONTROLS_MEDIA).matches
+      : false,
+  );
   const rootRef = useRef<HTMLDivElement>(null);
+  const backdropSuppressCleanupRef = useRef<(() => void) | null>(null);
 
-  // Register Esc interceptor while capturing, confirming reset-all, or filtering by search
-  // so Esc steps out of inner sub-states cleanly before leaving Settings.
   useEffect(() => {
-    if (capturing === null && !confirmResetAll && search.length === 0) {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+      return;
+    }
+    const mql = window.matchMedia(COMPACT_CONTROLS_MEDIA);
+    const update = (): void => {
+      setIsCompactWidth(mql.matches);
+    };
+    update();
+    mql.addEventListener('change', update);
+    return () => {
+      mql.removeEventListener('change', update);
+    };
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      backdropSuppressCleanupRef.current?.();
+      backdropSuppressCleanupRef.current = null;
+    };
+  }, []);
+
+  // Register Esc interceptor while capturing, showing a conflict/rejection notice, confirming
+  // reset-all, or filtering by search so Esc steps out of inner sub-states before Settings.
+  useEffect(() => {
+    if (capturing === null && notice === null && !confirmResetAll && search.length === 0) {
       return;
     }
     return useOverlayStore.getState().registerEscapeInterceptor(() => {
       if (capturing !== null) {
         setCapturing(null);
+        return true;
+      }
+      if (notice !== null) {
+        setNotice(null);
         return true;
       }
       if (confirmResetAll) {
@@ -120,13 +153,49 @@ export function ControlsSection() {
       }
       return false;
     });
-  }, [capturing, confirmResetAll, search]);
+  }, [capturing, confirmResetAll, notice, search]);
 
   useEffect(() => {
     if (capturing === null) {
       return;
     }
     const captureSlotAttr = `[data-capture-slot="${capturing.actionId}:${capturing.slotIndex}"]`;
+    const armBackdropClickSuppression = (): void => {
+      backdropSuppressCleanupRef.current?.();
+      let deferredClear: number | undefined;
+      const cleanup = (): void => {
+        window.removeEventListener('click', onClickCapture, true);
+        window.removeEventListener('pointerup', scheduleClear, true);
+        window.removeEventListener('pointercancel', scheduleClear, true);
+        window.removeEventListener('blur', cleanup);
+        window.clearTimeout(fallbackTimer);
+        if (deferredClear !== undefined) {
+          window.clearTimeout(deferredClear);
+          deferredClear = undefined;
+        }
+        if (backdropSuppressCleanupRef.current === cleanup) {
+          backdropSuppressCleanupRef.current = null;
+        }
+      };
+      const onClickCapture = (event: MouseEvent): void => {
+        cleanup();
+        if (event.target instanceof Element && event.target.hasAttribute('data-system-overlay')) {
+          event.stopPropagation();
+          event.preventDefault();
+        }
+      };
+      const scheduleClear = (): void => {
+        if (deferredClear === undefined) {
+          deferredClear = window.setTimeout(cleanup, 0);
+        }
+      };
+      const fallbackTimer = window.setTimeout(cleanup, 1000);
+      window.addEventListener('click', onClickCapture, true);
+      window.addEventListener('pointerup', scheduleClear, true);
+      window.addEventListener('pointercancel', scheduleClear, true);
+      window.addEventListener('blur', cleanup);
+      backdropSuppressCleanupRef.current = cleanup;
+    };
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.isComposing) {
         return;
@@ -159,6 +228,7 @@ export function ControlsSection() {
           res.reason === 'held_requires_bare'
             ? t('keybindings.held_single_key', { key: keyLabel })
             : t('keybindings.reserved', { key: keyLabel });
+        setCapturing(null);
         setNotice({ message: msg });
         return;
       }
@@ -170,6 +240,7 @@ export function ControlsSection() {
         other === undefined
           ? res.conflict.actionId
           : actionDisplayLabel(other, (key) => t(key, { defaultValue: key }));
+      setCapturing(null);
       setNotice({
         message: t('keybindings.conflict', {
           key: formatChord(chord),
@@ -188,6 +259,7 @@ export function ControlsSection() {
       if (target instanceof Element && target.closest(captureSlotAttr) !== null) {
         return;
       }
+      armBackdropClickSuppression();
       setCapturing(null);
     };
     window.addEventListener('keydown', onKeyDown, true);
@@ -211,6 +283,9 @@ export function ControlsSection() {
   }, [notice?.conflictActionId]);
 
   const translateKey = (key: string): string => t(key, { defaultValue: key });
+  const captureLabel = isCompactWidth
+    ? t('controls.press_key_compact', { defaultValue: 'Press…' })
+    : t('keybindings.press');
   const categoryItems: readonly SegmentedOption<CategoryFilter>[] = CATEGORIES.map((c) => ({
     value: c.id,
     label: translateKey(c.labelKey),
@@ -463,7 +538,7 @@ export function ControlsSection() {
                                     setNotice(null);
                                   }}
                                 >
-                                  {slotCapturing ? t('keybindings.press') : chordText}
+                                  {slotCapturing ? captureLabel : chordText}
                                 </button>
                                 {chords.length > 1 && (
                                   <button
@@ -505,7 +580,7 @@ export function ControlsSection() {
                                 setNotice(null);
                               }}
                             >
-                              {addCapturing ? t('keybindings.press') : <IconPlus size={11} />}
+                              {addCapturing ? captureLabel : <IconPlus size={11} />}
                             </button>
                           )}
                         </>
@@ -521,17 +596,28 @@ export function ControlsSection() {
                           onClick={() => {
                             const res = useKeybindingStore.getState().resetAction(action.id);
                             if (res.status === 'conflict') {
-                              const blocker = actionById(res.conflict.actionId);
-                              if (blocker !== undefined && isSquadDigitAction(blocker)) {
-                                setSquadsExpanded(true);
-                              }
+                              const affectedLabels = res.affectedActionIds.map((id) => {
+                                const entry = actionById(id);
+                                if (entry !== undefined && isSquadDigitAction(entry)) {
+                                  setSquadsExpanded(true);
+                                }
+                                return entry === undefined
+                                  ? id
+                                  : actionDisplayLabel(entry, translateKey);
+                              });
+                              const primaryLabel = affectedLabels[0] ?? res.conflict.actionId;
+                              const message =
+                                affectedLabels.length > 1
+                                  ? t('controls.reset_conflict_affected', {
+                                      actions: affectedLabels.join(', '),
+                                      defaultValue: `Default key conflicts with: ${affectedLabels.join(', ')}`,
+                                    })
+                                  : t('keybindings.reset_conflict', {
+                                      action: primaryLabel,
+                                    });
+                              setCapturing(null);
                               setNotice({
-                                message: t('keybindings.reset_conflict', {
-                                  action:
-                                    blocker === undefined
-                                      ? res.conflict.actionId
-                                      : actionDisplayLabel(blocker, translateKey),
-                                }),
+                                message,
                                 conflictActionId: res.conflict.actionId,
                                 conflictSlotIndex: res.conflict.slotIndex,
                                 forceResetOverrides: res.forceOverrides,
@@ -586,12 +672,15 @@ export function ControlsSection() {
         <div className={styles['groupCard']}>
           {MOUSE_GESTURE_ENTRIES.map((g) => {
             const gestureLabel = translateKey(g.descKey);
+            const gestureKeys = t(g.keysKey, { defaultValue: g.keys });
             return (
               <div key={`${g.groupKey}:${g.descKey}`} className={styles['gestureRow']}>
                 <span className={styles['label']} title={gestureLabel}>
                   {gestureLabel}
                 </span>
-                <span className={styles['gestureKeycap']}>{g.keys}</span>
+                <span className={styles['gestureKeycap']} title={gestureKeys}>
+                  {gestureKeys}
+                </span>
               </div>
             );
           })}

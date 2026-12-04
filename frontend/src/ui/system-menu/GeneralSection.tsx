@@ -12,6 +12,7 @@ import { useUiStore } from '../../client/ui-store';
 import {
   displayState,
   exitDisplayMode,
+  initDisplayState,
   onDisplayStateChange,
   requestDisplayMode,
   type DisplayState,
@@ -26,7 +27,17 @@ export function GeneralSection() {
   const [display, setDisplay] = useState<DisplayState>(() => displayState());
 
   useEffect(() => {
-    return onDisplayStateChange(setDisplay);
+    let active = true;
+    const unsub = onDisplayStateChange(setDisplay);
+    void initDisplayState().then((next) => {
+      if (active) {
+        setDisplay(next);
+      }
+    });
+    return () => {
+      active = false;
+      unsub();
+    };
   }, []);
 
   const currentLang: SupportedLanguage = i18n.language.startsWith('en') ? 'en' : 'zh-CN';

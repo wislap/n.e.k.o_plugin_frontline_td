@@ -138,4 +138,7 @@ export interface SaveManagerModalProps {
   readonly onDeleteSave: (saveId: string) => Promise<string | null>;
   readonly onRequestBackups?: ((saveId: string) => void | Promise<void>) | undefined;
   readonly onClose: () => void;
+  readonly zIndex?: number | undefined;
+  readonly isTopMost?: boolean | undefined;
+  readonly inert?: boolean | undefined;
 }

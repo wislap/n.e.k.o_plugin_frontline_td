@@ -8,10 +8,11 @@ import { useTranslation } from 'react-i18next';
 import type { SettingsTabId } from '../../input/intents';
 import { useActionPrimaryKey } from '../../client/keybinding-store';
 import { formatClock } from '../../client/match-info';
-import { useOverlayStore } from '../../client/overlay-store';
+import { useOverlayStore, type OverlayEntry } from '../../client/overlay-store';
 import { useRuntimeStore } from '../../client/runtime-store';
 import { IconChevronLeft } from '../icons';
 import { cx } from '../kit/index';
+import { useModalFocusTrap } from '../use-modal-focus-trap';
 import { SETTINGS_SECTIONS } from './sections';
 import styles from './SystemMenu.module.css';
 
@@ -36,17 +37,23 @@ interface LeavingLayer {
 const HUB_ITEMS_BASE = ['resume', 'settings', 'restart'] as const;
 const HUB_ITEMS_WITH_EXIT = ['resume', 'settings', 'restart', 'exit'] as const;
 const EXIT_DURATION_MS = 185;
-const FOCUSABLE_SELECTOR =
-  'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [href], [tabindex]:not([tabindex="-1"])';
-
-function getFocusableElements(container: HTMLElement): HTMLElement[] {
-  return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
-    (el) => el.closest('[inert], [hidden]') === null && el.tabIndex >= 0,
-  );
-}
+const HORIZONTAL_NAV_MEDIA = '(max-width: 720px)';
 
 function toOverlayView(id: string | undefined): OverlayView | null {
   return id === 'pause' || id === 'settings' ? id : null;
+}
+
+function findTopSystemOverlay(stack: readonly OverlayEntry[]): {
+  readonly index: number;
+  readonly view: OverlayView | null;
+} {
+  for (let i = stack.length - 1; i >= 0; i -= 1) {
+    const view = toOverlayView(stack[i]?.id);
+    if (view !== null) {
+      return { index: i, view };
+    }
+  }
+  return { index: -1, view: null };
 }
 
 function buildTelemetry(mapName: string | undefined, tick: number): string {
@@ -212,14 +219,15 @@ function PauseHubCard({
     );
   };
 
-  const focusHandlers = (index: number) => ({
-    onFocus: () => {
-      setFocusedIndex(index);
-    },
-    onMouseEnter: () => {
-      setFocusedIndex(index);
-    },
-  });
+  const handleRowFocus = (index: number): void => {
+    setFocusedIndex(index);
+  };
+  const handleRowMouseEnter = (index: number): void => {
+    setFocusedIndex(index);
+    if (confirmAction === null && !isLeaving) {
+      itemRefs.current[index]?.focus({ preventScroll: true });
+    }
+  };
 
   return (
     <aside ref={cardRef} className={cx(styles['pauseFloat'], motionClass)}>
@@ -242,7 +250,12 @@ function PauseHubCard({
           ref={(el) => {
             itemRefs.current[0] = el;
           }}
-          {...focusHandlers(0)}
+          onFocus={() => {
+            handleRowFocus(0);
+          }}
+          onMouseEnter={() => {
+            handleRowMouseEnter(0);
+          }}
           type="button"
           className={cx(
             styles['hubPrimaryBtn'],
@@ -260,7 +273,12 @@ function PauseHubCard({
           ref={(el) => {
             itemRefs.current[1] = el;
           }}
-          {...focusHandlers(1)}
+          onFocus={() => {
+            handleRowFocus(1);
+          }}
+          onMouseEnter={() => {
+            handleRowMouseEnter(1);
+          }}
           type="button"
           className={cx(styles['hubRowBtn'], focusedIndex === 1 && styles['hubRowBtnActive'])}
           onClick={() => {
@@ -275,7 +293,12 @@ function PauseHubCard({
             ref={(el) => {
               itemRefs.current[2] = el;
             }}
-            {...focusHandlers(2)}
+            onFocus={() => {
+              handleRowFocus(2);
+            }}
+            onMouseEnter={() => {
+              handleRowMouseEnter(2);
+            }}
             type="button"
             aria-expanded={confirmAction === 'restart'}
             className={cx(
@@ -299,7 +322,12 @@ function PauseHubCard({
               ref={(el) => {
                 itemRefs.current[3] = el;
               }}
-              {...focusHandlers(3)}
+              onFocus={() => {
+                handleRowFocus(3);
+              }}
+              onMouseEnter={() => {
+                handleRowMouseEnter(3);
+              }}
               type="button"
               aria-expanded={confirmAction === 'exit'}
               className={cx(
@@ -333,6 +361,26 @@ function SettingsWorkspace({
   const isWide = tab === 'controls';
   const section = SETTINGS_SECTIONS.find((entry) => entry.id === tab) ?? SETTINGS_SECTIONS[0];
   const tabRefs = useRef<Partial<Record<SettingsTabId, HTMLButtonElement | null>>>({});
+  const [isHorizontalNav, setIsHorizontalNav] = useState<boolean>(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia(HORIZONTAL_NAV_MEDIA).matches
+      : false,
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+      return;
+    }
+    const mql = window.matchMedia(HORIZONTAL_NAV_MEDIA);
+    const update = (): void => {
+      setIsHorizontalNav(mql.matches);
+    };
+    update();
+    mql.addEventListener('change', update);
+    return () => {
+      mql.removeEventListener('change', update);
+    };
+  }, []);
 
   useEffect(() => {
     if (isLeaving) {
@@ -347,9 +395,9 @@ function SettingsWorkspace({
       return;
     }
     let nextIndex: number | null = null;
-    if (event.key === 'ArrowDown') {
+    if (event.key === 'ArrowDown' || (isHorizontalNav && event.key === 'ArrowRight')) {
       nextIndex = (currentIndex + 1) % SETTINGS_SECTIONS.length;
-    } else if (event.key === 'ArrowUp') {
+    } else if (event.key === 'ArrowUp' || (isHorizontalNav && event.key === 'ArrowLeft')) {
       nextIndex = (currentIndex - 1 + SETTINGS_SECTIONS.length) % SETTINGS_SECTIONS.length;
     } else if (event.key === 'Home') {
       nextIndex = 0;
@@ -396,7 +444,7 @@ function SettingsWorkspace({
         <div
           className={styles['navList']}
           role="tablist"
-          aria-orientation="vertical"
+          aria-orientation={isHorizontalNav ? 'horizontal' : 'vertical'}
           aria-label={t('settings.title')}
           onKeyDown={handleTabListKeyDown}
         >
@@ -449,20 +497,23 @@ export function SystemMenu(props: SystemMenuProps) {
   const { t } = useTranslation();
   const stack = useOverlayStore((s) => s.stack);
   const activeTab = useOverlayStore((s) => s.activeTab);
-  const activeView = toOverlayView(stack[stack.length - 1]?.id);
+  const { index: systemIndex, view: activeView } = findTopSystemOverlay(stack);
   const isOpen = activeView !== null;
+  const isTopMost = systemIndex >= 0 && systemIndex === stack.length - 1;
+  const zIndex = systemIndex >= 0 ? 1000 + systemIndex * 10 : 1000;
+  const isStandaloneSettings = activeView === 'settings' && !stack.some((e) => e.id === 'pause');
 
   const [dir, setDir] = useState<MotionDir>('open');
   const [leaving, setLeaving] = useState<LeavingLayer | null>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
-  const previousFocusRef = useRef<HTMLElement | null>(null);
-  const wasOpenRef = useRef(false);
+
+  useModalFocusTrap({ containerRef: dialogRef, active: isOpen, isTopMost });
 
   useEffect(() => {
     let timer: number | undefined;
     const unsub = useOverlayStore.subscribe((next, prev) => {
-      const nextView = toOverlayView(next.stack[next.stack.length - 1]?.id);
-      const prevView = toOverlayView(prev.stack[prev.stack.length - 1]?.id);
+      const nextView = findTopSystemOverlay(next.stack).view;
+      const prevView = findTopSystemOverlay(prev.stack).view;
       if (nextView === prevView) {
         return;
       }
@@ -477,9 +528,6 @@ export function SystemMenu(props: SystemMenuProps) {
         window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
       if (prevView === null && nextView !== null) {
-        if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
-          previousFocusRef.current = document.activeElement;
-        }
         setLeaving(null);
         setDir('open');
         return;
@@ -516,82 +564,26 @@ export function SystemMenu(props: SystemMenuProps) {
     };
   }, []);
 
-  useEffect(() => {
-    if (isOpen && !wasOpenRef.current) {
-      wasOpenRef.current = true;
-      if (
-        previousFocusRef.current === null &&
-        typeof document !== 'undefined' &&
-        document.activeElement instanceof HTMLElement
-      ) {
-        previousFocusRef.current = document.activeElement;
-      }
-    } else if (!isOpen && wasOpenRef.current) {
-      wasOpenRef.current = false;
-      const prev = previousFocusRef.current;
-      previousFocusRef.current = null;
-      if (prev !== null && prev.isConnected) {
-        prev.focus();
-      }
-    }
-  }, [isOpen]);
-
-  useEffect(() => {
-    if (activeView === null) {
-      return;
-    }
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key !== 'Tab' || event.defaultPrevented) {
-        return;
-      }
-      const container = dialogRef.current;
-      if (container === null) {
-        return;
-      }
-      const focusables = getFocusableElements(container);
-      if (focusables.length === 0) {
-        event.preventDefault();
-        return;
-      }
-      const first = focusables[0];
-      const last = focusables[focusables.length - 1];
-      if (first === undefined || last === undefined) {
-        return;
-      }
-      const active = document.activeElement;
-      const inside = active instanceof HTMLElement && container.contains(active);
-      if (event.shiftKey) {
-        if (!inside || active === first) {
-          event.preventDefault();
-          last.focus();
-        }
-      } else if (!inside || active === last) {
-        event.preventDefault();
-        first.focus();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => {
-      window.removeEventListener('keydown', onKeyDown);
-    };
-  }, [activeView]);
-
   if (activeView === null && leaving === null) {
     return null;
   }
 
   const isClosingAll = activeView === null;
+  const isInert = isOpen && !isTopMost;
 
   return (
     <div
       ref={dialogRef}
+      style={{ zIndex }}
+      inert={isInert}
+      aria-hidden={isInert || undefined}
       className={cx(styles['backdrop'], isClosingAll && styles['backdropExiting'])}
       role="dialog"
       aria-modal="true"
       aria-label={t(activeView === 'settings' ? 'settings.title' : 'menu.paused_title')}
       data-system-overlay={activeView ?? undefined}
       onClick={(e) => {
-        if (!isClosingAll && e.target === e.currentTarget) {
+        if (!isClosingAll && isTopMost && e.target === e.currentTarget) {
           useOverlayStore.getState().consumeEscape();
         }
       }}
@@ -601,7 +593,11 @@ export function SystemMenu(props: SystemMenuProps) {
         aria-hidden="true"
       />
       <div
-        className={cx(styles['scrimSettings'], activeView === 'settings' && styles['scrimVisible'])}
+        className={cx(
+          styles['scrimSettings'],
+          isStandaloneSettings && styles['scrimSettingsHub'],
+          activeView === 'settings' && styles['scrimVisible'],
+        )}
         aria-hidden="true"
       />
 

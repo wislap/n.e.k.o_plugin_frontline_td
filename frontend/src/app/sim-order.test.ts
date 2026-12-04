@@ -1,14 +1,16 @@
 // Module registration order is load-bearing (ADR 0043): within a phase
 // systems run in registration order, onStart hooks run in registration
 // order, and restoreState loads module states in registration order.
-// These assertions pin all four invariants the sim depends on.
+// These assertions pin all core and assault-mode invariants the sim depends on.
 import { describe, expect, it } from 'vitest';
 import { loadContent } from '../content/index';
 import type { ResolvedMap } from '../content/index';
-import { toFactionId } from '../core/index';
+import { readChannel, toFactionId } from '../core/index';
 import { createSimulation } from '../kernel/index';
 import type { SimConfig } from '../kernel/index';
 import type { TerrainGrid } from '../features/terrain/content';
+import { AssaultChannel, assaultModules } from '../modes/assault/runtime';
+import { MatchSummaryChannel } from '../protocol/index';
 import { must } from '../testing/index';
 import { createSimModules, RNG_STREAMS } from './sim-registry';
 
@@ -37,19 +39,32 @@ const MAP: ResolvedMap = {
 type Manifest = ReturnType<ReturnType<typeof createSimulation>['describe']>;
 type ExecPos = readonly [moduleIdx: number, systemIdx: number];
 
-function createManifest(): Manifest {
-  const sim = createSimulation(
+function createSimWithAssault(opts?: { readonly hostile?: boolean }) {
+  const built = createSimModules(DB, MAP, []);
+  const modules = [
+    ...built.modules,
+    ...assaultModules({
+      db: DB,
+      map: MAP,
+      factions: [F1, F2],
+      logistics: built.logistics,
+    }),
+  ];
+  return createSimulation(
     {
       seed: 1,
       factions: [{ id: F1 }, { id: F2 }],
-      relations: [],
+      relations: opts?.hostile === true ? [{ a: F1, b: F2, relation: 'hostile' }] : [],
       grid: { width: W, height: H },
       rngStreams: [...RNG_STREAMS],
       controllers: [],
     } satisfies SimConfig,
-    createSimModules(DB, MAP, []).modules,
+    modules,
   );
-  return sim.describe();
+}
+
+function createManifest(): Manifest {
+  return createSimWithAssault().describe();
 }
 
 function moduleIndex(manifest: Manifest, moduleId: string): number {
@@ -154,5 +169,40 @@ describe('sim module order', () => {
       precedes(freeDead.pos, despawn.pos),
       `expected construction.free_dead (${freeDead.pos.join(':')}) to precede combat.despawn (${despawn.pos.join(':')}) within cleanup`,
     ).toBe(true);
+  });
+
+  it('mounts assaultModules with victory preceding summary and paired outcome publishing', () => {
+    const sim = createSimWithAssault({ hostile: true });
+    const manifest = sim.describe();
+
+    const victoryMod = moduleIndex(manifest, 'frontline_td:assault.victory');
+    const probesMod = moduleIndex(manifest, 'frontline_td:assault.probes');
+    const summaryMod = moduleIndex(manifest, 'frontline_td:assault.summary');
+    expect(victoryMod < summaryMod).toBe(true);
+    expect(manifest.modules[probesMod]?.states).toEqual([]);
+    expect(manifest.modules[probesMod]?.systems).toEqual([]);
+
+    const victoryCheck = systemInfo(manifest, 'frontline_td:assault.victory.check');
+    const summaryCollect = systemInfo(manifest, 'frontline_td:assault.summary.collect');
+    expect(victoryCheck.phase).toBe('capture_fog');
+    expect(summaryCollect.phase).toBe('capture_fog');
+    expect(precedes(victoryCheck.pos, summaryCollect.pos)).toBe(true);
+
+    // Initial tick-0 snapshot before victory.check runs keeps MatchSummaryChannel unended;
+    // once victory.check executes on step 1 (zero cores for both hostile factions -> draw),
+    // summary reads the paired outcomeSlot and publishes ended: true.
+    const preSnap = sim.snapshot(F1);
+    expect(readChannel(preSnap, AssaultChannel)?.ended).toBe(0);
+    expect(readChannel(preSnap, MatchSummaryChannel)?.ended).toBe(false);
+
+    sim.step();
+    const endSnap = sim.snapshot(F1);
+    const assault = readChannel(endSnap, AssaultChannel);
+    const summary = readChannel(endSnap, MatchSummaryChannel);
+    expect(assault?.ended).toBe(1);
+    expect(summary?.ended).toBe(true);
+    expect(summary?.winner).toBe(assault?.winner);
+    expect(summary?.tick).toBe(assault?.tick);
+    expect(summary?.factions.map((f) => f.faction)).toEqual([F1, F2]);
   });
 });

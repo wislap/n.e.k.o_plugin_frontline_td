@@ -1,13 +1,10 @@
 // Pure view-model projection, slot sanitization, and match-settlement helpers for AppRoot (ADR 0071).
 import { useCameraStore } from '../client/camera-store';
 import { buildMapPreview, type MapPreviewData } from '../client/map-preview';
-import {
-  localName,
-  type ContentDb,
-  type MetaCatalog,
-  type ModifierPackDef,
-  type ResolvedMap,
-} from '../content/index';
+import { useOverlayStore } from '../client/overlay-store';
+import type { SimClient } from '../client/sim-client';
+import { localName, type ContentDb, type ResolvedMap } from '../content/index';
+import type { MetaCatalog, ModifierPackDef } from '../content/meta';
 import { readChannel, type ContentId, type Snapshot } from '../core/index';
 import type { BackupRecord, SaveSlotInfo } from '../host/storage';
 import {
@@ -48,6 +45,7 @@ export interface MatchInputBridge {
 export interface HubSlotState {
   readonly activeSaveId: string | null;
   readonly saves: readonly SaveSlotInfo[];
+  readonly corruptedSaveIds?: readonly string[] | undefined;
   readonly backupsBySaveId: Readonly<Record<string, readonly BackupRecord[]>>;
   readonly profile: PlayerProfileV1;
   readonly readOnlyReason: HubReadOnlyReason | null;
@@ -66,8 +64,82 @@ export interface LoadedSaveSlot {
   readonly revision: number;
 }
 
+export function projectSaveSlots(
+  saves: readonly SaveSlotInfo[],
+  opts?: {
+    readonly corruptedSaveIds?: readonly string[] | undefined;
+    readonly activeSaveId?: string | null | undefined;
+    readonly activeReadOnlyReason?: HubReadOnlyReason | null | undefined;
+    readonly backupsBySaveId?: Readonly<Record<string, readonly BackupRecord[]>> | undefined;
+  },
+): {
+  readonly saves: readonly SaveSlotInfo[];
+  readonly corruptedSaveIds: readonly string[];
+} {
+  const corruptedSet = new Set<string>(opts?.corruptedSaveIds ?? []);
+  for (const slot of saves) {
+    if (slot.corrupted) {
+      corruptedSet.add(slot.meta.saveId);
+    }
+  }
+  if (
+    opts?.activeReadOnlyReason === 'corrupted' &&
+    opts.activeSaveId !== undefined &&
+    opts.activeSaveId !== null
+  ) {
+    corruptedSet.add(opts.activeSaveId);
+  }
+
+  const seen = new Set<string>();
+  const projected: SaveSlotInfo[] = saves.map((slot) => {
+    seen.add(slot.meta.saveId);
+    const corrupted = slot.corrupted || corruptedSet.has(slot.meta.saveId);
+    return corrupted === slot.corrupted ? slot : { ...slot, corrupted };
+  });
+
+  for (const saveId of corruptedSet) {
+    if (seen.has(saveId)) {
+      continue;
+    }
+    const backups = opts?.backupsBySaveId?.[saveId] ?? [];
+    projected.push({
+      meta: {
+        storageFormat: 1,
+        saveId,
+        displayName: saveId,
+        revision: 0,
+        createdAt: '',
+        updatedAt: '',
+        schemaVersion: 1,
+        summary: {
+          activeProjectId: null,
+          conqueredCount: 0,
+          matchesWon: 0,
+          totalTicksPlayed: 0,
+        },
+      },
+      backupCount: backups.length,
+      corrupted: true,
+    });
+  }
+
+  return {
+    saves: projected,
+    corruptedSaveIds: [...corruptedSet].sort(),
+  };
+}
+
 export function isMatchEndedSnapshot(snapshot: Snapshot | null): boolean {
   return snapshot !== null && readChannel(snapshot, MatchSummaryChannel)?.ended === true;
+}
+
+export function isGameInputBlocked(bridge: MatchInputBridge, client: SimClient): boolean {
+  return (
+    bridge.getScreen() !== 'match' ||
+    useOverlayStore.getState().hasInputBlocker() ||
+    isMatchEndedSnapshot(client.snapshots().latest) ||
+    bridge.isWebglContextLost()
+  );
 }
 
 export function centerOnStart(setup: MatchSetup, map: ResolvedMap): void {
