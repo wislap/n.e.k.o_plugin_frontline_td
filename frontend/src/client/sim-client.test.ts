@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FactionModifiersChannel, FactionUnlocksChannel, toFactionId, toTick } from '../core/index';
 import type { Snapshot } from '../core/index';
 import type { MainToWorker, MatchSetup, RuntimeStats, WorkerToMain } from '../protocol/index';
@@ -12,6 +12,8 @@ vi.mock('./capture-mode', () => ({
 }));
 
 const { createSimClient } = await import('./sim-client');
+
+const SETUP = { mapId: 'frontline_td:valley', seed: 1 } as MatchSetup;
 
 function snapshot(tick: number, layers: Snapshot['layers']): Snapshot {
   return {
@@ -36,25 +38,59 @@ function stats(tick: number): RuntimeStats {
   };
 }
 
-function fakeWorker(): WorkerLike & { emit(message: WorkerToMain): void } {
+type TrackedWorker = WorkerLike & {
+  posted: MainToWorker[];
+  terminated: boolean;
+  emit(message: WorkerToMain): void;
+};
+
+function fakeWorker(onCreate?: (w: TrackedWorker) => void): TrackedWorker {
   let listener: ((event: MessageEvent<WorkerToMain>) => void) | null = null;
-  return {
-    postMessage: () => undefined,
+  const w: TrackedWorker = {
+    posted: [],
+    terminated: false,
+    postMessage: (msg) => {
+      w.posted.push(msg);
+    },
     addEventListener: (_type, cb) => {
       listener = cb;
+    },
+    terminate: () => {
+      w.terminated = true;
     },
     emit(message) {
       listener?.({ data: message } as MessageEvent<WorkerToMain>);
     },
   };
+  onCreate?.(w);
+  return w;
 }
 
 describe('createSimClient', () => {
+  beforeEach(() => {
+    useRuntimeStore.getState().reset();
+  });
+
+  afterEach(() => {
+    captureSpec = null;
+    delete (globalThis as { __ftdCaptureTick?: number }).__ftdCaptureTick;
+    useRuntimeStore.getState().reset();
+  });
+
   it('rotates previous/latest snapshots', () => {
     const worker = fakeWorker();
     const client = createSimClient(worker);
-    worker.emit({ kind: 'snapshot', snapshot: snapshot(1, { a: new Uint8Array([1]) }) });
-    worker.emit({ kind: 'snapshot', snapshot: snapshot(2, { a: new Uint8Array([2]) }) });
+    client.start(SETUP);
+    worker.emit({
+      kind: 'snapshot',
+      sessionId: 1,
+      snapshot: snapshot(1, { a: new Uint8Array([1]) }),
+    });
+    worker.emit({
+      kind: 'snapshot',
+      sessionId: 1,
+      snapshot: snapshot(2, { a: new Uint8Array([2]) }),
+    });
     const pair = client.snapshots();
     expect(pair.previous?.tick).toBe(1);
     expect(pair.latest?.tick).toBe(2);
@@ -64,13 +100,17 @@ describe('createSimClient', () => {
   it('carries missing delta layers forward from the previous snapshot', () => {
     const worker = fakeWorker();
     const client = createSimClient(worker);
+    client.start(SETUP);
     worker.emit({
       kind: 'snapshot',
+      sessionId: 1,
       snapshot: snapshot(1, { a: new Uint8Array([1]), b: new Int32Array([5]) }),
     });
-    // Delta: only 'a' changed.
-    const delta = snapshot(2, { a: new Uint8Array([9]) });
-    worker.emit({ kind: 'snapshot', snapshot: delta });
+    worker.emit({
+      kind: 'snapshot',
+      sessionId: 1,
+      snapshot: snapshot(2, { a: new Uint8Array([9]) }),
+    });
     const layers = client.snapshots().latest?.layers ?? {};
     expect(layers['a']).toEqual(new Uint8Array([9]));
     expect(layers['b']).toEqual(new Int32Array([5]));
@@ -79,53 +119,56 @@ describe('createSimClient', () => {
   it('carries omitted channels forward with preserved referential identity and clears on restart', () => {
     const worker = fakeWorker();
     const client = createSimClient(worker);
+    client.start(SETUP);
     const mods1 = { epoch: 1, byFaction: {} };
     const unlocks1 = { epoch: 1, unlocks: ['frontline_td:u.a'] };
     worker.emit({
       kind: 'snapshot',
+      sessionId: 1,
       snapshot: {
         ...snapshot(1, {}),
         channels: { [FactionModifiersChannel.id]: mods1, [FactionUnlocksChannel.id]: unlocks1 },
       },
     });
 
-    // Tick 2 omits both unchanged channels -> preserved by reference (===).
-    worker.emit({ kind: 'snapshot', snapshot: snapshot(2, {}) });
+    worker.emit({ kind: 'snapshot', sessionId: 1, snapshot: snapshot(2, {}) });
     const latest2 = client.snapshots().latest;
     expect(latest2?.channels[FactionModifiersChannel.id]).toBe(mods1);
     expect(latest2?.channels[FactionUnlocksChannel.id]).toBe(unlocks1);
 
-    // Tick 3 updates only FactionModifiersChannel -> updated ref while unlocks keeps === identity.
     const mods2 = { epoch: 2, byFaction: {} };
     worker.emit({
       kind: 'snapshot',
+      sessionId: 1,
       snapshot: { ...snapshot(3, {}), channels: { [FactionModifiersChannel.id]: mods2 } },
     });
     const latest3 = client.snapshots().latest;
     expect(latest3?.channels[FactionModifiersChannel.id]).toBe(mods2);
     expect(latest3?.channels[FactionUnlocksChannel.id]).toBe(unlocks1);
 
-    // Restart clears carried channels.
-    client.restart({ mapId: 'frontline_td:valley', seed: 1 } as MatchSetup);
+    // Restart clears carried channels and advances sessionId to 2.
+    client.restart(SETUP);
     expect(client.snapshots().latest).toBeNull();
-    worker.emit({ kind: 'snapshot', snapshot: snapshot(1, {}) });
+    worker.emit({ kind: 'snapshot', sessionId: 2, snapshot: snapshot(1, {}) });
     expect(client.snapshots().latest?.channels).toEqual({});
   });
 
-  it('routes stats into the runtime store', () => {
-    const worker = fakeWorker();
-    createSimClient(worker);
-    worker.emit({ kind: 'stats', stats: stats(4) });
-    expect(useRuntimeStore.getState().stats?.tick).toBe(4);
-  });
-
-  it('updates inspection and notifies subscribers on inspection message without rotating snapshots', () => {
+  it('routes stats and errors into the runtime store', () => {
     const worker = fakeWorker();
     const client = createSimClient(worker);
-    const snap1 = snapshot(1, {});
-    const snap2 = snapshot(2, {});
-    worker.emit({ kind: 'snapshot', snapshot: snap1 });
-    worker.emit({ kind: 'snapshot', snapshot: snap2 });
+    client.start(SETUP);
+    worker.emit({ kind: 'stats', sessionId: 1, stats: stats(4) });
+    expect(useRuntimeStore.getState().stats?.tick).toBe(4);
+    worker.emit({ kind: 'error', sessionId: 1, message: 'boom' });
+    expect(useRuntimeStore.getState().error).toBe('boom');
+  });
+
+  it('updates inspection and notifies subscribers without rotating snapshots', () => {
+    const worker = fakeWorker();
+    const client = createSimClient(worker);
+    client.start(SETUP);
+    worker.emit({ kind: 'snapshot', sessionId: 1, snapshot: snapshot(1, {}) });
+    worker.emit({ kind: 'snapshot', sessionId: 1, snapshot: snapshot(2, {}) });
     const prevBefore = client.snapshots().previous;
     const latestBefore = client.snapshots().latest;
 
@@ -139,24 +182,16 @@ describe('createSimClient', () => {
       modifiers: [],
       sections: {},
     };
-    worker.emit({ kind: 'inspection', inspection: insp });
-
+    worker.emit({ kind: 'inspection', sessionId: 1, inspection: insp });
     expect(notified).toBe(1);
     expect(client.inspection()).toEqual(insp);
     expect(client.snapshots().previous).toBe(prevBefore);
     expect(client.snapshots().latest).toBe(latestBefore);
 
-    worker.emit({ kind: 'inspection', inspection: null });
+    worker.emit({ kind: 'inspection', sessionId: 1, inspection: null });
     expect(notified).toBe(2);
     expect(client.inspection()).toBeNull();
     unsub();
-  });
-
-  it('routes errors into the runtime store', () => {
-    const worker = fakeWorker();
-    createSimClient(worker);
-    worker.emit({ kind: 'error', message: 'boom' });
-    expect(useRuntimeStore.getState().error).toBe('boom');
   });
 
   it('surfaces worker onerror and messageerror through the runtime store', () => {
@@ -171,128 +206,182 @@ describe('createSimClient', () => {
   it('eventsSince delivers each event exactly once per cursor', () => {
     const worker = fakeWorker();
     const client = createSimClient(worker);
+    client.start(SETUP);
     const snap = (tick: number, events: Snapshot['events']) => ({
       ...snapshot(tick, {}),
       events,
     });
     const ev = (n: number) => ({ type: 'frontline_td:test.ev', payload: { n } });
-    worker.emit({ kind: 'snapshot', snapshot: snap(1, [ev(1), ev(2)]) });
-    worker.emit({ kind: 'snapshot', snapshot: snap(2, [ev(3)]) });
+    worker.emit({ kind: 'snapshot', sessionId: 1, snapshot: snap(1, [ev(1), ev(2)]) });
+    worker.emit({ kind: 'snapshot', sessionId: 1, snapshot: snap(2, [ev(3)]) });
 
     let cursor = 0;
     const first = client.eventsSince(cursor);
     cursor = first.cursor;
     expect(first.events.map((e) => (e.payload as { n: number }).n)).toEqual([1, 2, 3]);
-    // Same cursor again: nothing redelivered.
     expect(client.eventsSince(cursor).events).toHaveLength(0);
-    // A second consumer with its own cursor sees them independently.
-    const other = client.eventsSince(0);
-    expect(other.events).toHaveLength(3);
+    expect(client.eventsSince(0).events).toHaveLength(3);
 
-    worker.emit({ kind: 'snapshot', snapshot: snap(3, [ev(4)]) });
-    const next = client.eventsSince(cursor);
-    expect(next.events.map((e) => (e.payload as { n: number }).n)).toEqual([4]);
+    worker.emit({ kind: 'snapshot', sessionId: 1, snapshot: snap(3, [ev(4)]) });
+    expect(client.eventsSince(cursor).events.map((e) => (e.payload as { n: number }).n)).toEqual([
+      4,
+    ]);
   });
 
-  it('recreates the worker via factory on restart after onerror/onmessageerror', () => {
-    type TrackedWorker = WorkerLike & {
-      posted: MainToWorker[];
-      terminated: boolean;
-      emit(message: WorkerToMain): void;
-    };
+  it('recreates factory worker on restart and start-after-stop after onerror', () => {
     const created: TrackedWorker[] = [];
-    const makeWorker = (): TrackedWorker => {
-      let listener: ((event: MessageEvent<WorkerToMain>) => void) | null = null;
-      const w: TrackedWorker = {
-        posted: [],
-        terminated: false,
-        postMessage: (msg) => {
-          w.posted.push(msg);
-        },
-        addEventListener: (_type, cb) => {
-          listener = cb;
-        },
-        terminate: () => {
-          w.terminated = true;
-        },
-        emit(message) {
-          listener?.({ data: message } as MessageEvent<WorkerToMain>);
-        },
-      };
-      created.push(w);
-      return w;
-    };
-
-    const client = createSimClient(makeWorker);
+    const client = createSimClient(() => fakeWorker((w) => created.push(w)));
     expect(created).toHaveLength(1);
     const first = created[0];
-    expect(first).toBeDefined();
-    if (first === undefined) {
-      return;
-    }
+    if (first === undefined) throw new Error('missing first worker');
 
-    const setup = { mapId: 'frontline_td:valley', seed: 1 } as MatchSetup;
-    client.start(setup);
-    expect(first.posted.map((m) => m.kind)).toEqual(['start']);
+    client.start(SETUP);
+    expect(first.posted).toEqual([{ kind: 'start', setup: SETUP, sessionId: 1 }]);
 
-    // Healthy restart reuses the existing worker.
-    client.restart(setup);
+    // Healthy restart reuses the existing worker and resets runtime store.
+    workerEmitStatsAndError(first, 1);
+    client.restart(SETUP);
     expect(created).toHaveLength(1);
     expect(first.terminated).toBe(false);
-    expect(first.posted.map((m) => m.kind)).toEqual(['start', 'restart']);
+    expect(useRuntimeStore.getState().stats).toBeNull();
+    expect(useRuntimeStore.getState().error).toBeNull();
+    expect(first.posted.map((m) => [m.kind, 'sessionId' in m ? m.sessionId : null])).toEqual([
+      ['start', 1],
+      ['restart', 2],
+    ]);
 
-    // Hard worker failure -> restart terminates dead worker, spawns fresh one, sends start.
+    // Hard worker failure -> restart terminates dead worker, spawns fresh one, sends start(3).
     first.onerror?.({ message: 'worker crashed' } as ErrorEvent);
     expect(useRuntimeStore.getState().error).toBe('worker crashed');
-
-    client.restart(setup);
+    client.restart(SETUP);
     expect(first.terminated).toBe(true);
     expect(created).toHaveLength(2);
     const second = created[1];
-    expect(second).toBeDefined();
-    if (second === undefined) {
-      return;
-    }
-    expect(second.posted.map((m) => m.kind)).toEqual(['start']);
+    if (second === undefined) throw new Error('missing second worker');
+    expect(second.posted).toEqual([{ kind: 'start', setup: SETUP, sessionId: 3 }]);
     expect(useRuntimeStore.getState().error).toBeNull();
 
-    // Late messages on the terminated worker are ignored; messages on the new worker work.
-    first.emit({ kind: 'snapshot', snapshot: snapshot(99, {}) });
+    // Hard worker failure -> stop() -> start() also respawns cleanly.
+    second.onerror?.({ message: 'worker crashed again' } as ErrorEvent);
+    client.stop();
+    expect(client.isRunning()).toBe(false);
+    client.start(SETUP);
+    expect(second.terminated).toBe(true);
+    expect(created).toHaveLength(3);
+    const third = created[2];
+    if (third === undefined) throw new Error('missing third worker');
+    expect(third.posted).toEqual([{ kind: 'start', setup: SETUP, sessionId: 5 }]);
+    second.emit({ kind: 'snapshot', sessionId: 3, snapshot: snapshot(99, {}) });
     expect(client.snapshots().latest).toBeNull();
-    second.emit({ kind: 'snapshot', snapshot: snapshot(1, {}) });
+    third.emit({ kind: 'snapshot', sessionId: 5, snapshot: snapshot(1, {}) });
     expect(client.snapshots().latest?.tick).toBe(1);
   });
+
+  it('drops stale sessionId messages after stop or restart and guards launchFailed errors', () => {
+    const worker = fakeWorker();
+    const client = createSimClient(worker);
+    let notified = 0;
+    const unsub = client.subscribe(() => {
+      notified += 1;
+    });
+
+    // Messages before start are dropped.
+    worker.emit({ kind: 'snapshot', sessionId: 0, snapshot: snapshot(1, {}) });
+    worker.emit({ kind: 'stats', sessionId: 0, stats: stats(1) });
+    worker.emit({ kind: 'error', sessionId: 0, message: 'pre-start' });
+    expect(client.snapshots().latest).toBeNull();
+    expect(useRuntimeStore.getState().stats).toBeNull();
+    expect(useRuntimeStore.getState().error).toBeNull();
+    expect(notified).toBe(0);
+
+    // Start session 1 -> receives messages, then stop() (session 2) drops stale session 1 messages.
+    client.start(SETUP);
+    worker.emit({ kind: 'snapshot', sessionId: 1, snapshot: snapshot(5, {}) });
+    expect(notified).toBe(1);
+    client.stop();
+    expect(notified).toBe(2);
+
+    worker.emit({ kind: 'snapshot', sessionId: 1, snapshot: snapshot(6, {}) });
+    worker.emit({ kind: 'stats', sessionId: 1, stats: stats(6) });
+    worker.emit({ kind: 'error', sessionId: 1, message: 'stale-error' });
+    expect(client.snapshots().latest).toBeNull();
+    expect(useRuntimeStore.getState().stats).toBeNull();
+    expect(useRuntimeStore.getState().error).toBeNull();
+    expect(notified).toBe(2);
+
+    // Start session 3 -> launchFailed sets running = false so follow-up controls are no-ops.
+    client.start(SETUP);
+    worker.emit({
+      kind: 'error',
+      sessionId: 3,
+      message: 'invalid match setup',
+      launchFailed: true,
+    });
+    expect(client.isRunning()).toBe(false);
+    expect(useRuntimeStore.getState().error).toBe('invalid match setup');
+    const postedBefore = worker.posted.length;
+    client.setSpeedIndex(0);
+    client.togglePause();
+    client.submit({ type: 'cmd', payload: {} });
+    client.inspect(null);
+    expect(worker.posted).toHaveLength(postedBefore);
+
+    // Start session 4 resets store/buffers and drops stale session 3 messages.
+    client.start(SETUP);
+    expect(useRuntimeStore.getState().error).toBeNull();
+    worker.emit({ kind: 'snapshot', sessionId: 3, snapshot: snapshot(9, {}) });
+    worker.emit({ kind: 'stats', sessionId: 3, stats: stats(9) });
+    expect(client.snapshots().latest).toBeNull();
+    expect(useRuntimeStore.getState().stats).toBeNull();
+
+    // Restart session 5 drops stale session 4 messages.
+    client.restart(SETUP);
+    expect(notified).toBe(3);
+    worker.emit({ kind: 'snapshot', sessionId: 4, snapshot: snapshot(10, {}) });
+    worker.emit({ kind: 'stats', sessionId: 4, stats: stats(10) });
+    expect(client.snapshots().latest).toBeNull();
+    expect(useRuntimeStore.getState().stats).toBeNull();
+    expect(notified).toBe(3);
+    unsub();
+  });
 });
+
+function workerEmitStatsAndError(worker: TrackedWorker, sessionId: number): void {
+  worker.emit({ kind: 'stats', sessionId, stats: stats(3) });
+  worker.emit({ kind: 'error', sessionId, message: 'mid-match err' });
+}
 
 describe('createSimClient.subscribe', () => {
   afterEach(() => {
     captureSpec = null;
     delete (globalThis as { __ftdCaptureTick?: number }).__ftdCaptureTick;
+    useRuntimeStore.getState().reset();
   });
 
   it('notifies subscribers after snapshot state updates, not on stats or error', () => {
     const worker = fakeWorker();
     const client = createSimClient(worker);
+    client.start(SETUP);
     const seenTicks: (number | null)[] = [];
     const unsub = client.subscribe(() => {
       seenTicks.push(client.snapshots().latest?.tick ?? null);
     });
 
-    worker.emit({ kind: 'stats', stats: stats(1) });
-    worker.emit({ kind: 'error', message: 'oops' });
+    worker.emit({ kind: 'stats', sessionId: 1, stats: stats(1) });
+    worker.emit({ kind: 'error', sessionId: 1, message: 'oops' });
     expect(seenTicks).toEqual([]);
 
-    worker.emit({ kind: 'snapshot', snapshot: snapshot(10, {}) });
-    worker.emit({ kind: 'snapshot', snapshot: snapshot(11, {}) });
+    worker.emit({ kind: 'snapshot', sessionId: 1, snapshot: snapshot(10, {}) });
+    worker.emit({ kind: 'snapshot', sessionId: 1, snapshot: snapshot(11, {}) });
     expect(seenTicks).toEqual([10, 11]);
 
     unsub();
     unsub();
-    worker.emit({ kind: 'snapshot', snapshot: snapshot(12, {}) });
+    worker.emit({ kind: 'snapshot', sessionId: 1, snapshot: snapshot(12, {}) });
     expect(seenTicks).toEqual([10, 11]);
   });
 
-  it('notifies only on capture-mode first pin and clears state before restart notify', () => {
+  it('notifies only on capture-mode first pin, drops stale capture messages, and clears on restart', () => {
     captureSpec = {
       preset: 'open',
       seed: 1,
@@ -303,24 +392,30 @@ describe('createSimClient.subscribe', () => {
     };
     const worker = fakeWorker();
     const client = createSimClient(worker);
+    client.start(SETUP);
     const seen: (number | null)[] = [];
     client.subscribe(() => {
       seen.push(client.snapshots().latest?.tick ?? null);
     });
 
-    worker.emit({ kind: 'snapshot', snapshot: snapshot(5, {}) });
-    worker.emit({ kind: 'snapshot', snapshot: snapshot(6, {}) });
-    expect(seen).toEqual([5]);
+    // Stale sessionId must be dropped BEFORE capture-mode set_speed or pin.
+    worker.emit({ kind: 'snapshot', sessionId: 99, snapshot: snapshot(4, {}) });
+    expect(seen).toEqual([]);
+    expect(worker.posted.filter((m) => m.kind === 'set_speed')).toHaveLength(0);
 
-    client.restart({ mapId: 'frontline_td:valley', seed: 2 } as Parameters<
-      typeof client.restart
-    >[0]);
+    worker.emit({ kind: 'snapshot', sessionId: 1, snapshot: snapshot(5, {}) });
+    worker.emit({ kind: 'snapshot', sessionId: 1, snapshot: snapshot(6, {}) });
+    expect(seen).toEqual([5]);
+    expect(worker.posted.filter((m) => m.kind === 'set_speed')).toHaveLength(1);
+
+    client.restart({ mapId: 'frontline_td:valley', seed: 2 } as MatchSetup);
     expect(seen).toEqual([5, null]);
   });
 
   it('handles unsubscribe during notification without skipping remaining listeners', () => {
     const worker = fakeWorker();
     const client = createSimClient(worker);
+    client.start(SETUP);
     const calls: string[] = [];
     let unsubA: () => void = () => undefined;
     unsubA = client.subscribe(() => {
@@ -331,14 +426,15 @@ describe('createSimClient.subscribe', () => {
       calls.push('B');
     });
 
-    worker.emit({ kind: 'snapshot', snapshot: snapshot(1, {}) });
-    worker.emit({ kind: 'snapshot', snapshot: snapshot(2, {}) });
+    worker.emit({ kind: 'snapshot', sessionId: 1, snapshot: snapshot(1, {}) });
+    worker.emit({ kind: 'snapshot', sessionId: 1, snapshot: snapshot(2, {}) });
     expect(calls).toEqual(['A', 'B', 'B']);
   });
 
   it('does not invoke a sibling listener unsubscribed earlier in the same notification wave', () => {
     const worker = fakeWorker();
     const client = createSimClient(worker);
+    client.start(SETUP);
     const calls: string[] = [];
     let unsubB: () => void = () => undefined;
     client.subscribe(() => {
@@ -352,12 +448,79 @@ describe('createSimClient.subscribe', () => {
       calls.push('C');
     });
 
-    worker.emit({ kind: 'snapshot', snapshot: snapshot(1, {}) });
+    worker.emit({ kind: 'snapshot', sessionId: 1, snapshot: snapshot(1, {}) });
     expect(calls).toEqual(['A', 'C']);
-
-    client.restart({ mapId: 'frontline_td:valley', seed: 1 } as Parameters<
-      typeof client.restart
-    >[0]);
+    client.restart(SETUP);
     expect(calls).toEqual(['A', 'C', 'A', 'C']);
+  });
+});
+
+describe('createSimClient stop/idle lifecycle', () => {
+  it('ignores setSpeedIndex, togglePause, submit, and inspect while idle or stopped', () => {
+    const worker = fakeWorker();
+    const client = createSimClient(worker);
+    expect(client.isRunning()).toBe(false);
+
+    client.setSpeedIndex(2);
+    client.togglePause();
+    client.submit({ type: 'frontline_td:test.cmd', payload: {} });
+    client.inspect(1 as unknown as NonNullable<ReturnType<typeof client.inspection>>['handle']);
+    expect(worker.posted).toEqual([]);
+
+    client.start(SETUP);
+    expect(client.isRunning()).toBe(true);
+    client.setSpeedIndex(2);
+    client.togglePause();
+    client.submit({ type: 'frontline_td:test.cmd', payload: {} });
+    client.inspect(null);
+    expect(worker.posted.map((m) => m.kind)).toEqual([
+      'start',
+      'set_speed',
+      'toggle_pause',
+      'command',
+      'inspect',
+    ]);
+
+    worker.emit({
+      kind: 'snapshot',
+      sessionId: 1,
+      snapshot: {
+        ...snapshot(5, { a: new Uint8Array([3]) }),
+        events: [{ type: 'frontline_td:test.ev', payload: { n: 1 } }],
+      },
+    });
+    worker.emit({ kind: 'stats', sessionId: 1, stats: stats(5) });
+    expect(client.snapshots().latest?.tick).toBe(5);
+    expect(client.eventsSince(0).events).toHaveLength(1);
+    expect(useRuntimeStore.getState().stats?.tick).toBe(5);
+
+    client.stop();
+    expect(client.isRunning()).toBe(false);
+    expect(client.snapshots()).toEqual({
+      previous: null,
+      latest: null,
+      receivedAt: 0,
+      intervalMs: 0,
+    });
+    expect(client.inspection()).toBeNull();
+    expect(client.eventsSince(0)).toEqual({ events: [], cursor: 0 });
+    expect(useRuntimeStore.getState().stats).toBeNull();
+    expect(useRuntimeStore.getState().error).toBeNull();
+    expect(worker.posted[worker.posted.length - 1]).toEqual({ kind: 'stop', sessionId: 2 });
+
+    const countBefore = worker.posted.length;
+    client.setSpeedIndex(1);
+    client.togglePause();
+    client.submit({ type: 'frontline_td:test.cmd', payload: {} });
+    client.inspect(null);
+    expect(worker.posted).toHaveLength(countBefore);
+
+    client.restart(SETUP);
+    expect(client.isRunning()).toBe(true);
+    expect(worker.posted[worker.posted.length - 1]).toEqual({
+      kind: 'restart',
+      setup: SETUP,
+      sessionId: 3,
+    });
   });
 });

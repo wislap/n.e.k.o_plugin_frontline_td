@@ -7,13 +7,15 @@ import type { ContentDb, ResolvedMap } from '../../content/index';
 import type { FactionId } from '../../core/index';
 import type { LogisticsModule } from '../../features/logistics/sim/index';
 import type { Controller, SimModule } from '../../kernel/index';
+import { MatchSummaryChannel } from '../../protocol/index';
 import { AssaultChannel } from './protocol';
 import type { AssaultState } from './protocol';
 import { ASSAULT_MODE_ID, defaultSetup, requirePoint } from './setup';
 import { createDirectorController } from './director';
 import type { VictoryOptions } from './victory';
-import { createVictoryModule } from './victory';
+import { createVictoryModule, readVictoryOutcome } from './victory';
 import { createAssaultProbesModule } from './probes';
+import { createAssaultSummaryModule } from './summary';
 
 // Mode-wiring context passed to assaultModules by src/app/.
 export interface AssaultModeContext {
@@ -23,11 +25,12 @@ export interface AssaultModeContext {
   logistics: LogisticsModule;
 }
 
-// Create the assault mode sim modules (victory checks and match probes).
+// Create the assault mode sim modules (victory checks, match probes, and summary).
 export function assaultModules(ctx: AssaultModeContext, options: VictoryOptions = {}): SimModule[] {
   return [
     createVictoryModule(options),
     createAssaultProbesModule(ctx.db, ctx.logistics, ctx.factions),
+    createAssaultSummaryModule(ctx.db, ctx.logistics, ctx.factions, readVictoryOutcome),
   ];
 }
 
@@ -49,7 +52,7 @@ export function assaultEnded(snapshot: Snapshot): boolean {
   return (readChannel(snapshot, AssaultChannel)?.ended ?? 0) === 1;
 }
 
-// Re-export assault mode identifier, default match setup, and snapshot channel.
-export { ASSAULT_MODE_ID, defaultSetup, AssaultChannel };
+// Re-export assault mode identifier, default match setup, and snapshot channels.
+export { ASSAULT_MODE_ID, defaultSetup, AssaultChannel, MatchSummaryChannel };
 // Re-export assault match state type.
 export type { AssaultState };

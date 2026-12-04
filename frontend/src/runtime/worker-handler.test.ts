@@ -12,7 +12,8 @@ import type { EntityHandle } from '../core/index';
 import { baseConfig, F1 } from '../kernel/testing/helpers';
 import { basePackManifest } from '../content/packs';
 import { toFactionId } from '../core/index';
-import type { MatchSetup, WorkerToMain } from '../protocol/index';
+import type { MatchSetup, MatchSummary, WorkerToMain } from '../protocol/index';
+import { MatchSummaryChannel } from '../protocol/index';
 import { createWorkerHandler } from './worker-handler';
 import type { Resolved } from './worker-handler';
 
@@ -93,14 +94,23 @@ function makeHandler(modules: SimModule[] = [layerModule()]) {
 }
 
 describe('createWorkerHandler', () => {
-  it('posts an error for an invalid setup', () => {
+  it('posts an error with launchFailed for an invalid setup and stamps sessionId', () => {
     const { handler, errors } = makeHandler();
-    handler.onMessage({ kind: 'start', setup: { formatVersion: 2 } });
+    handler.onMessage({ kind: 'start', setup: { formatVersion: 2 }, sessionId: 3 });
     expect(errors()).toHaveLength(1);
+    expect(errors()[0]).toMatchObject({
+      kind: 'error',
+      sessionId: 3,
+      launchFailed: true,
+    });
     expect(errors()[0]?.message).toContain('invalid match setup');
+
+    // Handler remains unstarted so a valid start succeeds on sessionId 4.
+    handler.onMessage({ kind: 'start', setup: setup(), sessionId: 4 });
+    expect(errors()).toHaveLength(1);
   });
 
-  it('a throwing resolve posts an error instead of crashing the handler', () => {
+  it('a throwing resolve posts a launchFailed error instead of crashing the handler', () => {
     const posted: WorkerToMain[] = [];
     const handler = createWorkerHandler({
       post: (message) => {
@@ -111,44 +121,68 @@ describe('createWorkerHandler', () => {
       },
       now: () => 0,
     });
-    handler.onMessage({ kind: 'start', setup: setup() });
+    handler.onMessage({ kind: 'start', setup: setup(), sessionId: 2 });
     const errors = posted.filter((m) => m.kind === 'error');
     expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatchObject({
+      kind: 'error',
+      sessionId: 2,
+      launchFailed: true,
+    });
     expect(errors[0]?.message).toContain('missing content');
     // The handler stays usable: a pump after the failed launch is a no-op.
     handler.pump();
     expect(posted.filter((m) => m.kind === 'error')).toHaveLength(1);
   });
 
+  it('posts a launchFailed error when resolve returns { error }', () => {
+    const posted: WorkerToMain[] = [];
+    const handler = createWorkerHandler({
+      post: (message) => {
+        posted.push(message);
+      },
+      resolve: () => ({ error: 'unknown map' }),
+      now: () => 0,
+    });
+    handler.onMessage({ kind: 'start', setup: setup(), sessionId: 5 });
+    expect(posted).toEqual([
+      { kind: 'error', sessionId: 5, message: 'unknown map', launchFailed: true },
+    ]);
+  });
+
   it('posts an error on a second start', () => {
     const { handler, errors } = makeHandler();
-    handler.onMessage({ kind: 'start', setup: setup() });
-    handler.onMessage({ kind: 'start', setup: setup() });
+    handler.onMessage({ kind: 'start', setup: setup(), sessionId: 1 });
+    handler.onMessage({ kind: 'start', setup: setup(), sessionId: 2 });
     expect(errors()).toHaveLength(1);
+    expect(errors()[0]?.sessionId).toBe(1);
+    expect(errors()[0]?.launchFailed).toBeUndefined();
   });
 
   it('posts a snapshot after a 100 ms pump', () => {
     const { handler, advance, snapshots } = makeHandler();
-    handler.onMessage({ kind: 'start', setup: setup() });
+    handler.onMessage({ kind: 'start', setup: setup(), sessionId: 1 });
     advance(0);
     advance(100);
     expect(snapshots()).toHaveLength(1);
+    expect(snapshots()[0]?.sessionId).toBe(1);
     expect(snapshots()[0]?.snapshot.tick).toBe(1);
   });
 
   it('throttles stats posts to 250 ms', () => {
     const { handler, advance, stats } = makeHandler();
-    handler.onMessage({ kind: 'start', setup: setup() });
+    handler.onMessage({ kind: 'start', setup: setup(), sessionId: 7 });
     advance(0);
     advance(250);
     advance(250);
     advance(120);
     expect(stats()).toHaveLength(2);
+    expect(stats().every((m) => m.sessionId === 7)).toBe(true);
   });
 
   it('posts every layer on the first snapshot', () => {
     const { handler, advance, snapshots } = makeHandler();
-    handler.onMessage({ kind: 'start', setup: setup() });
+    handler.onMessage({ kind: 'start', setup: setup(), sessionId: 1 });
     advance(0);
     advance(50);
     const layers = snapshots()[0]?.snapshot.layers ?? {};
@@ -157,7 +191,7 @@ describe('createWorkerHandler', () => {
 
   it('posts only changed layers on later snapshots', () => {
     const { handler, advance, snapshots } = makeHandler();
-    handler.onMessage({ kind: 'start', setup: setup() });
+    handler.onMessage({ kind: 'start', setup: setup(), sessionId: 1 });
     advance(0);
     advance(50); // tick 0: write only (first post carries all layers)
     advance(50); // tick 1: write + read changed
@@ -171,7 +205,7 @@ describe('createWorkerHandler', () => {
 
   it('unions changed layers across ticks skipped between posts', () => {
     const { handler, advance, snapshots } = makeHandler();
-    handler.onMessage({ kind: 'start', setup: setup() });
+    handler.onMessage({ kind: 'start', setup: setup(), sessionId: 1 });
     advance(0);
     advance(50); // tick 0 — first post carries all layers
     advance(150); // ticks 1,2,3 in one pump; their changes must union
@@ -215,7 +249,7 @@ describe('createWorkerHandler', () => {
       },
       now: () => now,
     });
-    handler.onMessage({ kind: 'start', setup: setup() });
+    handler.onMessage({ kind: 'start', setup: setup(), sessionId: 1 });
     handler.pump(); // establishes the time baseline
     now += 50;
     handler.pump(); // runs tick 0 and posts the snapshot
@@ -267,7 +301,7 @@ describe('createWorkerHandler', () => {
       },
     };
     const { handler, advance, snapshots } = makeHandler([layerModule(), inspectModule]);
-    handler.onMessage({ kind: 'start', setup: setup() });
+    handler.onMessage({ kind: 'start', setup: setup(), sessionId: 1 });
     advance(0);
     advance(50);
     expect(snapshots()[0]?.inspection).toBeNull();
@@ -285,7 +319,7 @@ describe('createWorkerHandler', () => {
 
   it('dispatches set_speed and toggle_pause without errors', () => {
     const { handler, advance, errors } = makeHandler();
-    handler.onMessage({ kind: 'start', setup: setup() });
+    handler.onMessage({ kind: 'start', setup: setup(), sessionId: 1 });
     handler.onMessage({ kind: 'toggle_pause' });
     advance(0);
     advance(200);
@@ -294,7 +328,7 @@ describe('createWorkerHandler', () => {
     expect(errors()).toHaveLength(0);
   });
 
-  it('a pump exception posts one error and stops advancing', () => {
+  it('a pump exception posts one error and guards command, set_speed, and toggle_pause while crashed', () => {
     const crashing: SimModule = {
       id: 'frontline_td:test.wh.crash',
       install(builder) {
@@ -309,18 +343,27 @@ describe('createWorkerHandler', () => {
         });
       },
     };
-    const { handler, advance, errors, snapshots } = makeHandler([layerModule(), crashing]);
-    handler.onMessage({ kind: 'start', setup: setup() });
+    const { handler, advance, errors, snapshots, stats } = makeHandler([layerModule(), crashing]);
+    handler.onMessage({ kind: 'start', setup: setup(), sessionId: 1 });
     advance(0);
     advance(50);
     advance(50);
     advance(50); // tick 2 throws here
     const before = snapshots().length;
+    const statsBefore = stats().length;
     advance(50);
     advance(50); // crashed: no more snapshots, no more errors
+
+    // Crashed guard: command, set_speed, and toggle_pause must not mutate sim or post stats/errors.
+    handler.onMessage({ kind: 'command', command: { type: 'x', payload: {} } });
+    handler.onMessage({ kind: 'set_speed', index: 2 });
+    handler.onMessage({ kind: 'toggle_pause' });
+
     expect(errors()).toHaveLength(1);
+    expect(errors()[0]?.sessionId).toBe(1);
     expect(errors()[0]?.message).toContain('boom');
     expect(snapshots()).toHaveLength(before);
+    expect(stats()).toHaveLength(statsBefore);
   });
 
   it('omits unchanged FactionModifiers/FactionUnlocks channels, resends on epoch bump, and resets on restart', () => {
@@ -347,9 +390,10 @@ describe('createWorkerHandler', () => {
       },
     };
     const { handler, advance, snapshots } = makeHandler([layerModule(), epochMod]);
-    handler.onMessage({ kind: 'start', setup: setup() });
+    handler.onMessage({ kind: 'start', setup: setup(), sessionId: 1 });
     advance(0);
     advance(50); // tick 0 -> first snapshot includes both channels
+    expect(snapshots()[0]?.sessionId).toBe(1);
     expect(snapshots()[0]?.snapshot.channels[FactionModifiersChannel.id]).toBeDefined();
     expect(snapshots()[0]?.snapshot.channels[FactionUnlocksChannel.id]).toBeDefined();
 
@@ -370,13 +414,46 @@ describe('createWorkerHandler', () => {
       unlocks: ['frontline_td:unit.x'],
     });
 
-    // Restart resets tracked epochs so first snapshot of new match includes both channels again.
-    handler.onMessage({ kind: 'restart', setup: setup() });
+    // Restart resets tracked epochs and switches sessionId.
+    handler.onMessage({ kind: 'restart', setup: setup(), sessionId: 2 });
     advance(0);
     advance(50);
-    const restarted = snapshots()[4]?.snapshot;
-    expect(restarted?.channels[FactionModifiersChannel.id]).toMatchObject({ epoch: 1 });
-    expect(restarted?.channels[FactionUnlocksChannel.id]).toEqual({ epoch: 1, unlocks: [] });
+    const restarted = snapshots()[4];
+    expect(restarted?.sessionId).toBe(2);
+    expect(restarted?.snapshot.channels[FactionModifiersChannel.id]).toMatchObject({ epoch: 1 });
+    expect(restarted?.snapshot.channels[FactionUnlocksChannel.id]).toEqual({
+      epoch: 1,
+      unlocks: [],
+    });
+  });
+
+  it('omits MatchSummaryChannel from posted snapshots until ended is true', () => {
+    let ended = false;
+    const summaryChannelMod: SimModule = {
+      id: 'frontline_td:test.wh.summary',
+      install(builder) {
+        builder.snapshotChannel(MatchSummaryChannel, (ctx): MatchSummary => ({
+          ended,
+          winner: ended ? 1 : -1,
+          tick: ctx.tick,
+          factions: [],
+        }));
+      },
+    };
+    const { handler, advance, snapshots } = makeHandler([layerModule(), summaryChannelMod]);
+    handler.onMessage({ kind: 'start', setup: setup(), sessionId: 1 });
+    advance(0);
+    advance(50); // tick 0: ended = false -> omitted
+    expect(snapshots()[0]?.snapshot.channels[MatchSummaryChannel.id]).toBeUndefined();
+
+    ended = true;
+    advance(50); // tick 1: ended = true -> included
+    expect(snapshots()[1]?.snapshot.channels[MatchSummaryChannel.id]).toEqual({
+      ended: true,
+      winner: 1,
+      tick: 2,
+      factions: [],
+    });
   });
 
   it('posts immediate inspection updates when paused or after match ended', () => {
@@ -409,7 +486,7 @@ describe('createWorkerHandler', () => {
       now: () => now,
     });
 
-    handler.onMessage({ kind: 'start', setup: setup() });
+    handler.onMessage({ kind: 'start', setup: setup(), sessionId: 9 });
     now += 0;
     handler.pump();
     now += 50;
@@ -431,6 +508,7 @@ describe('createWorkerHandler', () => {
     expect(afterPause).toHaveLength(beforePause + 1);
     expect(afterPause[afterPause.length - 1]).toMatchObject({
       kind: 'inspection',
+      sessionId: 9,
       inspection: { handle: target },
     });
 
@@ -438,7 +516,11 @@ describe('createWorkerHandler', () => {
     handler.onMessage({ kind: 'inspect', handle: null });
     const afterClear = posted.filter((m) => m.kind === 'inspection');
     expect(afterClear).toHaveLength(beforePause + 2);
-    expect(afterClear[afterClear.length - 1]).toEqual({ kind: 'inspection', inspection: null });
+    expect(afterClear[afterClear.length - 1]).toEqual({
+      kind: 'inspection',
+      sessionId: 9,
+      inspection: null,
+    });
 
     // Post-match ended: speed is running, ended() stops advance(), inspect still posts.
     handler.onMessage({ kind: 'set_speed', index: 1 });
@@ -450,7 +532,51 @@ describe('createWorkerHandler', () => {
     expect(afterEnded).toHaveLength(beforePause + 3);
     expect(afterEnded[afterEnded.length - 1]).toMatchObject({
       kind: 'inspection',
+      sessionId: 9,
       inspection: { handle: target },
+    });
+  });
+
+  it('handles stop idempotently, ignores stale stop sessionId, and allows a clean start afterwards', () => {
+    const { handler, advance, snapshots, stats, errors } = makeHandler();
+    // Stopping before start posts no error.
+    handler.onMessage({ kind: 'stop', sessionId: 1 });
+    expect(errors()).toHaveLength(0);
+
+    handler.onMessage({ kind: 'start', setup: setup(), sessionId: 2 });
+    advance(0);
+    advance(50);
+    expect(snapshots()).toHaveLength(1);
+    expect(snapshots()[0]?.sessionId).toBe(2);
+
+    // Stale stop (sessionId < activeSessionId) must not tear down the active session.
+    handler.onMessage({ kind: 'stop', sessionId: 1 });
+    advance(50);
+    expect(snapshots()).toHaveLength(2);
+    expect(snapshots()[1]?.sessionId).toBe(2);
+
+    handler.onMessage({ kind: 'stop', sessionId: 3 });
+    handler.onMessage({ kind: 'stop', sessionId: 4 });
+    advance(500);
+    expect(errors()).toHaveLength(0);
+    expect(snapshots()).toHaveLength(2);
+    expect(stats()).toHaveLength(0);
+
+    // Starting again after stop resets layer/epoch tracking and stamps the new sessionId.
+    handler.onMessage({ kind: 'start', setup: setup(), sessionId: 5 });
+    advance(0);
+    advance(50);
+    expect(errors()).toHaveLength(0);
+    expect(snapshots()).toHaveLength(3);
+    expect(snapshots()[2]?.sessionId).toBe(5);
+    const restartedLayers = snapshots()[2]?.snapshot.layers ?? {};
+    expect(Object.keys(restartedLayers).sort()).toEqual([READ_KEY, WRITE_KEY]);
+    expect(snapshots()[2]?.snapshot.channels[FactionModifiersChannel.id]).toMatchObject({
+      epoch: 1,
+    });
+    expect(snapshots()[2]?.snapshot.channels[FactionUnlocksChannel.id]).toEqual({
+      epoch: 1,
+      unlocks: [],
     });
   });
 });
