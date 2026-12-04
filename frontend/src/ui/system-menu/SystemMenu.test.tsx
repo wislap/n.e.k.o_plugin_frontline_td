@@ -114,4 +114,24 @@ describe('SystemMenu markup', () => {
     expect(controlsHtml).not.toContain('data-keybinding-action="command.squad_select.1"');
     expect(controlsHtml).not.toContain('data-keybinding-action="build.category.1"');
   });
+
+  it('renders Exit to Command Hub action only when onExitToHub is provided and standalone back label from Hub', () => {
+    useOverlayStore.getState().openPause();
+    const withoutExit = renderToStaticMarkup(<SystemMenu onRestart={vi.fn()} mapName="proto_01" />);
+    const withExit = renderToStaticMarkup(
+      <SystemMenu onRestart={vi.fn()} onExitToHub={vi.fn()} mapName="proto_01" />,
+    );
+    expect(withoutExit).not.toContain('Exit to Command Hub');
+    expect(withExit).toContain('Exit to Command Hub');
+    // Pause remains locked on the overlay stack until onExitToHub stops the worker.
+    expect(useOverlayStore.getState().hasSimPauseLock()).toBe(true);
+
+    useOverlayStore.getState().openSettings('general', { standalone: true });
+    const standaloneHtml = renderToStaticMarkup(
+      <SystemMenu onRestart={vi.fn()} onExitToHub={vi.fn()} />,
+    );
+    expect(standaloneHtml).toContain('data-system-overlay="settings"');
+    expect(standaloneHtml).toContain('<span>Back</span>');
+    expect(standaloneHtml).not.toContain('<span>Pause</span>');
+  });
 });

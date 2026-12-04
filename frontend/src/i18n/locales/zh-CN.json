@@ -73,9 +73,12 @@
       "logistics": "物流"
     },
     "tool": {
-      "place": "放置 {{name}} · 点击建造 / Shift+点击蓝图 / 右键或 Esc 退出",
-      "demolish": "拆除工具 · 点击己方建筑或路段拆除 / 右键或 Esc 退出",
-      "road": "道路工具 · 点击路段延伸 / Shift+点击单选 / Enter 下单 / 右键或 Esc 退出",
+      "place": "放置 {{name}}",
+      "place_hint": "点击建造 · Shift+点击蓝图 · 右键退出",
+      "demolish": "拆除工具",
+      "demolish_hint": "点击己方建筑或路段 · 右键退出",
+      "road": "道路工具",
+      "road_hint": "点击延伸 · Shift+点击单选 · {{confirm}} 下单",
       "exit": "退出"
     },
     "demolish_confirm_prompt": "确认拆除 {{count}} 个运转中建筑？再按 C/Del 或点击确认",
@@ -133,7 +136,7 @@
       "squad_create": "将当前选中单位编为小队",
       "move": "移动指令",
       "guard": "驻守指令",
-      "build_category": "建筑分类栏位（预留）",
+      "build_category": "快捷选择建造栏第 1–9 项",
       "place_blueprint": "放置蓝图（保持放置工具）",
       "activate": "开工已选蓝图",
       "demolish": "拆除 / 取消已选（或进入拆除工具）",
@@ -153,6 +156,9 @@
     "restart": "重新开始本局",
     "restart_confirm_hint": "确定要放弃当前战局并重新开始吗？",
     "restart_confirm_btn": "确认重开",
+    "exit_to_hub": "返回指挥中心",
+    "exit_to_hub_confirm_hint": "确定要撤离当前战局并返回指挥中心吗？",
+    "exit_to_hub_confirm_btn": "确认返回",
     "cancel": "取消",
     "pending_drafts": "含 {{count}} 项未提交规划",
     "status_tactical_pause": "战术暂停中"
@@ -161,6 +167,7 @@
     "title": "系统设置",
     "close": "关闭",
     "back_to_pause": "暂停",
+    "back": "返回",
     "reset_section": "恢复默认",
     "tab": {
       "general": "常规与显示",
@@ -252,7 +259,26 @@
     "demolish_btn": "拆除",
     "demolish_button": "拆除",
     "demolish_hint": "拆除 / 取消 (C / Del)：无选中时进入拆除工具，选中运转中建筑需二次确认",
-    "rebuild_all": "重建受损 ({{count}})"
+    "rebuild_all": "重建受损 ({{count}})",
+    "scroll_left": "向左滚动建造栏",
+    "scroll_right": "向右滚动建造栏",
+    "preview": {
+      "cost_label": "造价 / 库存",
+      "stock_ratio": "{{need}} / {{stock}} {{cargo}}",
+      "time_label": "耗时",
+      "hp_label": "生命",
+      "vision_label": "视野",
+      "cells": "{{n}} 格",
+      "requires_deposit": "须建于{{cargo}}矿脉上",
+      "recipe_label": "配方",
+      "cycle_sec": "{{s}}秒",
+      "node_label": "物流节点",
+      "node_summary": "连接 {{connect}} · 服务 {{service}} · 车辆 {{vehicles}}",
+      "weapon_label": "武器",
+      "weapon_summary": "射程 {{range}} · 伤害 {{damage}} · DPS {{dps}}",
+      "upkeep_label": "维持消耗",
+      "reserve_label": "存储容量"
+    }
   },
   "inspector": {
     "unpin": "取消固定 (Esc)",
@@ -292,7 +318,14 @@
     "waiting_locked": "等待：未解锁",
     "queued_cancel": "已排入拆除",
     "queued_activate": "已排入开工",
-    "queued_deactivate": "已排入暂停"
+    "queued_deactivate": "已排入暂停",
+    "draft_state_build": "待开工规划",
+    "draft_state_blueprint": "暂停蓝图规划",
+    "draft_to_blueprint": "设为暂停蓝图",
+    "draft_to_build": "设为恢复后开工",
+    "draft_cancel": "撤销规划",
+    "planned_cost": "预计造价",
+    "planned_time": "预计工时"
   },
   "surface": {
     "ground": "平地",
@@ -320,6 +353,15 @@
     "outpost": "据点",
     "hive": "虫巢",
     "outpost_ruin": "据点废墟"
+  },
+  "structure_desc": {
+    "station": "远程中继物流枢纽，提供大范围路网接驳并停驻多辆运输车。",
+    "supply_depot": "前线近距补给节点，扩大服务覆盖并缓存能量与弹药。",
+    "miner": "须建于矿脉之上，消耗少量能量持续开采矿石资源。",
+    "power_plant": "将矿石转化为大量能量供前线防御与生产设施运转。",
+    "ammo_factory": "消耗材料与能量持续生产弹药，保障炮塔火力供给。",
+    "turret": "全自动防御炮塔，消耗能量维持运转并消耗弹药拦截敌军。",
+    "robot_factory": "耗费材料与能量批量装配战斗机器人并自动出厂。"
   },
   "unit": {
     "robot": "机器人",
@@ -454,6 +496,7 @@
   "stock": {
     "per_sec": "/秒",
     "rate": "{{value}}/秒",
+    "priority_prefix": "优先",
     "priorities": "优先级：{{order}}（点击交换）"
   },
   "panel": {
@@ -496,13 +539,213 @@
     "units": "存活单位：{{count}}",
     "structures": "建筑数：{{count}}",
     "waves": "进攻波次：{{count}}",
+    "captures": "占领据点：{{count}}",
+    "constructions": "完成建造：{{count}}",
+    "roads": "铺设道路：{{count}}",
     "stock": {
       "material": "材料库存：{{count}}",
       "ore": "矿石库存：{{count}}",
       "energy": "能量库存：{{count}}",
       "ammo": "弹药库存：{{count}}"
     },
-    "restart": "再来一局"
+    "restart": "再来一局",
+    "return_to_hub": "返回指挥中心",
+    "return_to_claim_offer": "返回大厅领取红头文件",
+    "settlement_credits": "+{{credits}} 信用点",
+    "settlement_offer": "已生成新指令",
+    "settlement_project_done": "工程已完成"
+  },
+  "hub": {
+    "kicker": "前线指挥中心",
+    "credits": "信用点 {{count}}",
+    "deploy_btn": "部署出击",
+    "difficulty": {
+      "standard": "标准",
+      "elevated": "高危"
+    },
+    "sectors": {
+      "aria_label": "工程与扇区列表",
+      "heading": "战区扇区"
+    },
+    "briefing": {
+      "aria_label": "出击简报与配置"
+    },
+    "sector": {
+      "conquered": "已攻克",
+      "locked": "未解锁 · 需攻克相邻扇区",
+      "record": "出击 {{attempts}} 次 · 胜利 {{wins}} 次 · 最快 {{best}}",
+      "no_best_time": "暂无",
+      "none_selected": "请选择左侧战区扇区以查看简报。",
+      "proto_01": {
+        "title": "前哨高地 · 01",
+        "desc": "双坡高地与三路谷口交汇的前沿试炼区，适合稳固补给线后推进。"
+      },
+      "canyon_02": {
+        "title": "双道裂谷 · 02",
+        "desc": "南北裂谷贯通的险峻走廊，敌军自北东两翼压进，需抢占中枢据点。"
+      }
+    },
+    "project": {
+      "progress": "已攻克 {{conquered}}/{{total}}",
+      "completed": "工程已竣工",
+      "abandon": "中止当前工程",
+      "new_project": "开启新工程",
+      "abandon_confirm": "确定中止当前战役工程并清空临时指令进度吗？永久教条与战绩将保留。",
+      "abandon_confirm_btn": "确认中止",
+      "empty_title": "暂无进行中的工程",
+      "empty": "启动红脊走廊开拓工程，逐一攻克连通扇区。",
+      "start_btn": "启动开拓工程",
+      "red_ridge": {
+        "title": "红脊走廊开拓工程",
+        "desc": "沿红脊裂谷打通前哨至峡谷的补给通道，攻克全部扇区即可完成工程。"
+      }
+    },
+    "directives": {
+      "title": "现役董事会指令",
+      "empty": "暂无生效指令——攻克非终局扇区后可从三项指令中选择一项。"
+    },
+    "doctrines": {
+      "title": "永久教条配置（零沉没成本切换）"
+    },
+    "doctrine_group": {
+      "logistics": "后勤体系",
+      "combat": "作战体系"
+    },
+    "offer": {
+      "kicker": "扇区胜利简报",
+      "title": "选择一项战役指令",
+      "subtitle": "该指令将在本次工程剩余对局中持续生效。",
+      "select_btn": "采纳指令"
+    },
+    "pack": {
+      "doctrine_heavy_hub": {
+        "title": "重载枢纽",
+        "desc": "车辆运力 +25%，货仓容量 +20%，建造速度 -10%。"
+      },
+      "doctrine_rapid_relay": {
+        "title": "疾速中继",
+        "desc": "建造速度 +25%，生产速度 +15%，补给消耗 +10%。"
+      },
+      "doctrine_fortified_line": {
+        "title": "要塞防线",
+        "desc": "建筑生命 +20%，建筑承伤 -15%，炮塔射程 +15%。"
+      },
+      "doctrine_mobile_assault": {
+        "title": "机动突击",
+        "desc": "单位移速 +18%，单位射速 +15%，占领速度 +20%。"
+      },
+      "directive_emergency_material": {
+        "title": "紧急材料空投",
+        "desc": "开局额外获得 120 材料与 40 弹药。"
+      },
+      "directive_rapid_fabrication": {
+        "title": "高速预制产线",
+        "desc": "生产速度 +25%，建造速度 +20%。"
+      },
+      "directive_overclock_turbines": {
+        "title": "涡轮超频供电",
+        "desc": "开局额外获得 150 能量，补给消耗 -15%。"
+      },
+      "directive_frontline_rangers": {
+        "title": "前线游骑哨兵",
+        "desc": "单位视野 +1 格，单位移速 +15%。"
+      },
+      "directive_artillery_calibrations": {
+        "title": "火炮精密校准",
+        "desc": "攻击伤害 +20%，射击消耗 -10%。"
+      },
+      "directive_expedited_capture": {
+        "title": "快速接管协议",
+        "desc": "占领速度 +35%，建造成本 -10%。"
+      },
+      "bonus_proto_to_canyon": {
+        "title": "前哨南翼补给站",
+        "desc": "毗邻前哨高地 · 01 已攻克：在南翼边界锚点预部署补给站，并额外提供 60 材料。"
+      },
+      "bonus_canyon_to_proto": {
+        "title": "裂谷弹药支援",
+        "desc": "毗邻双道裂谷 · 02 已攻克：开局额外提供 40 弹药，车辆运力 +15%。"
+      }
+    },
+    "save": {
+      "default_slot_name": "存档 {{number}}",
+      "badge_label": "存档：{{name}}",
+      "noop_badge": "仅内存",
+      "ephemeral_badge": "临时会话",
+      "readonly_badge": "只读",
+      "incompatible_warning": "存档「{{saveId}}」来自更高版本（v{{version}}），已安全以默认档案载入。",
+      "future_version_warning": "存档「{{saveId}}」来自更高版本（v{{version}}），已锁定为只读保护模式。请恢复兼容备份或新建存档。",
+      "corrupted_warning": "存档「{{saveId}}」数据已损坏，已锁定为只读保护模式。请通过存档管理恢复备份或新建存档。",
+      "open_manager_recovery": "打开存档恢复",
+      "manager_title": "本地存档管理",
+      "close": "关闭存档管理",
+      "new_placeholder": "输入新存档名称（1-40 字符）…",
+      "create_btn": "新建存档",
+      "empty_slots": "暂无存档槽位。",
+      "active_badge": "当前使用",
+      "slot_summary": "{{id}} · r{{rev}} · 胜 {{wins}} · 攻克 {{conquered}}",
+      "switch_btn": "切换",
+      "rename_btn": "重命名",
+      "rename_input_aria": "存档显示名称",
+      "save_name_btn": "保存",
+      "backup_now_btn": "立即备份",
+      "backups_toggle": "备份 ({{count}})",
+      "delete_btn": "删除",
+      "delete_confirm": "确认永久删除存档「{{name}}」及其全部备份吗？",
+      "delete_confirm_btn": "确认删除",
+      "no_backups": "暂无时间戳备份。",
+      "revision": "版本 r{{rev}}",
+      "restore_btn": "恢复",
+      "restore_confirm_btn": "确认恢复",
+      "error_empty_name": "存档名称不能为空。",
+      "error_long_name": "存档名称不能超过 40 个字符。",
+      "error_quota": "本地存储空间不足，写入失败。请删除多余存档或清理存储后重试。",
+      "error_conflict": "存档版本发生冲突，请刷新状态后重试。",
+      "error_downgrade": "不能用旧版本覆盖更高版本的存档。",
+      "error_unavailable": "存储写入不可用或当前存档处于只读保护状态。",
+      "backup_reason": {
+        "match_end": "战后自动",
+        "campaign_end": "工程竣工",
+        "pre_migrate": "迁移前",
+        "pre_restore": "恢复前",
+        "manual": "手动"
+      }
+    },
+    "mail": {
+      "button": "审计简报",
+      "title": "审计简报收件箱",
+      "unread_badge": "{{count}} 封未读",
+      "close": "关闭收件箱",
+      "empty": "暂无审计简报。",
+      "mark_read": "标为已读",
+      "items": {
+        "onboarding": {
+          "subject": "红脊开拓令：初始部署许可",
+          "body": "前哨高地 01 已开放进驻。攻克相邻扇区后可激活边界支援并获取董事会临时指令。",
+          "sender": "拓荒审计署"
+        },
+        "sector_cleared": {
+          "subject": "扇区战报：{{scenario}} 推进确认",
+          "body": "{{scenario}} 敌军防线已瓦解，已拨付 {{credits}} 信用点并归档战果记录。",
+          "sender": "前线督察科"
+        },
+        "sector_failed": {
+          "subject": "扇区战报：{{scenario}} 防线失守",
+          "body": "{{scenario}} 本轮推进未能守住指挥中枢。可随时调整教条配置后再次发起部署。",
+          "sender": "前线督察科"
+        },
+        "sector_draw": {
+          "subject": "扇区战报：{{scenario}} 战局僵持",
+          "body": "{{scenario}} 未能在时限内分出胜负，本次战果已按平局归档。可调整部署后重新出击。",
+          "sender": "前线督察科"
+        },
+        "project_complete": {
+          "subject": "竣工审计：红脊走廊全线贯通",
+          "body": "红脊工程全部扇区已攻克，竣工奖金已拨付。您可随时开启新一轮工程试炼。",
+          "sender": "拓荒审计署"
+        }
+      }
+    }
   },
   "capture": {
     "contested": "争夺中"

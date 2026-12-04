@@ -62,6 +62,17 @@
   }
 }
 
+@keyframes sectionFadeIn {
+  from {
+    opacity: 0;
+    translate: 0 3px;
+  }
+  to {
+    opacity: 1;
+    translate: 0 0;
+  }
+}
+
 @keyframes scrimFadeIn {
   from {
     opacity: 0;
@@ -118,11 +129,11 @@
 }
 
 /* ==================== D3 Frameless Editorial Pause ==================== */
+/* Anchored from top so expanding inline confirm drawers never shifts the header upward. */
 .pauseFloat {
   position: fixed;
   left: 44px;
-  top: 50%;
-  transform: translateY(-50%);
+  top: max(36px, calc(50vh - 172px));
   width: min(300px, calc(100vw - 88px));
   display: flex;
   flex-direction: column;
@@ -285,12 +296,39 @@
   color: var(--semantic-danger-text);
 }
 
+.hubActionGroup {
+  display: flex;
+  flex-direction: column;
+}
+
+.confirmCollapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transform: translateY(-4px);
+  transition:
+    grid-template-rows 200ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 160ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.confirmCollapseOpen {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.confirmCollapseInner {
+  overflow: hidden;
+  min-height: 0;
+}
+
 .confirmBox {
   width: min(276px, 100%);
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
-  margin-top: 4px;
+  margin-top: 6px;
   padding: 14px 16px;
   border-radius: 16px;
   border: 1px solid var(--pause-confirm-border);
@@ -366,9 +404,7 @@
   overflow: hidden;
   min-height: 0;
   pointer-events: auto;
-  transition:
-    width 200ms cubic-bezier(0.22, 1, 0.36, 1),
-    background-color 180ms var(--ease-snap);
+  transition: background-color 180ms var(--ease-snap);
 }
 
 .settingsFrameWide {
@@ -535,6 +571,10 @@
 .sectionList {
   display: flex;
   flex-direction: column;
+}
+
+.sectionContent {
+  animation: sectionFadeIn 130ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .sectionHeader {
@@ -872,7 +912,9 @@
   .scrimSettings,
   .scrimVisible,
   .pauseFloat,
+  .confirmCollapse,
   .settingsFrame,
+  .sectionContent,
   .hubPrimaryBtn,
   .hubRowBtn,
   .backBtn,

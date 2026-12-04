@@ -73,9 +73,12 @@
       "logistics": "Logistics"
     },
     "tool": {
-      "place": "Placing {{name}} · Click to build / Shift+Click blueprint / Right-click or Esc to exit",
-      "demolish": "Demolish tool · Click own structure or road segment / Right-click or Esc to exit",
-      "road": "Road tool · Click link to extend / Shift+Click toggle / Enter confirm / Right-click or Esc to exit",
+      "place": "Placing {{name}}",
+      "place_hint": "Click build · Shift+Click blueprint · Right-click exit",
+      "demolish": "Demolish tool",
+      "demolish_hint": "Click own structure or road · Right-click exit",
+      "road": "Road tool",
+      "road_hint": "Click extend · Shift+Click toggle · {{confirm}} confirm",
       "exit": "Exit"
     },
     "demolish_confirm_prompt": "Demolish {{count}} operational building(s)? Press C/Del again or click to confirm",
@@ -133,7 +136,7 @@
       "squad_create": "Bind selection to squad",
       "move": "Move order",
       "guard": "Guard order",
-      "build_category": "Build category slot (reserved)",
+      "build_category": "Quick-select build card 1–9",
       "place_blueprint": "Place blueprint (keep tool)",
       "activate": "Activate selected blueprints",
       "demolish": "Demolish / cancel selection (or toggle demolish tool)",
@@ -153,6 +156,9 @@
     "restart": "Restart Match",
     "restart_confirm_hint": "Abandon the current match and restart?",
     "restart_confirm_btn": "Restart",
+    "exit_to_hub": "Exit to Command Hub",
+    "exit_to_hub_confirm_hint": "Leave the current match and return to the Command Hub?",
+    "exit_to_hub_confirm_btn": "Return to Hub",
     "cancel": "Cancel",
     "pending_drafts": "{{count}} queued draft(s)",
     "status_tactical_pause": "TACTICAL PAUSE"
@@ -161,6 +167,7 @@
     "title": "Settings",
     "close": "Close",
     "back_to_pause": "Pause",
+    "back": "Back",
     "reset_section": "Reset",
     "tab": {
       "general": "General & Display",
@@ -252,7 +259,26 @@
     "demolish_btn": "Demolish",
     "demolish_button": "Demolish",
     "demolish_hint": "Demolish / Cancel (C / Del): toggles demolish tool if nothing is selected; operational buildings require confirmation",
-    "rebuild_all": "Rebuild ({{count}})"
+    "rebuild_all": "Rebuild ({{count}})",
+    "scroll_left": "Scroll build bar left",
+    "scroll_right": "Scroll build bar right",
+    "preview": {
+      "cost_label": "Cost / Stock",
+      "stock_ratio": "{{need}} / {{stock}} {{cargo}}",
+      "time_label": "Time",
+      "hp_label": "HP",
+      "vision_label": "Vision",
+      "cells": "{{n}} cells",
+      "requires_deposit": "Requires {{cargo}} deposit",
+      "recipe_label": "Recipe",
+      "cycle_sec": "{{s}}s",
+      "node_label": "Logistics Node",
+      "node_summary": "Connect {{connect}} · Service {{service}} · Vehicles {{vehicles}}",
+      "weapon_label": "Weapon",
+      "weapon_summary": "Range {{range}} · DMG {{damage}} · DPS {{dps}}",
+      "upkeep_label": "Upkeep",
+      "reserve_label": "Storage"
+    }
   },
   "inspector": {
     "unpin": "Unpin (Esc)",
@@ -292,7 +318,14 @@
     "waiting_locked": "Waiting: locked",
     "queued_cancel": "Demolish queued",
     "queued_activate": "Activate queued",
-    "queued_deactivate": "Pause queued"
+    "queued_deactivate": "Pause queued",
+    "draft_state_build": "Planned Build",
+    "draft_state_blueprint": "Planned Blueprint",
+    "draft_to_blueprint": "Switch to Blueprint",
+    "draft_to_build": "Activate on Resume",
+    "draft_cancel": "Cancel Plan",
+    "planned_cost": "Planned Cost",
+    "planned_time": "Build Time"
   },
   "surface": {
     "ground": "Ground",
@@ -320,6 +353,15 @@
     "outpost": "Outpost",
     "hive": "Hive",
     "outpost_ruin": "Ruined Outpost"
+  },
+  "structure_desc": {
+    "station": "Long-range rail hub linking distant corridors with a large transport fleet.",
+    "supply_depot": "Frontline supply relay extending service coverage and buffering energy & ammo.",
+    "miner": "Built directly on ore deposits; uses light energy to extract raw ore.",
+    "power_plant": "Converts mined ore into steady high-output energy for frontline ops.",
+    "ammo_factory": "Processes material and energy into artillery rounds for defensive turrets.",
+    "turret": "Automated kinetic defense mount consuming energy and ammo to engage hostiles.",
+    "robot_factory": "Fabricates combat robots from material and energy for field deployment."
   },
   "unit": {
     "robot": "Robot",
@@ -454,6 +496,7 @@
   "stock": {
     "per_sec": "/s",
     "rate": "{{value}}/s",
+    "priority_prefix": "Priority",
     "priorities": "Priority: {{order}} (click to swap)"
   },
   "panel": {
@@ -496,13 +539,213 @@
     "units": "Units alive: {{count}}",
     "structures": "Structures: {{count}}",
     "waves": "Waves launched: {{count}}",
+    "captures": "Captures: {{count}}",
+    "constructions": "Constructions: {{count}}",
+    "roads": "Roads paved: {{count}}",
     "stock": {
       "material": "Material stock: {{count}}",
       "ore": "Ore stock: {{count}}",
       "energy": "Energy stock: {{count}}",
       "ammo": "Ammo stock: {{count}}"
     },
-    "restart": "Play again"
+    "restart": "Play again",
+    "return_to_hub": "Return to Hub",
+    "return_to_claim_offer": "Return to Claim Directive",
+    "settlement_credits": "+{{credits}} Credits",
+    "settlement_offer": "Directive Offer Ready",
+    "settlement_project_done": "Project Completed"
+  },
+  "hub": {
+    "kicker": "Command Hub",
+    "credits": "{{count}} Credits",
+    "deploy_btn": "Deploy",
+    "difficulty": {
+      "standard": "Standard",
+      "elevated": "Elevated"
+    },
+    "sectors": {
+      "aria_label": "Fiscal project and sector list",
+      "heading": "Theater Sectors"
+    },
+    "briefing": {
+      "aria_label": "Sector briefing and loadout"
+    },
+    "sector": {
+      "conquered": "Conquered",
+      "locked": "Locked · Conquer adjacent sector",
+      "record": "Attempts {{attempts}} · Wins {{wins}} · Best {{best}}",
+      "no_best_time": "—",
+      "none_selected": "Select a sector on the left to inspect its briefing.",
+      "proto_01": {
+        "title": "Outpost Ridge · 01",
+        "desc": "Twin-ramp plateau overlooking three valley approaches. Establish logistics before pushing out."
+      },
+      "canyon_02": {
+        "title": "Twin Canyon · 02",
+        "desc": "Dual-channel gorge under pressure from northern and eastern flanks. Contest the central outpost."
+      }
+    },
+    "project": {
+      "progress": "{{conquered}}/{{total}} Conquered",
+      "completed": "Project Complete",
+      "abandon": "Abandon Project",
+      "new_project": "Start New Project",
+      "abandon_confirm": "Abandon this fiscal project and clear temporary directives? Permanent doctrines and records remain.",
+      "abandon_confirm_btn": "Confirm Abandon",
+      "empty_title": "No Active Project",
+      "empty": "Launch the Red Ridge corridor contract to unlock connected sectors.",
+      "start_btn": "Start Project",
+      "red_ridge": {
+        "title": "Red Ridge Corridor Project",
+        "desc": "Secure the supply corridor from Outpost Ridge to Twin Canyon. Conquer all sectors to complete."
+      }
+    },
+    "directives": {
+      "title": "Active Board Directives",
+      "empty": "No active directives yet — conquer a non-final sector to draft one of three."
+    },
+    "doctrines": {
+      "title": "Permanent Doctrines (Zero-Cost Swap)"
+    },
+    "doctrine_group": {
+      "logistics": "Logistics Corps",
+      "combat": "Combat Corps"
+    },
+    "offer": {
+      "kicker": "Sector Cleared",
+      "title": "Select a Campaign Directive",
+      "subtitle": "Applies for the remainder of the current fiscal project.",
+      "select_btn": "Adopt Directive"
+    },
+    "pack": {
+      "doctrine_heavy_hub": {
+        "title": "Heavy Hub",
+        "desc": "Vehicle load +25%, cargo capacity +20%, build speed -10%."
+      },
+      "doctrine_rapid_relay": {
+        "title": "Rapid Relay",
+        "desc": "Build speed +25%, production speed +15%, supply upkeep +10%."
+      },
+      "doctrine_fortified_line": {
+        "title": "Fortified Line",
+        "desc": "Structure max HP +20%, structure damage taken -15%, turret range +15%."
+      },
+      "doctrine_mobile_assault": {
+        "title": "Mobile Assault",
+        "desc": "Unit move speed +18%, unit fire rate +15%, capture speed +20%."
+      },
+      "directive_emergency_material": {
+        "title": "Emergency Material Drop",
+        "desc": "Start each match with +120 Material and +40 Ammo."
+      },
+      "directive_rapid_fabrication": {
+        "title": "Rapid Fabrication",
+        "desc": "Production speed +25%, build speed +20%."
+      },
+      "directive_overclock_turbines": {
+        "title": "Overclocked Turbines",
+        "desc": "Start each match with +150 Energy, supply upkeep -15%."
+      },
+      "directive_frontline_rangers": {
+        "title": "Frontline Rangers",
+        "desc": "Unit vision range +1 cell, unit move speed +15%."
+      },
+      "directive_artillery_calibrations": {
+        "title": "Artillery Calibrations",
+        "desc": "Attack damage +20%, shot cost -10%."
+      },
+      "directive_expedited_capture": {
+        "title": "Expedited Capture",
+        "desc": "Capture speed +35%, build cost -10%."
+      },
+      "bonus_proto_to_canyon": {
+        "title": "Southern Border Supply Depot",
+        "desc": "Adjacent Outpost Ridge · 01 conquered: pre-deploys a Supply Depot at the southern border plus +60 Material."
+      },
+      "bonus_canyon_to_proto": {
+        "title": "Canyon Ammo Corridor",
+        "desc": "Adjacent Twin Canyon · 02 conquered: +40 starting Ammo and vehicle load +15%."
+      }
+    },
+    "save": {
+      "default_slot_name": "Slot {{number}}",
+      "badge_label": "Save: {{name}}",
+      "noop_badge": "Memory Only",
+      "ephemeral_badge": "Session Only",
+      "readonly_badge": "Read-Only",
+      "incompatible_warning": "Save \"{{saveId}}\" uses newer schema v{{version}}; loaded default profile safely.",
+      "future_version_warning": "Save \"{{saveId}}\" uses newer schema v{{version}} and is locked in read-only mode to prevent data loss. Restore a compatible backup or create a new slot.",
+      "corrupted_warning": "Save \"{{saveId}}\" is corrupted and locked in read-only recovery mode. Open Save Manager to restore a backup or create a new slot.",
+      "open_manager_recovery": "Recover in Save Manager",
+      "manager_title": "Local Save Manager",
+      "close": "Close save manager",
+      "new_placeholder": "New save name (1-40 chars)…",
+      "create_btn": "Create Save",
+      "empty_slots": "No save slots found.",
+      "active_badge": "Active",
+      "slot_summary": "{{id}} · r{{rev}} · {{wins}}W · {{conquered}} sectors",
+      "switch_btn": "Switch",
+      "rename_btn": "Rename",
+      "rename_input_aria": "Save display name",
+      "save_name_btn": "Save",
+      "backup_now_btn": "Backup Now",
+      "backups_toggle": "Backups ({{count}})",
+      "delete_btn": "Delete",
+      "delete_confirm": "Permanently delete save \"{{name}}\" and all its backups?",
+      "delete_confirm_btn": "Confirm Delete",
+      "no_backups": "No timestamped backups yet.",
+      "revision": "Rev r{{rev}}",
+      "restore_btn": "Restore",
+      "restore_confirm_btn": "Confirm Restore",
+      "error_empty_name": "Save name cannot be empty.",
+      "error_long_name": "Save name must be 40 characters or fewer.",
+      "error_quota": "Storage quota exceeded. Delete unused slots or free browser storage and try again.",
+      "error_conflict": "Save revision conflict detected. Refresh and try again.",
+      "error_downgrade": "Refused to overwrite a newer schema save.",
+      "error_unavailable": "Save storage is unavailable or the active slot is read-only.",
+      "backup_reason": {
+        "match_end": "Match End",
+        "campaign_end": "Project End",
+        "pre_migrate": "Pre-Migrate",
+        "pre_restore": "Pre-Restore",
+        "manual": "Manual"
+      }
+    },
+    "mail": {
+      "button": "Audit Mail",
+      "title": "Audit Mail Inbox",
+      "unread_badge": "{{count}} unread",
+      "close": "Close inbox",
+      "empty": "No audit dispatches yet.",
+      "mark_read": "Mark Read",
+      "items": {
+        "onboarding": {
+          "subject": "Red Ridge Charter: Initial Deployment Clearance",
+          "body": "Outpost Ridge 01 is cleared for deployment. Conquer linked sectors to unlock border bonuses and Board directives.",
+          "sender": "Frontier Audit Bureau"
+        },
+        "sector_cleared": {
+          "subject": "After-Action Audit: {{scenario}} Secured",
+          "body": "Hostile defenses collapsed in {{scenario}}. {{credits}} credits and combat telemetry have been recorded to your ledger.",
+          "sender": "Field Inspectorate"
+        },
+        "sector_failed": {
+          "subject": "After-Action Audit: {{scenario}} Lost",
+          "body": "Command elements could not hold the line in {{scenario}}. Reconfigure doctrines and redeploy whenever ready.",
+          "sender": "Field Inspectorate"
+        },
+        "sector_draw": {
+          "subject": "After-Action Audit: {{scenario}} Stalemate",
+          "body": "Operations in {{scenario}} ended in a draw before either side broke through. Reconfigure doctrines and redeploy when ready.",
+          "sender": "Field Inspectorate"
+        },
+        "project_complete": {
+          "subject": "Completion Audit: Red Ridge Corridor Secured",
+          "body": "All Red Ridge sectors are conquered and the completion bonus has been credited. You may start a new project anytime.",
+          "sender": "Frontier Audit Bureau"
+        }
+      }
+    }
   },
   "capture": {
     "contested": "contested"

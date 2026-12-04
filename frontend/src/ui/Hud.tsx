@@ -23,6 +23,7 @@ export function Hud({
   modeUi,
   panels,
   onRestart,
+  onExitToHub,
   mapName,
   pauseDraftCount,
 }: {
@@ -33,6 +34,7 @@ export function Hud({
   modeUi?: ReactNode | undefined;
   panels: HudPanelGroups;
   onRestart?: (() => void) | undefined;
+  onExitToHub?: (() => void) | undefined;
   mapName?: string | undefined;
   pauseDraftCount?: number | undefined;
 }) {
@@ -70,6 +72,7 @@ export function Hud({
       {modeUi}
       <SystemMenu
         onRestart={onRestart ?? noopRestart}
+        onExitToHub={onExitToHub}
         mapName={mapName}
         pauseDraftCount={pauseDraftCount}
       />

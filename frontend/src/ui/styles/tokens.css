@@ -143,4 +143,13 @@
   --hig-focus-ring: rgba(24, 27, 23, 0.58);
   --hig-scroll-thumb: rgba(24, 27, 23, 0.22);
   --hig-scroll-thumb-hover: rgba(24, 27, 23, 0.38);
+
+  /* Command Hub & Meta overlays (ADR 0071) */
+  --hub-backdrop: radial-gradient(circle at 20% 10%, rgba(26, 31, 35, 0.94), #0c0f11 70%);
+  --hub-modal-veil: rgba(10, 13, 15, 0.88);
+  --hub-drawer-scrim: rgba(10, 13, 15, 0.72);
+  --hub-title: #f7f8f4;
+  --hub-cta-bg: #f4f6f0;
+  --hub-cta-ink: #141715;
+  --hub-cta-hover: #ffffff;
 }

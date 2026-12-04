@@ -1,29 +1,43 @@
+import i18n from 'i18next';
 import { createRoot } from 'react-dom/client';
 import '../i18n';
 import '../ui/styles/tokens.css';
 import '../ui/styles/base.css';
 import { useCameraStore } from '../client/camera-store';
-import { cursorState } from '../client/cursor';
 import { getCapture } from '../client/capture-mode';
-import { makeIsHostile } from '../client/hostility';
-import { IntentContext } from '../client/intent';
+import { cursorState } from '../client/cursor';
 import { useInteractionStore } from '../client/interaction-store';
 import { useKeybindingStore } from '../client/keybinding-store';
 import { clearTransientInput, installOverlayPauseBridge } from '../client/overlay-pause';
 import { useOverlayStore } from '../client/overlay-store';
-import { hydratePreferences } from '../client/preferences';
+import {
+  applyBootstrapPreferences,
+  flushPreferencesWrite,
+  hydratePreferences,
+} from '../client/preferences';
 import { useRuntimeStore } from '../client/runtime-store';
-import { resetClientState } from '../client/session';
 import { createSimClient } from '../client/sim-client';
-import { loadContent, type ResolvedMap } from '../content/index';
-import { createLocalPreferencesStorage } from '../host/storage';
+import { loadContent, loadMetaCatalog, type ResolvedMap } from '../content/index';
+import {
+  createLocalPreferencesStorage,
+  createLocalSaveStorage,
+  createNoopSaveStorage,
+} from '../host/storage';
 import { installVisibilityPause } from '../host/visibility';
+import type { Intent } from '../input/intents';
 import { installKeyboard } from '../input/keyboard';
 import { createPanTracker, installPanTracking } from '../input/pan';
-import { assaultEnded, defaultSetup } from '../modes/assault/index';
-import type { MatchSetup } from '../protocol/index';
-import { App } from './App';
+import { createDefaultProfile } from '../meta/index';
+import { defaultSetup } from '../modes/assault/index';
+import { AppRoot, type InitialHubState } from './AppRoot';
 import { createIntentRouter } from './dispatch';
+import { createDefaultSaveSlot } from './hub-save-controller';
+import {
+  centerOnStart,
+  isMatchEndedSnapshot,
+  sanitizeLoadedSlot,
+  type MatchInputBridge,
+} from './hub-view-model';
 
 function renderBootFailure(err: unknown): void {
   const target: HTMLElement = document.getElementById('root') ?? document.body;
@@ -40,41 +54,176 @@ function renderBootFailure(err: unknown): void {
   target.replaceChildren(box);
 }
 
-function boot(): void {
+function createMatchInputBridge(initialScreen: 'hub' | 'match'): MatchInputBridge {
+  let screen = initialScreen;
+  let webglContextLost = false;
+  let onRestart: () => void = () => undefined;
+  let onCancelPointer: () => void = () => undefined;
+  return {
+    getScreen: () => screen,
+    isWebglContextLost: () => webglContextLost,
+    setScreen: (next) => {
+      screen = next;
+    },
+    setWebglContextLost: (lost) => {
+      webglContextLost = lost;
+    },
+    setOnRestart: (fn) => {
+      onRestart = fn;
+    },
+    setOnCancelPointer: (fn) => {
+      onCancelPointer = fn;
+    },
+    triggerRestart: () => {
+      onRestart();
+    },
+    cancelPointer: () => {
+      onCancelPointer();
+    },
+  };
+}
+
+function createHubAwareKeyboardTarget(
+  bridge: MatchInputBridge,
+): Pick<HTMLElement, 'addEventListener' | 'removeEventListener'> {
+  const wrapped = new Map<EventListenerOrEventListenerObject, EventListener>();
+  return {
+    addEventListener(type: string, listener: EventListenerOrEventListenerObject) {
+      const fn: EventListener = (event) => {
+        if (
+          type === 'keydown' &&
+          bridge.getScreen() !== 'match' &&
+          useOverlayStore.getState().stack.length === 0
+        ) {
+          return;
+        }
+        if (typeof listener === 'function') {
+          listener(event);
+        } else {
+          listener.handleEvent(event);
+        }
+      };
+      wrapped.set(listener, fn);
+      window.addEventListener(type, fn);
+    },
+    removeEventListener(type: string, listener: EventListenerOrEventListenerObject) {
+      const fn = wrapped.get(listener);
+      if (fn !== undefined) {
+        window.removeEventListener(type, fn);
+        wrapped.delete(listener);
+      }
+    },
+  };
+}
+
+function resolveMapOrThrow(db: ReturnType<typeof loadContent>, mapId: string): ResolvedMap {
+  const found = db.maps.byId(mapId);
+  if (found === undefined) {
+    throw new Error(`map '${mapId}' is missing from the content db`);
+  }
+  return found;
+}
+
+async function boot(): Promise<void> {
   const capture = getCapture();
-  hydratePreferences(createLocalPreferencesStorage(), (overrides) => {
-    useKeybindingStore.getState().hydrate(overrides);
+  const db = loadContent();
+  const metaCatalog = loadMetaCatalog(db);
+  const storage = capture !== null ? createNoopSaveStorage() : createLocalSaveStorage();
+  const bootState = await storage.bootstrap();
+
+  if (capture !== null) {
+    hydratePreferences(createLocalPreferencesStorage(), (overrides) => {
+      useKeybindingStore.getState().hydrate(overrides);
+    });
+  } else {
+    applyBootstrapPreferences(bootState.prefs, storage, (overrides) => {
+      useKeybindingStore.getState().hydrate(overrides);
+    });
+  }
+
+  window.addEventListener('pagehide', () => {
+    void flushPreferencesWrite();
   });
 
   const client = createSimClient(
     () => new Worker(new URL('./sim-worker.ts', import.meta.url), { type: 'module' }),
   );
-  const setup = defaultSetup(capture?.seed ?? Date.now() >>> 0);
-  client.start(setup);
-  const isHostile = makeIsHostile(setup.relations);
+  const panTracker = createPanTracker(() => useKeybindingStore.getState().resolved.pan);
+  const bridge = createMatchInputBridge(capture !== null ? 'match' : 'hub');
 
-  const db = loadContent();
-  const map: ResolvedMap = (() => {
-    const mapId = setup.mapId ?? '';
-    const found = db.maps.byId(mapId);
-    if (found === undefined) {
-      throw new Error(`map '${mapId}' is missing from the content db`);
+  const isMatchEnded = (): boolean =>
+    bridge.getScreen() === 'match' && isMatchEndedSnapshot(client.snapshots().latest);
+
+  const isGameInputBlocked = (): boolean =>
+    bridge.getScreen() !== 'match' ||
+    useOverlayStore.getState().hasInputBlocker() ||
+    isMatchEnded() ||
+    bridge.isWebglContextLost();
+
+  const pauseBridge = installOverlayPauseBridge({
+    client,
+    panTracker,
+    onInputBlocked: () => {
+      bridge.cancelPointer();
+    },
+    isMatchActive: () => bridge.getScreen() === 'match',
+  });
+
+  const router = createIntentRouter({
+    client,
+    db,
+    isMatchEnded,
+    onRestart: () => {
+      bridge.triggerRestart();
+    },
+  });
+
+  const dispatchKeyIntent = (intent: Intent): void => {
+    if (bridge.getScreen() !== 'match') {
+      if (intent.kind === 'escape') {
+        useOverlayStore.getState().consumeEscape();
+      }
+      return;
     }
-    return found;
-  })();
+    router.dispatch(intent);
+  };
 
-  function centerOnStart(next: MatchSetup): void {
-    const start = next.factions[0]?.start?.units[0];
-    useCameraStore
-      .getState()
-      .setCenter(
-        start !== undefined ? { x: start.x, y: start.y } : { x: map.width / 2, y: map.height / 2 },
-      );
+  installKeyboard(
+    createHubAwareKeyboardTarget(bridge),
+    () => useInteractionStore.getState().mode,
+    dispatchKeyIntent,
+    (held) => {
+      cursorState.setShift(held);
+    },
+    () => useKeybindingStore.getState().resolved,
+    isGameInputBlocked,
+  );
+  installPanTracking(window, panTracker, isGameInputBlocked);
+
+  // Auto-pause when the tab hides; never auto-resumes (M3 E5 / ADR 0032).
+  // Pause even during the initial 250ms boot window before the first stats tick arrives.
+  installVisibilityPause(document, () => {
+    pauseBridge.onVisibilityHidden();
+    clearTransientInput(panTracker);
+    bridge.cancelPointer();
+    if (bridge.getScreen() === 'match' && useRuntimeStore.getState().stats?.paused !== true) {
+      client.setSpeedIndex(0);
+    }
+  });
+
+  const container = document.getElementById('root');
+  if (container === null) {
+    throw new Error('missing #root element');
   }
-  centerOnStart(setup);
+  const root = createRoot(container);
 
   if (capture !== null) {
+    const setup = defaultSetup(capture.seed);
+    const map = resolveMapOrThrow(db, setup.mapId ?? '');
+    client.start(setup);
+
     const cam = useCameraStore.getState();
+    centerOnStart(setup, map);
     if (capture.cameraMode === 'tactical') {
       cam.setMode('tactical', false);
     }
@@ -87,140 +236,125 @@ function boot(): void {
     if (capture.interactionMode !== 'command') {
       useInteractionStore.getState().setMode(capture.interactionMode);
     }
-  }
 
-  const panTracker = createPanTracker(() => useKeybindingStore.getState().resolved.pan);
-  let webglContextLost = false;
-  let unsubWebglEsc: (() => void) | null = null;
-  let cancelCanvasPointer: (() => void) | null = null;
-
-  const registerPointerCancel = (cancel: (() => void) | null): void => {
-    cancelCanvasPointer = cancel;
-  };
-  const cancelActivePointer = (): void => {
-    cancelCanvasPointer?.();
-  };
-
-  const isMatchEnded = (): boolean => {
-    const latest = client.snapshots().latest;
-    return latest !== null && assaultEnded(latest);
-  };
-  const isGameInputBlocked = (): boolean =>
-    useOverlayStore.getState().hasInputBlocker() || isMatchEnded() || webglContextLost;
-
-  const pauseBridge = installOverlayPauseBridge({
-    client,
-    panTracker,
-    onInputBlocked: cancelActivePointer,
-  });
-
-  const handleContextLost = (): void => {
-    webglContextLost = true;
-    pauseBridge.cancelAutoResume();
-    clearTransientInput(panTracker);
-    cancelActivePointer();
-    useOverlayStore.getState().closeAll(true);
-    if (unsubWebglEsc === null) {
-      unsubWebglEsc = useOverlayStore.getState().registerEscapeInterceptor(() => true);
-    }
-  };
-  const handleContextRestored = (): void => {
-    webglContextLost = false;
-    unsubWebglEsc?.();
-    unsubWebglEsc = null;
-  };
-
-  let wasEnded = false;
-  client.subscribe(() => {
-    const ended = isMatchEnded();
-    if (ended && !wasEnded) {
-      pauseBridge.cancelAutoResume();
-      clearTransientInput(panTracker);
-      cancelActivePointer();
-      useOverlayStore.getState().closeAll(true);
-    }
-    wasEnded = ended;
-  });
-
-  const router = createIntentRouter({
-    client,
-    db,
-    isMatchEnded,
-    onRestart: () => {
-      restart();
-    },
-  });
-
-  installKeyboard(
-    window,
-    () => useInteractionStore.getState().mode,
-    router.dispatch,
-    (held) => {
-      cursorState.setShift(held);
-    },
-    () => useKeybindingStore.getState().resolved,
-    isGameInputBlocked,
-  );
-  installPanTracking(window, panTracker, isGameInputBlocked);
-  // Auto-pause when the tab hides; never auto-resumes (M3 E5 / ADR 0032).
-  installVisibilityPause(document, () => {
-    pauseBridge.onVisibilityHidden();
-    clearTransientInput(panTracker);
-    cancelActivePointer();
-    if (useRuntimeStore.getState().stats?.paused === false) {
-      client.setSpeedIndex(0);
-    }
-  });
-
-  const container = document.getElementById('root');
-  if (container === null) {
-    throw new Error('missing #root element');
-  }
-  const root = createRoot(container);
-
-  let matchKey = 0;
-  const restart = (): void => {
-    const next = defaultSetup(Date.now() >>> 0);
-    wasEnded = false;
-    webglContextLost = false;
-    unsubWebglEsc?.();
-    unsubWebglEsc = null;
-    pauseBridge.onRestart();
-    resetClientState();
-    clearTransientInput(panTracker);
-    cancelActivePointer();
-    router.resetLastDigit();
-    client.restart(next);
-    centerOnStart(next);
-    matchKey += 1;
-    render();
-  };
-  function render(): void {
-    // Why Not <StrictMode>: React 19 dev double-mount re-runs useEffect cleanups
-    // without re-running useMemo, disposing live Three.js GPU objects (see render/use-gpu-resource.ts).
+    const emptyHub: InitialHubState = {
+      activeSaveId: null,
+      saves: [],
+      backupsBySaveId: {},
+      profile: createDefaultProfile(),
+      readOnlyReason: null,
+      needsPreMigrateBackup: false,
+      storageError: null,
+    };
     root.render(
-      <IntentContext.Provider value={router}>
-        <App
-          key={matchKey}
-          client={client}
-          db={db}
-          map={map}
-          panTracker={panTracker}
-          onRestart={restart}
-          isHostile={isHostile}
-          isInputBlocked={isGameInputBlocked}
-          onPointerCancelReady={registerPointerCancel}
-          onContextLost={handleContextLost}
-          onContextRestored={handleContextRestored}
-        />
-      </IntentContext.Provider>,
+      <AppRoot
+        db={db}
+        metaCatalog={metaCatalog}
+        client={client}
+        storage={storage}
+        storageBackend={bootState.backend}
+        panTracker={panTracker}
+        router={router}
+        pauseBridge={pauseBridge}
+        bridge={bridge}
+        captureMode
+        initialHub={emptyHub}
+        initialMatch={{ setup, map }}
+      />,
     );
+    return;
   }
-  render();
+
+  let initialHub: InitialHubState;
+  if (bootState.saves.length === 0 && bootState.corruptedSaveIds.length === 0) {
+    const displayName = i18n.t('hub.save.default_slot_name', {
+      number: 1,
+      defaultValue: 'Slot 1',
+    });
+    const created = await createDefaultSaveSlot(
+      storage,
+      metaCatalog,
+      'slot_1',
+      displayName,
+      new Date().toISOString(),
+    );
+    if (created.ok) {
+      await storage.setActiveSave(created.slot.saveId);
+      initialHub = {
+        activeSaveId: created.slot.saveId,
+        saves: created.saves,
+        backupsBySaveId: { [created.slot.saveId]: created.slot.backups },
+        profile: created.slot.profile,
+        readOnlyReason: null,
+        needsPreMigrateBackup: false,
+        storageError: null,
+      };
+    } else {
+      initialHub = {
+        activeSaveId: null,
+        saves: [],
+        backupsBySaveId: {},
+        profile: createDefaultProfile(),
+        readOnlyReason: null,
+        needsPreMigrateBackup: false,
+        storageError: created.errorKey,
+      };
+    }
+  } else {
+    const activeSaveId =
+      bootState.activeSaveId ??
+      bootState.saves[0]?.meta.saveId ??
+      bootState.corruptedSaveIds[0] ??
+      null;
+    const isCorrupted =
+      activeSaveId !== null &&
+      (bootState.activeCorrupted ||
+        bootState.corruptedSaveIds.includes(activeSaveId) ||
+        bootState.activeProfile === null);
+    const loaded =
+      activeSaveId !== null
+        ? sanitizeLoadedSlot(
+            activeSaveId,
+            bootState.activeProfile,
+            isCorrupted,
+            bootState.activeBackups,
+            db,
+            metaCatalog,
+            bootState.activeMeta?.revision ?? 0,
+            bootState.activeMeta?.schemaVersion,
+          )
+        : null;
+    initialHub = {
+      activeSaveId,
+      saves: bootState.saves,
+      backupsBySaveId: activeSaveId !== null ? { [activeSaveId]: bootState.activeBackups } : {},
+      profile: loaded?.profile ?? createDefaultProfile(),
+      readOnlyReason: loaded?.readOnlyReason ?? null,
+      incompatibleSaveWarning: loaded?.warning,
+      needsPreMigrateBackup: loaded?.needsPreMigrateBackup ?? false,
+      storageError: null,
+    };
+  }
+
+  // Why Not <StrictMode>: React 19 dev double-mount re-runs useEffect cleanups
+  // without re-running useMemo, disposing live Three.js GPU objects (see render/use-gpu-resource.ts).
+  root.render(
+    <AppRoot
+      db={db}
+      metaCatalog={metaCatalog}
+      client={client}
+      storage={storage}
+      storageBackend={bootState.backend}
+      panTracker={panTracker}
+      router={router}
+      pauseBridge={pauseBridge}
+      bridge={bridge}
+      captureMode={false}
+      initialHub={initialHub}
+    />,
+  );
 }
 
-try {
-  boot();
-} catch (err) {
+void boot().catch((err: unknown) => {
   renderBootFailure(err);
-}
+});
