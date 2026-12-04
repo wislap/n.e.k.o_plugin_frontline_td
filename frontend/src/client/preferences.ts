@@ -1,12 +1,10 @@
-// User preferences coordinator (ADR 0070): separates cross-match preferences
-// (language, graphics quality, keybindings) from per-match client state,
-// sanitizes persisted payloads, and skips reads/writes in ?capture= mode.
+// User preferences coordinator (ADR 0070 / DEBT-02): separates cross-match
+// preferences (language, graphics quality, keybindings) from per-match client
+// state, sanitizes persisted payloads, persists exclusively through SaveStorage,
+// diffs graphics against persisted prefs (never DebugPanel toggles), and skips
+// reads/writes in ?capture= mode.
 import i18n from 'i18next';
-import {
-  createLocalPreferencesStorage,
-  type PreferencesStorage,
-  type SaveStorage,
-} from '../host/storage';
+import type { SaveStorage } from '../host/storage';
 import { DEFAULT_OVERRIDES, type KeybindingOverrides } from '../input/keymap';
 import { sanitizeOverrides } from '../input/keymap-conflicts';
 import { getCapture } from './capture-mode';
@@ -144,12 +142,8 @@ export function sanitizePreferences(raw: unknown): UserPreferencesV1 {
 
 const PREFS_WRITE_DEBOUNCE_MS = 200;
 
-type SyncPrefsSink = (value: UserPreferencesV1) => void;
 type AsyncPrefsSink = (value: UserPreferencesV1) => Promise<void>;
 
-let activeSyncSink: SyncPrefsSink | null = (value) => {
-  createLocalPreferencesStorage().save(value);
-};
 let activeAsyncSink: AsyncPrefsSink | null = null;
 let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 let pendingWrite: UserPreferencesV1 | null = null;
@@ -171,6 +165,14 @@ function resetPendingWrites(): void {
   writeEpoch += 1;
 }
 
+function invokeSinkSafely(sink: AsyncPrefsSink, snapshot: UserPreferencesV1): Promise<void> {
+  try {
+    return Promise.resolve(sink(snapshot)).catch(() => undefined);
+  } catch {
+    return Promise.resolve();
+  }
+}
+
 async function pumpAsyncWrite(): Promise<void> {
   if (inFlightWrite !== null) {
     return inFlightWrite;
@@ -181,11 +183,7 @@ async function pumpAsyncWrite(): Promise<void> {
       const sink = activeAsyncSink;
       const epoch = writeEpoch;
       pendingWrite = null;
-      try {
-        await Promise.resolve(sink(snapshot));
-      } catch {
-        // Storage write failures must never surface as unhandled rejections in sync UI setters.
-      }
+      await invokeSinkSafely(sink, snapshot);
       if (epoch !== writeEpoch) {
         break;
       }
@@ -201,14 +199,7 @@ async function pumpAsyncWrite(): Promise<void> {
 }
 
 function persistCurrent(): void {
-  if (getCapture() !== null) {
-    return;
-  }
-  if (activeSyncSink !== null) {
-    activeSyncSink(currentPrefs);
-    return;
-  }
-  if (activeAsyncSink === null) {
+  if (getCapture() !== null || activeAsyncSink === null) {
     return;
   }
   pendingWrite = currentPrefs;
@@ -244,6 +235,36 @@ export async function flushPreferencesWrite(): Promise<void> {
   }
 }
 
+// Synchronous best-effort dispatch for browser `pagehide`: never awaits an
+// already in-flight promise before handing the latest snapshot to the storage
+// sink, so localStorage-backed SaveStorage persists synchronously before unload.
+export function flushPreferencesOnPageHide(): void {
+  if (getCapture() !== null) {
+    return;
+  }
+  if (debounceTimer !== null) {
+    clearTimeout(debounceTimer);
+    debounceTimer = null;
+  }
+  if (pendingWrite === null || activeAsyncSink === null) {
+    return;
+  }
+  const snapshot = pendingWrite;
+  const sink = activeAsyncSink;
+  pendingWrite = null;
+  writeEpoch += 1;
+  const urgent = invokeSinkSafely(sink, snapshot);
+  const prev = inFlightWrite;
+  const combined = (prev !== null ? Promise.all([prev, urgent]).then(() => undefined) : urgent)
+    .catch(() => undefined)
+    .finally(() => {
+      if (inFlightWrite === combined) {
+        inFlightWrite = null;
+      }
+    });
+  inFlightWrite = combined;
+}
+
 function applyGraphicsToUiStore(graphics: GraphicsPreferences): void {
   const ui = useUiStore.getState();
   ui.setRenderCost(graphics.renderCost);
@@ -251,19 +272,13 @@ function applyGraphicsToUiStore(graphics: GraphicsPreferences): void {
   ui.setInfo2d(graphics.info2d);
 }
 
-function readGraphicsFromUiStore(): GraphicsPreferences {
-  const ui = useUiStore.getState();
-  return {
-    renderCost: { ...ui.renderCost },
-    grassDensity: ui.grassDensity,
-    info2d: ui.info2d,
-  };
-}
-
-function applyResolvedPreferences(
-  loadRaw: () => unknown,
+export function applyBootstrapPreferences(
+  raw: unknown,
+  storage: Pick<SaveStorage, 'writePrefs'>,
   onKeybindings?: (overrides: KeybindingOverrides) => void,
 ): UserPreferencesV1 {
+  resetPendingWrites();
+  activeAsyncSink = (value) => storage.writePrefs(value);
   if (getCapture() !== null) {
     currentPrefs = {
       schemaVersion: 1,
@@ -274,8 +289,12 @@ function applyResolvedPreferences(
     onKeybindings?.(DEFAULT_OVERRIDES);
     return currentPrefs;
   }
-  currentPrefs = sanitizePreferences(loadRaw());
-  if (currentPrefs.language !== undefined && i18n.language !== currentPrefs.language) {
+  currentPrefs = sanitizePreferences(raw);
+  if (
+    i18n.isInitialized &&
+    currentPrefs.language !== undefined &&
+    i18n.language !== currentPrefs.language
+  ) {
     void i18n.changeLanguage(currentPrefs.language);
   }
   applyGraphicsToUiStore(currentPrefs.graphics);
@@ -283,31 +302,10 @@ function applyResolvedPreferences(
   return currentPrefs;
 }
 
-export function hydratePreferences(
-  storage: PreferencesStorage = createLocalPreferencesStorage(),
-  onKeybindings?: (overrides: KeybindingOverrides) => void,
-): UserPreferencesV1 {
-  resetPendingWrites();
-  activeAsyncSink = null;
-  activeSyncSink = (value) => {
-    storage.save(value);
-  };
-  return applyResolvedPreferences(() => storage.load(), onKeybindings);
-}
-
-export function applyBootstrapPreferences(
-  raw: unknown,
-  storage: Pick<SaveStorage, 'writePrefs'>,
-  onKeybindings?: (overrides: KeybindingOverrides) => void,
-): UserPreferencesV1 {
-  resetPendingWrites();
-  activeSyncSink = null;
-  activeAsyncSink = (value) => storage.writePrefs(value);
-  return applyResolvedPreferences(() => raw, onKeybindings);
-}
-
 export function setLanguagePreference(language: SupportedLanguage): void {
-  void i18n.changeLanguage(language);
+  if (i18n.isInitialized) {
+    void i18n.changeLanguage(language);
+  }
   currentPrefs = { ...currentPrefs, language };
   persistCurrent();
 }
@@ -324,7 +322,7 @@ export function patchGraphicsPreference(patch: {
   readonly grassDensity?: number;
   readonly info2d?: boolean;
 }): void {
-  const prev = readGraphicsFromUiStore();
+  const prev = currentPrefs.graphics;
   setGraphicsPreference({
     renderCost: { ...prev.renderCost, ...patch.renderCost },
     grassDensity: patch.grassDensity ?? prev.grassDensity,
@@ -334,7 +332,7 @@ export function patchGraphicsPreference(patch: {
 
 export function applyGraphicsPreset(preset: Exclude<GraphicsPresetId, 'custom'>): void {
   const base = GRAPHICS_PRESETS[preset];
-  const prev = readGraphicsFromUiStore();
+  const prev = currentPrefs.graphics;
   setGraphicsPreference({
     renderCost: { ...base.renderCost },
     grassDensity: base.grassDensity,
@@ -343,7 +341,7 @@ export function applyGraphicsPreset(preset: Exclude<GraphicsPresetId, 'custom'>)
 }
 
 export function resetGraphicsPreferences(): void {
-  const prev = readGraphicsFromUiStore();
+  const prev = currentPrefs.graphics;
   setGraphicsPreference({
     renderCost: { ...DEFAULT_GRAPHICS.renderCost },
     grassDensity: DEFAULT_GRAPHICS.grassDensity,

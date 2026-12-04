@@ -1,27 +1,39 @@
-// Persistence adapter (ADR 0070, Contract C): isolates browser localStorage
+// Persistence adapter (ADR 0070 / ARCH-02): isolates browser localStorage
 // behind an async SaveStorage interface with strict saveId validation,
-// silent v1->v2 prefs migration, anti-torn-write saves, rolling backups, and corruption recovery.
+// one-way v1->v2 prefs read migration, anti-torn-write saves, rolling backups,
+// atomic restore rollback, and corrupted-slot surfacing for recovery.
+import {
+  LEGACY_PREFS_KEY,
+  SAVE_ID_RE,
+  V2_ACTIVE_SAVE_KEY,
+  V2_PREFS_KEY,
+  appendBackup,
+  backupsKey,
+  discoverSaveIds,
+  isValidSaveId,
+  metaKey,
+  parseMeta,
+  profileKey,
+  readSaveIndex,
+  readStoredBackups,
+  restoreKeyValue,
+  safeGet,
+  safeParse,
+  safeRemove,
+  safeSet,
+  safeStringify,
+  synthesizeCorruptedMeta,
+  writeSaveIndex,
+  type BackupReason,
+  type BackupRecord,
+  type SaveMetaRecord,
+  type SaveSummarySnapshot,
+} from './storage-backups';
+
+export { isValidSaveId };
+export type { BackupReason, BackupRecord, SaveSummarySnapshot };
 
 export type StorageBackendKind = 'local' | 'ephemeral' | 'noop' | (string & {});
-export type BackupReason = 'match_end' | 'campaign_end' | 'pre_migrate' | 'pre_restore' | 'manual';
-
-export interface SaveSummarySnapshot {
-  readonly activeProjectId: string | null;
-  readonly conqueredCount: number;
-  readonly matchesWon: number;
-  readonly totalTicksPlayed: number;
-}
-
-interface SaveMetaRecord {
-  readonly storageFormat: 1;
-  readonly saveId: string;
-  readonly displayName: string;
-  readonly revision: number;
-  readonly createdAt: string;
-  readonly updatedAt: string;
-  readonly schemaVersion: number;
-  readonly summary: SaveSummarySnapshot;
-}
 
 export interface SaveMetaWriteInput {
   readonly displayName: string;
@@ -40,14 +52,7 @@ type SaveWriteResult =
 export interface SaveSlotInfo {
   readonly meta: SaveMetaRecord;
   readonly backupCount: number;
-}
-
-export interface BackupRecord {
-  readonly backupId: string; // e.g. slot_1-20261203T140500Z-match_end
-  readonly saveId: string;
-  readonly createdAt: string;
-  readonly reason: BackupReason;
-  readonly revision: number;
+  readonly corrupted: boolean;
 }
 
 export interface SaveReadResult {
@@ -94,25 +99,6 @@ export interface SaveStorage {
   restoreBackup(saveId: string, backupId: string): Promise<SaveReadResult>;
 }
 
-export interface PreferencesStorage {
-  load(): unknown;
-  save(value: unknown): void;
-}
-
-const LEGACY_PREFS_KEY = 'frontline_td.prefs.v1';
-const V2_PREFS_KEY = 'frontline_td.v2.prefs';
-const V2_SAVES_KEY = 'frontline_td.v2.saves';
-const V2_ACTIVE_SAVE_KEY = 'frontline_td.v2.active_save';
-const MAX_BACKUPS_PER_SAVE = 10;
-const SAVE_ID_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
-const SLOT_KEY_RE = /^frontline_td\.v2\.save\.([a-z0-9][a-z0-9_-]{0,31})\.(?:meta|profile)$/;
-const BACKUP_REASONS: ReadonlySet<string> = new Set<BackupReason>([
-  'match_end',
-  'campaign_end',
-  'pre_migrate',
-  'pre_restore',
-  'manual',
-]);
 const EMPTY_READ: SaveReadResult = {
   exists: false,
   meta: null,
@@ -120,20 +106,6 @@ const EMPTY_READ: SaveReadResult = {
   corrupted: false,
   backups: [],
 };
-
-interface StoredBackup {
-  readonly record: BackupRecord;
-  readonly meta: SaveMetaRecord;
-  readonly profile: unknown;
-}
-
-const metaKey = (id: string) => `frontline_td.v2.save.${id}.meta`;
-const profileKey = (id: string) => `frontline_td.v2.save.${id}.profile`;
-const backupsKey = (id: string) => `frontline_td.v2.save.${id}.backups`;
-
-export function isValidSaveId(saveId: string): boolean {
-  return SAVE_ID_RE.test(saveId);
-}
 
 function withValidSaveId<T>(saveId: string, fn: () => T): Promise<T> {
   if (!isValidSaveId(saveId)) {
@@ -154,50 +126,6 @@ function browserLocalStorage(): Storage | null {
   }
 }
 
-const isRecord = (v: unknown): v is Record<string, unknown> =>
-  typeof v === 'object' && v !== null && !Array.isArray(v);
-const isFiniteNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
-const isBackupReason = (v: unknown): v is BackupReason =>
-  typeof v === 'string' && BACKUP_REASONS.has(v);
-
-const safeGet = (s: Storage, k: string): string | null => {
-  try {
-    return s.getItem(k);
-  } catch {
-    return null;
-  }
-};
-const safeSet = (s: Storage, k: string, v: string): boolean => {
-  try {
-    s.setItem(k, v);
-    return true;
-  } catch {
-    return false;
-  }
-};
-const safeRemove = (s: Storage, k: string): void => {
-  try {
-    s.removeItem(k);
-  } catch {
-    /* Restricted contexts may block removal. */
-  }
-};
-const safeStringify = (v: unknown): string | null => {
-  try {
-    return JSON.stringify(v);
-  } catch {
-    return null;
-  }
-};
-const safeParse = (raw: string | null): { ok: true; value: unknown } | { ok: false } => {
-  if (raw === null) return { ok: false };
-  try {
-    return { ok: true, value: JSON.parse(raw) as unknown };
-  } catch {
-    return { ok: false };
-  }
-};
-
 function emptyBootstrap(backend: StorageBackendKind): StorageBootstrap {
   return {
     backend,
@@ -210,159 +138,6 @@ function emptyBootstrap(backend: StorageBackendKind): StorageBootstrap {
     activeBackups: [],
     corruptedSaveIds: [],
   };
-}
-
-function parseMeta(raw: unknown, expectedSaveId: string): SaveMetaRecord | null {
-  if (!isRecord(raw) || raw['storageFormat'] !== 1 || raw['saveId'] !== expectedSaveId) {
-    return null;
-  }
-  const s = raw['summary'];
-  if (
-    typeof raw['displayName'] !== 'string' ||
-    !isFiniteNum(raw['revision']) ||
-    typeof raw['createdAt'] !== 'string' ||
-    typeof raw['updatedAt'] !== 'string' ||
-    !isFiniteNum(raw['schemaVersion']) ||
-    !isRecord(s) ||
-    (s['activeProjectId'] !== null && typeof s['activeProjectId'] !== 'string') ||
-    !isFiniteNum(s['conqueredCount']) ||
-    !isFiniteNum(s['matchesWon']) ||
-    !isFiniteNum(s['totalTicksPlayed'])
-  ) {
-    return null;
-  }
-  return {
-    storageFormat: 1,
-    saveId: expectedSaveId,
-    displayName: raw['displayName'],
-    revision: raw['revision'],
-    createdAt: raw['createdAt'],
-    updatedAt: raw['updatedAt'],
-    schemaVersion: raw['schemaVersion'],
-    summary: {
-      activeProjectId: s['activeProjectId'],
-      conqueredCount: s['conqueredCount'],
-      matchesWon: s['matchesWon'],
-      totalTicksPlayed: s['totalTicksPlayed'],
-    },
-  };
-}
-
-function readSaveIndex(store: Storage): string[] {
-  const parsed = safeParse(safeGet(store, V2_SAVES_KEY));
-  if (!parsed.ok || !Array.isArray(parsed.value)) return [];
-  const seen = new Set<string>();
-  const ids: string[] = [];
-  for (const item of parsed.value) {
-    if (typeof item === 'string' && isValidSaveId(item) && !seen.has(item)) {
-      seen.add(item);
-      ids.push(item);
-    }
-  }
-  return ids;
-}
-
-function discoverSaveIds(store: Storage): string[] {
-  const seen = new Set<string>(readSaveIndex(store));
-  try {
-    for (let i = 0; i < store.length; i += 1) {
-      const k = store.key(i);
-      const m = k !== null ? SLOT_KEY_RE.exec(k) : null;
-      if (m?.[1] !== undefined && isValidSaveId(m[1])) seen.add(m[1]);
-    }
-  } catch {
-    // Ignore storage enumeration failures in restricted contexts.
-  }
-  return [...seen];
-}
-
-function writeSaveIndex(store: Storage, ids: readonly string[]): boolean {
-  const encoded = safeStringify([...new Set(ids.filter(isValidSaveId))]);
-  return encoded !== null && safeSet(store, V2_SAVES_KEY, encoded);
-}
-
-function readStoredBackups(store: Storage, saveId: string): StoredBackup[] {
-  const parsed = safeParse(safeGet(store, backupsKey(saveId)));
-  if (!parsed.ok || !Array.isArray(parsed.value)) return [];
-  const out: StoredBackup[] = [];
-  for (const item of parsed.value) {
-    if (!isRecord(item) || !isRecord(item['record'])) continue;
-    const rec = item['record'];
-    const meta = parseMeta(item['meta'], saveId);
-    if (
-      meta === null ||
-      typeof rec['backupId'] !== 'string' ||
-      rec['saveId'] !== saveId ||
-      typeof rec['createdAt'] !== 'string' ||
-      !isBackupReason(rec['reason']) ||
-      !isFiniteNum(rec['revision'])
-    ) {
-      continue;
-    }
-    out.push({
-      record: {
-        backupId: rec['backupId'],
-        saveId,
-        createdAt: rec['createdAt'],
-        reason: rec['reason'],
-        revision: rec['revision'],
-      },
-      meta,
-      profile: item['profile'],
-    });
-  }
-  return out;
-}
-
-function makeUniqueBackupId(
-  saveId: string,
-  iso: string,
-  reason: BackupReason,
-  existing: readonly StoredBackup[],
-): string {
-  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})/.exec(iso);
-  const stamp = m !== null ? `${m[1]}${m[2]}${m[3]}T${m[4]}${m[5]}${m[6]}Z` : '0';
-  const base = `${saveId}-${stamp}-${reason}`;
-  if (!existing.some((e) => e.record.backupId === base)) return base;
-  let suffix = 2;
-  while (existing.some((e) => e.record.backupId === `${base}-${suffix}`)) suffix += 1;
-  return `${base}-${suffix}`;
-}
-
-function pruneBackups(entries: StoredBackup[]): StoredBackup[] {
-  const next = entries.slice();
-  while (next.length > MAX_BACKUPS_PER_SAVE) {
-    const preMigrateCount = next.filter((e) => e.record.reason === 'pre_migrate').length;
-    let removed = false;
-    for (let i = next.length - 1; i >= 0; i--) {
-      if (next[i]?.record.reason === 'pre_migrate' && preMigrateCount <= 1) continue;
-      next.splice(i, 1);
-      removed = true;
-      break;
-    }
-    if (!removed) next.pop();
-  }
-  return next;
-}
-
-function appendBackup(
-  store: Storage,
-  saveId: string,
-  reason: BackupReason,
-  createdAt: string,
-  meta: SaveMetaRecord,
-  profile: unknown,
-): BackupRecord | null {
-  const existing = readStoredBackups(store, saveId);
-  const record: BackupRecord = {
-    backupId: makeUniqueBackupId(saveId, createdAt, reason, existing),
-    saveId,
-    createdAt,
-    reason,
-    revision: meta.revision,
-  };
-  const encoded = safeStringify(pruneBackups([{ record, meta, profile }, ...existing]));
-  return encoded !== null && safeSet(store, backupsKey(saveId), encoded) ? record : null;
 }
 
 function readSaveSync(store: Storage | null, saveId: string): SaveReadResult {
@@ -380,6 +155,14 @@ function readSaveSync(store: Storage | null, saveId: string): SaveReadResult {
   return { exists: true, meta, profile: profileParsed.value, corrupted: false, backups };
 }
 
+function toSaveSlotInfo(saveId: string, read: SaveReadResult): SaveSlotInfo {
+  return {
+    meta: read.meta ?? synthesizeCorruptedMeta(saveId),
+    backupCount: read.backups.length,
+    corrupted: read.corrupted,
+  };
+}
+
 function sortSaveSlots(slots: SaveSlotInfo[]): SaveSlotInfo[] {
   return slots.sort((a, b) => {
     if (a.meta.updatedAt !== b.meta.updatedAt) return a.meta.updatedAt > b.meta.updatedAt ? -1 : 1;
@@ -391,9 +174,8 @@ function listSavesSync(store: Storage | null): SaveSlotInfo[] {
   if (store === null) return [];
   const slots: SaveSlotInfo[] = [];
   for (const id of discoverSaveIds(store)) {
-    const parsed = safeParse(safeGet(store, metaKey(id)));
-    const meta = parsed.ok ? parseMeta(parsed.value, id) : null;
-    if (meta !== null) slots.push({ meta, backupCount: readStoredBackups(store, id).length });
+    const read = readSaveSync(store, id);
+    if (read.exists) slots.push(toSaveSlotInfo(id, read));
   }
   return sortSaveSlots(slots);
 }
@@ -422,20 +204,16 @@ function writeSlotFiles(
   if (encodedMeta === null || encodedProfile === null) return false;
   const prevProfile = safeGet(store, profileKey(saveId));
   const prevMeta = safeGet(store, metaKey(saveId));
-  const restore = (k: string, prev: string | null) => {
-    if (prev !== null) safeSet(store, k, prev);
-    else safeRemove(store, k);
-  };
   // Write larger profile payload first so quota exhaustion never leaves a torn meta record.
   if (!safeSet(store, profileKey(saveId), encodedProfile)) return false;
   if (!safeSet(store, metaKey(saveId), encodedMeta)) {
-    restore(profileKey(saveId), prevProfile);
+    restoreKeyValue(store, profileKey(saveId), prevProfile);
     return false;
   }
   const ids = readSaveIndex(store);
   if (!ids.includes(saveId) && !writeSaveIndex(store, [...ids, saveId])) {
-    restore(metaKey(saveId), prevMeta);
-    restore(profileKey(saveId), prevProfile);
+    restoreKeyValue(store, metaKey(saveId), prevMeta);
+    restoreKeyValue(store, profileKey(saveId), prevProfile);
     return false;
   }
   return true;
@@ -451,7 +229,7 @@ function resolveBootstrapState(store: Storage): StorageBootstrap {
     const read = reads.get(id);
     if (read === undefined || !read.exists) continue;
     if (read.corrupted) corruptedSaveIds.push(id);
-    if (read.meta !== null) saves.push({ meta: read.meta, backupCount: read.backups.length });
+    saves.push(toSaveSlotInfo(id, read));
   }
   sortSaveSlots(saves);
   corruptedSaveIds.sort();
@@ -467,7 +245,7 @@ function resolveBootstrapState(store: Storage): StorageBootstrap {
     activeSaveId = explicitId;
     activeRead = explicitRead;
   } else {
-    const validTop = saves.find((s) => reads.get(s.meta.saveId)?.corrupted === false);
+    const validTop = saves.find((s) => !s.corrupted);
     const fallbackId =
       validTop?.meta.saveId ?? saves[0]?.meta.saveId ?? corruptedSaveIds[0] ?? null;
     if (fallbackId !== null) {
@@ -607,7 +385,8 @@ export function createLocalSaveStorage(opts?: {
       withValidSaveId(saveId, () => {
         const store = getStore();
         if (store === null) return { ...EMPTY_READ, error: 'unavailable' };
-        const target = readStoredBackups(store, saveId).find((e) => e.record.backupId === backupId);
+        const storedBackups = readStoredBackups(store, saveId);
+        const target = storedBackups.find((e) => e.record.backupId === backupId);
         if (target === undefined) {
           throw new Error(`Backup '${backupId}' not found for save '${saveId}'`);
         }
@@ -616,8 +395,15 @@ export function createLocalSaveStorage(opts?: {
         // recovery path.
         const current = readSaveSync(store, saveId);
         let maxRev = target.meta.revision;
-        if (current.exists && !current.corrupted && current.meta !== null) {
+        for (const entry of storedBackups) {
+          maxRev = Math.max(maxRev, entry.meta.revision);
+        }
+        if (current.meta !== null) {
           maxRev = Math.max(maxRev, current.meta.revision);
+        }
+        const prevBackupsRaw = safeGet(store, backupsKey(saveId));
+        let wrotePreRestore = false;
+        if (current.exists && !current.corrupted && current.meta !== null) {
           const pre = appendBackup(
             store,
             saveId,
@@ -627,6 +413,7 @@ export function createLocalSaveStorage(opts?: {
             current.profile,
           );
           if (pre === null) return { ...current, error: 'quota' };
+          wrotePreRestore = true;
         }
         const restoredMeta: SaveMetaRecord = {
           ...target.meta,
@@ -634,6 +421,9 @@ export function createLocalSaveStorage(opts?: {
           updatedAt: now(),
         };
         if (!writeSlotFiles(store, saveId, restoredMeta, target.profile)) {
+          if (wrotePreRestore) {
+            restoreKeyValue(store, backupsKey(saveId), prevBackupsRaw);
+          }
           return { ...readSaveSync(store, saveId), error: 'quota' };
         }
         return readSaveSync(store, saveId);
@@ -669,20 +459,5 @@ export function createNoopSaveStorage(): SaveStorage {
     listBackups: (saveId) => withValidSaveId(saveId, () => []),
     createBackup: (saveId) => withValidSaveId(saveId, () => null),
     restoreBackup: (saveId) => withValidSaveId(saveId, () => EMPTY_READ),
-  };
-}
-
-export function createLocalPreferencesStorage(key: string = LEGACY_PREFS_KEY): PreferencesStorage {
-  return {
-    load(): unknown {
-      const store = browserLocalStorage();
-      const parsed = store !== null ? safeParse(safeGet(store, key)) : null;
-      return parsed?.ok ? parsed.value : null;
-    },
-    save(value: unknown): void {
-      const store = browserLocalStorage();
-      const encoded = store !== null ? safeStringify(value) : null;
-      if (store !== null && encoded !== null) safeSet(store, key, encoded);
-    },
   };
 }

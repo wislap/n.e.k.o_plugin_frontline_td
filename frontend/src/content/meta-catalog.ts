@@ -1,8 +1,13 @@
 // Main-thread meta content catalog (Decision 2A): validates scenarios,
 // doctrine groups, modifier packs, campaign projects, and audit mails against
 // a loaded simulation ContentDb and registered StatDefs. Never imported by sim-worker.
-import { getStatDef } from '../core/index';
-import type { AnySchema, Infer } from '../core/index';
+import {
+  evaluateFootprintTerrain,
+  getStatDef,
+  isSurfaceBuildableForClass,
+  rectsOverlap,
+} from '../core/index';
+import type { AnySchema, FootprintRect, FootprintTerrainView, Infer } from '../core/index';
 import { doctrineGroups, mails, modifierPacks, projects } from './frontline_td/meta-packs';
 import { scenarios } from './frontline_td/scenarios';
 import { indexRegistry, makeRegistry } from './load';
@@ -39,12 +44,8 @@ export const META_CATALOG_CONTENT: MetaCatalogSource = {
   mails,
 };
 
-interface OccupiedRect {
+interface OccupiedRect extends FootprintRect {
   readonly label: string;
-  readonly x: number;
-  readonly y: number;
-  readonly w: number;
-  readonly h: number;
 }
 
 function indexValidatedModifierPacks(raw: readonly unknown[], errors: string[]): ModifierPackDef[] {
@@ -66,11 +67,28 @@ function indexValidatedModifierPacks(raw: readonly unknown[], errors: string[]):
   return parsed.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 }
 
+function makeScenarioTerrainView(
+  simDb: ContentDb,
+  map: ResolvedMap,
+  groundCls: number,
+): FootprintTerrainView {
+  const { width, height, surfaces, heights, ramps } = map.grid;
+  return {
+    width,
+    height,
+    passable: (x, y) =>
+      isSurfaceBuildableForClass(simDb.surfaces.byIndex(surfaces[y * width + x] ?? 0), groundCls),
+    heightAt: (x, y) => heights[y * width + x] ?? 0,
+    isRamp: (x, y) => (ramps[y * width + x] ?? 0) !== 0,
+    depositAt: (x, y) => simDb.surfaces.byIndex(surfaces[y * width + x] ?? 0)?.deposit ?? -1,
+  };
+}
+
 interface ScenarioCheckCtx {
   readonly scenarioId: string;
   readonly map: ResolvedMap | undefined;
+  readonly terrainView: FootprintTerrainView | undefined;
   readonly simDb: ContentDb;
-  readonly groundCls: number;
   readonly occupied: OccupiedRect[];
   readonly errors: string[];
 }
@@ -80,47 +98,26 @@ function validatePlacedFootprint(
   label: string,
   pt: { readonly x: number; readonly y: number },
   footprint: { readonly w: number; readonly h: number },
+  requiresDeposit: number,
 ): void {
-  const { scenarioId, map, simDb, groundCls, occupied, errors } = ctx;
-  if (map === undefined) return;
-  if (pt.x < 0 || pt.y < 0 || pt.x + footprint.w > map.width || pt.y + footprint.h > map.height) {
+  const { scenarioId, map, terrainView, occupied, errors } = ctx;
+  if (map === undefined || terrainView === undefined) return;
+  const rect: OccupiedRect = { label, x: pt.x, y: pt.y, w: footprint.w, h: footprint.h };
+  const report = evaluateFootprintTerrain(rect, terrainView, requiresDeposit);
+  if (report.outOfBounds) {
     errors.push(`scenarios: '${scenarioId}' ${label} footprint is outside map '${map.id}'`);
     return;
   }
-  let h0 = -1;
-  let terrainFailed = false;
-  let rampFailed = false;
-  let unevenFailed = false;
-  for (let dy = 0; dy < footprint.h; dy += 1) {
-    for (let dx = 0; dx < footprint.w; dx += 1) {
-      const idx = (pt.y + dy) * map.width + (pt.x + dx);
-      const surface = simDb.surfaces.byIndex(map.grid.surfaces[idx] ?? 0);
-      const cost = surface?.costs[groundCls] ?? -1;
-      const visual = surface?.visual;
-      const passable =
-        surface !== undefined &&
-        cost >= 0 &&
-        visual !== 'shallow_water' &&
-        visual !== 'deep_water' &&
-        visual !== 'rock';
-      if (!passable) terrainFailed = true;
-      if ((map.grid.ramps[idx] ?? 0) !== 0) rampFailed = true;
-      const ch = map.grid.heights[idx] ?? 0;
-      if (h0 < 0) h0 = ch;
-      else if (ch !== h0) unevenFailed = true;
-    }
-  }
-  if (terrainFailed) errors.push(`scenarios: '${scenarioId}' ${label} sits on impassable terrain`);
-  if (rampFailed) errors.push(`scenarios: '${scenarioId}' ${label} overlaps a terrain ramp`);
-  if (unevenFailed) errors.push(`scenarios: '${scenarioId}' ${label} spans uneven terrain height`);
-  const rect: OccupiedRect = { label, x: pt.x, y: pt.y, w: footprint.w, h: footprint.h };
+  if (report.impassable)
+    errors.push(`scenarios: '${scenarioId}' ${label} sits on impassable terrain`);
+  if (report.ramp) errors.push(`scenarios: '${scenarioId}' ${label} overlaps a terrain ramp`);
+  if (report.uneven) errors.push(`scenarios: '${scenarioId}' ${label} spans uneven terrain height`);
+  if (report.missingDeposit)
+    errors.push(`scenarios: '${scenarioId}' ${label} is missing required deposit`);
   for (const prev of occupied) {
-    const overlaps =
-      rect.x < prev.x + prev.w &&
-      rect.x + rect.w > prev.x &&
-      rect.y < prev.y + prev.h &&
-      rect.y + rect.h > prev.y;
-    if (overlaps) errors.push(`scenarios: '${scenarioId}' ${label} overlaps ${prev.label}`);
+    if (rectsOverlap(rect, prev)) {
+      errors.push(`scenarios: '${scenarioId}' ${label} overlaps ${prev.label}`);
+    }
   }
   occupied.push(rect);
 }
@@ -151,6 +148,7 @@ function checkPointedStructure(
       `${ownerLabel} '${structureId}' at '${pointName}'`,
       pt,
       def.footprint,
+      def.requiresDeposit ?? -1,
     );
   }
 }
@@ -176,8 +174,8 @@ function validateScenarios(
     const ctx: ScenarioCheckCtx = {
       scenarioId: scenario.id,
       map,
+      terrainView: map !== undefined ? makeScenarioTerrainView(simDb, map, groundCls) : undefined,
       simDb,
-      groundCls,
       occupied: [],
       errors,
     };

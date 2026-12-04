@@ -1,6 +1,6 @@
 import { createRngState, rngNextIntBelow } from '../core/index';
 import type { ContentId } from '../core/index';
-import type { CampaignProjectDef, MetaCatalog, ModifierPackDef } from '../content/index';
+import type { CampaignProjectDef, MetaCatalog, ModifierPackDef } from '../content/meta';
 
 const DIRECTIVE_RNG_STREAM = 'meta.directives';
 

@@ -282,7 +282,7 @@ describe('createLocalSaveStorage', () => {
     expect(restored.meta?.revision).toBe(3);
     expect(restored.backups.some((b) => b.reason === 'pre_restore' && b.revision === 2)).toBe(true);
 
-    // Corrupt live profile JSON and verify bootstrap surfaces corruptedSaveIds + activeCorrupted + activeBackups.
+    // Corrupt live profile JSON and verify bootstrap + listSaves surface corrupted flag + activeBackups.
     map.set('frontline_td.v2.save.slot_1.profile', '{broken-json');
     const corruptedBoot = await saveStorage.bootstrap();
     expect(corruptedBoot.corruptedSaveIds).toEqual(['slot_1']);
@@ -290,21 +290,48 @@ describe('createLocalSaveStorage', () => {
     expect(corruptedBoot.activeCorrupted).toBe(true);
     expect(corruptedBoot.activeProfile).toBeNull();
     expect(corruptedBoot.activeBackups.length).toBeGreaterThanOrEqual(2);
+    expect(corruptedBoot.saves).toHaveLength(1);
+    expect(corruptedBoot.saves[0]?.corrupted).toBe(true);
+    expect(corruptedBoot.saves[0]?.backupCount).toBe(corruptedBoot.activeBackups.length);
+    const corruptedList = await saveStorage.listSaves();
+    expect(corruptedList).toHaveLength(1);
+    expect(corruptedList[0]?.corrupted).toBe(true);
 
-    // Corrupt meta JSON on slot_1 too: must still report corruptedSaveIds: ['slot_1'] so boot never mistakes it for first boot.
+    // Restoring while live .profile is corrupt (live .meta intact at rev 3) must NOT regress revision!
+    const preRestoreCountOnProfileCorrupt = (await saveStorage.listBackups('slot_1')).filter(
+      (b) => b.reason === 'pre_restore',
+    ).length;
+    const recoveredFromProfileCorrupt = await saveStorage.restoreBackup('slot_1', v1BackupId);
+    expect(recoveredFromProfileCorrupt.corrupted).toBe(false);
+    expect(recoveredFromProfileCorrupt.meta?.revision).toBe(4);
+    expect(
+      recoveredFromProfileCorrupt.backups.filter((b) => b.reason === 'pre_restore').length,
+    ).toBe(preRestoreCountOnProfileCorrupt);
+
+    // Corrupt meta JSON on slot_1 too: must STILL appear in saves + listSaves with corrupted: true & real backupCount!
     map.set('frontline_td.v2.save.slot_1.meta', '{broken-meta');
     const corruptMetaBoot = await saveStorage.bootstrap();
     expect(corruptMetaBoot.corruptedSaveIds).toEqual(['slot_1']);
     expect(corruptMetaBoot.activeSaveId).toBe('slot_1');
     expect(corruptMetaBoot.activeCorrupted).toBe(true);
+    expect(corruptMetaBoot.saves).toHaveLength(1);
+    expect(corruptMetaBoot.saves[0]).toMatchObject({
+      corrupted: true,
+      backupCount: corruptMetaBoot.activeBackups.length,
+      meta: { saveId: 'slot_1', displayName: 'slot_1', revision: 0, schemaVersion: 1 },
+    });
+    const corruptMetaList = await saveStorage.listSaves();
+    expect(corruptMetaList).toEqual(corruptMetaBoot.saves);
 
-    // Restoring from backup when live slot is corrupt succeeds without creating a corrupt pre_restore.
+    // Restoring from backup when live meta is corrupt succeeds without creating a corrupt pre_restore
+    // and keeps revision strictly greater than all stored backups.
     const preRestoreCountBefore = (await saveStorage.listBackups('slot_1')).filter(
       (b) => b.reason === 'pre_restore',
     ).length;
     const recovered = await saveStorage.restoreBackup('slot_1', v1BackupId);
     expect(recovered.corrupted).toBe(false);
     expect(recovered.profile).toEqual({ gold: 100 });
+    expect(recovered.meta?.revision).toBeGreaterThanOrEqual(3);
     expect(recovered.backups.filter((b) => b.reason === 'pre_restore').length).toBe(
       preRestoreCountBefore,
     );
@@ -368,6 +395,25 @@ describe('createLocalSaveStorage', () => {
     expect(abortedRestore.error).toBe('quota');
     expect(abortedRestore.profile).toEqual({ gold: 200 });
     expect(abortedRestore.meta?.revision).toBe(2);
+
+    // Fill backups to cap (10), then fail on .profile during restoreBackup:
+    // pre_restore prune MUST be rolled back so no older backup is lost and no phantom pre_restore remains!
+    failKeyPrefix = null;
+    for (let i = 0; i < 9; i += 1) {
+      await saveStorage.writeSave('slot_1', { gold: 300 + i }, makeMetaInput('Slot 1'), {
+        backupReason: 'match_end',
+      });
+    }
+    const backupsBeforeQuota = await saveStorage.listBackups('slot_1');
+    expect(backupsBeforeQuota).toHaveLength(10);
+    const backupsRawBeforeQuota = map.get('frontline_td.v2.save.slot_1.backups');
+
+    failKeyPrefix = '.profile';
+    const rolledBackRestore = await saveStorage.restoreBackup('slot_1', backupId);
+    expect(rolledBackRestore.error).toBe('quota');
+    expect(rolledBackRestore.profile).toEqual({ gold: 308 });
+    expect(map.get('frontline_td.v2.save.slot_1.backups')).toBe(backupsRawBeforeQuota);
+    expect(await saveStorage.listBackups('slot_1')).toEqual(backupsBeforeQuota);
   });
 
   it('returns ephemeral backend on SecurityError and tolerates corrupt index/prefs', async () => {

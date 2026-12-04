@@ -1,14 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { contentId, toFactionId } from '../core/index';
-import { loadContent, loadMetaCatalog } from '../content/index';
+import { loadContent } from '../content/index';
+import type { ContentDb, ResolvedMap } from '../content/index';
+import { loadMetaCatalog } from '../content/meta';
 import type {
   CampaignProjectDef,
-  ContentDb,
   MetaCatalog,
   ModifierPackDef,
-  ResolvedMap,
   ScenarioDef,
-} from '../content/index';
+} from '../content/meta';
 import { parseMatchSetup } from '../protocol/index';
 import type { MatchSummary } from '../protocol/index';
 import {
@@ -167,6 +167,10 @@ describe('meta/profile', () => {
       { schemaVersion: Number.POSITIVE_INFINITY },
       { schemaVersion: true },
       {},
+      { schemaVersion: 1 },
+      { schemaVersion: 1, permanent: null },
+      { schemaVersion: 1, permanent: [] },
+      { schemaVersion: 1, permanent: 'corrupt' },
     ]) {
       const res = sanitizeProfile(bad, simDb, meta);
       expect(res.corrupted).toBe(true);
@@ -268,7 +272,11 @@ describe('meta/profile', () => {
     expect(res.profile.activeCampaign?.sectorHistory[0]?.tick).toBe(104);
 
     const droppedCampaign = sanitizeProfile(
-      { schemaVersion: 1, activeCampaign: { projectId: 'frontline_td:unknown_project' } },
+      {
+        schemaVersion: 1,
+        permanent: {},
+        activeCampaign: { projectId: 'frontline_td:unknown_project' },
+      },
       simDb,
       meta,
     );
@@ -336,14 +344,26 @@ describe('meta/compiler', () => {
     );
     const miner = baseSimDb.structures.list.find((s) => (s.requiresDeposit ?? -1) >= 0);
     const rock = baseSimDb.surfaces.list.find((s) => !s.costs.some((c) => c >= 0));
+    const shallowWater = baseSimDb.surfaces.list.find((s) => s.visual === 'shallow_water');
     const ground = baseSimDb.surfaces.list.find(
-      (s) => s.costs.some((c) => c >= 0) && s.deposit === undefined,
+      (s) => s.costs.some((c) => c >= 0) && s.deposit === undefined && s.visual !== 'shallow_water',
     );
     const ore = baseSimDb.surfaces.list.find((s) => s.deposit !== undefined);
     const material = baseSimDb.cargos.byId('frontline_td:material');
     const ammo = baseSimDb.cargos.byId('frontline_td:ammo');
     const docGroup = baseMeta.doctrineGroups.list[0];
-    if (!baseMap || !depot || !miner || !rock || !ground || !ore || !material || !ammo || !docGroup)
+    if (
+      !baseMap ||
+      !depot ||
+      !miner ||
+      !rock ||
+      !shallowWater ||
+      !ground ||
+      !ore ||
+      !material ||
+      !ammo ||
+      !docGroup
+    )
       throw new Error('missing fixture');
 
     const surfaces = new Uint16Array(baseMap.grid.surfaces);
@@ -355,6 +375,7 @@ describe('meta/compiler', () => {
       [9, 'uneven'],
       [13, 'ramp'],
       [17, 'ore'],
+      [21, 'shallow_water'],
     ] as const) {
       for (let dy = 0; dy < 2; dy++) {
         for (let dx = 0; dx < 2; dx++) {
@@ -362,9 +383,11 @@ describe('meta/compiler', () => {
           surfaces[idx] =
             mode === 'rock' && dx === 0 && dy === 0
               ? rock.index
-              : mode === 'ore'
-                ? ore.index
-                : ground.index;
+              : mode === 'shallow_water'
+                ? shallowWater.index
+                : mode === 'ore'
+                  ? ore.index
+                  : ground.index;
           heights[idx] = mode === 'uneven' && dx === 1 ? 1 : 0;
           ramps[idx] = mode === 'ramp' && dx === 0 && dy === 0 ? 1 : 0;
         }
@@ -381,6 +404,7 @@ describe('meta/compiler', () => {
         on_uneven: { x: 9, y: 1 },
         on_ramp: { x: 13, y: 1 },
         on_ore: { x: 17, y: 1 },
+        on_shallow_water: { x: 21, y: 1 },
         oob: { x: baseMap.width - 1, y: baseMap.height - 1 },
         overlap: baseMap.points['player_start'] ?? { x: 4, y: 4 },
       },
@@ -402,14 +426,22 @@ describe('meta/compiler', () => {
         { kind: 'unlock', target: 'player', unlockId: contentId('test:unlock.pack') },
         { kind: 'stock_delta', target: 'player', cargo: material.id, delta: -999_999 },
         { kind: 'stock_delta', target: 'player', cargo: ammo.id, delta: -20 },
-        ...(['valid_ground', 'on_rock', 'on_uneven', 'on_ramp', 'oob', 'overlap'] as const).map(
-          (point) => ({
-            kind: 'anchor_structure' as const,
-            target: 'player' as const,
-            point,
-            structure: depot.id,
-          }),
-        ),
+        ...(
+          [
+            'valid_ground',
+            'on_rock',
+            'on_shallow_water',
+            'on_uneven',
+            'on_ramp',
+            'oob',
+            'overlap',
+          ] as const
+        ).map((point) => ({
+          kind: 'anchor_structure' as const,
+          target: 'player' as const,
+          point,
+          structure: depot.id,
+        })),
         { kind: 'anchor_structure', target: 'player', point: 'valid_ground', structure: miner.id },
         { kind: 'anchor_structure', target: 'player', point: 'on_ore', structure: miner.id },
         { kind: 'modifier', target: 'enemy', stat: statId, op: 'rate_bp', value: -500 },
@@ -524,6 +556,10 @@ describe('meta/campaign', () => {
       offerSeed: 3,
     }).profile;
     expect(profile.permanent.mailInbox.at(-1)?.mailId).toBe(project.mails.sectorDraw);
+    expect(profile.permanent.mailInbox.at(-1)?.params).toEqual({
+      scenarioId: s0.id,
+      scenarioTitleKey: s0.titleKey,
+    });
 
     const defeatCtx: SettleMatchContext = {
       scenarioId: s0.id,
@@ -535,6 +571,10 @@ describe('meta/campaign', () => {
     profile = defeatRes.profile;
     expect(defeatRes.outcome).toBe('defeat');
     expect(profile.permanent.mailInbox.at(-1)?.mailId).toBe(project.mails.sectorFailed);
+    expect(profile.permanent.mailInbox.at(-1)?.params).toEqual({
+      scenarioId: s0.id,
+      scenarioTitleKey: s0.titleKey,
+    });
 
     const win1 = settleMatch(profile, testMeta, {
       scenarioId: s0.id,
@@ -548,7 +588,8 @@ describe('meta/campaign', () => {
     expect(win1.offerGenerated).toBe(true);
     expect(profile.permanent.mailInbox.at(-1)?.mailId).toBe(project.mails.sectorCleared);
     expect(profile.permanent.mailInbox.at(-1)?.params).toEqual({
-      scenario: s0.id,
+      scenarioId: s0.id,
+      scenarioTitleKey: s0.titleKey,
       credits: project.sectorRewardCredits,
     });
 
@@ -575,8 +616,25 @@ describe('meta/campaign', () => {
     });
     profile = complete.profile;
     expect(complete.campaignCompleted).toBe(true);
+    expect(complete.rewardCredits).toBe(
+      project.sectorRewardCredits + project.completionRewardCredits,
+    );
     expect(profile.activeCampaign?.pendingOffer).toBeNull();
+    // P2-10: sectorCleared and projectComplete mails carry separate non-double-counted credit amounts.
+    expect(profile.permanent.mailInbox.at(-2)?.mailId).toBe(project.mails.sectorCleared);
+    expect(profile.permanent.mailInbox.at(-2)?.params).toEqual({
+      scenarioId: s1.id,
+      scenarioTitleKey: s1.titleKey,
+      credits: project.sectorRewardCredits,
+    });
     expect(profile.permanent.mailInbox.at(-1)?.mailId).toBe(project.mails.projectComplete);
+    expect(profile.permanent.mailInbox.at(-1)?.params).toEqual({
+      projectId: project.id,
+      projectTitleKey: project.titleKey,
+      scenarioId: s1.id,
+      scenarioTitleKey: s1.titleKey,
+      credits: project.completionRewardCredits,
+    });
     const rec: ScenarioRecord | undefined = profile.permanent.records[s0.id];
     const hist: SectorOutcomeV1 | undefined = profile.activeCampaign?.sectorHistory.at(-1);
     expect(rec?.bestTicks).toBe(220);

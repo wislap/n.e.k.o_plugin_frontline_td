@@ -1,13 +1,8 @@
-import type { ContentId } from '../core/index';
-import { composeBaseScenarioSetup } from '../content/index';
-import type {
-  ContentDb,
-  MetaCatalog,
-  ModifierPackDef,
-  ResolvedMap,
-  ResolvedStructure,
-  ScenarioDef,
-} from '../content/index';
+import { checkFootprintTerrain, isSurfaceBuildableForClass, overlapsAnyRect } from '../core/index';
+import type { ContentId, FootprintRect, FootprintTerrainView } from '../core/index';
+import type { ContentDb, ResolvedMap, ResolvedStructure } from '../content/index';
+import { composeBaseScenarioSetup } from '../content/meta';
+import type { MetaCatalog, ModifierPackDef, ScenarioDef } from '../content/meta';
 import { parseMatchSetup } from '../protocol/index';
 import type { MatchSetup } from '../protocol/index';
 import type { PlayerProfileV1 } from './profile';
@@ -16,17 +11,6 @@ import { resolveBorderBonusesForSector, validateEquippedDoctrines } from './rule
 const MAX_CARRY_IN_UNLOCKS = 512;
 const MAX_CARRY_IN_MODIFIERS = 256;
 const MAX_START_STRUCTURES = 64;
-
-interface Rect {
-  readonly x: number;
-  readonly y: number;
-  readonly w: number;
-  readonly h: number;
-}
-
-function rectsOverlap(a: Rect, b: Rect): boolean {
-  return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
-}
 
 function collectActiveModifierPacks(
   metaCatalog: MetaCatalog,
@@ -78,55 +62,47 @@ function collectActiveModifierPacks(
   return packs;
 }
 
-function canPlaceAnchoredStructure(
-  simDb: ContentDb,
-  map: ResolvedMap,
-  pt: { readonly x: number; readonly y: number },
-  structureDef: ResolvedStructure,
-  occupiedRects: readonly Rect[],
-): boolean {
-  const { w, h } = structureDef.footprint;
-  if (w <= 0 || h <= 0 || pt.x < 0 || pt.y < 0 || pt.x + w > map.width || pt.y + h > map.height) {
-    return false;
-  }
-
-  let baseHeight: number | null = null;
-  let hasRequiredDeposit =
-    structureDef.requiresDeposit === undefined || structureDef.requiresDeposit < 0;
-
-  for (let dy = 0; dy < h; dy++) {
-    for (let dx = 0; dx < w; dx++) {
-      const idx = (pt.y + dy) * map.width + (pt.x + dx);
-      const surfaceIdx = map.grid.surfaces[idx];
+function makeMapTerrainView(simDb: ContentDb, map: ResolvedMap): FootprintTerrainView {
+  const groundCls =
+    simDb.movementClasses.byId('frontline_td:ground')?.index ??
+    simDb.movementClasses.list[0]?.index ??
+    0;
+  const { width, height, surfaces, heights, ramps } = map.grid;
+  return {
+    width,
+    height,
+    passable: (x, y) => {
+      const surfaceIdx = surfaces[y * width + x];
       const surface = surfaceIdx !== undefined ? simDb.surfaces.byIndex(surfaceIdx) : undefined;
-      if (surface === undefined || !surface.costs.some((cost) => cost >= 0)) {
-        return false;
-      }
-      if ((map.grid.ramps[idx] ?? 0) !== 0) {
-        return false;
-      }
-      const cellHeight = map.grid.heights[idx] ?? 0;
-      if (baseHeight === null) {
-        baseHeight = cellHeight;
-      } else if (cellHeight !== baseHeight) {
-        return false;
-      }
-      if (!hasRequiredDeposit && surface.deposit === structureDef.requiresDeposit) {
-        hasRequiredDeposit = true;
-      }
-    }
-  }
-
-  if (!hasRequiredDeposit) {
-    return false;
-  }
-
-  const rect: Rect = { x: pt.x, y: pt.y, w, h };
-  return !occupiedRects.some((occupied) => rectsOverlap(rect, occupied));
+      return isSurfaceBuildableForClass(surface, groundCls);
+    },
+    heightAt: (x, y) => heights[y * width + x] ?? 0,
+    isRamp: (x, y) => (ramps[y * width + x] ?? 0) !== 0,
+    depositAt: (x, y) => {
+      const surfaceIdx = surfaces[y * width + x];
+      return surfaceIdx !== undefined ? (simDb.surfaces.byIndex(surfaceIdx)?.deposit ?? -1) : -1;
+    },
+  };
 }
 
-function collectOccupiedRects(simDb: ContentDb, baseSetup: MatchSetup): Rect[] {
-  const occupiedRects: Rect[] = [];
+function canPlaceAnchoredStructure(
+  terrainView: FootprintTerrainView,
+  pt: { readonly x: number; readonly y: number },
+  structureDef: ResolvedStructure,
+  occupiedRects: readonly FootprintRect[],
+): boolean {
+  const rect: FootprintRect = {
+    x: pt.x,
+    y: pt.y,
+    w: structureDef.footprint.w,
+    h: structureDef.footprint.h,
+  };
+  const terrainCode = checkFootprintTerrain(rect, terrainView, structureDef.requiresDeposit ?? -1);
+  return terrainCode === 'ok' && !overlapsAnyRect(rect, occupiedRects);
+}
+
+function collectOccupiedRects(simDb: ContentDb, baseSetup: MatchSetup): FootprintRect[] {
+  const occupiedRects: FootprintRect[] = [];
   for (const faction of baseSetup.factions) {
     for (const st of faction.start?.structures ?? []) {
       const def = simDb.structures.byId(st.structure);
@@ -174,6 +150,7 @@ export function composeMatchSetup(
   }
 
   const occupiedRects = collectOccupiedRects(simDb, baseSetup);
+  const terrainView = makeMapTerrainView(simDb, map);
   const playerUnlocks = new Set<ContentId>(profile.permanent.simUnlocks);
   const stockDeltas = new Map<ContentId, number>();
   const anchorCandidates: { readonly point: string; readonly structure: ContentId }[] = [];
@@ -236,7 +213,7 @@ export function composeMatchSetup(
         if (
           pt === undefined ||
           structureDef === undefined ||
-          !canPlaceAnchoredStructure(simDb, map, pt, structureDef, occupiedRects)
+          !canPlaceAnchoredStructure(terrainView, pt, structureDef, occupiedRects)
         ) {
           continue;
         }

@@ -26,6 +26,14 @@ export type {
   FactionUnlocksSnapshot,
 } from './stats';
 export { distance } from './geometry';
+export {
+  checkFootprintTerrain,
+  evaluateFootprintTerrain,
+  isSurfaceBuildableForClass,
+  overlapsAnyRect,
+  rectsOverlap,
+} from './placement-footprint';
+export type { FootprintRect, FootprintTerrainView } from './placement-footprint';
 export { hashCanonical } from './hash';
 export { createRngState, rngNextIntBelow } from './rng';
 export type { RngState } from './rng';

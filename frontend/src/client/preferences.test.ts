@@ -1,30 +1,32 @@
-// Preferences sanitization, preset detection, persistence round-trip, storage
-// resilience, and ?capture= isolation tests (ADR 0070).
+// Preferences sanitization, preset detection, SaveStorage persistence round-trip,
+// DebugPanel isolation, pagehide flush race hardening, and ?capture= isolation tests (ADR 0070 / DEBT-02).
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createLocalPreferencesStorage, type PreferencesStorage } from '../host/storage';
+import '../i18n';
+import { createLocalSaveStorage } from '../host/storage';
 import {
   applyBootstrapPreferences,
   applyGraphicsPreset,
   DEFAULT_GRAPHICS,
   detectGraphicsPreset,
+  flushPreferencesOnPageHide,
   flushPreferencesWrite,
   GRAPHICS_PRESETS,
-  hydratePreferences,
   patchGraphicsPreference,
   resetGraphicsPreferences,
   sanitizePreferences,
 } from './preferences';
 import { useUiStore } from './ui-store';
 
-function memoryStorage(initial: unknown = null): PreferencesStorage & { saved: unknown[] } {
-  let current = initial;
+function memoryPrefsSink(): {
+  saved: unknown[];
+  writePrefs: (value: unknown) => Promise<void>;
+} {
   const saved: unknown[] = [];
   return {
     saved,
-    load: () => current,
-    save: (v) => {
-      current = v;
-      saved.push(v);
+    writePrefs: (value) => {
+      saved.push(value);
+      return Promise.resolve();
     },
   };
 }
@@ -34,7 +36,7 @@ describe('preferences', () => {
 
   beforeEach(() => {
     useUiStore.getState().reset();
-    hydratePreferences(memoryStorage());
+    applyBootstrapPreferences(null, memoryPrefsSink());
   });
 
   afterEach(() => {
@@ -75,18 +77,20 @@ describe('preferences', () => {
     expect(cleaned.keybindings).toEqual({ 'global.pause': [{ code: 'KeyP' }] });
   });
 
-  it('detects presets and updates ui-store + storage cleanly', () => {
+  it('detects presets and updates ui-store + SaveStorage cleanly', async () => {
     expect(detectGraphicsPreset(GRAPHICS_PRESETS.low)).toBe('low');
     expect(detectGraphicsPreset(GRAPHICS_PRESETS.medium)).toBe('medium');
     expect(detectGraphicsPreset(GRAPHICS_PRESETS.high)).toBe('high');
 
-    const store = memoryStorage();
-    hydratePreferences(store);
+    const sink = memoryPrefsSink();
+    applyBootstrapPreferences(null, sink);
     applyGraphicsPreset('low');
+    await flushPreferencesWrite();
     expect(useUiStore.getState().renderCost.n8ao).toBe(false);
     expect(useUiStore.getState().grassDensity).toBe(0);
 
     patchGraphicsPreference({ grassDensity: 0.35 });
+    await flushPreferencesWrite();
     expect(
       detectGraphicsPreset({
         renderCost: useUiStore.getState().renderCost,
@@ -94,12 +98,11 @@ describe('preferences', () => {
         info2d: useUiStore.getState().info2d,
       }),
     ).toBe('custom');
-    expect(store.saved.length).toBe(2);
+    expect(sink.saved.length).toBe(2);
   });
 
   it('preserves info2d across useUiStore.reset() while resetting per-match UI flags', () => {
-    const store = memoryStorage();
-    hydratePreferences(store);
+    applyBootstrapPreferences(null, memoryPrefsSink());
     patchGraphicsPreference({ info2d: false, grassDensity: 0.4, renderCost: { bloom: false } });
     useUiStore.getState().toggleDebugPanel();
     useUiStore.getState().toggleLogisticsOverlay();
@@ -118,21 +121,22 @@ describe('preferences', () => {
     expect(ui.minimapOpen).toBe(true);
   });
 
-  it('preserves info2d when resetting Graphics preferences', () => {
-    const store = memoryStorage();
-    hydratePreferences(store);
+  it('preserves info2d when resetting Graphics preferences', async () => {
+    const sink = memoryPrefsSink();
+    applyBootstrapPreferences(null, sink);
     patchGraphicsPreference({ info2d: false });
     applyGraphicsPreset('low');
     expect(useUiStore.getState().info2d).toBe(false);
     expect(useUiStore.getState().grassDensity).toBe(0);
 
     resetGraphicsPreferences();
+    await flushPreferencesWrite();
 
     const ui = useUiStore.getState();
     expect(ui.renderCost).toEqual(DEFAULT_GRAPHICS.renderCost);
     expect(ui.grassDensity).toBe(DEFAULT_GRAPHICS.grassDensity);
     expect(ui.info2d).toBe(false);
-    expect(store.saved.at(-1)).toMatchObject({
+    expect(sink.saved.at(-1)).toMatchObject({
       graphics: {
         renderCost: DEFAULT_GRAPHICS.renderCost,
         grassDensity: DEFAULT_GRAPHICS.grassDensity,
@@ -141,45 +145,53 @@ describe('preferences', () => {
     });
   });
 
-  it('skips storage reads and writes in ?capture= mode', async () => {
-    vi.resetModules();
-    vi.stubGlobal('location', { search: '?capture=open' });
-    await import('../i18n');
-    const [prefsMod, uiMod] = await Promise.all([import('./preferences'), import('./ui-store')]);
+  it('diffs graphics changes against persisted prefs so DebugPanel toggles never leak into v2.prefs', async () => {
+    const sink = memoryPrefsSink();
+    applyBootstrapPreferences(
+      {
+        schemaVersion: 1,
+        graphics: {
+          renderCost: { ...GRAPHICS_PRESETS.high.renderCost },
+          grassDensity: 1,
+          info2d: true,
+        },
+      },
+      sink,
+    );
 
-    const loadSpy = vi.fn(() => ({
+    // Simulate dev DebugPanel mutating useUiStore transiently.
+    useUiStore.getState().setRenderCost({ n8ao: false, bloom: false, shadows: false });
+    useUiStore.getState().setGrassDensity(0.15);
+
+    // User toggles an unrelated preference (info2d): saved renderCost & grassDensity stay at persisted values.
+    patchGraphicsPreference({ info2d: false });
+    await flushPreferencesWrite();
+
+    expect(sink.saved.at(-1)).toEqual({
       schemaVersion: 1,
-      language: 'en',
       graphics: {
-        renderCost: prefsMod.GRAPHICS_PRESETS.low.renderCost,
-        grassDensity: 0,
+        renderCost: GRAPHICS_PRESETS.high.renderCost,
+        grassDensity: 1,
         info2d: false,
       },
-      keybindings: { 'global.pause': [{ code: 'KeyP' }] },
-    }));
-    const saveSpy = vi.fn();
-    const onKeybindings = vi.fn();
+      keybindings: {},
+    });
 
-    const hydrated = prefsMod.hydratePreferences({ load: loadSpy, save: saveSpy }, onKeybindings);
-
-    expect(loadSpy).not.toHaveBeenCalled();
-    expect(hydrated.graphics).toEqual(prefsMod.DEFAULT_GRAPHICS);
-    expect(hydrated.keybindings).toEqual({});
-    expect(uiMod.useUiStore.getState().info2d).toBe(true);
-    expect(onKeybindings).toHaveBeenCalledWith({});
-
-    prefsMod.applyGraphicsPreset('low');
-    prefsMod.patchGraphicsPreference({ info2d: false });
-    prefsMod.resetGraphicsPreferences();
-    prefsMod.setLanguagePreference('en');
-    prefsMod.setKeybindingsPreference({ 'global.pause': [{ code: 'KeyP' }] });
-
-    expect(saveSpy).not.toHaveBeenCalled();
-    vi.resetModules();
+    // Transient DebugPanel toggle to info2d does not leak when applying a graphics preset or resetting.
+    useUiStore.getState().setInfo2d(true);
+    applyGraphicsPreset('medium');
+    await flushPreferencesWrite();
+    expect(sink.saved.at(-1)).toMatchObject({
+      graphics: {
+        renderCost: GRAPHICS_PRESETS.medium.renderCost,
+        grassDensity: GRAPHICS_PRESETS.medium.grassDensity,
+        info2d: false,
+      },
+    });
   });
 
-  it('recovers cleanly from corrupt JSON in localStorage', () => {
-    const rawMap = new Map<string, string>([['test.prefs.corrupt', '{not-valid-json']]);
+  it('recovers cleanly from corrupt JSON and localStorage SecurityError/QuotaExceededError via SaveStorage', async () => {
+    const rawMap = new Map<string, string>([['frontline_td.v2.prefs', '{not-valid-json']]);
     const fakeStorage: Storage = {
       get length() {
         return rawMap.size;
@@ -196,28 +208,23 @@ describe('preferences', () => {
         rawMap.set(k, v);
       },
     };
-    vi.stubGlobal('localStorage', fakeStorage);
-
-    const storage = createLocalPreferencesStorage('test.prefs.corrupt');
-    expect(storage.load()).toBeNull();
-    const hydrated = hydratePreferences(storage);
+    const localSave = createLocalSaveStorage({ storage: fakeStorage });
+    const boot = await localSave.bootstrap();
+    const hydrated = applyBootstrapPreferences(boot.prefs, localSave);
     expect(hydrated.graphics).toEqual(DEFAULT_GRAPHICS);
     expect(hydrated.keybindings).toEqual({});
-  });
 
-  it('survives localStorage SecurityError and QuotaExceededError without throwing', () => {
     Object.defineProperty(globalThis, 'localStorage', {
       configurable: true,
       get() {
         throw new DOMException('Access denied', 'SecurityError');
       },
     });
-
-    const blockedStorage = createLocalPreferencesStorage('test.prefs.blocked');
-    expect(blockedStorage.load()).toBeNull();
-    expect(() => {
-      blockedStorage.save({ schemaVersion: 1 });
-    }).not.toThrow();
+    const blockedSave = createLocalSaveStorage();
+    const blockedBoot = await blockedSave.bootstrap();
+    expect(() => applyBootstrapPreferences(blockedBoot.prefs, blockedSave)).not.toThrow();
+    patchGraphicsPreference({ info2d: false });
+    await expect(flushPreferencesWrite()).resolves.toBeUndefined();
 
     const throwingStorage: Storage = {
       length: 0,
@@ -231,20 +238,11 @@ describe('preferences', () => {
         throw new DOMException('Quota exceeded', 'QuotaExceededError');
       },
     };
-    Object.defineProperty(globalThis, 'localStorage', {
-      configurable: true,
-      value: throwingStorage,
-    });
-
-    const quotaStorage = createLocalPreferencesStorage('test.prefs.quota');
-    expect(quotaStorage.load()).toBeNull();
-    expect(() => {
-      quotaStorage.save({ schemaVersion: 1 });
-    }).not.toThrow();
-    expect(() => hydratePreferences(quotaStorage)).not.toThrow();
-    expect(() => {
-      patchGraphicsPreference({ info2d: false });
-    }).not.toThrow();
+    const quotaSave = createLocalSaveStorage({ storage: throwingStorage });
+    const quotaBoot = await quotaSave.bootstrap();
+    expect(() => applyBootstrapPreferences(quotaBoot.prefs, quotaSave)).not.toThrow();
+    patchGraphicsPreference({ info2d: false });
+    await expect(flushPreferencesWrite()).resolves.toBeUndefined();
   });
 
   it('hydrates from SaveStorage bootstrap payload and routes writes safely', async () => {
@@ -368,6 +366,43 @@ describe('preferences', () => {
     }
   });
 
+  it('flushPreferencesOnPageHide dispatches latest pending prefs synchronously even with an in-flight write', async () => {
+    vi.useFakeTimers();
+    try {
+      let resolveFirst!: () => void;
+      const writtenDensities: number[] = [];
+      applyBootstrapPreferences(null, {
+        writePrefs: (value) => {
+          const v = value as { graphics: { grassDensity: number } };
+          writtenDensities.push(v.graphics.grassDensity);
+          if (writtenDensities.length === 1) {
+            return new Promise<void>((resolve) => {
+              resolveFirst = resolve;
+            });
+          }
+          return Promise.resolve();
+        },
+      });
+
+      patchGraphicsPreference({ grassDensity: 0.3 });
+      await vi.advanceTimersByTimeAsync(200);
+      expect(writtenDensities).toEqual([0.3]);
+
+      // Queue newer write while first is still unresolved, then fire pagehide.
+      patchGraphicsPreference({ grassDensity: 0.9 });
+      flushPreferencesOnPageHide();
+      // Must be dispatched synchronously BEFORE the first write resolves so unload never drops it.
+      expect(writtenDensities).toEqual([0.3, 0.9]);
+
+      // Resolving the first write must not trigger a duplicate stale write.
+      resolveFirst();
+      await flushPreferencesWrite();
+      expect(writtenDensities).toEqual([0.3, 0.9]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('skips applyBootstrapPreferences writes in ?capture= mode', async () => {
     vi.resetModules();
     vi.stubGlobal('location', { search: '?capture=open' });
@@ -393,6 +428,11 @@ describe('preferences', () => {
     expect(hydrated.graphics).toEqual(prefsMod.DEFAULT_GRAPHICS);
     expect(onKeybindings).toHaveBeenCalledWith({});
     prefsMod.applyGraphicsPreset('low');
+    prefsMod.patchGraphicsPreference({ info2d: false });
+    prefsMod.resetGraphicsPreferences();
+    prefsMod.setLanguagePreference('en');
+    prefsMod.setKeybindingsPreference({ 'global.pause': [{ code: 'KeyP' }] });
+    prefsMod.flushPreferencesOnPageHide();
     await prefsMod.flushPreferencesWrite();
     expect(writeSpy).not.toHaveBeenCalled();
     vi.resetModules();
