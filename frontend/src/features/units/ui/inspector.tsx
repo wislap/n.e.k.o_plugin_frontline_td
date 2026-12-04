@@ -192,9 +192,10 @@ const multiOwn = defineInspectorSubject({
     const resolvedBindings = useKeybindingStore((s) => s.resolved);
     const activateKeys = formatActionKeys(resolvedBindings, 'build.activate');
     const demolishKeys = formatActionKeys(resolvedBindings, 'build.demolish');
-    const multiHint = t('panel.multi_hint').replace(/\bG\b|C\/Del/g, (token) =>
-      token === 'G' ? activateKeys : demolishKeys,
-    );
+    const multiHint = t('panel.multi_hint', {
+      activate: activateKeys,
+      demolish: demolishKeys,
+    });
     const cancels = usePausePlanStore((s) => s.cancels);
     const activates = usePausePlanStore((s) => s.activates);
     const deactivates = usePausePlanStore((s) => s.deactivates);

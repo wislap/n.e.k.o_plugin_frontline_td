@@ -79,8 +79,14 @@ export function IconLink({ size = SIZE, className }: IconProps) {
   );
 }
 
-// Key guide (keycap with K).
-export function IconKeycap({ size = SIZE, className }: IconProps) {
+// Key guide (keycap with dynamic primary key label).
+export function IconKeycap({
+  size = SIZE,
+  className,
+  label = 'K',
+}: IconProps & { label?: string | undefined }) {
+  const text = label.trim().length > 0 ? label.trim() : 'K';
+  const fontSize = text.length > 2 ? 5.5 : text.length > 1 ? 6.8 : 9;
   return (
     <svg width={size} height={size} viewBox="0 0 16 16" className={className} aria-hidden="true">
       <rect
@@ -95,14 +101,16 @@ export function IconKeycap({ size = SIZE, className }: IconProps) {
       />
       <text
         x="8"
-        y="11.6"
+        y="11.2"
         textAnchor="middle"
-        fontSize="9"
+        fontSize={fontSize}
         fontWeight="700"
         fill="currentColor"
         fontFamily="inherit"
+        textLength={text.length > 2 ? 10 : undefined}
+        lengthAdjust={text.length > 2 ? 'spacingAndGlyphs' : undefined}
       >
-        K
+        {text}
       </text>
     </svg>
   );
@@ -115,11 +123,19 @@ export function IconCargo({ id, size = SIZE, className }: IconProps & { id: stri
       ? 'bolt'
       : id.includes('ore') || id.includes('metal')
         ? 'ore'
-        : 'box';
+        : id.includes('ammo') || id.includes('shell')
+          ? 'ammo'
+          : 'box';
   return (
     <svg width={size} height={size} viewBox="0 0 16 16" className={className} aria-hidden="true">
       {glyph === 'bolt' && <path d="M9 1 3.5 9h3L6 15l5.5-8h-3Z" fill="currentColor" />}
       {glyph === 'ore' && <path d="M8 1.5 14 8 8 14.5 2 8Z" fill="currentColor" />}
+      {glyph === 'ammo' && (
+        <path
+          d="M8 1.5C9.5 3.1 10.6 5.2 10.6 7.4V12H5.4V7.4C5.4 5.2 6.5 3.1 8 1.5ZM4.6 13H11.4V14.5H4.6Z"
+          fill="currentColor"
+        />
+      )}
       {glyph === 'box' && (
         <path
           d="M2 5.5 8 2l6 3.5v5L8 14l-6-3.5Zm6 1.6L4.4 5.4 8 3.5l3.6 1.9Z"

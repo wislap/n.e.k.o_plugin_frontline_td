@@ -74,12 +74,21 @@ export function StockPanel({ ctx }: HudPanelProps) {
         {network.stock.map((milli, cargo) => {
           const id = db.cargos.byIndex(cargo)?.id ?? String(cargo);
           const cargoKey = localName(id);
+          const cargoLabel = t(`cargo.${cargoKey}`, { defaultValue: cargoKey });
+          const amount = Math.floor(milli / 1000);
+          const colLabel = t('stock.column_aria', { cargo: cargoLabel, amount });
           const rateMilli = rates[cargo] ?? 0;
           return (
-            <div key={id} className={styles['row']} data-cargo={cargoKey}>
+            <div
+              key={id}
+              className={styles['row']}
+              data-cargo={cargoKey}
+              title={colLabel}
+              aria-label={colLabel}
+            >
               <div className={styles['stockPrimary']}>
                 <IconCargo id={cargoKey} size={13} className={styles['cargoIcon']} />
-                <span className={styles['amount']}>{Math.floor(milli / 1000)}</span>
+                <span className={styles['amount']}>{amount}</span>
               </div>
               <div className={styles['rateSlot']}>
                 <RateBadge

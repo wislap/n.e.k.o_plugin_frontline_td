@@ -204,19 +204,36 @@
 
 @media (max-width: 1080px) {
   .rows {
-    grid-auto-columns: 60px;
+    grid-auto-columns: minmax(60px, auto);
     gap: var(--space-1);
   }
 }
 
 @media (max-width: 920px) {
+  .panel {
+    width: 100%;
+  }
+
   .rows {
-    grid-auto-columns: 54px;
-    gap: var(--space-1);
+    grid-auto-columns: minmax(0, 1fr);
+    gap: 2px;
+  }
+
+  .stockPrimary {
+    gap: 2px;
+  }
+
+  .amount {
+    min-width: 0;
+  }
+
+  .rateBadge {
+    padding: 0 2px;
+    white-space: nowrap;
   }
 }
 
-@media (max-height: 700px) {
+@media (max-height: 760px) {
   .warnings {
     margin-top: var(--space-1);
     max-height: 58px;
@@ -225,6 +242,10 @@
 
   .warnItem {
     padding: 5px 8px;
+  }
+
+  .footer {
+    margin-top: var(--space-1);
   }
 }
 

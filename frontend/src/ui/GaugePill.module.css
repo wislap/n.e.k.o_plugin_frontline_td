@@ -87,3 +87,37 @@
   border: none;
   background: transparent;
 }
+
+.pauseBtn {
+  flex: 0 0 auto;
+}
+
+@media (max-width: 920px) {
+  .body {
+    padding: 3px 6px;
+  }
+
+  .row {
+    flex-wrap: nowrap;
+    gap: var(--space-1);
+  }
+
+  .menuBtn {
+    width: 22px;
+    height: 22px;
+  }
+
+  .clockPill {
+    gap: var(--space-1);
+  }
+
+  .clockTime {
+    font-size: var(--text-sm);
+  }
+
+  .pauseBtn {
+    gap: var(--space-1);
+    padding: 0 6px;
+    font-size: var(--text-xs);
+  }
+}

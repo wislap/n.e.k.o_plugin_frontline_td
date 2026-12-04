@@ -2,7 +2,7 @@
 // small components declared as HudPanelDefs; feature panels live under
 // features/*/ui. In-slot `order` values reproduce the pre-registry DOM
 // order exactly.
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useInteractionStore, type PrimaryMode } from '../client/interaction-store';
 import { useIntentRouter } from '../client/intent';
@@ -20,6 +20,7 @@ import { COMMAND_REJECTED } from '../core/index';
 import { formatActionKeys } from '../input/keymap';
 import { GaugePill } from './GaugePill';
 import styles from './HudShell.module.css';
+import panelStyles from './shell-panels.module.css';
 import type { HudPanelDef, HudPanelProps } from './hud-panels';
 import { KeyGuideRail } from './KeyGuideRail';
 import { RightRail } from './RightRail';
@@ -44,6 +45,7 @@ function ModeTabs() {
     <TacticalPanel tone="mode" variant="frameless" compact>
       <SegmentedTabs
         size="sm"
+        className={panelStyles['modeTabs']}
         ariaLabel={t('hud.mode_switcher')}
         value={primaryMode}
         items={PRIMARY_MODES.map(({ mode }) => ({
@@ -65,17 +67,18 @@ function ModeTabs() {
 export function installRejectedToastDrain(
   client: SimClient,
   onRejected: (reason: string) => void,
+  cursorRef?: { current: number },
 ): () => void {
-  let cursor = 0;
+  const ref = cursorRef ?? { current: 0 };
   const unsubRestart = client.subscribe(() => {
     if (client.snapshots().latest === null) {
-      cursor = 0;
+      ref.current = 0;
     }
   });
   const drain = (): void => {
-    const first = client.eventsSince(cursor);
-    const delivered = first.cursor < cursor ? client.eventsSince(0) : first;
-    cursor = delivered.cursor;
+    const first = client.eventsSince(ref.current);
+    const delivered = first.cursor < ref.current ? client.eventsSince(0) : first;
+    ref.current = delivered.cursor;
     for (const event of delivered.events) {
       if (event.type === COMMAND_REJECTED.type) {
         const reason = (event.payload as { reason?: string }).reason ?? 'unknown';
@@ -98,17 +101,35 @@ function ToastsPanel({ ctx }: HudPanelProps) {
   const router = useIntentRouter();
   const workerError = useRuntimeStore((s) => s.error);
   const items = useToastStore((s) => s.items);
+  const tRef = useRef(t);
+  const cursorRef = useRef(0);
+  const lastClientRef = useRef<SimClient | null>(null);
 
   useEffect(() => {
-    return installRejectedToastDrain(ctx.client, (reason) => {
-      useToastStore.getState().push(
-        'danger',
-        t('hud.rejected', {
-          reason: t(`reason.${reason}`, { defaultValue: t('hud.reject_reason.other') }),
-        }),
-      );
-    });
-  }, [ctx.client, t]);
+    tRef.current = t;
+  }, [t]);
+
+  useEffect(() => {
+    if (lastClientRef.current !== ctx.client) {
+      lastClientRef.current = ctx.client;
+      cursorRef.current = 0;
+    }
+    return installRejectedToastDrain(
+      ctx.client,
+      (reason) => {
+        const translate = tRef.current;
+        useToastStore.getState().push(
+          'danger',
+          translate('hud.rejected', {
+            reason: translate(`reason.${reason}`, {
+              defaultValue: translate('hud.reject_reason.other'),
+            }),
+          }),
+        );
+      },
+      cursorRef,
+    );
+  }, [ctx.client]);
 
   return (
     <ToastStack
@@ -175,7 +196,8 @@ function ToolBannerPanel() {
   if (demolishConfirm !== null) {
     const demolishConfirmPrompt = t('hud.demolish_confirm_prompt', {
       count: demolishConfirm.targets.length,
-    }).replace('C/Del', demolishKeys);
+      keys: demolishKeys,
+    });
     return (
       <TacticalPanel tone="danger" variant="capsule">
         <div className={styles['bannerRow']}>

@@ -1,0 +1,22 @@
+.modeTabs {
+  flex-wrap: wrap;
+}
+
+@media (max-width: 920px) {
+  .modeTabs {
+    flex-wrap: nowrap;
+    gap: 2px;
+  }
+
+  .modeTabs > button {
+    gap: 3px;
+    padding: 0 4px;
+    font-size: var(--text-xs);
+    letter-spacing: 0.01em;
+  }
+
+  .modeTabs kbd {
+    min-width: 15px;
+    padding: 0 3px;
+  }
+}

@@ -84,10 +84,41 @@ describe('capture inspector subject', () => {
       x: 30,
       y: 30,
       structure: OUTPOST,
+      progressKnown: true,
       progressBp: 6500,
       leader: OBSERVER,
       owner: OBSERVER,
       contested: true,
     });
+  });
+
+  it('marks capture progress obscured when CapturePointsChannel omits a fogged-centre ruin', () => {
+    const structures: ConstructionStructures = {
+      handles: Float64Array.from([301]),
+      kind: Uint16Array.from([OUTPOST.index]),
+      x: Uint16Array.from([30]),
+      y: Uint16Array.from([30]),
+      faction: Uint16Array.from([0]),
+      state: Uint8Array.from([STATE_RUIN]),
+      progressBp: Uint16Array.from([0]),
+      hpBp: Uint16Array.from([0]),
+      paidCostBp: Uint32Array.from([0]),
+    };
+    const snap = makeSnapshot({
+      [StructuresChannel.id]: structures,
+    });
+    const ruin = captureInspectorSubjects.find((d) => d.kind === 'ruin');
+    if (ruin === undefined) throw new Error('missing ruin def');
+    const resolved = ruin.resolve({
+      db,
+      map,
+      snapshot: snap,
+      isHostile,
+      subject: { kind: 'ruin', handle: 301 },
+      selected: new Set(),
+      inspection: null,
+    }) as RuinView;
+    expect(resolved.progressKnown).toBe(false);
+    expect(resolved.contested).toBe(false);
   });
 });

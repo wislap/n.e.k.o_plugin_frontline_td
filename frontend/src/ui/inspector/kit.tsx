@@ -1,6 +1,7 @@
 // Shared inspector kit (ADR 0062 step 3): the action row, the modifiers
 // tag section and small helpers every subject view reuses, plus the
 // panel's CSS module so moved views keep identical class names.
+import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
 import { useActionPrimaryKey } from '../../client/keybinding-store';
 import {
@@ -90,6 +91,13 @@ function localStatKey(stat: string): string {
   return sep >= 0 ? stat.slice(sep + 1) : stat;
 }
 
+export function resolveModifierSourceLabel(rawSource: string, t: TFunction): string {
+  const localSource = localStatKey(rawSource);
+  const source = localSource.split('.').pop() ?? localSource;
+  const packTitle = t(`hub.pack.${source}.title`, { defaultValue: source });
+  return t(`mod.${source}`, { defaultValue: packTitle });
+}
+
 function modifierTone(value: number, lowerIsBetter: boolean): BadgeTone {
   if (value === 0) return 'neutral';
   const beneficial = lowerIsBetter ? value < 0 : value > 0;
@@ -155,9 +163,7 @@ export function ModifiersSection({ modifiers }: { modifiers: Inspection['modifie
             </div>
             <div className={styles['tagRow']}>
               {group.entries.map((m, i) => {
-                const localSource = localStatKey(m.source);
-                const source = localSource.split('.').pop() ?? localSource;
-                const sourceLabel = t(`mod.${source}`, { defaultValue: source });
+                const sourceLabel = resolveModifierSourceLabel(m.source, t);
                 const val = formatModifierValue(statDef, m.op, m.value);
                 const tone = toneClass(modifierTone(m.value, lowerIsBetter));
                 const scopePrefix = m.scope === 'faction' ? `${t('mod_scope.faction')} · ` : '';

@@ -55,6 +55,7 @@ export function GaugePill() {
             size="sm"
             kbd={pauseKey}
             variant={paused ? 'primary' : 'default'}
+            className={styles['pauseBtn']}
             onClick={() => {
               router.dispatch({ kind: 'runtime.toggle_pause' });
             }}

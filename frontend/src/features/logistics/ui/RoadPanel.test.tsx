@@ -47,7 +47,7 @@ vi.mock('react-i18next', () => ({
 
 const { useInteractionStore } = await import('../../../client/interaction-store');
 const { useRoadToolStore } = await import('./road-tool-store');
-const { RoadPanel } = await import('./RoadPanel');
+const { clampTooltipPosition, RoadPanel } = await import('./RoadPanel');
 
 const noopRouter: IntentRouter = {
   dispatch: () => undefined,
@@ -300,5 +300,14 @@ describe('RoadPanel', () => {
     );
     expect(html).toContain('road.cells:n=4');
     expect(html).toContain('road.cost:n=2000000,cargo=cargo.material');
+  });
+
+  it('clamps floating hover tooltip coordinates inside viewport bounds', () => {
+    expect(clampTooltipPosition(100, 100, 800, 600)).toEqual({ left: 112, top: 116 });
+    const corner = clampTooltipPosition(795, 595, 800, 600);
+    expect(corner.left).toBeLessThanOrEqual(800 - 168 - 8);
+    expect(corner.left).toBeGreaterThanOrEqual(8);
+    expect(corner.top).toBeLessThanOrEqual(600 - 32 - 8);
+    expect(corner.top).toBeGreaterThanOrEqual(8);
   });
 });

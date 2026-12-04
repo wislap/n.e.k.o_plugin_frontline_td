@@ -36,6 +36,32 @@ import { roadPreview, type RoadPreviewLink } from './road-preview';
 import { linkIndices } from './road-select';
 
 const BASIS_POINTS_ONE = 10000;
+const TOOLTIP_OFFSET_X = 12;
+const TOOLTIP_OFFSET_Y = 16;
+const TOOLTIP_EST_W = 168;
+const TOOLTIP_EST_H = 32;
+const TOOLTIP_MARGIN = 8;
+
+export function clampTooltipPosition(
+  x: number,
+  y: number,
+  viewportW: number,
+  viewportH: number,
+): { readonly left: number; readonly top: number } {
+  const maxLeft = Math.max(TOOLTIP_MARGIN, viewportW - TOOLTIP_EST_W - TOOLTIP_MARGIN);
+  const maxTop = Math.max(TOOLTIP_MARGIN, viewportH - TOOLTIP_EST_H - TOOLTIP_MARGIN);
+  const preferredLeft = x + TOOLTIP_OFFSET_X;
+  const preferredTop = y + TOOLTIP_OFFSET_Y;
+  const left =
+    preferredLeft <= maxLeft
+      ? Math.max(TOOLTIP_MARGIN, preferredLeft)
+      : Math.max(TOOLTIP_MARGIN, Math.min(maxLeft, x - TOOLTIP_EST_W - TOOLTIP_OFFSET_X));
+  const top =
+    preferredTop <= maxTop
+      ? Math.max(TOOLTIP_MARGIN, preferredTop)
+      : Math.max(TOOLTIP_MARGIN, Math.min(maxTop, y - TOOLTIP_EST_H - TOOLTIP_OFFSET_Y));
+  return { left, top };
+}
 const NOOP_SUBSCRIBE = () => () => undefined;
 const subscribeCursorScreen = (listener: () => void): (() => void) =>
   cursorState.subscribeScreen(listener);
@@ -74,12 +100,10 @@ function RoadPanelConnected({ ctx }: HudPanelProps) {
   const resolvedBindings = useKeybindingStore((s) => s.resolved);
   const roadToggleKey = primaryKeyForAction(resolvedBindings, 'logistics.road_toggle');
   const roadToggleKeys = formatActionKeys(resolvedBindings, 'logistics.road_toggle');
-  const roadButtonHint = t('road.button_hint')
-    .replace('(R)', `(${roadToggleKeys})`)
-    .replace('（R）', `（${roadToggleKeys}）`);
+  const roadButtonHint = t('road.button_hint', { keys: roadToggleKeys });
   const roadConfirmKey = primaryKeyForAction(resolvedBindings, 'logistics.road_confirm');
   const roadConfirmKeys = formatActionKeys(resolvedBindings, 'logistics.road_confirm');
-  const roadHint = t('road.hint').replace('Enter', roadConfirmKeys);
+  const roadHint = t('road.hint', { keys: roadConfirmKeys });
   const tool = useInteractionStore((s) => s.tool);
   const selected = useRoadToolStore((s) => s.roadSel);
   const hovered = useRoadToolStore((s) => s.roadHover);
@@ -266,10 +290,12 @@ function RoadPanelConnected({ ctx }: HudPanelProps) {
       {tip !== null && tip.intercept > 0 && (
         <div
           className={styles['tooltip']}
-          style={{
-            top: tip.y + 16,
-            left: tip.x + 12,
-          }}
+          style={clampTooltipPosition(
+            tip.x,
+            tip.y,
+            typeof window !== 'undefined' ? window.innerWidth : 1280,
+            typeof window !== 'undefined' ? window.innerHeight : 720,
+          )}
         >
           {t('road.intercept', { pct: (tip.intercept / 100).toFixed(0) })}
         </div>

@@ -1,6 +1,7 @@
 // Combat inspection block of the inspector (ADR 0062 step 3): moved
 // verbatim out of the shell's StructureSections.
 import { useTranslation } from 'react-i18next';
+import { TICKS_PER_SECOND } from '../../../core/index';
 import { MeterBar } from '../../../ui/kit/index';
 import { inspectorStyles } from '../../../ui/inspector/index';
 import type { CombatInspection } from '../protocol';
@@ -24,7 +25,9 @@ export function CombatSection({ combat }: { combat: CombatInspection | null }) {
           <span className={styles['kvLabel']}>
             {combat.readyIn === 0
               ? t('panel.weapon_ready')
-              : t('panel.weapon_reloading', { ticks: combat.readyIn })}
+              : t('panel.weapon_reloading', {
+                  seconds: (combat.readyIn / TICKS_PER_SECOND).toFixed(1),
+                })}
           </span>
           {combat.costCargo !== undefined && combat.costCargo >= 0 && (
             <span className={styles['kvValue']}>

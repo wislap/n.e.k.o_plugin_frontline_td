@@ -4,9 +4,10 @@
 // into the worker deterministically in Cancel -> Place -> Activate -> Deactivate
 // order just before unpausing.
 import { create } from 'zustand';
+import { useInspectorStore } from '../../../client/inspector-store';
 import { registerSessionReset } from '../../../client/session';
 import type { SimClient } from '../../../client/sim-client';
-import type { ContentDb } from '../../../content/index';
+import type { ContentDb, ResolvedMap } from '../../../content/index';
 import { readChannel, type Snapshot } from '../../../core/index';
 import {
   ActivateCommand,
@@ -14,10 +15,19 @@ import {
   DeactivateCommand,
   PlaceCommand,
   STATE_BLUEPRINT,
+  STATE_OPERATIONAL,
   STATE_SITE,
   STATE_WAITING,
   StructuresChannel,
 } from '../protocol';
+import { evaluatePlacement } from '../rules/index';
+
+export interface TogglePlacementValidation {
+  readonly db: ContentDb;
+  readonly map: ResolvedMap;
+  readonly snapshot: Snapshot;
+  readonly isHostile?: ((observer: number, faction: number) => boolean) | undefined;
+}
 
 export interface PausedPlacement {
   readonly id: number;
@@ -58,7 +68,7 @@ export interface PausePlanStore {
   addPlacement(item: Omit<PausedPlacement, 'id' | 'flushed' | 'flushedAtTick'>): number | null;
   removePlacementAt(gx: number, gy: number): boolean;
   removePlacementById(id: number): boolean;
-  togglePlacementMode(id: number): boolean;
+  togglePlacementMode(id: number, validation?: TogglePlacementValidation): boolean;
   toggleCancel(handle: number): 'added' | 'removed';
   toggleActivate(handle: number): 'added' | 'removed';
   toggleDeactivate(handle: number): 'added' | 'removed';
@@ -129,13 +139,17 @@ function mergeUnique(
   return { next: out, count };
 }
 
-// Compute handle set that is immediately freed when paused cancels execute at
-// tick + 1 (blueprints and unfinished sites free cells right away; operational
-// buildings require demolishTicks and stay blocked until demolition finishes).
+// Compute handle set queued for cancellation during pause planning:
+// - Pre-completion blueprints/waiting/sites free their cells immediately on
+//   resume (excluding buildable capture sites when `db` is supplied).
+// - Operational buildings require demolishTicks, so placement-view treats them
+//   as `demolishingOwn` (allowing blueprint reservations over them while still
+//   blocking direct live placement).
 export function freedHandlesForSnapshot(
   snapshot: Snapshot | null,
   observer: number,
   cancels: readonly number[],
+  db?: ContentDb,
 ): ReadonlySet<number> {
   if (snapshot === null || cancels.length === 0) {
     return new Set();
@@ -152,11 +166,41 @@ export function freedHandlesForSnapshot(
       continue;
     }
     const state = structures.state[i] ?? 0;
-    if (state === STATE_BLUEPRINT || state === STATE_WAITING || state === STATE_SITE) {
-      freed.add(h);
+    if (
+      state !== STATE_BLUEPRINT &&
+      state !== STATE_WAITING &&
+      state !== STATE_SITE &&
+      state !== STATE_OPERATIONAL
+    ) {
+      continue;
     }
+    if (db !== undefined) {
+      const kind = db.structures.byIndex(structures.kind[i] ?? 0);
+      if (state === STATE_SITE && kind?.capture !== undefined) {
+        continue;
+      }
+      if (state === STATE_OPERATIONAL && kind?.build === undefined) {
+        continue;
+      }
+    }
+    freed.add(h);
   }
   return freed;
+}
+
+function clearStaleDraftInspector(placements: readonly PausedPlacement[]): void {
+  const inspector = useInspectorStore.getState();
+  const hasActiveDraft = (draftId: number): boolean =>
+    placements.some((p) => p.id === draftId && !p.flushed);
+  if (
+    inspector.hovered?.kind === 'paused_placement' &&
+    !hasActiveDraft(inspector.hovered.draftId)
+  ) {
+    inspector.setHovered(null);
+  }
+  if (inspector.pinned?.kind === 'paused_placement' && !hasActiveDraft(inspector.pinned.draftId)) {
+    inspector.unpin();
+  }
 }
 
 // Returns the first unflushed draft overlapping (x, y) on the terrain grid.
@@ -244,30 +288,20 @@ export const usePausePlanStore = create<PausePlanStore>((set, get) => ({
   },
 
   removePlacementById(id) {
-    let removed = false;
-    set((s) => {
-      const nextPlacements = s.placements.filter((p) => {
-        if (p.id === id && !p.flushed) {
-          removed = true;
-          return false;
-        }
-        return true;
-      });
-      if (!removed) {
-        return s;
-      }
-      return {
-        placements: nextPlacements,
-        history: s.history.filter(
-          (e) =>
-            !((e.kind === 'add_placement' || e.kind === 'toggle_placement_mode') && e.id === id),
-        ),
-      };
-    });
-    return removed;
+    if (!get().placements.some((p) => p.id === id && !p.flushed)) {
+      return false;
+    }
+    set((s) => ({
+      placements: s.placements.filter((p) => !(p.id === id && !p.flushed)),
+      history: s.history.filter(
+        (e) => !((e.kind === 'add_placement' || e.kind === 'toggle_placement_mode') && e.id === id),
+      ),
+    }));
+    clearStaleDraftInspector(get().placements);
+    return true;
   },
 
-  togglePlacementMode(id) {
+  togglePlacementMode(id, validation) {
     let updated = false;
     set((s) => {
       const target = s.placements.find((p) => p.id === id && !p.flushed);
@@ -276,13 +310,48 @@ export const usePausePlanStore = create<PausePlanStore>((set, get) => ({
       }
       updated = true;
       const toDormantBlueprint = !(target.blueprint && !target.activate);
+      let nextBlueprint = true;
+      let nextActivate = false;
+      if (!toDormantBlueprint) {
+        let canDirectPlace = false;
+        if (validation !== undefined) {
+          const kind = validation.db.structures.byId(target.kindId);
+          if (kind !== undefined) {
+            const observer = validation.snapshot.observer;
+            const freedHandles = freedHandlesForSnapshot(
+              validation.snapshot,
+              observer,
+              s.cancels,
+              validation.db,
+            );
+            const otherReservations = s.placements.filter((p) => p.id !== target.id && !p.flushed);
+            const isHostile = validation.isHostile;
+            const evaluation = evaluatePlacement({
+              db: validation.db,
+              map: validation.map,
+              snapshot: validation.snapshot,
+              observer,
+              kind,
+              x: target.x,
+              y: target.y,
+              blueprint: false,
+              ...(isHostile !== undefined ? { isHostile: (f) => isHostile(observer, f) } : {}),
+              extraReservations: otherReservations,
+              freedHandles,
+            });
+            canDirectPlace = evaluation.code === 'ok';
+          }
+        }
+        nextBlueprint = !canDirectPlace;
+        nextActivate = !canDirectPlace;
+      }
       return {
         placements: s.placements.map((p) =>
           p.id === id
             ? {
                 ...p,
-                blueprint: toDormantBlueprint,
-                activate: false,
+                blueprint: nextBlueprint,
+                activate: nextActivate,
               }
             : p,
         ),
@@ -437,12 +506,15 @@ export const usePausePlanStore = create<PausePlanStore>((set, get) => ({
     }
     const nextHistory = s.history.slice(0, -1);
     switch (last.kind) {
-      case 'add_placement':
+      case 'add_placement': {
+        const nextPlacements = s.placements.filter((p) => p.id !== last.id);
         set({
-          placements: s.placements.filter((p) => p.id !== last.id),
+          placements: nextPlacements,
           history: nextHistory,
         });
+        clearStaleDraftInspector(nextPlacements);
         return true;
+      }
       case 'toggle_placement_mode':
         set({
           placements: s.placements.map((p) =>
@@ -516,21 +588,23 @@ export const usePausePlanStore = create<PausePlanStore>((set, get) => ({
       });
     }
     const flushTick = Number(client.snapshots().latest?.tick ?? 0);
+    const nextPlacements = s.placements.map((p) =>
+      p.flushed
+        ? p
+        : {
+            ...p,
+            flushed: true,
+            flushedAtTick: Math.max(p.queuedAtTick, flushTick),
+          },
+    );
     set({
-      placements: s.placements.map((p) =>
-        p.flushed
-          ? p
-          : {
-              ...p,
-              flushed: true,
-              flushedAtTick: Math.max(p.queuedAtTick, flushTick),
-            },
-      ),
+      placements: nextPlacements,
       cancels: [],
       activates: [],
       deactivates: [],
       history: [],
     });
+    clearStaleDraftInspector(nextPlacements);
   },
 
   pruneExecuted(currentTick) {
@@ -557,6 +631,7 @@ export const usePausePlanStore = create<PausePlanStore>((set, get) => ({
       deactivates: [],
       history: [],
     });
+    clearStaleDraftInspector([]);
   },
 }));
 
