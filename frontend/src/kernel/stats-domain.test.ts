@@ -800,4 +800,51 @@ describe('kernel modifier & unlock domains, SubjectTags, and snapshots', () => {
       probes['frontline_td:test.dom.extreme_faction'],
     );
   });
+
+  it('sanitizes NaN and Infinity in ctx.stat fast path identically to ctx.factionStat', () => {
+    const FloatStat = defineStat('frontline_td:test.dom.float_sanitize', {
+      min: -10,
+      max: 100,
+      quantize: 'none',
+    });
+    let h: EntityHandle = NULL_HANDLE;
+    const mod: SimModule = {
+      id: 'frontline_td:test.dom.sanitize',
+      install(builder) {
+        builder.onStart((ctx) => {
+          h = ctx.spawn([[Faction, { id: F1 }], [InWorld]]);
+        });
+        builder.probe('frontline_td:test.dom.ent_nan', (ctx) => {
+          const id = ctx.resolve(h);
+          return id === null ? -1 : ctx.stat(FloatStat, id, Number.NaN);
+        });
+        builder.probe('frontline_td:test.dom.fac_nan', (ctx) =>
+          ctx.factionStat(F1, FloatStat, Number.NaN),
+        );
+        builder.probe('frontline_td:test.dom.ent_inf', (ctx) => {
+          const id = ctx.resolve(h);
+          return id === null ? -1 : ctx.stat(FloatStat, id, Number.POSITIVE_INFINITY);
+        });
+        builder.probe('frontline_td:test.dom.fac_inf', (ctx) =>
+          ctx.factionStat(F1, FloatStat, Number.POSITIVE_INFINITY),
+        );
+        builder.probe('frontline_td:test.dom.ent_ninf', (ctx) => {
+          const id = ctx.resolve(h);
+          return id === null ? -1 : ctx.stat(FloatStat, id, Number.NEGATIVE_INFINITY);
+        });
+        builder.probe('frontline_td:test.dom.fac_ninf', (ctx) =>
+          ctx.factionStat(F1, FloatStat, Number.NEGATIVE_INFINITY),
+        );
+      },
+    };
+    const sim = createSimulation(baseConfig({ rngStreams: [] }), [mod]);
+    sim.step();
+    const p = sim.probes();
+    expect(p['frontline_td:test.dom.ent_nan']).toBe(0);
+    expect(p['frontline_td:test.dom.ent_nan']).toBe(p['frontline_td:test.dom.fac_nan']);
+    expect(p['frontline_td:test.dom.ent_inf']).toBe(0);
+    expect(p['frontline_td:test.dom.ent_inf']).toBe(p['frontline_td:test.dom.fac_inf']);
+    expect(p['frontline_td:test.dom.ent_ninf']).toBe(0);
+    expect(p['frontline_td:test.dom.ent_ninf']).toBe(p['frontline_td:test.dom.fac_ninf']);
+  });
 });

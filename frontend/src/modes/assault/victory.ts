@@ -6,9 +6,10 @@
 // match time limit ends in a draw. The rule never names factions.
 import type { EntityId } from '../../core/index';
 import { TICKS_PER_SECOND } from '../../core/index';
+import { Health } from '../../features/combat/sim/index';
 import { Core, Structure } from '../../features/construction/sim/index';
 import { Faction, InWorld } from '../../kernel/index';
-import type { SimModule, SystemContext } from '../../kernel/index';
+import type { SimModule } from '../../kernel/index';
 import {
   AssaultChannel,
   AssaultEliminated,
@@ -16,6 +17,8 @@ import {
   DirectorBreather,
   DirectorWaveCap,
 } from './protocol';
+import { createSharedSlot } from './shared-slot';
+import type { SharedSlot } from './shared-slot';
 
 const CHECK_PERIOD = 20;
 const DEFAULT_LIMIT_TICKS = 40 * 60 * TICKS_PER_SECOND;
@@ -31,18 +34,23 @@ export interface VictoryOutcome {
   readonly tick: number;
 }
 
+export type VictoryOutcomeSlot = SharedSlot<() => VictoryOutcome>;
+
+const UNENDED_OUTCOME: VictoryOutcome = { ended: false, winner: -1, tick: 0 };
+
+export function createVictoryOutcomeSlot(): VictoryOutcomeSlot {
+  return createSharedSlot<() => VictoryOutcome>(() => UNENDED_OUTCOME);
+}
+
 interface VictoryEnv {
   eliminated: Set<number>;
   ended: { winner: number; tick: number } | null;
 }
 
-const outcomeByCtx = new WeakMap<SystemContext, () => VictoryOutcome>();
-
-export function readVictoryOutcome(ctx: SystemContext): VictoryOutcome {
-  return outcomeByCtx.get(ctx)?.() ?? { ended: false, winner: -1, tick: 0 };
-}
-
-export function createVictoryModule(options: VictoryOptions = {}): SimModule {
+export function createVictoryModule(
+  options: VictoryOptions = {},
+  outcomeSlot?: VictoryOutcomeSlot,
+): SimModule {
   const limit = options.timeLimitTicks ?? DEFAULT_LIMIT_TICKS;
   return {
     id: 'frontline_td:assault.victory',
@@ -53,6 +61,7 @@ export function createVictoryModule(options: VictoryOptions = {}): SimModule {
         winner: env.ended?.winner ?? -1,
         tick: env.ended?.tick ?? 0,
       });
+      outcomeSlot?.bindProducer(readEnv);
 
       builder.bindStat(DirectorWaveCap, () => false);
       builder.bindStat(DirectorBreather, () => false);
@@ -71,15 +80,12 @@ export function createVictoryModule(options: VictoryOptions = {}): SimModule {
         },
       });
 
-      builder.snapshotChannel(AssaultChannel, (ctx) => {
-        outcomeByCtx.set(ctx, readEnv);
-        return {
-          ended: env.ended === null ? 0 : 1,
-          winner: env.ended?.winner ?? -1,
-          tick: env.ended?.tick ?? 0,
-          eliminated: [...env.eliminated].sort((a, b) => a - b),
-        };
-      });
+      builder.snapshotChannel(AssaultChannel, () => ({
+        ended: env.ended === null ? 0 : 1,
+        winner: env.ended?.winner ?? -1,
+        tick: env.ended?.tick ?? 0,
+        eliminated: [...env.eliminated].sort((a, b) => a - b),
+      }));
 
       builder.system({
         id: 'frontline_td:assault.victory.check',
@@ -87,7 +93,6 @@ export function createVictoryModule(options: VictoryOptions = {}): SimModule {
         everyTicks: CHECK_PERIOD,
         emits: [AssaultEliminated, AssaultEnded],
         run(ctx) {
-          outcomeByCtx.set(ctx, readEnv);
           if (env.ended !== null) {
             return;
           }
@@ -98,8 +103,20 @@ export function createVictoryModule(options: VictoryOptions = {}): SimModule {
             factions.some((o) => o !== f && ctx.isHostile(f, o)),
           );
           const core = new Map<number, number>();
+          const healthRead = ctx.read(Health);
+          const factionRead = ctx.read(Faction);
           for (const id of ctx.query([Structure, Core, Faction, InWorld])) {
-            const f = ctx.read(Faction).id[id as EntityId] ?? 0;
+            const eid = id as EntityId;
+            // Skip cores killed in this tick's resolve/despawn phase before
+            // tick-end structural removal so a core destroyed on the exact
+            // time-limit tick does not wrongly trigger a draw.
+            if (ctx.isPendingDespawn(eid)) {
+              continue;
+            }
+            if (ctx.has(Health, eid) && (healthRead.hp[eid] ?? 0) <= 0) {
+              continue;
+            }
+            const f = factionRead.id[eid] ?? 0;
             core.set(f, (core.get(f) ?? 0) + 1);
           }
           for (const f of participants) {

@@ -73,10 +73,12 @@ export function createSimClient(workerOrFactory: WorkerLike | (() => WorkerLike)
   let eventSeq = 0;
   const eventLog: ClientEvent[] = [];
   const listeners = new Set<() => void>();
-  let activeWorker: WorkerLike;
+  let activeWorker: WorkerLike | null = null;
   let hardFailed = false;
   let running = false;
   let activeSessionId = 0;
+  let lastNonZeroIndex = 1;
+  let speedSeq = 0;
 
   const clearBufferedState = (): void => {
     previous = null;
@@ -87,6 +89,8 @@ export function createSimClient(workerOrFactory: WorkerLike | (() => WorkerLike)
     latestInspection = null;
     eventSeq = 0;
     eventLog.length = 0;
+    lastNonZeroIndex = 1;
+    speedSeq = 0;
   };
 
   const notify = (): void => {
@@ -143,7 +147,8 @@ export function createSimClient(workerOrFactory: WorkerLike | (() => WorkerLike)
           latest = completed;
           pinnedTick = completed.tick;
           (globalThis as { __ftdCaptureTick?: number }).__ftdCaptureTick = pinnedTick;
-          worker.postMessage({ kind: 'set_speed', index: 0 });
+          speedSeq += 1;
+          worker.postMessage({ kind: 'set_speed', index: 0, speedSeq });
           notify();
           return;
         }
@@ -173,6 +178,13 @@ export function createSimClient(workerOrFactory: WorkerLike | (() => WorkerLike)
         return;
       }
       if (message.kind === 'stats') {
+        const acked = message.stats.ackedSpeedSeq;
+        if (acked !== undefined && acked < speedSeq) {
+          return;
+        }
+        if (pinnedTick === null && message.stats.speedIndex > 0) {
+          lastNonZeroIndex = message.stats.speedIndex;
+        }
         const stats =
           pinnedTick !== null
             ? { ...message.stats, tick: pinnedTick, tickRate: 0, paused: true }
@@ -187,7 +199,37 @@ export function createSimClient(workerOrFactory: WorkerLike | (() => WorkerLike)
     });
   };
 
-  attachWorker(typeof workerOrFactory === 'function' ? workerOrFactory() : workerOrFactory);
+  // Pre-constructed WorkerLike instances attach immediately (used by unit tests);
+  // factory functions defer Worker spawning until the first start()/restart()
+  // so Hub stays zero-idle-worker (ADR 0071).
+  if (typeof workerOrFactory !== 'function') {
+    attachWorker(workerOrFactory);
+  }
+
+  const ensureWorker = (): { worker: WorkerLike; spawned: boolean } => {
+    if (activeWorker !== null && !hardFailed) {
+      return { worker: activeWorker, spawned: false };
+    }
+    if (hardFailed) {
+      hardFailed = false;
+      if (typeof workerOrFactory === 'function') {
+        activeWorker?.terminate?.();
+        const fresh = workerOrFactory();
+        attachWorker(fresh);
+        return { worker: fresh, spawned: true };
+      }
+      if (activeWorker !== null) {
+        return { worker: activeWorker, spawned: false };
+      }
+    }
+    if (typeof workerOrFactory === 'function') {
+      const fresh = workerOrFactory();
+      attachWorker(fresh);
+      return { worker: fresh, spawned: true };
+    }
+    attachWorker(workerOrFactory);
+    return { worker: workerOrFactory, spawned: false };
+  };
 
   return {
     start(setup: MatchSetup): void {
@@ -195,32 +237,20 @@ export function createSimClient(workerOrFactory: WorkerLike | (() => WorkerLike)
       clearBufferedState();
       useRuntimeStore.getState().reset();
       running = true;
-      if (hardFailed) {
-        hardFailed = false;
-        if (typeof workerOrFactory === 'function') {
-          activeWorker.terminate?.();
-          attachWorker(workerOrFactory());
-        }
-      }
-      activeWorker.postMessage({ kind: 'start', setup, sessionId: activeSessionId });
+      const { worker } = ensureWorker();
+      worker.postMessage({ kind: 'start', setup, sessionId: activeSessionId });
     },
     restart(setup: MatchSetup): void {
       activeSessionId += 1;
       clearBufferedState();
       useRuntimeStore.getState().reset();
       running = true;
-      if (hardFailed) {
-        hardFailed = false;
-        if (typeof workerOrFactory === 'function') {
-          activeWorker.terminate?.();
-          attachWorker(workerOrFactory());
-          activeWorker.postMessage({ kind: 'start', setup, sessionId: activeSessionId });
-        } else {
-          activeWorker.postMessage({ kind: 'restart', setup, sessionId: activeSessionId });
-        }
-      } else {
-        activeWorker.postMessage({ kind: 'restart', setup, sessionId: activeSessionId });
-      }
+      const { worker, spawned } = ensureWorker();
+      worker.postMessage({
+        kind: spawned ? 'start' : 'restart',
+        setup,
+        sessionId: activeSessionId,
+      });
       notify();
     },
     stop(): void {
@@ -228,52 +258,66 @@ export function createSimClient(workerOrFactory: WorkerLike | (() => WorkerLike)
       running = false;
       clearBufferedState();
       useRuntimeStore.getState().reset();
-      activeWorker.postMessage({ kind: 'stop', sessionId: activeSessionId });
+      if (activeWorker !== null) {
+        activeWorker.postMessage({ kind: 'stop', sessionId: activeSessionId });
+      }
       notify();
     },
     isRunning(): boolean {
       return running;
     },
     submit(command: { type: string; payload: unknown }): void {
-      if (!running) {
+      if (!running || activeWorker === null) {
         return;
       }
       activeWorker.postMessage({ kind: 'command', command });
     },
     setSpeedIndex(index: number): void {
-      if (!running) {
+      if (!running || activeWorker === null) {
         return;
       }
+      if (index > 0) {
+        lastNonZeroIndex = index;
+      }
+      speedSeq += 1;
+      const seq = speedSeq;
       const stats = useRuntimeStore.getState().stats;
       if (stats !== null && pinnedTick === null) {
         useRuntimeStore.getState().setStats({
           ...stats,
           speedIndex: index,
           paused: index === 0,
+          ackedSpeedSeq: seq,
         });
       }
-      activeWorker.postMessage({ kind: 'set_speed', index });
+      activeWorker.postMessage({ kind: 'set_speed', index, speedSeq: seq });
     },
     togglePause(): void {
-      if (!running) {
+      if (!running || activeWorker === null) {
         return;
       }
+      speedSeq += 1;
+      const seq = speedSeq;
       const stats = useRuntimeStore.getState().stats;
       if (stats !== null && pinnedTick === null) {
         const paused = !stats.paused;
+        if (paused && stats.speedIndex > 0) {
+          lastNonZeroIndex = stats.speedIndex;
+        }
         useRuntimeStore.getState().setStats({
           ...stats,
           paused,
-          speedIndex: paused ? 0 : stats.speedIndex > 0 ? stats.speedIndex : 1,
+          speedIndex: paused ? 0 : lastNonZeroIndex,
+          ackedSpeedSeq: seq,
         });
       }
-      activeWorker.postMessage({ kind: 'toggle_pause' });
+      activeWorker.postMessage({ kind: 'toggle_pause', speedSeq: seq });
     },
     snapshots(): SnapshotPair {
       return { previous, latest, receivedAt, intervalMs };
     },
     inspect(handle: EntityHandle | null): void {
-      if (!running) {
+      if (!running || activeWorker === null) {
         return;
       }
       activeWorker.postMessage({ kind: 'inspect', handle });

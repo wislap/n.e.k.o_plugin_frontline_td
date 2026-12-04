@@ -39,7 +39,12 @@ type Dict = Record<string, Serializable>;
 // serialize() must be called at a tick boundary: the structural queue is
 // empty there by construction; anything else is a bug.
 export function serializeState(i: SimInternals): Serializable {
-  if (i.structural.length > 0 || i.pendingSpawns.size > 0 || i.cancelledSpawns.size > 0) {
+  if (
+    i.structural.length > 0 ||
+    i.pendingSpawns.size > 0 ||
+    i.pendingDespawns.size > 0 ||
+    i.cancelledSpawns.size > 0
+  ) {
     throw new Error('serialize() is only valid at a tick boundary');
   }
   const index = i.entityIndex;
@@ -178,7 +183,7 @@ export function serializeState(i: SimInternals): Serializable {
     },
     rng,
     layers,
-    changedLayers: [...i.lastChangedLayers],
+    changedLayers: [...i.lastChangedLayers].sort(),
     // Controller private states, keyed by faction ascending. Present as
     // an (often empty) object so the shape is stable for hashing.
     controllerStates: Object.fromEntries(
@@ -192,10 +197,10 @@ export function serializeState(i: SimInternals): Serializable {
     ),
     commands: {
       seq: i.commandSeq,
-      log: i.commandLogEntries.map(copyEnvelope),
+      log: i.commandLogEntries.map(serializeEnvelope),
       pending: i.pendingCommands.map((pending) => ({
         seq: pending.seq,
-        envelope: copyEnvelope(pending.envelope),
+        envelope: serializeEnvelope(pending.envelope),
       })),
     },
     moduleStates: Object.fromEntries(
@@ -224,12 +229,16 @@ function copySerializable<T extends Serializable>(value: T): T {
   return value;
 }
 
-function copyEnvelope(envelope: CommandEnvelope): {
-  tick: number;
-  issuer: number;
-  type: string;
-  payload: Serializable;
-} {
+function serializeEnvelope(envelope: CommandEnvelope): Dict {
+  return {
+    tick: envelope.tick,
+    issuer: envelope.issuer,
+    type: envelope.type,
+    payload: copySerializable(envelope.payload as Serializable),
+  };
+}
+
+function copyEnvelope(envelope: CommandEnvelope): CommandEnvelope {
   return {
     tick: envelope.tick,
     issuer: envelope.issuer,
@@ -354,18 +363,22 @@ export function restoreState(i: SimInternals, raw: Serializable): void {
       seq: saved_channel.seq,
       readers: [...saved_channel.readers],
       cursors: { ...saved_channel.cursors },
-      entries: saved_channel.entries.map((entry) => ({ ...entry })),
+      entries: saved_channel.entries.map((entry) => ({
+        ...entry,
+        payload: copySerializable(entry.payload),
+      })),
     };
     i.channels.set(type, channel);
   }
   i.tickEvents = state.tickEvents.map((event) => ({
     type: event.type,
     tick: event.tick,
-    payload: event.payload,
+    payload: copySerializable(event.payload),
   }));
   i.scheduleSeq = state.scheduled.seq;
   i.scheduled = state.scheduled.queue.map((effect) => ({
     ...effect,
+    params: copySerializable(effect.params),
     handles: [...effect.handles] as EntityHandle[],
   }));
 
@@ -404,10 +417,10 @@ export function restoreState(i: SimInternals, raw: Serializable): void {
     }
   }
   i.commandSeq = state.commands.seq;
-  i.commandLogEntries = state.commands.log.map((entry) => entry);
+  i.commandLogEntries = state.commands.log.map((entry) => copyEnvelope(entry));
   i.pendingCommands = state.commands.pending.map((pending) => ({
     seq: pending.seq,
-    envelope: pending.envelope,
+    envelope: copyEnvelope(pending.envelope),
   }));
 
   for (const id of Object.keys(state.moduleStates)) {
@@ -418,7 +431,7 @@ export function restoreState(i: SimInternals, raw: Serializable): void {
   for (const [id, hooks] of i.moduleStates) {
     const data = state.moduleStates[id];
     if (data !== undefined) {
-      hooks.load(data);
+      hooks.load(copySerializable(data));
     }
   }
   // Reset layer-dirty flags after moduleStates.load() so mirroring saved
@@ -434,7 +447,7 @@ export function restoreState(i: SimInternals, raw: Serializable): void {
   for (const controller of i.controllers) {
     const data = savedControllers[String(controller.faction)];
     if (data !== undefined) {
-      controller.load?.(data);
+      controller.load?.(copySerializable(data));
     }
   }
 }

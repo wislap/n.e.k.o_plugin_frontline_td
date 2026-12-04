@@ -35,6 +35,10 @@ export interface WorkerHandlerOptions {
   post: (message: WorkerToMain, transfer?: Transferable[]) => void;
   resolve: ResolveFn;
   now: () => number;
+  // Optional lifecycle callback fired when the handler transitions between
+  // active (live host needing pump) and idle (host === null or crashed),
+  // letting the worker entry point clear its 16 ms timer while idle.
+  onActiveChange?: (active: boolean) => void;
 }
 
 const STATS_INTERVAL_MS = 250;
@@ -42,13 +46,15 @@ const STATS_INTERVAL_MS = 250;
 export function createWorkerHandler(options: WorkerHandlerOptions): {
   onMessage(msg: unknown): void;
   pump(): void;
+  isActive(): boolean;
 } {
-  const { post, resolve, now } = options;
+  const { post, resolve, now, onActiveChange } = options;
   let host: SimHost | null = null;
   let started = false;
   // A pump exception crashes the match: stop advancing and report once
   // instead of throwing on every interval tick.
   let crashed = false;
+  let active = false;
   let lastStatsPost = 0;
   // Current inspect target; attached to every posted snapshot.
   let inspectHandle: EntityHandle | null = null;
@@ -59,11 +65,23 @@ export function createWorkerHandler(options: WorkerHandlerOptions): {
   let lastPostedUnlockEpoch: number | null = null;
   let activeSessionId = 0;
 
-  function postError(message: string, launchFailed = false): void {
+  function setActive(next: boolean): void {
+    if (active === next) {
+      return;
+    }
+    active = next;
+    onActiveChange?.(next);
+  }
+
+  function postError(
+    message: string,
+    launchFailed = false,
+    sessionId: number = activeSessionId,
+  ): void {
     post(
       launchFailed
-        ? { kind: 'error', sessionId: activeSessionId, message, launchFailed: true }
-        : { kind: 'error', sessionId: activeSessionId, message },
+        ? { kind: 'error', sessionId, message, launchFailed: true }
+        : { kind: 'error', sessionId, message },
     );
   }
 
@@ -171,17 +189,21 @@ export function createWorkerHandler(options: WorkerHandlerOptions): {
     firstSnapshotPosted = false;
     lastPostedModEpoch = null;
     lastPostedUnlockEpoch = null;
+    setActive(false);
   }
 
   function launch(setup: unknown): void {
+    inspectHandle = null;
     const parsed = parseMatchSetup(setup);
     if (!parsed.ok) {
+      setActive(false);
       postError(`invalid match setup: ${parsed.errors.join('; ')}`, true);
       return;
     }
     try {
       const resolved = resolve(parsed.setup);
       if ('error' in resolved) {
+        setActive(false);
         postError(resolved.error, true);
         return;
       }
@@ -197,16 +219,27 @@ export function createWorkerHandler(options: WorkerHandlerOptions): {
       firstSnapshotPosted = false;
       lastPostedModEpoch = null;
       lastPostedUnlockEpoch = null;
+      setActive(true);
+      // Emit tick-0 snapshot unconditionally so pausing immediately after
+      // deploy/restart (or launching an already-ended sim) still delivers
+      // initial world state and enables inspect queries.
+      postSnapshot();
     } catch (error) {
       // Content/setup failures (bad map id, missing content) must reach
       // the main thread as an error message, not an uncaught throw.
       host = null;
+      inspectHandle = null;
       started = false;
+      setActive(false);
       postError(error instanceof Error ? error.message : String(error), true);
     }
   }
 
   return {
+    isActive(): boolean {
+      return active;
+    },
+
     onMessage(msg: unknown): void {
       if (typeof msg !== 'object' || msg === null || !('kind' in msg)) {
         postError('malformed worker message');
@@ -218,7 +251,7 @@ export function createWorkerHandler(options: WorkerHandlerOptions): {
         // single-worker postMessage is strictly FIFO, so out-of-order start/restart cannot arrive.
         case 'start':
           if (started) {
-            postError('received a second start message');
+            postError('received a second start message', true, message.sessionId);
             return;
           }
           activeSessionId = message.sessionId;
@@ -258,7 +291,7 @@ export function createWorkerHandler(options: WorkerHandlerOptions): {
             return;
           }
           try {
-            host.setSpeedIndex(message.index);
+            host.setSpeedIndex(message.index, message.speedSeq);
             const nowMs = now();
             lastStatsPost = nowMs;
             post({ kind: 'stats', sessionId: activeSessionId, stats: host.stats(nowMs) });
@@ -274,7 +307,7 @@ export function createWorkerHandler(options: WorkerHandlerOptions): {
             return;
           }
           try {
-            host.togglePause();
+            host.togglePause(message.speedSeq);
             const nowMs = now();
             lastStatsPost = nowMs;
             post({ kind: 'stats', sessionId: activeSessionId, stats: host.stats(nowMs) });
@@ -283,8 +316,11 @@ export function createWorkerHandler(options: WorkerHandlerOptions): {
           }
           return;
         case 'inspect':
+          if (host === null || crashed) {
+            return;
+          }
           inspectHandle = message.handle;
-          if (host !== null && !crashed && firstSnapshotPosted) {
+          if (firstSnapshotPosted) {
             post({
               kind: 'inspection',
               sessionId: activeSessionId,
@@ -308,6 +344,7 @@ export function createWorkerHandler(options: WorkerHandlerOptions): {
         }
       } catch (error) {
         crashed = true;
+        setActive(false);
         postError(error instanceof Error ? error.message : String(error));
         return;
       }

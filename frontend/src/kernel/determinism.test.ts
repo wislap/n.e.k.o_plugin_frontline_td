@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { MAX_GENERATION } from '../core/handle';
 import { handleId, hashCanonical } from '../core/index';
 import type { CommandEnvelope, EntityHandle, Serializable } from '../core/index';
 import { createBuilder, finalizeBuilder } from './builder';
@@ -281,5 +282,92 @@ describe('determinism (architecture §10)', () => {
     expect(() => restoreSimulation(cfg, [modA, modB], withUnknown)).toThrow(
       /unknown module state/i,
     );
+  });
+
+  it('sorts changedLayers in serializeState so write order does not diverge sim.hash()', () => {
+    const LayerA = defineGridLayer('frontline_td:test.sort.layer_a', 'u8', { perFaction: false });
+    const LayerB = defineGridLayer('frontline_td:test.sort.layer_b', 'u8', { perFaction: false });
+    const makeMod = (abFirst: boolean): SimModule => ({
+      id: 'frontline_td:test.sort_layers',
+      install(builder) {
+        const wA = builder.claimLayerWriter(LayerA);
+        const wB = builder.claimLayerWriter(LayerB);
+        builder.system({
+          id: 'frontline_td:test.sort_layers.sys',
+          phase: 'orders',
+          run(ctx) {
+            if (abFirst) {
+              ctx.writeLayer(wA)[0] = 1;
+              ctx.writeLayer(wB)[0] = 2;
+            } else {
+              ctx.writeLayer(wB)[0] = 2;
+              ctx.writeLayer(wA)[0] = 1;
+            }
+          },
+        });
+      },
+    });
+    const cfg = baseConfig({ grid: { width: 4, height: 4 }, controllers: [] });
+    const simA = createSimulation(cfg, [makeMod(true)]);
+    const simB = createSimulation(cfg, [makeMod(false)]);
+    simA.step();
+    simB.step();
+    expect((simA.serialize() as { changedLayers: string[] }).changedLayers).toEqual([
+      'frontline_td:test.sort.layer_a',
+      'frontline_td:test.sort.layer_b',
+    ]);
+    expect(simA.hash()).toBe(simB.hash());
+  });
+
+  it('deep-clones mutable payloads in restoreState so mutating the save object cannot alias live state', () => {
+    const makeStatefulMod = (): { mod: SimModule; read: () => { items: number[] } } => {
+      let state = { items: [1, 2] };
+      return {
+        read: () => state,
+        mod: {
+          id: 'frontline_td:test.deep_clone',
+          install(builder) {
+            builder.state('frontline_td:test.deep_clone', {
+              save: () => state,
+              load(data) {
+                state = data as { items: number[] };
+              },
+            });
+          },
+        },
+      };
+    };
+    const cfg = baseConfig({ grid: { width: 4, height: 4 }, controllers: [] });
+    const a = makeStatefulMod();
+    const simA = createSimulation(cfg, [a.mod]);
+    const saved = simA.serialize() as Record<string, Serializable> & {
+      moduleStates: Record<string, { items: number[] }>;
+    };
+    const b = makeStatefulMod();
+    const simB = restoreSimulation(cfg, [b.mod], saved);
+    const hashBefore = simB.hash();
+    // Mutate the original save object after restore; restored sim must be unaffected.
+    saved.moduleStates['frontline_td:test.deep_clone']?.items.push(999);
+    expect(b.read().items).toEqual([1, 2]);
+    expect(simB.hash()).toBe(hashBefore);
+  });
+
+  it('rejects saved entity generations above MAX_GENERATION and accepts MAX_GENERATION', () => {
+    const cfg = baseConfig({ grid: { width: 4, height: 4 }, controllers: [] });
+    const sim = createSimulation(cfg, []);
+    const baseSave = sim.serialize() as Record<string, Serializable> & {
+      entities: { maxId: number; alive: number[]; free: number[]; generations: number[] };
+    };
+    const atMax: Record<string, Serializable> = {
+      ...baseSave,
+      entities: { ...baseSave.entities, generations: [MAX_GENERATION] },
+    };
+    expect(() => restoreSimulation(cfg, [], atMax)).not.toThrow();
+
+    const overMax: Record<string, Serializable> = {
+      ...baseSave,
+      entities: { ...baseSave.entities, generations: [MAX_GENERATION + 1] },
+    };
+    expect(() => restoreSimulation(cfg, [], overMax)).toThrow(RangeError);
   });
 });

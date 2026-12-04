@@ -38,12 +38,14 @@ const FIRST_GATHER_TICK = 90 * TICKS_PER_SECOND;
 const GATHER_WINDOW_TICKS = 60 * TICKS_PER_SECOND;
 const GATHER_WINDOW_STEP = 10 * TICKS_PER_SECOND;
 const GATHER_WINDOW_MAX = 120 * TICKS_PER_SECOND;
+const MIN_GATHER_TICKS = 10 * TICKS_PER_SECOND;
 const BREATHER_TICKS = 45 * TICKS_PER_SECOND;
 const WAVE_TIMEOUT_TICKS = 150 * TICKS_PER_SECOND;
 const WAVE_CAP_BASE = 8;
 const WAVE_CAP_STEP = 4;
 const WAVE_CAP_MAX = 40;
 const GUARD_RADIUS = 10;
+const GUARD_STRENGTH = 6;
 const GARRISON_STRENGTH = 6;
 const GARRISON_RADIUS = 6;
 // Initial garrison formation range from the outpost centre (cells).
@@ -213,8 +215,27 @@ export function createDirectorController(options: DirectorOptions): Controller {
         return;
       }
 
-      // Guard squad: guard the hive centre once.
-      if (guard !== undefined && guard.order.kind === 'idle') {
+      const assigned = new Set(squads.flatMap((s) => s.members ?? []));
+
+      // Guard squad: recreate from unassigned non-raider monsters when the
+      // hive core is alive and the guard squad fell (or init creation was
+      // rejected); order it to guard the hive centre once.
+      if (guard === undefined) {
+        if (ownCore !== null) {
+          const pool = units.monsters.filter((m) => !assigned.has(m.handle)).map((m) => m.handle);
+          if (pool.length > 0) {
+            const picked = pool.slice(0, GUARD_STRENGTH);
+            input.issue(SquadsCreate.type, {
+              units: picked,
+              strength: GUARD_STRENGTH,
+              tag: GUARD_TAG,
+            });
+            for (const h of picked) {
+              assigned.add(h);
+            }
+          }
+        }
+      } else if (guard.order.kind === 'idle') {
         input.issue(SquadsOrder.type, {
           squad: guard.id,
           kind: 'guard',
@@ -228,7 +249,6 @@ export function createDirectorController(options: DirectorOptions): Controller {
       // unassigned non-raider pool (refill then happens through generic
       // reinforcement). Garrisons of fallen outposts are left alone —
       // they keep guarding and contest the ruin by presence.
-      const assigned = new Set(squads.flatMap((s) => s.members ?? []));
       for (const op of ownOutposts) {
         const g = byTag.get(garrisonTag(op.x, op.y));
         if (g === undefined) {
@@ -255,9 +275,27 @@ export function createDirectorController(options: DirectorOptions): Controller {
         }
       }
 
-      // Raider squad: advance on the nearest hostile non-warehouse
-      // logistics node; retarget when the node falls.
-      if (raid !== undefined) {
+      // Raider squad: recreate from unassigned raiders (or stray raiders
+      // pulled into the wave squad) when missing; advance on the nearest
+      // hostile non-warehouse logistics node and retarget when it falls.
+      const raiderHandles = new Set(units.raiders.map((r) => r.handle));
+      const freeRaiders = units.raiders.filter((r) => !assigned.has(r.handle)).map((r) => r.handle);
+      const strayWaveRaiders =
+        wave !== undefined ? (wave.members ?? []).filter((h) => raiderHandles.has(h)) : [];
+      if (raid === undefined) {
+        const raiderPool = [...freeRaiders, ...strayWaveRaiders].slice(0, 64);
+        if (raiderPool.length > 0) {
+          input.issue(SquadsCreate.type, {
+            units: raiderPool,
+            strength: raiderPool.length,
+            tag: RAID_TAG,
+          });
+          for (const h of raiderPool) {
+            assigned.add(h);
+          }
+          raiderTarget = null;
+        }
+      } else {
         const target = nearest(raid.centroid, nodes);
         if (target !== null) {
           const moved =
@@ -275,17 +313,22 @@ export function createDirectorController(options: DirectorOptions): Controller {
             raiderTarget = { x: target.x, y: target.y };
           }
         }
-        // Pull newly spawned raiders out of the wave squad so raid
-        // reinforcement can keep it filled instead.
-        if (wave !== undefined) {
-          const raiderHandles = new Set(units.raiders.map((r) => r.handle));
-          const stray = (wave.members ?? []).filter((h) => raiderHandles.has(h));
-          if (stray.length > 0) {
-            input.issue(SquadsAssign.type, { squad: raid.id, units: stray });
+        // Pull newly spawned or stray wave raiders into the raid squad so
+        // raid strength tracks live raiders without admitting non-raiders.
+        const extra = [...freeRaiders, ...strayWaveRaiders];
+        if (extra.length > 0) {
+          const currentCount = raid.members?.length ?? 0;
+          const room = Math.max(0, 64 - currentCount);
+          const toAdd = extra.slice(0, room);
+          if (toAdd.length > 0) {
+            input.issue(SquadsAssign.type, { squad: raid.id, units: toAdd });
             input.issue(SquadsSetStrength.type, {
               squad: raid.id,
-              strength: Math.min(64, (raid.members?.length ?? 0) + stray.length),
+              strength: currentCount + toAdd.length,
             });
+            for (const h of toAdd) {
+              assigned.add(h);
+            }
           }
         }
       }
@@ -318,9 +361,10 @@ export function createDirectorController(options: DirectorOptions): Controller {
             GATHER_WINDOW_TICKS + GATHER_WINDOW_STEP * wavesDone,
             GATHER_WINDOW_MAX,
           );
-          // The window runs from the gather's start tick, not the decide
-          // tick the squad id resolved on.
-          launchTick = gatherStart + window;
+          // The window runs from gatherStart, clamped to at least
+          // MIN_GATHER_TICKS after input.tick so delayed wave creation never
+          // launches with zero warning or times out immediately.
+          launchTick = Math.max(input.tick + MIN_GATHER_TICKS, gatherStart + window);
           // Retake first: nearest capture ruin or hostile-held outpost;
           // otherwise the nearest hostile structure as before.
           const target = nearest(rally, retake) ?? nearest(rally, hostileAll) ?? rally;

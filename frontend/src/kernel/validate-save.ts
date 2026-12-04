@@ -1,3 +1,4 @@
+import { MAX_GENERATION } from '../core/handle';
 import type { FactionModifierEntry, FactionModifierInput } from '../core/index';
 import { getStatDef, parseContentId } from '../core/index';
 import { canonicalizeModifierEntries, canonicalizeUnlocks } from './domains';
@@ -11,7 +12,6 @@ export type EntitySave = {
   data: Record<string, Record<string, Record<string, number>>>;
 };
 
-const MAX_U32 = 4294967295;
 const MAX_MODIFIER_EPOCH = 0xfffffffe;
 const MAX_TAG_SETS = 65536;
 
@@ -238,8 +238,10 @@ export function validateEntitySave(rawEntities: unknown): EntitySave {
   }
   for (let idx = 0; idx < generations.length; idx++) {
     const g: unknown = generations[idx];
-    if (typeof g !== 'number' || !Number.isInteger(g) || g < 0 || g > MAX_U32) {
-      throw new RangeError(`save generations[${idx}] must be a u32 integer, got ${String(g)}`);
+    if (typeof g !== 'number' || !Number.isInteger(g) || g < 0 || g > MAX_GENERATION) {
+      throw new RangeError(
+        `save generations[${idx}] must be an integer in 0..${MAX_GENERATION}, got ${String(g)}`,
+      );
     }
   }
   if (!isPlainObject(rawEntities['data'])) {

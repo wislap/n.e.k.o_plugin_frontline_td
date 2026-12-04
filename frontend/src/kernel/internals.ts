@@ -164,6 +164,7 @@ export interface SimInternals extends DomainInternals {
   queryCache: Map<string, Uint32Array>;
   structural: StructuralOp[];
   pendingSpawns: Set<number>;
+  pendingDespawns: Set<number>;
   structuralRevision: number;
 
   runState: {
@@ -308,6 +309,7 @@ export function createInternals(config: SimConfig): SimInternals {
     queryCache: new Map(),
     structural: [],
     pendingSpawns: new Set(),
+    pendingDespawns: new Set(),
     cancelledSpawns: new Set(),
     structuralRevision: 0,
     runState: null,

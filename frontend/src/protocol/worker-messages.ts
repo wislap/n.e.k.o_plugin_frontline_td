@@ -12,8 +12,8 @@ export type MainToWorker =
   | { kind: 'restart'; setup: unknown; sessionId: number }
   | { kind: 'stop'; sessionId: number }
   | { kind: 'command'; command: { type: string; payload: unknown } }
-  | { kind: 'set_speed'; index: number }
-  | { kind: 'toggle_pause' }
+  | { kind: 'set_speed'; index: number; speedSeq?: number }
+  | { kind: 'toggle_pause'; speedSeq?: number }
   // Selects the entity the worker inspects; null clears the target.
   | { kind: 'inspect'; handle: EntityHandle | null };
 
@@ -27,11 +27,14 @@ export interface RuntimeStats {
   tick: Tick;
   speedIndex: number;
   paused: boolean;
+  // Monotonic sequence number of the last speed/pause command applied by
+  // the worker for this session (0 before any speed/pause command).
+  ackedSpeedSeq?: number;
   // Ticks simulated in the last wall-clock second.
   tickRate: number;
   entityCount: number;
   systems: SystemTiming[];
-  // Registered sim probes (stock/units/waves/…); feeds the end screen.
+  // Registered sim probes (stock/units/waves/…); feeds debug/eval telemetry.
   probes: Record<string, number>;
 }
 

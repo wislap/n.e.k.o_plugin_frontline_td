@@ -32,7 +32,7 @@ import { Faction, InWorld, createSimulation, restoreSimulation } from '../../ker
 import type { SimConfig, SimModule } from '../../kernel/index';
 import { must } from '../../testing/index';
 import { AssaultChannel, MatchSummaryChannel, assaultModules } from './index';
-import { createVictoryModule, readVictoryOutcome } from './victory';
+import { createVictoryModule, createVictoryOutcomeSlot } from './victory';
 import { createAssaultSummaryModule } from './summary';
 
 const DB = loadContent();
@@ -464,10 +464,11 @@ describe('assault summary module', () => {
         });
       },
     };
+    const outcomeSlot = createVictoryOutcomeSlot();
     const sharedModules: SimModule[] = [
       coreSpawnMod,
-      createVictoryModule({ timeLimitTicks: 40 }),
-      createAssaultSummaryModule(DB, logistics, [F1, F2], readVictoryOutcome),
+      createVictoryModule({ timeLimitTicks: 40 }, outcomeSlot),
+      createAssaultSummaryModule(DB, logistics, [F1, F2], outcomeSlot),
       makeObjectiveEmitter(12),
     ];
     const sharedConfig: SimConfig = {
@@ -553,5 +554,91 @@ describe('assault summary module', () => {
     expect(finalSummary?.ended).toBe(true);
     expect(finalSummary?.winner).toBe(-1);
     expect(finalSummary?.tick).toBe(40);
+  });
+
+  it('declares survivor winner when last core is destroyed on the exact time-limit check tick', () => {
+    const { sim } = buildTestWorld({
+      starts: [
+        { faction: F1, structures: [{ kind: BASE.index, x: 2, y: 2 }] },
+        { faction: F2, structures: [{ kind: HIVE.index, x: 16, y: 2 }] },
+      ],
+      timeLimitTicks: 20,
+      // Kill F2's core on tick 20 itself (same tick as victory.check & timeLimitTicks).
+      extraModules: [makeCoreKiller(F2, 20)],
+    });
+    for (let t = 0; t <= 20; t++) {
+      sim.step();
+    }
+    const assault = readChannel(sim.snapshot(F1), AssaultChannel);
+    const summary = readChannel(sim.snapshot(F1), MatchSummaryChannel);
+    expect(assault?.ended).toBe(1);
+    expect(assault?.winner).toBe(F1);
+    expect(summary?.ended).toBe(true);
+    expect(summary?.winner).toBe(F1);
+    expect(summary?.factions.find((f) => f.faction === F2)?.lowestCoreHpBp).toBe(-1);
+  });
+
+  it('works regardless of victory/summary registration order and shares waves probe with summary', () => {
+    const terrain = createTerrainModule(MAP.grid, DB.surfaces.list);
+    const logistics = createLogisticsModule(DB, terrain.api, {
+      starts: [],
+      healthBp: healthFraction,
+    });
+    const coreSpawnMod: SimModule = {
+      id: 'frontline_td:test.summary.rev_cores',
+      install(builder) {
+        builder.ownComponent(Structure);
+        builder.ownComponent(Core);
+        builder.onStart((ctx) => {
+          ctx.spawn([[Structure], [Core], [Faction, { id: F1 }], [InWorld]]);
+          ctx.spawn([[Structure], [Core], [Faction, { id: F2 }], [InWorld]]);
+        });
+      },
+    };
+    const outcomeSlot = createVictoryOutcomeSlot();
+    // Register summary BEFORE victory (reversed order): explicit slot pairing must still work.
+    const reversedMods: SimModule[] = [
+      coreSpawnMod,
+      createAssaultSummaryModule(DB, logistics, [F1, F2], outcomeSlot),
+      createVictoryModule({ timeLimitTicks: 20 }, outcomeSlot),
+      makeObjectiveEmitter(0),
+    ];
+    const cfg: SimConfig = {
+      seed: 1,
+      factions: [
+        { id: F1, vision: 'omniscient' },
+        { id: F2, vision: 'omniscient' },
+      ],
+      relations: [{ a: F1, b: F2, relation: 'hostile' }],
+      grid: { width: W, height: H },
+      rngStreams: [],
+      controllers: [],
+    };
+    const sim = createSimulation(cfg, reversedMods);
+    for (let t = 0; t <= 20; t++) {
+      sim.step();
+    }
+    const saved = sim.serialize();
+    // Restore ended sim and immediately read MatchSummaryChannel without stepping first.
+    const restored = restoreSimulation(cfg, reversedMods, saved);
+    const summary = readChannel(restored.snapshot(F1), MatchSummaryChannel);
+    expect(summary?.ended).toBe(true);
+    expect(summary?.winner).toBe(-1);
+
+    // Also verify assault.waves probe matches MatchSummary wavesLaunched via assaultModules.
+    const w = buildTestWorld({
+      starts: [
+        { faction: F1, structures: [{ kind: BASE.index, x: 2, y: 2 }] },
+        { faction: F2, structures: [{ kind: HIVE.index, x: 16, y: 2 }] },
+      ],
+      timeLimitTicks: 20,
+      extraModules: [makeObjectiveEmitter(0)],
+    });
+    for (let t = 0; t <= 20; t++) {
+      w.sim.step();
+    }
+    expect(w.sim.probes()[`frontline_td:assault.waves.f${F2}`]).toBe(2);
+    const wRestored = restoreSimulation(w.config, w.modules, w.sim.serialize());
+    expect(wRestored.probes()[`frontline_td:assault.waves.f${F2}`]).toBe(2);
   });
 });

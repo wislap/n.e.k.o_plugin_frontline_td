@@ -175,5 +175,26 @@ describe('createSimHost', () => {
     expect(stats.paused).toBe(false);
     expect(stats.tickRate).toBeGreaterThan(0);
     expect(stats.entityCount).toBe(0);
+    expect(stats.ackedSpeedSeq).toBe(0);
+  });
+
+  it('tracks monotonic ackedSpeedSeq across setSpeedIndex and togglePause', () => {
+    const { host } = makeHost();
+    expect(host.ackedSpeedSeq).toBe(0);
+    host.setSpeedIndex(2, 1);
+    expect(host.ackedSpeedSeq).toBe(1);
+    expect(host.stats(0).ackedSpeedSeq).toBe(1);
+    host.togglePause(2);
+    expect(host.paused).toBe(true);
+    expect(host.ackedSpeedSeq).toBe(2);
+    // Out-of-range index throws before advancing ackedSpeedSeq.
+    expect(() => {
+      host.setSpeedIndex(99, 5);
+    }).toThrow(RangeError);
+    expect(host.ackedSpeedSeq).toBe(2);
+    host.togglePause(3);
+    expect(host.paused).toBe(false);
+    expect(host.speedIndex).toBe(2);
+    expect(host.stats(50).ackedSpeedSeq).toBe(3);
   });
 });
