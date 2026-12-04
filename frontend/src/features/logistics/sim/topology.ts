@@ -49,8 +49,10 @@ export interface FactionTopo {
   // Road-layer version the link multipliers were computed against.
   roadV: number;
   // Cells whose blocking could change this topology (ADR 0030): every
-  // link polyline cell and every node ring cell. Blocking elsewhere can
-  // only lengthen distances, which changes no ring, link or path.
+  // link polyline cell, both orthogonal flank cells of every diagonal
+  // link step (terrain.stepCost forbids diagonal corner-cutting), and
+  // every node ring cell. Blocking elsewhere can only lengthen distances,
+  // which changes no ring, link or path.
   sensitive: Uint8Array;
 }
 
@@ -249,9 +251,22 @@ export function buildFactionTopo(
       sensitive[c] = 1;
     }
   }
+  const w = terrain.width;
   for (const link of links) {
-    for (const c of link.cells) {
+    for (let k = 0; k < link.cells.length; k++) {
+      const c = link.cells[k] as number;
       sensitive[c] = 1;
+      if (k > 0) {
+        const prev = link.cells[k - 1] as number;
+        const x0 = prev % w;
+        const y0 = (prev / w) | 0;
+        const x1 = c % w;
+        const y1 = (c / w) | 0;
+        if (x0 !== x1 && y0 !== y1) {
+          sensitive[y0 * w + x1] = 1;
+          sensitive[y1 * w + x0] = 1;
+        }
+      }
     }
   }
 

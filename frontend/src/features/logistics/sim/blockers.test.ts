@@ -7,13 +7,14 @@
 import { describe, expect, it } from 'vitest';
 import type { ResolvedSurface } from '../../../content/index';
 import { contentId } from '../../../core/index';
+import { restoreSimulation } from '../../../kernel/index';
 import type { TerrainGrid } from '../../terrain/content';
 import { createTerrainApi } from '../../terrain/sim/index';
 import type { TerrainApi } from '../../terrain/sim/index';
 import { ringCells } from './ring-search';
 import { buildFactionTopo } from './topology';
 import type { FactionTopo, TopoNode } from './topology';
-import { CYCLE, DB, makeWorld, nodeParts, run } from './test-world';
+import { CYCLE, DB, buildWorld, makeWorld, nodeParts, run } from './test-world';
 
 const CLS = DB.movementClasses.byId('frontline_td:ground')?.index ?? 0;
 // Same minimal surface pair as test-world: index 0 ground (cost 10),
@@ -245,5 +246,51 @@ describe('selective topology dirtying on blockers', () => {
     world.terrain.setBlocked([{ x: 10, y: 1 }], true);
     run(world.sim, CYCLE);
     expect(linkShape()).toEqual(initial);
+  });
+
+  it('marks orthogonal flank cells of diagonal links in topo.sensitive and matches save/restore hash (P0-06)', () => {
+    const rows = Array.from({ length: 16 }, () => '.'.repeat(16));
+    const opts = {
+      rows,
+      entities: [
+        { parts: nodeParts(5, 5, { connect: 400, service: 4, vehicles: 2, warehouse: true }) },
+        { parts: nodeParts(8, 8, { connect: 400, service: 4, vehicles: 2 }) },
+      ],
+    };
+    const wA = buildWorld(opts);
+    wA.open();
+    run(wA.sim, CYCLE);
+    const linksBefore = wA.network(1).links;
+    expect(linksBefore.a.length).toBe(1);
+    const cellsBefore = [...linksBefore.pathCells];
+    // Find a diagonal step along the link polyline and block one of its orthogonal flanks.
+    let flank: { x: number; y: number } | null = null;
+    for (let k = 1; k < cellsBefore.length; k++) {
+      const prev = cellsBefore[k - 1] ?? 0;
+      const cur = cellsBefore[k] ?? 0;
+      const x0 = prev % 16;
+      const y0 = (prev / 16) | 0;
+      const x1 = cur % 16;
+      const y1 = (cur / 16) | 0;
+      if (x0 !== x1 && y0 !== y1) {
+        flank = { x: x1, y: y0 };
+        break;
+      }
+    }
+    expect(flank).not.toBeNull();
+    if (flank === null) {
+      return;
+    }
+
+    wA.terrain.setBlocked([flank], true);
+    run(wA.sim, CYCLE);
+    const saved = wA.sim.serialize();
+    const wB = buildWorld(opts);
+    const restored = restoreSimulation(wB.config, wB.modules, saved);
+    wB.attach(restored);
+    run(wA.sim, CYCLE);
+    run(restored, CYCLE);
+    expect(restored.hash()).toBe(wA.sim.hash());
+    expect([...wB.network(1).links.pathCells]).toEqual([...wA.network(1).links.pathCells]);
   });
 });

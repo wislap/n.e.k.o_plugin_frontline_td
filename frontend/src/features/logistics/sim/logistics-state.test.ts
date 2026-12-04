@@ -1220,4 +1220,121 @@ describe('logistics state', () => {
     expect(floorClamped).toEqual({ cap: 1, amt: 1 });
     expect(siteRaw).toEqual({ cap: 0, amt: 4000 });
   });
+
+  it('skips pending-despawn entities during logistics.allocate so dying stores never drain stock (P1-02)', () => {
+    const w = buildWorld({
+      rows: FLAT,
+      entities: [
+        { parts: nodeParts(4, 4, WAREHOUSE) },
+        {
+          parts: consumerParts(10, 4, storeInit([demandSlot(ENERGY, 5000, CARGO_CONSTRUCTION)])),
+        },
+      ],
+      starts: [{ faction: F1, stock: new Map([[ENERGY, 10]]) }],
+    });
+    // Despawn consumer in cleanup (Phase 6) on tick 0 BEFORE logistics.allocate (Phase 7).
+    w.modules.push({
+      id: 'frontline_td:test.kill_before_alloc',
+      install(builder) {
+        builder.system({
+          id: 'frontline_td:test.kill_before_alloc.sys',
+          phase: 'cleanup',
+          run(ctx) {
+            if (ctx.tick === 0) {
+              ctx.despawn(w.handles[1] ?? (0 as EntityHandle));
+            }
+          },
+        });
+      },
+    });
+    w.open();
+    run(w.sim, 2);
+    // Warehouse stock must remain intact at 10,000 milli.
+    expect(w.network().stock[ENERGY]).toBe(10_000);
+  });
+
+  it('validates node handles in networkSnapshot, refreshes coverage & linkPath mid-cycle on death/demolish/completion (P1-04)', () => {
+    let phase: 'idle' | 'kill' | 'recycle' | 'demolish' | 'done' = 'idle';
+    let recycledHandle: EntityHandle = 0 as EntityHandle;
+    let coveredAfterKill = true;
+    let linkAfterDemolish: LinkPath | null = null;
+    let linkAfterComplete: LinkPath | null = null;
+    let ucWRef: ReturnType<Parameters<SimModule['install']>[0]['claimWriter']> | null = null;
+    const depot = DB.structures.byId('frontline_td:supply_depot');
+    expect(depot).toBeDefined();
+    if (depot === undefined) {
+      return;
+    }
+
+    const w = buildWorld({
+      rows: FLAT,
+      entities: [
+        { parts: nodeParts(4, 4, WAREHOUSE) },
+        { parts: nodeParts(20, 4, { connect: 400, service: 8, vehicles: 8 }) },
+        { parts: structureParts(depot, 28, 4, 'site', 0) },
+      ],
+      starts: [{ faction: F1, stock: new Map([[ENERGY, 100]]) }],
+    });
+    w.modules.push({
+      id: 'frontline_td:test.mid_cycle_node_lifecycle',
+      install(builder) {
+        const ucW = builder.claimWriter(UnderConstruction);
+        ucWRef = ucW;
+        builder.system({
+          id: 'frontline_td:test.mid_cycle_node_lifecycle.sys',
+          phase: 'command',
+          run(ctx) {
+            if (ctx.tick === 3) {
+              // Complete the depot site at (34,4) mid-cycle (tick 3).
+              ctx.removeComponent(ucW, w.handles[2] ?? (0 as EntityHandle));
+            } else if (ctx.tick === 4) {
+              // Immediately on tick 4 (mid-cycle), linkPath must see the newly completed depot!
+              linkAfterComplete = w.logistics.linkPath(
+                ctx,
+                F1,
+                Number(w.handles[1]),
+                Number(w.handles[2]),
+              );
+              // Start demolishing node 1 by adding UnderConstruction.
+              ctx.addComponent(ucW, w.handles[1] ?? (0 as EntityHandle));
+              phase = 'demolish';
+            } else if (ctx.tick === 5 && phase === 'demolish') {
+              // Demolishing node 1 must be rejected by linkPath immediately mid-cycle.
+              linkAfterDemolish = w.logistics.linkPath(
+                ctx,
+                F1,
+                Number(w.handles[0]),
+                Number(w.handles[1]),
+              );
+              // Kill node 1.
+              ctx.despawn(w.handles[1] ?? (0 as EntityHandle));
+              phase = 'recycle';
+            } else if (ctx.tick === 6 && phase === 'recycle') {
+              // Spawn an unrelated mover recycling node 1's raw EntityId!
+              recycledHandle = ctx.spawn([
+                [Faction, { id: 1 }],
+                [InWorld],
+                ...moverParts(6, 6, storeInit([])),
+              ]);
+              // Coverage at (20, 10) (only covered by dead node 1, outside WH service 15? (20-4)=16 > 15!)
+              coveredAfterKill = w.logistics.covered(ctx, F1, 20, 10);
+              phase = 'done';
+            }
+          },
+        });
+      },
+    });
+    w.open();
+    run(w.sim, 8);
+    expect(ucWRef).not.toBeNull();
+    expect(linkAfterComplete).not.toBeNull();
+    expect(linkAfterDemolish).toBeNull();
+    expect(coveredAfterKill).toBe(false);
+    // networkSnapshot must NEVER emit the recycled unrelated mover's handle in place of dead node 1!
+    const net = w.network();
+    expect([...net.nodes.handles]).not.toContain(Number(recycledHandle));
+    // ServiceLayer in snapshot also cleared dead node 1's exclusive cell (20, 10).
+    const serviceLayer = w.sim.snapshot(F1).layers[`frontline_td:logistics.service#1`];
+    expect(serviceLayer?.[10 * W + 20]).toBe(0);
+  });
 });

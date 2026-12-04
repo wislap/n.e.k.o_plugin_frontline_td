@@ -38,6 +38,22 @@ function spawnRoadSegment(
   pid: number,
 ): void {
   const lvl = env.db.logistics.roadLevels[p.level];
+  // Re-filter remaining cells against live road levels so concurrent
+  // overlapping road upgrades never double-charge already-paved cells.
+  const startIdx = p.next * env.db.logistics.segmentCells;
+  if (startIdx < p.cells.length) {
+    let write = startIdx;
+    for (let k = startIdx; k < p.cells.length; k++) {
+      const cell = p.cells[k] ?? 0;
+      if (env.logistics.roadLevel(cell) < p.level) {
+        p.cells[write] = cell;
+        p.cum[write] = p.cum[k] ?? 0;
+        write += 1;
+      }
+    }
+    p.cells.length = write;
+    p.cum.length = write;
+  }
   const { start, cells } = segmentSpan(env, p);
   if (lvl === undefined || cells.length === 0) {
     env.projects.delete(pid);
@@ -100,6 +116,7 @@ export function cancelRoadSegment(
     pos.y[id] ?? 0,
     siteRefund(ctx, id),
   );
+  env.pendingDespawn.add(id);
   endProjectOfSegment(env, ctx, id);
   ctx.despawn(handle);
 }
@@ -211,8 +228,8 @@ export function registerRoads(
 
   // Per tick: segment build progress capped by delivered materials; on
   // completion pave the segment cells and spawn the next segment (or end
-  // the project). A dead upstream node leaves the segment's FixedAttach
-  // dangling -> logistics reports `disconnected` and progress waits.
+  // the project). A dead upstream node can never revive (generational handle),
+  // so abort and clean up the project + refund any delivered materials.
   builder.system({
     id: 'frontline_td:construction.road_progress',
     phase: 'construction',
@@ -222,13 +239,18 @@ export function registerRoads(
       const cons = ctx.write(env.constructionW);
       const w = env.terrain.width;
       for (const id of ctx.query([Construction, RoadSegment])) {
+        if (ctx.isPendingDespawn(id as EntityId)) {
+          continue;
+        }
         const pi = ctx.read(RoadSegment).project[id] ?? -1;
         const p = env.projects.get(pi);
         const handle = ctx.handleOf(id as EntityId);
         if (p === undefined || handle === null) {
           continue;
         }
-        if (!ctx.isValid(p.upstream as EntityHandle)) {
+        const upstreamId = ctx.resolve(p.upstream as EntityHandle);
+        if (upstreamId === null || ctx.isPendingDespawn(upstreamId)) {
+          cancelRoadSegment(env, ctx, id, handle);
           continue;
         }
         const total = consR.total[id] ?? MILLI;
@@ -256,6 +278,13 @@ export function registerRoads(
           spawnRoadSegment(env, ctx, p, pi);
         } else {
           env.projects.delete(pi);
+        }
+      }
+      // Sweep any orphaned road project whose upstream node is no longer valid.
+      for (const [pid, p] of [...env.projects.entries()]) {
+        const up = ctx.resolve(p.upstream as EntityHandle);
+        if (up === null || ctx.isPendingDespawn(up)) {
+          env.projects.delete(pid);
         }
       }
     },

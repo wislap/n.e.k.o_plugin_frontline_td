@@ -2,9 +2,14 @@
 // missing inputs and on full outputs; miner placement requires its
 // deposit surface; recipes resolve by structure kind index.
 import { describe, expect, it } from 'vitest';
+import type { EntityHandle } from '../../../core/index';
 import { restoreSimulation } from '../../../kernel/index';
+import {
+  CargoCapacity,
+  LogisticsNetworkChannel,
+  type LogisticsNetwork,
+} from '../../logistics/protocol';
 import { CargoStore } from '../../logistics/sim/index';
-import { LogisticsNetworkChannel, type LogisticsNetwork } from '../../logistics/protocol';
 import { PlaceCommand } from '../../construction/protocol';
 import { PRODUCTION_INSPECTOR_ID, ProductionSpeed } from '../protocol';
 import {
@@ -197,5 +202,88 @@ describe('ProductionSpeed stat and save/restore parity', () => {
     expect(wB.sim.hash()).toBe(wA.sim.hash());
     expect(wB.storeAmount(0, ORE)).toBe(1000);
     expect(wA.storeAmount(0, ORE)).toBe(1000);
+  });
+
+  it('completes 1-tick/high-speed crafts on the starting tick without extra delay (P2-04)', () => {
+    // Miner recipe is 40 ticks (40,000 milli-work). +3900% ProductionSpeed (rate_bp: 390000)
+    // yields 40,000 milli-work in 1 tick -> must complete on tick 0, deposit resolves on tick 1.
+    const w = makeWorld({
+      rows: FLAT,
+      entities: [{ parts: structureInit(MINER, 10, 10, stocked(10000, 0)) }],
+      modifiers: [
+        { stat: ProductionSpeed.id, op: 'rate_bp', value: 390000, source: 'test:instant_craft' },
+      ],
+    });
+    run(w, 2);
+    expect(w.storeAmount(0, ORE)).toBe(1000);
+  });
+
+  it('re-validates hasExportRoom before emitting DepositIntent when CargoCapacity shrinks mid-craft (P2-04)', () => {
+    // Miner starts with 19,000/20,000 ore (room for 1,000). Mid-craft on tick 10,
+    // CargoCapacity shrinks by -50% (cap becomes 10,000, amt clamped to 10,000 -> 0 room!).
+    // Craft must hold at 100% without clipping output, then complete when capacity restores.
+    let shrinkActive = false;
+    const w = buildWorld({
+      rows: FLAT,
+      entities: [{ parts: structureInit(MINER, 10, 10, stocked(10000, 19000)) }],
+    });
+    w.modules.push({
+      id: 'frontline_td:test.cap_shrink',
+      install(builder) {
+        const modW = builder.claimModifierDomain('test:cap_shrink');
+        builder.system({
+          id: 'frontline_td:test.cap_shrink.sys',
+          phase: 'command',
+          run(ctx) {
+            if (ctx.tick === 10 && !shrinkActive) {
+              shrinkActive = true;
+              ctx.setModifierDomain(modW, F1, [
+                { stat: CargoCapacity.id, op: 'mult_bp', value: -5000, source: 'test:shrink' },
+              ]);
+            } else if (ctx.tick === 45 && shrinkActive) {
+              shrinkActive = false;
+              ctx.clearModifierDomain(modW, F1);
+            }
+          },
+        });
+      },
+    });
+    w.open();
+    // Run to tick 43 (past 40-tick recipe while export cap is full at 10,000/10,000).
+    run(w, 43);
+    expect(w.storeAmount(0, ORE)).toBe(10000);
+    const stalled = w.inspect(0, PRODUCTION_INSPECTOR_ID) as { state: string; progress: number };
+    expect(stalled.state).toBe('output_full');
+    expect(stalled.progress).toBe(40);
+    // Restore capacity at tick 45 -> craft immediately deposits the held 1,000 ore!
+    run(w, 5);
+    expect(w.storeAmount(0, ORE)).toBe(11000);
+  });
+
+  it('skips pending-despawn producers in production.craft (P1-02)', () => {
+    // Kill miner in Phase 6 cleanup on its 40th tick (tick 39, before Phase 8 craft).
+    const w = buildWorld({
+      rows: FLAT,
+      entities: [{ parts: structureInit(MINER, 10, 10, stocked(10000, 0)) }],
+    });
+    w.modules.push({
+      id: 'frontline_td:test.kill_producer_on_complete',
+      install(builder) {
+        builder.system({
+          id: 'frontline_td:test.kill_producer_on_complete.sys',
+          phase: 'cleanup',
+          run(ctx) {
+            if (ctx.tick === 39) {
+              ctx.despawn(w.handles[0] ?? (0 as EntityHandle));
+            }
+          },
+        });
+      },
+    });
+    w.open();
+    run(w, 39);
+    // Step tick 39: miner despawns in cleanup -> craft skips it -> no DepositIntent emitted.
+    w.sim.step();
+    expect(w.sim.snapshot(F1).events).toEqual([]);
   });
 });

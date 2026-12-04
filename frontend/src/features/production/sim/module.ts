@@ -89,6 +89,9 @@ export function createProductionModule(db: ContentDb): SimModule {
           const pos = ctx.read(Position);
           const fac = ctx.read(Faction);
           for (const id of ctx.query([Producer, InWorld, CargoStore], OPERATIONAL_EXCLUDE)) {
+            if (ctx.isPendingDespawn(id as EntityId)) {
+              continue;
+            }
             const kind = db.structures.byIndex(prodR.kind[id] ?? 0);
             const recipe = kind?.producer;
             const handle = ctx.handleOf(id as EntityId);
@@ -108,10 +111,12 @@ export function createProductionModule(db: ContentDb): SimModule {
             const total = timeTicks * MILLI;
             const progress = prodR.progress[id] ?? 0;
             const stepWork = ctx.stat(ProductionSpeed, id as EntityId, MILLI);
+            let next: number;
             if (progress === 0) {
               const unitOutput = recipe.unitOutput;
+              let picked: ReturnType<typeof pickUnlockedUnit> = null;
               if (unitOutput !== undefined && unitOutput.length > 0) {
-                const picked = pickUnlockedUnit(
+                picked = pickUnlockedUnit(
                   db,
                   ctx,
                   toFactionId(fac.id[id] ?? 0),
@@ -120,9 +125,6 @@ export function createProductionModule(db: ContentDb): SimModule {
                 );
                 if (picked === null) {
                   continue;
-                }
-                if (picked.offset > 0) {
-                  prod.cycle[id] = picked.chosenIdx;
                 }
               }
               const ready =
@@ -135,6 +137,9 @@ export function createProductionModule(db: ContentDb): SimModule {
               if (!ready || stepWork <= 0) {
                 continue;
               }
+              if (picked !== null && picked.offset > 0) {
+                prod.cycle[id] = picked.chosenIdx;
+              }
               for (const input of recipe.inputs) {
                 ctx.emit(ConsumeIntent, {
                   handle: Number(handle),
@@ -142,40 +147,47 @@ export function createProductionModule(db: ContentDb): SimModule {
                   amount: input.milli,
                 });
               }
-              prod.progress[id] = Math.min(total, stepWork);
+              next = Math.min(total, stepWork);
             } else {
               if (stepWork <= 0) {
                 continue;
               }
-              const next = progress + stepWork;
-              if (next >= total) {
-                for (const output of recipe.outputs) {
-                  ctx.emit(DepositIntent, {
-                    handle: Number(handle),
-                    cargo: output.cargo,
-                    amount: output.milli,
-                  });
-                }
-                // Unit recipes emit a spawn intent per cycle; the exit
-                // point is the structure's bottom-edge centre and the
-                // units module spirals out from there.
-                const unitOutput = recipe.unitOutput;
-                if (unitOutput !== undefined && unitOutput.length > 0) {
-                  const currentIdx = (prodR.cycle[id] ?? 0) % unitOutput.length;
-                  const nextIdx = (currentIdx + 1) % unitOutput.length;
-                  ctx.emit(SpawnIntent, {
-                    faction: fac.id[id] ?? 0,
-                    kind: unitOutput[currentIdx] as string,
-                    x: pos.x[id] ?? 0,
-                    y: (pos.y[id] ?? 0) + kind.footprint.h / 2 + 0.5,
-                    source: Number(handle),
-                  });
-                  prod.cycle[id] = nextIdx;
-                }
-                prod.progress[id] = 0;
-              } else {
-                prod.progress[id] = next;
+              next = progress + stepWork;
+            }
+            if (next >= total) {
+              const canExport = recipe.outputs.every((output) =>
+                hasExportRoom(store, id, output.cargo, output.milli),
+              );
+              if (!canExport) {
+                prod.progress[id] = total;
+                continue;
               }
+              for (const output of recipe.outputs) {
+                ctx.emit(DepositIntent, {
+                  handle: Number(handle),
+                  cargo: output.cargo,
+                  amount: output.milli,
+                });
+              }
+              // Unit recipes emit a spawn intent per cycle; the exit
+              // point is the structure's bottom-edge centre and the
+              // units module spirals out from there.
+              const unitOutput = recipe.unitOutput;
+              if (unitOutput !== undefined && unitOutput.length > 0) {
+                const currentIdx = (prod.cycle[id] ?? 0) % unitOutput.length;
+                const nextIdx = (currentIdx + 1) % unitOutput.length;
+                ctx.emit(SpawnIntent, {
+                  faction: fac.id[id] ?? 0,
+                  kind: unitOutput[currentIdx] as string,
+                  x: pos.x[id] ?? 0,
+                  y: (pos.y[id] ?? 0) + kind.footprint.h / 2 + 0.5,
+                  source: Number(handle),
+                });
+                prod.cycle[id] = nextIdx;
+              }
+              prod.progress[id] = 0;
+            } else {
+              prod.progress[id] = next;
             }
           }
         },
@@ -232,14 +244,17 @@ export function createProductionModule(db: ContentDb): SimModule {
         const full = recipe.outputs
           .filter((output) => !hasExportRoom(store, id, output.cargo, output.milli))
           .map((output) => output.cargo);
+        const totalMilli = timeTicks * MILLI;
         const state: ProductionStateName =
-          progress > 0
-            ? 'producing'
-            : missing.length > 0
-              ? 'waiting_inputs'
-              : full.length > 0
-                ? 'output_full'
-                : 'ready';
+          progress >= totalMilli && full.length > 0
+            ? 'output_full'
+            : progress > 0
+              ? 'producing'
+              : missing.length > 0
+                ? 'waiting_inputs'
+                : full.length > 0
+                  ? 'output_full'
+                  : 'ready';
         const base = {
           state,
           progress: Math.min(timeTicks, floorDiv(progress, MILLI)),

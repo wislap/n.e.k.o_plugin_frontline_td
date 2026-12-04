@@ -737,7 +737,7 @@ describe('construction stats and milli-work', () => {
     run(w, (STATION.build?.timeTicks ?? 120) + 2);
     expect(w.structures().state[siteIdx]).toBe(3); // STATE_OPERATIONAL
 
-    // Zero-cost road segment starts progressing without stock, then stalls once upstream node dies.
+    // Zero-cost road segment starts progressing without stock, then aborts and cleans up once upstream node dies.
     w.issue(UpgradeLinksCommand.type, {
       links: [{ a: Number(w.handles[0]), b: Number(w.handles[1]) }],
       level: 1,
@@ -747,14 +747,13 @@ describe('construction stats and milli-work', () => {
     const progBeforeKill = w.sim.probes()['frontline_td:test.road_progress_milli'] ?? 0;
     expect(progBeforeKill).toBeGreaterThan(0);
 
-    // Destroy upstream node (BASE at w.handles[0]): road segment progress must stall completely!
+    // Destroy upstream node (BASE at w.handles[0]): road project must abort and clean up cleanly (P1-06).
     killUpstream = true;
-    run(w, 1);
-    const progAtKill = w.sim.probes()['frontline_td:test.road_progress_milli'] ?? 0;
+    run(w, 2);
+    expect(w.roadworks().segments.handles.length).toBe(0);
+    expect(w.roadworks().projects.built.length).toBe(0);
     run(w, 20);
-    const progAfter = w.sim.probes()['frontline_td:test.road_progress_milli'] ?? 0;
-    expect(progAfter).toBe(progAtKill);
-    expect(w.roadworks().segments.handles.length).toBe(1);
-    expect(w.roadworks().projects.built[0]).toBe(0);
+    expect(w.roadworks().segments.handles.length).toBe(0);
+    expect(w.roadworks().projects.built.length).toBe(0);
   });
 });

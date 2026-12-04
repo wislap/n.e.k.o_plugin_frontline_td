@@ -329,4 +329,24 @@ describe('VisionRange stat scaling', () => {
     expect(layer[0]).toBe(2);
     expect(layer[(W - 1) * W + (W - 1)]).toBe(2);
   });
+
+  it('drops dead memory entries against pre-downgrade visibility on mutual kill (P1-07 / H-EB-12)', () => {
+    // F1 scout at (25,30) sees F2 depot at (30,30). Both die on tick 6 (between
+    // tick 5 and tick 10 recomputes). Pre-downgrade cleanup must drop the dead
+    // depot before sight downgrades 2 -> 1 so no permanent phantom ghost remains.
+    const w = makeWorld({
+      starts: [robotStart(1, 25, 30), depotStart(2, 30, 30)],
+      extra: [despawnFirstMover(6), despawnStructure(DEPOT.index, 6)],
+    });
+    w.run(1);
+    expect(structureKinds(w.structures(F1), DEPOT.index)).toBe(1);
+    expect(structureKinds(w.memory(F1), DEPOT.index)).toBe(0);
+
+    // Step past tick 10 recompute: sight at (30,30) downgraded to 1 (fog),
+    // and VisionMemoryChannel must contain 0 phantom ghosts.
+    w.run(12);
+    expect(w.layer(F1)[30 * W + 30]).toBe(1);
+    expect(structureKinds(w.structures(F1), DEPOT.index)).toBe(0);
+    expect(structureKinds(w.memory(F1), DEPOT.index)).toBe(0);
+  });
 });

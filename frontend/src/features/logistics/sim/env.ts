@@ -54,10 +54,14 @@ export interface LogisticsEnv {
   layerW: GridLayerWriter;
   // Derived topology per faction (never serialized).
   topos: Map<number, FactionTopo>;
-  // Node entity ids behind each faction's topology (change detection).
-  topoNodeIds: Map<number, number[]>;
+  // Node entity handles behind each faction's topology (change detection; generational).
+  topoNodeHandles: Map<number, number[]>;
   // Pure in-memory post-restore hydration for views/queries before the next cycle.
   ensureToposHydrated(ctx: SystemContext): void;
+  // Pure read-only up-to-date topology for mid-cycle queries without perturbing cycle state.
+  freshTopo(ctx: SystemContext, faction: number): FactionTopo | undefined;
+  // Per-tick ServiceLayer sync when live operational nodes change mid-cycle.
+  syncServiceLayer(ctx: SystemContext): void;
   stateOf(faction: number): FactionState;
   attachOf(
     ctx: SystemContext,

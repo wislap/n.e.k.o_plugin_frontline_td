@@ -62,6 +62,8 @@ export interface LogisticsQueries {
   linkPath(ctx: SystemContext, faction: FactionId, a: number, b: number): LinkPathResult | null;
   // Pave cells at `level` in the road layer (never lowers).
   pave(cells: readonly { x: number; y: number }[], level: number): void;
+  // Current road level at flat cell index (live, immediately updated on pave).
+  roadLevel(cell: number): number;
 }
 
 // A serialized road project: pave `cells` in segment order, one live
@@ -151,7 +153,11 @@ export function ownStructureAt(
   const fac = ctx.read(Faction);
   const cons = ctx.read(Construction);
   for (const id of ctx.query([Structure, Faction, InWorld])) {
-    if ((fac.id[id] ?? 0) !== faction || env.pendingDespawn.has(id)) {
+    if (
+      (fac.id[id] ?? 0) !== faction ||
+      env.pendingDespawn.has(id) ||
+      ctx.isPendingDespawn(id as EntityId)
+    ) {
       continue;
     }
     if (
@@ -185,7 +191,11 @@ function ownDemolishingAt(
   const fac = ctx.read(Faction);
   const cons = ctx.read(Construction);
   for (const id of ctx.query([Structure, Faction, InWorld])) {
-    if ((fac.id[id] ?? 0) !== faction || env.pendingDespawn.has(id)) {
+    if (
+      (fac.id[id] ?? 0) !== faction ||
+      env.pendingDespawn.has(id) ||
+      ctx.isPendingDespawn(id as EntityId)
+    ) {
       continue;
     }
     const isDemolish =
@@ -265,17 +275,22 @@ export function placementView(
 // Is the cell inside a hostile operational structure's exclusion
 // radius? Non-node distance check at the placed footprint centre;
 // friendly structures and ruins (no Faction) never exclude.
-function hostileExclusionHit(
+// When `onlyVisible` is true and fog visibility is active, only excluders
+// with at least one visible footprint cell count (used to mask 'hostile_zone'
+// rejections so unseen enemy recaptures cannot be probed through fog).
+export function hostileExclusionHit(
   env: ConstructionEnv,
   ctx: SystemContext,
   faction: FactionId,
   x: number,
   y: number,
+  onlyVisible = false,
 ): boolean {
   const st = ctx.read(Structure);
   const fac = ctx.read(Faction);
+  const vis = onlyVisible ? env.visible : undefined;
   for (const id of ctx.query([Structure, Faction, InWorld])) {
-    if (ctx.has(UnderConstruction, id as EntityId)) {
+    if (ctx.has(UnderConstruction, id as EntityId) || ctx.isPendingDespawn(id as EntityId)) {
       continue;
     }
     const other = fac.id[id] ?? 0;
@@ -287,12 +302,47 @@ function hostileExclusionHit(
     if (kind === undefined || r === undefined) {
       continue;
     }
-    const cx = (st.x[id] ?? 0) + kind.footprint.w / 2;
-    const cy = (st.y[id] ?? 0) + kind.footprint.h / 2;
+    const sx = st.x[id] ?? 0;
+    const sy = st.y[id] ?? 0;
+    if (vis !== undefined) {
+      let seen = false;
+      for (let cy = sy; cy < sy + kind.footprint.h && !seen; cy++) {
+        for (let cx = sx; cx < sx + kind.footprint.w; cx++) {
+          if (vis(ctx, faction, cx, cy)) {
+            seen = true;
+            break;
+          }
+        }
+      }
+      if (!seen) {
+        continue;
+      }
+    }
+    const cx = sx + kind.footprint.w / 2;
+    const cy = sy + kind.footprint.h / 2;
     const dx = x + 0.5 - cx;
     const dy = y + 0.5 - cy;
     if (dx * dx + dy * dy <= r * r) {
       return true;
+    }
+  }
+  return false;
+}
+
+// Raw ground-truth occupancy check across a footprint (ignores fog masking).
+// Used before spawning any live site so partial-fog placements can never
+// overlap unseen enemy structures.
+export function hasRawBlockedFootprint(
+  env: ConstructionEnv,
+  kind: ResolvedStructure,
+  x: number,
+  y: number,
+): boolean {
+  for (let dy = 0; dy < kind.footprint.h; dy++) {
+    for (let dx = 0; dx < kind.footprint.w; dx++) {
+      if (env.terrain.blocked(x + dx, y + dy)) {
+        return true;
+      }
     }
   }
   return false;

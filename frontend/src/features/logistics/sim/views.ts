@@ -14,6 +14,7 @@ import {
   SLOT_SITE,
   UNMET_REASONS,
 } from '../protocol';
+import { isLiveOperationalNode } from './attach';
 import { candidateAttaches, nodeCanSupplyEnergy } from './cascade';
 import { CARGO_SLOTS, CargoStore, EMPTY_CARGO, LogisticsNode } from './components';
 import type { LogisticsEnv } from './env';
@@ -41,7 +42,7 @@ export function inspectLogistics(
   const fac = ctx.read(Faction);
   const pos = ctx.read(Position);
   const faction = fac.id[id] ?? 0;
-  const topo = env.topos.get(faction);
+  const topo = env.freshTopo(ctx, faction);
   let attached: number | null = null;
   if (topo !== undefined && hasStore && ctx.has(Position, id)) {
     const candidates = candidateAttaches(env, ctx, topo, id, pos.x[id] ?? 0, pos.y[id] ?? 0);
@@ -50,7 +51,10 @@ export function inspectLogistics(
       candidates.find((a) => nodeCanSupplyEnergy(env, ctx, topo, a.node, a.lastMile)) ??
       candidates[0];
     if (live !== undefined) {
-      attached = Number(ctx.handleOf(topo.nodes[live.node]?.id as EntityId) ?? 0);
+      const liveNode = topo.nodes[live.node];
+      if (liveNode !== undefined && isLiveOperationalNode(ctx, liveNode)) {
+        attached = Number(liveNode.handle ?? ctx.handleOf(liveNode.id as EntityId) ?? 0);
+      }
     }
   }
   const slots: LogisticsSlotInspection[] = [];
@@ -151,7 +155,11 @@ export function networkSnapshot(
     y: new Float32Array(topo.nodes.length),
   };
   topo.nodes.forEach((n, i) => {
-    nodes.handles[i] = Number(ctx.handleOf(n.id as EntityId) ?? 0);
+    // Validate the stored EntityHandle so dead/demolishing nodes never emit
+    // an unrelated recycled entity's handle mid-cycle.
+    nodes.handles[i] = isLiveOperationalNode(ctx, n)
+      ? Number(n.handle ?? ctx.handleOf(n.id as EntityId) ?? 0)
+      : 0;
     nodes.x[i] = n.x;
     nodes.y[i] = n.y;
   });

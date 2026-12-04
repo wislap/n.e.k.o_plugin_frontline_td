@@ -64,7 +64,7 @@ import type { FactionTopo } from './topology';
 function applySlotRates(ctx: SystemContext, store: CargoView, faction: number, tick: number): void {
   const fac = ctx.read(Faction);
   for (const id of ctx.query([CargoStore, Faction])) {
-    if ((fac.id[id] ?? 0) !== faction) {
+    if ((fac.id[id] ?? 0) !== faction || ctx.isPendingDespawn(id as EntityId)) {
       continue;
     }
     store.bottleneck[id] = 0;
@@ -94,23 +94,56 @@ function applySlotRates(ctx: SystemContext, store: CargoView, faction: number, t
   }
 }
 
-// Per-link, per-direction volume caps (full payer budget x the
-// interception factor). The cap limits the cycle's total carried
-// volume, not each individual allocation — otherwise many small
-// demands would drain the payer budget at a geometric discount.
-function linkVolumeCaps(
+// Per-link, per-endpoint-payer intercepted volume caps:
+// capBySide[i * 2 + 0] = cap when link.a pays, capBySide[i * 2 + 1] = cap when link.b pays.
+// Computing both directions from each active endpoint's budget/load prevents
+// dynamic reverse-traversal failovers from being throttled by the static fullTree payer.
+function linkSideCaps(
   topo: FactionTopo,
-  full: BudgetTree,
   fullB: readonly number[],
   red: readonly number[],
   nodeLoads: readonly number[],
+): number[] {
+  const out = new Array<number>(topo.links.length * 2).fill(0);
+  for (let i = 0; i < topo.links.length; i++) {
+    const l = topo.links[i];
+    if (l === undefined) {
+      continue;
+    }
+    const factor = Math.max(0, 10000 - (red[i] ?? 0));
+    out[i * 2] = floorDiv(qMax(fullB[l.a] ?? 0, l.cost, nodeLoads[l.a] ?? 1, l.m) * factor, 10000);
+    out[i * 2 + 1] = floorDiv(
+      qMax(fullB[l.b] ?? 0, l.cost, nodeLoads[l.b] ?? 1, l.m) * factor,
+      10000,
+    );
+  }
+  return out;
+}
+
+// Per-link reported snapshot quota matching the active traversal payer(s),
+// falling back to the fullTree nominal payer when the link was idle.
+function reportedLinkQuotas(
+  topo: FactionTopo,
+  full: BudgetTree,
+  flow: DirFlow,
+  capBySide: readonly number[],
   inbound: boolean,
 ): number[] {
   return topo.links.map((l, i) => {
+    const usedA = (flow.sideFlows[i * 2] ?? 0) > 0;
+    const usedB = (flow.sideFlows[i * 2 + 1] ?? 0) > 0;
+    if (usedA && usedB) {
+      return (capBySide[i * 2] ?? 0) + (capBySide[i * 2 + 1] ?? 0);
+    }
+    if (usedA) {
+      return capBySide[i * 2] ?? 0;
+    }
+    if (usedB) {
+      return capBySide[i * 2 + 1] ?? 0;
+    }
     const nearerIsA = (full.dist[l.a] ?? INF) <= (full.dist[l.b] ?? INF);
-    const payer = inbound ? (nearerIsA ? l.b : l.a) : nearerIsA ? l.a : l.b;
-    const factor = Math.max(0, 10000 - (red[i] ?? 0));
-    return floorDiv(qMax(fullB[payer] ?? 0, l.cost, nodeLoads[payer] ?? 1, l.m) * factor, 10000);
+    const payerSide = inbound ? (nearerIsA ? 1 : 0) : nearerIsA ? 0 : 1;
+    return capBySide[i * 2 + payerSide] ?? 0;
   });
 }
 
@@ -137,9 +170,8 @@ function allocateOutbound(
   topo: FactionTopo,
   state: FactionState,
   full: BudgetTree,
-  fullB: readonly number[],
   outF: DirFlow,
-  capOut: readonly number[],
+  capBySide: readonly number[],
   red: readonly number[],
   nodeLoads: readonly number[],
   faction: number,
@@ -196,9 +228,8 @@ function allocateOutbound(
       topo,
       state,
       full,
-      fullB,
       outF,
-      capOut,
+      capBySide,
       red,
       nodeLoads,
       d,
@@ -224,9 +255,8 @@ function allocateOutbound(
       topo,
       state,
       full,
-      fullB,
       outF,
-      capOut,
+      capBySide,
       red,
       nodeLoads,
       d,
@@ -253,9 +283,8 @@ function allocateOutbound(
       topo,
       state,
       full,
-      fullB,
       outF,
-      capOut,
+      capBySide,
       red,
       nodeLoads,
       d,
@@ -273,9 +302,8 @@ function allocateInbound(
   topo: FactionTopo,
   state: FactionState,
   full: BudgetTree,
-  fullB: readonly number[],
   inF: DirFlow,
-  capIn: readonly number[],
+  capBySide: readonly number[],
   red: readonly number[],
   nodeLoads: readonly number[],
   faction: number,
@@ -331,7 +359,7 @@ function allocateInbound(
         const { capQ, bneck, intercepted } = pathAllocationCap(
           topo,
           inF,
-          capIn,
+          capBySide,
           red,
           path,
           attach,
@@ -354,7 +382,8 @@ function allocateInbound(
           if (l === undefined) {
             continue;
           }
-          chargeLink(inF, fullB, payer, link, travelCost(l.cost, q, nodeLoads[payer] ?? 1, l.m), q);
+          const side: 0 | 1 = payer === l.a ? 0 : 1;
+          chargeLink(inF, payer, link, side, travelCost(l.cost, q, nodeLoads[payer] ?? 1, l.m), q);
         }
         if (attach.lastMile > 0) {
           chargeLastMile(
@@ -380,14 +409,81 @@ function allocateInbound(
   }
 }
 
+export function syncEntityEnergyModifiers(
+  env: LogisticsEnv,
+  ctx: SystemContext,
+  store: CargoView,
+  eid: EntityId,
+): void {
+  const { cfg, energyIdx, lowW, emptyW, powerOutW } = env;
+  if (
+    energyIdx < 0 ||
+    ctx.isPendingDespawn(eid) ||
+    ctx.has(UnderConstruction, eid) ||
+    !ctx.has(CargoStore, eid)
+  ) {
+    return;
+  }
+  const id = Number(eid);
+  // Scope to non-export lifeline energy slots only so depots, power plants,
+  // factories and mines never catch MoveSpeed or PowerOut penalties.
+  let eSlot = -1;
+  for (let i = 0; i < CARGO_SLOTS; i++) {
+    if (
+      sget(store, 'cargo', i, id) === energyIdx &&
+      sget(store, 'cls', i, id) === 0 &&
+      (sget(store, 'flags', i, id) & SLOT_EXPORT) === 0 &&
+      sget(store, 'cap', i, id) > 0
+    ) {
+      eSlot = i;
+      break;
+    }
+  }
+  if (eSlot < 0) {
+    return;
+  }
+  const handle = ctx.handleOf(eid);
+  if (handle === null) {
+    return;
+  }
+  const amt = sget(store, 'amt', eSlot, id);
+  const cap = sget(store, 'cap', eSlot, id);
+  const empty = amt === 0;
+  const low = !empty && amt < floorDiv(cap * cfg.lowThresholdBp, 10000);
+
+  if (ctx.has(Mover, eid)) {
+    if (empty) {
+      if (!ctx.has(EnergyEmptyModifier, eid)) {
+        ctx.addComponent(emptyW, handle, { value: cfg.emptySpeedBp });
+      } else if ((ctx.read(EnergyEmptyModifier).value[id] ?? 0) !== cfg.emptySpeedBp) {
+        ctx.write(emptyW).value[id] = cfg.emptySpeedBp;
+      }
+    } else if (ctx.has(EnergyEmptyModifier, eid)) {
+      ctx.removeComponent(emptyW, handle);
+    }
+    if (low && !ctx.has(EnergyLowModifier, eid)) {
+      ctx.addComponent(lowW, handle, { value: cfg.lowSpeedBp });
+    } else if (!low && ctx.has(EnergyLowModifier, eid)) {
+      ctx.removeComponent(lowW, handle);
+    }
+  }
+
+  if (env.hasWeapon(ctx, eid)) {
+    if (empty && !ctx.has(PowerOutModifier, eid)) {
+      ctx.addComponent(powerOutW, handle, { value: -10000 });
+    } else if (!empty && ctx.has(PowerOutModifier, eid)) {
+      ctx.removeComponent(powerOutW, handle);
+    }
+  }
+}
+
 function syncEnergyModifiers(
   env: LogisticsEnv,
   ctx: SystemContext,
   store: CargoView,
   faction: number,
 ): void {
-  const { cfg, energyIdx, lowW, emptyW, powerOutW } = env;
-  if (energyIdx < 0) {
+  if (env.energyIdx < 0) {
     return;
   }
   const fac = ctx.read(Faction);
@@ -395,57 +491,7 @@ function syncEnergyModifiers(
     if ((fac.id[id] ?? 0) !== faction) {
       continue;
     }
-    // Scope to non-export lifeline energy slots only so depots, power plants,
-    // factories and mines never catch MoveSpeed or PowerOut penalties.
-    let eSlot = -1;
-    for (let i = 0; i < CARGO_SLOTS; i++) {
-      if (
-        sget(store, 'cargo', i, id) === energyIdx &&
-        sget(store, 'cls', i, id) === 0 &&
-        (sget(store, 'flags', i, id) & SLOT_EXPORT) === 0 &&
-        sget(store, 'cap', i, id) > 0
-      ) {
-        eSlot = i;
-        break;
-      }
-    }
-    if (eSlot < 0) {
-      continue;
-    }
-    const eid = id as EntityId;
-    const handle = ctx.handleOf(eid);
-    if (handle === null) {
-      continue;
-    }
-    const amt = sget(store, 'amt', eSlot, id);
-    const cap = sget(store, 'cap', eSlot, id);
-    const empty = amt === 0;
-    const low = !empty && amt < floorDiv(cap * cfg.lowThresholdBp, 10000);
-
-    if (ctx.has(Mover, eid)) {
-      if (empty) {
-        if (!ctx.has(EnergyEmptyModifier, eid)) {
-          ctx.addComponent(emptyW, handle, { value: cfg.emptySpeedBp });
-        } else if ((ctx.read(EnergyEmptyModifier).value[id] ?? 0) !== cfg.emptySpeedBp) {
-          ctx.write(emptyW).value[id] = cfg.emptySpeedBp;
-        }
-      } else if (ctx.has(EnergyEmptyModifier, eid)) {
-        ctx.removeComponent(emptyW, handle);
-      }
-      if (low && !ctx.has(EnergyLowModifier, eid)) {
-        ctx.addComponent(lowW, handle, { value: cfg.lowSpeedBp });
-      } else if (!low && ctx.has(EnergyLowModifier, eid)) {
-        ctx.removeComponent(lowW, handle);
-      }
-    }
-
-    if (env.hasWeapon(ctx, eid)) {
-      if (empty && !ctx.has(PowerOutModifier, eid)) {
-        ctx.addComponent(powerOutW, handle, { value: -10000 });
-      } else if (!empty && ctx.has(PowerOutModifier, eid)) {
-        ctx.removeComponent(powerOutW, handle);
-      }
-    }
+    syncEntityEnergyModifiers(env, ctx, store, id as EntityId);
   }
 }
 
@@ -475,37 +521,23 @@ export function runCycle(env: LogisticsEnv, ctx: SystemContext, faction: number)
   const nodeLoads = topo.nodes.map((n) =>
     Math.max(1, ctx.stat(LogisticsLoad, n.id as EntityId, cfg.vehicleLoadMilli)),
   );
-  const capOut = linkVolumeCaps(topo, full, fullB, red, nodeLoads, false);
-  const capIn = linkVolumeCaps(topo, full, fullB, red, nodeLoads, true);
+  const capBySide = linkSideCaps(topo, fullB, red, nodeLoads);
 
-  allocateOutbound(
-    env,
-    ctx,
-    store,
-    topo,
-    state,
-    full,
-    fullB,
-    outF,
-    capOut,
-    red,
-    nodeLoads,
-    faction,
-  );
-  allocateInbound(env, ctx, store, topo, state, full, fullB, inF, capIn, red, nodeLoads, faction);
+  allocateOutbound(env, ctx, store, topo, state, full, outF, capBySide, red, nodeLoads, faction);
+  allocateInbound(env, ctx, store, topo, state, full, inF, capBySide, red, nodeLoads, faction);
   syncEnergyModifiers(env, ctx, store, faction);
 
-  // Link utilization bookkeeping.
-  const outU = utilization(outF, topo, full, fullB, false);
-  const inU = utilization(inF, topo, full, fullB, true);
+  // Link utilization bookkeeping (active traversal payers + unified denominators).
+  const outU = utilization(outF, topo, fullB);
+  const inU = utilization(inF, topo, fullB);
   state.outBp = outU.bp;
   state.outSat = outU.sat;
   state.inBp = inU.bp;
   state.inSat = inU.sat;
   // Per-link quota (full-budget capacity, interception applied) and the
   // volume actually carried this cycle, per direction.
-  state.quotaOut = capOut;
-  state.quotaIn = capIn;
+  state.quotaOut = reportedLinkQuotas(topo, full, outF, capBySide, false);
+  state.quotaIn = reportedLinkQuotas(topo, full, inF, capBySide, true);
   state.volOut = outF.vol;
   state.volIn = inF.vol;
   state.intercept = red;

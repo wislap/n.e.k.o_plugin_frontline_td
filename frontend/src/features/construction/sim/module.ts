@@ -169,6 +169,9 @@ export function createConstructionModule(
           const cons = ctx.write(env.constructionW);
           const consR = ctx.read(Construction);
           for (const id of ctx.query([Construction, Structure])) {
+            if (ctx.isPendingDespawn(id as EntityId)) {
+              continue;
+            }
             const total = consR.total[id] ?? MILLI;
             const handle = ctx.handleOf(id as EntityId);
             if (handle === null) {
@@ -231,6 +234,9 @@ export function createConstructionModule(
           waiting.sort((a, b) => (bp.orderTick[a] ?? 0) - (bp.orderTick[b] ?? 0) || a - b);
           const bpW = waiting.length > 0 ? ctx.write(env.blueprintW) : null;
           for (const id of waiting) {
+            if (ctx.isPendingDespawn(id as EntityId)) {
+              continue;
+            }
             const kind = db.structures.byIndex(bp.kind[id] ?? 0);
             const handle = ctx.handleOf(id as EntityId);
             if (kind === undefined || handle === null) {
@@ -264,6 +270,9 @@ export function createConstructionModule(
         run(ctx) {
           const store = ctx.read(CargoStore);
           for (const id of ctx.query([Salvage, CargoStore])) {
+            if (ctx.isPendingDespawn(id as EntityId)) {
+              continue;
+            }
             let empty = true;
             for (let i = 0; i < CARGO_SLOTS; i++) {
               if (sget(store, 'amt', i, id) > 0) {
@@ -294,9 +303,14 @@ export function createConstructionModule(
           const cons = ctx.read(Construction);
           for (const p of ctx.read(CombatDied)) {
             const id = ctx.resolve(p.handle as EntityHandle);
-            if (id === null) {
+            // Skip entities already cancelled/freed earlier in this tick (e.g.
+            // same-tick CancelCommand + PlaceCommand + CombatDied) so we neither
+            // spawn a phantom rebuild blueprint nor clear the replacement site's
+            // blocked footprint.
+            if (id === null || env.pendingDespawn.has(id)) {
               continue;
             }
+            env.pendingDespawn.add(id);
             // Destroyed road segment: its materials are lost and the
             // project ends; paved cells stay paved.
             if (ctx.has(RoadSegment, id)) {
@@ -365,7 +379,7 @@ export function createConstructionModule(
           const st = ctx.read(Structure);
           for (const p of ctx.read(CaptureCompleted)) {
             const id = ctx.resolve(p.ruin as EntityHandle);
-            if (id === null || !ctx.has(Ruin, id)) {
+            if (id === null || ctx.isPendingDespawn(id) || !ctx.has(Ruin, id)) {
               continue;
             }
             const kind = db.structures.byIndex(p.kind);

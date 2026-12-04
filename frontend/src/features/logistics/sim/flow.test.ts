@@ -6,7 +6,9 @@ import type { EntityHandle } from '../../../core/index';
 import { Faction, InWorld } from '../../../kernel/index';
 import {
   CARGO_CONSTRUCTION,
+  CARGO_PRODUCTION,
   CARGO_RESERVE,
+  ConsumeIntent,
   SLOT_EXPORT,
   SLOT_SITE,
   UNMET_NO_CAPACITY,
@@ -17,6 +19,7 @@ import {
   DB,
   ENERGY,
   F1,
+  buildWorld,
   consumerParts,
   makeWorld,
   nodeParts,
@@ -292,5 +295,109 @@ describe('demand ordering by since', () => {
     // Complete-phase empty reserve slot: an open demand stamped tick + 1.
     expect(values['since0']).toBe(6);
     expect(values['amt0']).toBe(0);
+  });
+
+  it('stamps since on mid-cycle ConsumeIntent so rate=0 consumers preserve FIFO order (P1-03)', () => {
+    const w = buildWorld({
+      rows: FLAT,
+      entities: [
+        { parts: nodeParts(4, 4, { connect: 600, service: 30, vehicles: 8, warehouse: true }) },
+        // Lower entity id consumes LATER (tick 7); higher entity id consumes EARLIER (tick 3).
+        {
+          parts: consumerParts(
+            10,
+            4,
+            storeInit([{ cargo: ENERGY, cap: 5000, amt: 5000, cls: CARGO_PRODUCTION }]),
+          ),
+        },
+        {
+          parts: consumerParts(
+            12,
+            4,
+            storeInit([{ cargo: ENERGY, cap: 5000, amt: 5000, cls: CARGO_PRODUCTION }]),
+          ),
+        },
+      ],
+      starts: [{ faction: F1, stock: new Map([[ENERGY, 2]]) }],
+    });
+    w.modules.push({
+      id: 'frontline_td:test.consume_fifo',
+      install(builder) {
+        builder.system({
+          id: 'frontline_td:test.consume_fifo.sys',
+          phase: 'resolve',
+          emits: [ConsumeIntent],
+          run(ctx) {
+            if (ctx.tick === 3) {
+              ctx.emit(ConsumeIntent, {
+                handle: Number(w.handles[2] ?? 0),
+                cargo: ENERGY,
+                amount: 2000,
+              });
+            } else if (ctx.tick === 7) {
+              ctx.emit(ConsumeIntent, {
+                handle: Number(w.handles[1] ?? 0),
+                cargo: ENERGY,
+                amount: 2000,
+              });
+            }
+          },
+        });
+      },
+    });
+    w.open();
+    run(w.sim, CYCLE + 1);
+    // Entity 2 consumed first (tick 3) so it must win the 2u stock over lower-id entity 1 (tick 7).
+    expect(w.inspect(2)?.slots[0]?.amount).toBe(5000);
+    expect(w.inspect(1)?.slots[0]?.amount).toBe(3000);
+  });
+});
+
+describe('reverse-traversal failover capacity and utilization (P2-03)', () => {
+  it('computes active-payer cap and unified utilization on reverse failover links', () => {
+    // 5-link ring without shortcuts:
+    //   WH (4,10) --60--> R1 (12,10, 0 veh) --60--> A (20,10, 0 veh, self-attached demand)
+    //   WH (4,10) --80--> R2 (4,20, 8 veh) --140--> B (20,20, 8 veh) --80--> A
+    // On fullTree: dist[A] = 120 < dist[B] = 220, so static fullTree assigns A (0 veh) as outbound payer
+    // on link A-B! Because R1 has 0 vehicles, live outbound flow must failover WH -> R2 -> B -> A,
+    // traversing link (A,B) in reverse with B (8 veh) as the active payer.
+    const w2 = makeWorld({
+      rows: FLAT,
+      entities: [
+        // 0: WH at (4, 10)
+        { parts: nodeParts(4, 10, { connect: 100, service: 2, vehicles: 8, warehouse: true }) },
+        // 1: R1 at (12, 10) — 0 vehicles, bridges WH<->A on fullTree (dist 60+60=120)
+        { parts: nodeParts(12, 10, { connect: 100, service: 2, vehicles: 0 }) },
+        // 2: A at (20, 10) — 0 vehicles, self-attached demand (lastMile=0); full.dist[A] = 120
+        {
+          parts: nodeParts(
+            20,
+            10,
+            { connect: 100, service: 2, vehicles: 0 },
+            storeInit([{ cargo: ENERGY, cap: 5000, cls: CARGO_CONSTRUCTION }]),
+          ),
+        },
+        // 3: R2 at (4, 20) — 8 vehicles, connects to WH (80) and B (140)
+        { parts: nodeParts(4, 20, { connect: 150, service: 2, vehicles: 8 }) },
+        // 4: B at (20, 20) — 8 vehicles; full.dist[B] = 220 > full.dist[A]=120, connects to A (80)
+        { parts: nodeParts(20, 20, { connect: 150, service: 2, vehicles: 8 }) },
+      ],
+      starts: [{ faction: F1, stock: new Map([[ENERGY, 50]]) }],
+    });
+    run(w2.sim, CYCLE);
+    // Static fullTree cap would have used A's 0 vehicles -> capOut=0, blocking delivery!
+    // Active-payer cap uses B's 8 vehicles, delivering the full 5000 milli cleanly.
+    expect(w2.inspect(2)?.slots[0]?.amount).toBe(5000);
+    const net = w2.network();
+    // Find link between A (node 2) and B (node 4) and verify unified utilization & quota:
+    const linkIdx = [...net.links.a].findIndex(
+      (a, i) => (a === 2 && net.links.b[i] === 4) || (a === 4 && net.links.b[i] === 2),
+    );
+    expect(linkIdx).toBeGreaterThanOrEqual(0);
+    expect(net.links.volOut[linkIdx] ?? 0).toBe(5000);
+    expect(net.links.quotaOut[linkIdx] ?? 0).toBeGreaterThanOrEqual(5000);
+    expect(net.links.outBp[linkIdx] ?? 0).toBeGreaterThan(0);
+    // Active payer B (8 vehicles) is NOT saturated by 5000 milli, whereas static A (0 vehicles) would mislead.
+    expect(net.links.outSat[linkIdx]).toBe(0);
   });
 });

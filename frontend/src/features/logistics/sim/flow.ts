@@ -11,7 +11,7 @@ import { Position } from '../../movement/sim/index';
 import { CARGO_RESERVE, SLOT_EXPORT, SLOT_SITE } from '../protocol';
 import type { CargoRead, CargoView } from './slots';
 import { sget, sset } from './slots';
-import { INF, buildBudgetTree } from './alloc';
+import { buildBudgetTree } from './alloc';
 import type { BudgetTree } from './alloc';
 import type { FactionTopo } from './topology';
 import { CargoStore, CARGO_SLOTS, EMPTY_CARGO } from './components';
@@ -44,7 +44,7 @@ export function collectDemands(
   const demands: Demand[] = [];
   const ids = ctx.query([CargoStore, Position, Faction, InWorld]);
   for (const id of ids) {
-    if ((fac.id[id] ?? 0) !== faction) {
+    if ((fac.id[id] ?? 0) !== faction || ctx.isPendingDespawn(id as EntityId)) {
       continue;
     }
     const uc = ctx.has(UnderConstruction, id as EntityId);
@@ -101,7 +101,7 @@ export function collectExports(
   const fac = ctx.read(Faction);
   const out: ExportSlot[] = [];
   for (const id of ctx.query([CargoStore, Faction, InWorld], OPERATIONAL_EXCLUDE)) {
-    if ((fac.id[id] ?? 0) !== faction) {
+    if ((fac.id[id] ?? 0) !== faction || ctx.isPendingDespawn(id as EntityId)) {
       continue;
     }
     for (let i = 0; i < CARGO_SLOTS; i++) {
@@ -119,14 +119,18 @@ export function collectExports(
   return out;
 }
 
-// One direction's flow bookkeeping: remaining budgets, per-link cost and
-// budget-share totals, and the cached budget tree (null = rebuild).
+// One direction's flow bookkeeping: remaining budgets, per-link & per-side
+// (link.a vs link.b payer) cost/volume totals, and the cached budget tree
+// (null = rebuild).
 export interface DirFlow {
   budgets: number[];
   flows: number[];
-  shares: number[];
+  // Per-endpoint payer travel cost: index = link * 2 + (payer === link.a ? 0 : 1).
+  sideFlows: number[];
   // Cargo milli carried over each link this cycle (snapshot volume).
   vol: number[];
+  // Per-endpoint payer volume: index = link * 2 + (payer === link.a ? 0 : 1).
+  sideVol: number[];
   tree: BudgetTree | null;
 }
 
@@ -134,8 +138,9 @@ export function newFlow(fullBudgets: readonly number[], linkCount: number): DirF
   return {
     budgets: [...fullBudgets],
     flows: new Array<number>(linkCount).fill(0),
-    shares: new Array<number>(linkCount).fill(0),
+    sideFlows: new Array<number>(linkCount * 2).fill(0),
     vol: new Array<number>(linkCount).fill(0),
+    sideVol: new Array<number>(linkCount * 2).fill(0),
     tree: null,
   };
 }
@@ -150,23 +155,23 @@ function afterCharge(f: DirFlow, payer: number): void {
   }
 }
 
-// Charge a link traversal to the paying node; the share is the charge as
-// a fraction of that payer's full budget (clamped to 10000 bp).
+// Charge a link traversal to the active paying endpoint (`side = 0` for
+// `link.a`, `1` for `link.b`) so dynamic reverse-traversal failovers keep
+// independent per-payer volume caps and unified utilization accounting.
 export function chargeLink(
   f: DirFlow,
-  fullBudgets: readonly number[],
   payer: number,
   link: number,
+  side: 0 | 1,
   t: number,
   q: number,
 ): void {
   f.budgets[payer] = (f.budgets[payer] ?? 0) - t;
   f.flows[link] = (f.flows[link] ?? 0) + t;
   f.vol[link] = (f.vol[link] ?? 0) + q;
-  const full = fullBudgets[payer] ?? 0;
-  if (full > 0) {
-    f.shares[link] = Math.min(10000, (f.shares[link] ?? 0) + floorDiv(t * 10000, full));
-  }
+  const slot = link * 2 + side;
+  f.sideFlows[slot] = (f.sideFlows[slot] ?? 0) + t;
+  f.sideVol[slot] = (f.sideVol[slot] ?? 0) + q;
   afterCharge(f, payer);
 }
 
@@ -176,29 +181,37 @@ export function chargeLastMile(f: DirFlow, node: number, t: number): void {
   afterCharge(f, node);
 }
 
-// Per-link bp shares plus saturation flags: a direction is saturated when
-// its payer ended the cycle within 1% of full budget and the link carried
-// flow that way. Payer convention matches treePath: outbound pays the
-// upstream (nearer) end, inbound the far end; distance ties resolve to a.
+// Per-link bp shares plus saturation flags computed against the same active
+// traversal payer(s) and unified full-budget denominator: a link direction
+// is saturated when its active payer(s) ended within 1% of full budget.
 export function utilization(
   f: DirFlow,
   topo: FactionTopo,
-  full: BudgetTree,
   fullBudgets: readonly number[],
-  inbound: boolean,
 ): { bp: number[]; sat: number[] } {
-  const payerOf = (l: { a: number; b: number }): number => {
-    const dA = full.dist[l.a] ?? INF;
-    const dB = full.dist[l.b] ?? INF;
-    const nearerIsA = dA <= dB;
-    return inbound ? (nearerIsA ? l.b : l.a) : nearerIsA ? l.a : l.b;
-  };
-  const sat = topo.links.map((l, i) => {
-    const payer = payerOf(l);
-    const fullBudget = fullBudgets[payer] ?? 0;
-    return (f.flows[i] ?? 0) > 0 && fullBudget > 0 && (f.budgets[payer] ?? 0) * 100 <= fullBudget
-      ? 1
-      : 0;
-  });
-  return { bp: f.shares, sat };
+  const bp = new Array<number>(topo.links.length).fill(0);
+  const sat = new Array<number>(topo.links.length).fill(0);
+  for (let i = 0; i < topo.links.length; i++) {
+    const l = topo.links[i];
+    if (l === undefined) {
+      continue;
+    }
+    const tA = f.sideFlows[i * 2] ?? 0;
+    const tB = f.sideFlows[i * 2 + 1] ?? 0;
+    const totalT = tA + tB;
+    if (totalT <= 0) {
+      continue;
+    }
+    const fullA = tA > 0 ? (fullBudgets[l.a] ?? 0) : 0;
+    const fullB = tB > 0 ? (fullBudgets[l.b] ?? 0) : 0;
+    const den = fullA + fullB;
+    if (den <= 0) {
+      continue;
+    }
+    bp[i] = Math.min(10000, floorDiv(totalT * 10000, den));
+    const remA = tA > 0 ? Math.max(0, f.budgets[l.a] ?? 0) : 0;
+    const remB = tB > 0 ? Math.max(0, f.budgets[l.b] ?? 0) : 0;
+    sat[i] = (remA + remB) * 100 <= den ? 1 : 0;
+  }
+  return { bp, sat };
 }

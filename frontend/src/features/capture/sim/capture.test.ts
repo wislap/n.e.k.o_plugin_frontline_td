@@ -336,4 +336,35 @@ describe('capture tug-of-war', () => {
     expect(rows.contested[0]).toBe(0);
     expect(rows.progressBp[0]).toBeGreaterThan(0);
   });
+
+  it('skips pending-despawn movers in capture.progress (P1-02)', () => {
+    const config = makeConfig();
+    const killer: SimModule = {
+      id: 'frontline_td:test.capture_kill_mover',
+      install(builder) {
+        let moverHandle = 0;
+        builder.onStart((ctx) => {
+          ctx.spawn(ruinInit());
+          moverHandle = Number(ctx.spawn(moverInit(1, 11.5, 11.5)));
+        });
+        builder.system({
+          id: 'frontline_td:test.capture_kill_mover.sys',
+          phase: 'cleanup',
+          run(ctx) {
+            if (ctx.tick === 0 && moverHandle !== 0) {
+              ctx.despawn(moverHandle as never);
+            }
+          },
+        });
+      },
+    };
+    const sim = createSimulation(config, [createCaptureModule(DB), killer]);
+    sim.step();
+    const rows = captureRows(sim);
+    // Mover was marked pending despawn in Phase 6 cleanup, so Phase 9 capture.progress
+    // must record zero progress and no owner/leader.
+    expect(rows.progressBp[0]).toBe(0);
+    expect(rows.owner[0]).toBe(0);
+    expect(rows.leader[0]).toBe(0);
+  });
 });

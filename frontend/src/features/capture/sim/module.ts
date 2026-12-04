@@ -51,11 +51,14 @@ export function createCaptureModule(db: ContentDb, options: CaptureOptions = {})
           const fac = ctx.read(Faction);
           const movers: { f: number; x: number; y: number }[] = [];
           for (const id of ctx.query([Mover, Position, Faction, InWorld])) {
+            if (ctx.isPendingDespawn(id as EntityId)) {
+              continue;
+            }
             movers.push({ f: fac.id[id] ?? 0, x: pos.x[id] ?? 0, y: pos.y[id] ?? 0 });
           }
           const cap = ctx.write(capW);
           for (const id of ctx.query([Capture])) {
-            if ((cap.done[id] ?? 0) !== 0) {
+            if (ctx.isPendingDespawn(id as EntityId) || (cap.done[id] ?? 0) !== 0) {
               continue;
             }
             const kind = db.structures.byIndex(cap.kind[id] ?? 0);
@@ -150,6 +153,9 @@ export function createCaptureModule(db: ContentDb, options: CaptureOptions = {})
         const cap = ctx.read(Capture);
         const rows: { id: number; cx: number; cy: number; r: number; total: number }[] = [];
         for (const id of ctx.query([Capture])) {
+          if (ctx.isPendingDespawn(id as EntityId)) {
+            continue;
+          }
           const kind = db.structures.byIndex(cap.kind[id] ?? 0);
           const profile = kind?.capture;
           if (kind === undefined || profile === undefined || (cap.done[id] ?? 0) !== 0) {
