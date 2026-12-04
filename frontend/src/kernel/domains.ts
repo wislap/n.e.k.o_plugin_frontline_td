@@ -550,6 +550,9 @@ export function buildFactionModifiersSnapshot(
     cached.checkedEpoch = i.modifierEpoch;
     return cached.value;
   }
+  // Why not serialize observerEpoch in saveState: per ADR 0067 §4, .epoch is an observer-local
+  // transport diff token excluded from sim.hash() and never read by gameplay or controllers;
+  // resetting on restore only triggers one harmless resync snapshot.
   const observerEpoch = cached === undefined ? 1 : cached.observerEpoch + 1;
   const value: FactionModifiersSnapshot = { epoch: observerEpoch, byFaction };
   i.factionModifiersSnapshotCache.set(observer, {
@@ -575,6 +578,9 @@ export function buildFactionUnlocksSnapshot(
     cached.checkedEpoch = i.unlockEpoch;
     return cached.value;
   }
+  // Why not serialize observerEpoch in saveState: per ADR 0067 §4, .epoch is an observer-local
+  // transport diff token excluded from sim.hash() and never read by gameplay or controllers;
+  // resetting on restore only triggers one harmless resync snapshot.
   const observerEpoch = cached === undefined ? 1 : cached.observerEpoch + 1;
   const value: FactionUnlocksSnapshot = { epoch: observerEpoch, unlocks };
   i.factionUnlocksSnapshotCache.set(observer, {

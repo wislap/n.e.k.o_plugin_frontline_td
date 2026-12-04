@@ -221,6 +221,10 @@ export function createCombatModule(): CombatModule {
       return effectiveWeaponRange(ctx, id, ctx.read(Weapon).range[id] ?? 0);
     },
 
+    // Why not gate on FireRate > 0 or ammo: inWeaponReach is intentionally geometric so
+    // low-ammo or blacked-out units hold standoff range instead of advancing into melee
+    // (ADR 0068). Why not guard ctx.has(Faction/Position, id): kernel/combat invariants
+    // guarantee every Weapon entity holds Faction and Position.
     inWeaponReach(ctx, id) {
       if (!ctx.has(Weapon, id)) {
         return false;
@@ -351,6 +355,8 @@ export function createCombatModule(): CombatModule {
               shotDistance(pos, id, t, tar.radius[t] ?? 0) <= range;
             // Keep the current target while it stays valid.
             let target: EntityId | null = ctx.resolve((wp.target[id] ?? 0) as EntityHandle);
+            // Why not check ctx.has(Faction/Position, target): Faction is kernel-mandatory on
+            // living entities and every Targetable+InWorld entity carries Position.
             if (
               target !== null &&
               (!ctx.has(Health, target) ||
@@ -468,6 +474,8 @@ export function createCombatModule(): CombatModule {
             hp.hp[e.id] = after;
             if (after <= 0 && !died.has(e.id)) {
               died.add(e.id);
+              // Why not guard ctx.has(Faction, e.id): Faction is kernel-mandatory on all living
+              // combat entities.
               ctx.emit(CombatDied, {
                 handle: Number(ctx.handleOf(e.id) ?? 0),
                 faction: fac.id[e.id] ?? 0,

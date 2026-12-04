@@ -140,6 +140,8 @@ export function createWorkerHandler(options: WorkerHandlerOptions): {
     if (typeof value !== 'object' || value === null || Array.isArray(value)) {
       return value;
     }
+    // Why not deep-clone nested TypedArrays: snapshot channels are flat records of TypedArrays
+    // by protocol contract; shallow cloning avoids per-frame recursive traversal.
     const out: Record<string, unknown> = {};
     for (const [key, prop] of Object.entries(value)) {
       if (ArrayBuffer.isView(prop)) {
@@ -212,6 +214,8 @@ export function createWorkerHandler(options: WorkerHandlerOptions): {
       }
       const message = msg as MainToWorker;
       switch (message.kind) {
+        // Why not reject start/restart when sessionId < activeSessionId: main-thread to
+        // single-worker postMessage is strictly FIFO, so out-of-order start/restart cannot arrive.
         case 'start':
           if (started) {
             postError('received a second start message');

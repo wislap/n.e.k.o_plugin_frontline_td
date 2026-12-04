@@ -159,6 +159,8 @@ export function updateSquad(
     releaseGuideIfActive(ctx, squad);
     // Re-evaluated every update: coverage can appear later, and
     // the nearest covered cell shifts as the squad moves.
+    // Why not partition resupply routing per member movement class: all current squad units
+    // share a single movement class; defer per-class splitting until mixed-class squads exist.
     const moveCls = activeIds[0] !== undefined ? (mover.cls[activeIds[0]] ?? 0) : undefined;
     const cell = nearestCovered(ctx, deps, squad.faction as FactionId, c.x, c.y, moveCls);
     if (cell !== null) {

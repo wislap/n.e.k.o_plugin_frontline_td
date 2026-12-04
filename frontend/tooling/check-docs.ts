@@ -27,6 +27,9 @@ const WHITELIST: RegExp[] = [
   /^docs\/design\/(architecture|game_design)\.md$/,
   /^docs\/adr\//,
   /^docs\/generated\//,
+  // Why not whitelist READMEs under src/meta/ or src/modes/*/: intentional ADR 0001 / ADR 0064
+  // doc-footprint boundary; expand only via an explicit ADR if those directories later need
+  // structured READMEs.
   /^frontend\/src\/features\/[^/]+\/README\.md$/,
   /^\.github\/.*\.md$/,
 ];

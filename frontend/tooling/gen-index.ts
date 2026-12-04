@@ -305,6 +305,8 @@ function addIfExists(files: Set<string>, candidates: readonly string[]): void {
   }
 }
 
+// Why not include src/i18n/index.ts in exportSurfaceFiles(): it is a pure side-effect
+// i18next.init + module augmentation file with 0 TypeScript exports.
 export function exportSurfaceFiles(): string[] {
   const files = new Set<string>([
     'src/core/index.ts',

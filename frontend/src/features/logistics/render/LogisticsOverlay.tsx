@@ -179,6 +179,8 @@ function updateRings(
         continue;
       }
       const kind = db.structures.byIndex(structures.kind[i] ?? 0);
+      // Why not guard kind.node.service <= 0: the content schema guarantees a positive service
+      // radius on every logistics node.
       if (kind?.node === undefined) {
         continue;
       }

@@ -143,6 +143,9 @@ export function createCaptureModule(db: ContentDb, options: CaptureOptions = {})
 
       // Observer-aware: vision's injected query hides points whose
       // centre cell is not visible to the observer.
+      // Why not reveal capture progress whenever any footprint corner is visible: ADR 0039 §过滤
+      // intentionally gates CapturePointsChannel on centre-cell visibility (UI/minimap should
+      // display obscured/unknown state rather than relaxing the sim fog rule).
       builder.snapshotChannel(CapturePointsChannel, (ctx, observer) => {
         const cap = ctx.read(Capture);
         const rows: { id: number; cx: number; cy: number; r: number; total: number }[] = [];

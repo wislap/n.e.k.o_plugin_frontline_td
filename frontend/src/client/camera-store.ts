@@ -121,6 +121,8 @@ export const useCameraStore = create<CameraState>((set, get) => ({
       if (anchor !== undefined) {
         const pOld = effectiveSpectatePitchDeg(oldZoom, state.pitchOffsetDeg);
         const pNext = effectiveSpectatePitchDeg(next, nextPitchOffset);
+        // Why not resample localSmoothY at the post-shift target: the 6-cell smooth elevation
+        // kernel makes close-in pre/post-shift delta visually imperceptible.
         const cOld =
           anchor.baseY !== undefined && anchor.localSmoothY !== undefined
             ? spectateFocusElevation(oldZoom, anchor.baseY, anchor.localSmoothY)
