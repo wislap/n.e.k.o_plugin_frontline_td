@@ -14,10 +14,18 @@ import type { LogisticsModule } from '../../features/logistics/sim/index';
 import { SquadsLaunched } from '../../features/squads/protocol';
 import { UnitKind } from '../../features/units/sim/index';
 import { Faction, InWorld, SubjectTags } from '../../kernel/index';
-import type { SimModule, SystemContext } from '../../kernel/index';
+import type { SimModule } from '../../kernel/index';
 import { MatchSummaryChannel } from '../../protocol/index';
 import type { FactionMatchSummary, MatchSummary } from '../../protocol/index';
-import type { VictoryOutcome } from './victory';
+import { createSharedSlot } from './shared-slot';
+import type { SharedSlot } from './shared-slot';
+import type { VictoryOutcome, VictoryOutcomeSlot } from './victory';
+
+export type AssaultWavesSlot = SharedSlot<(faction: number) => number>;
+
+export function createAssaultWavesSlot(): AssaultWavesSlot {
+  return createSharedSlot<(faction: number) => number>(() => 0);
+}
 
 interface FactionCounters {
   wavesLaunched: number;
@@ -64,15 +72,14 @@ function toSortedRecord(counts: ReadonlyMap<ContentId, number>): Record<ContentI
   return out;
 }
 
+const UNENDED_OUTCOME: VictoryOutcome = { ended: false, winner: -1, tick: 0 };
+
 export function createAssaultSummaryModule(
   db: ContentDb,
   logistics: LogisticsModule,
   factions: readonly FactionId[],
-  readOutcome: (ctx: SystemContext) => VictoryOutcome = () => ({
-    ended: false,
-    winner: -1,
-    tick: 0,
-  }),
+  outcomeSlot?: VictoryOutcomeSlot,
+  wavesSlot?: AssaultWavesSlot,
 ): SimModule {
   return {
     id: 'frontline_td:assault.summary',
@@ -81,6 +88,8 @@ export function createAssaultSummaryModule(
       for (const f of factions) {
         counters.set(f, emptyCounters());
       }
+      const getOutcomeReader = outcomeSlot?.bindConsumer();
+      wavesSlot?.bindProducer((faction) => counters.get(faction)?.wavesLaunched ?? 0);
 
       function ensureCounter(faction: number): FactionCounters {
         let entry = counters.get(faction);
@@ -174,7 +183,7 @@ export function createAssaultSummaryModule(
       });
 
       builder.snapshotChannel(MatchSummaryChannel, (ctx) => {
-        const outcome = readOutcome(ctx);
+        const outcome = getOutcomeReader?.()() ?? UNENDED_OUTCOME;
         if (!outcome.ended) {
           return UNENDED_SUMMARY;
         }

@@ -106,7 +106,10 @@ export function queueDespawn(i: SimInternals, handle: EntityHandle): void {
     // is released when the queue applies.
     i.pendingSpawns.delete(id);
     i.cancelledSpawns.add(id);
+    i.pendingDespawns.add(id);
     i.structural = i.structural.filter((op) => !(op.kind === 'spawn' && op.id === id));
+  } else if (resolve(i, handle) !== null) {
+    i.pendingDespawns.add(id);
   }
   i.structural.push({ kind: 'despawn', handle });
 }
@@ -232,5 +235,6 @@ export function applyStructural(
     i.structuralRevision += 1;
   }
   i.structural = [];
+  i.pendingDespawns.clear();
   i.queryCache.clear();
 }

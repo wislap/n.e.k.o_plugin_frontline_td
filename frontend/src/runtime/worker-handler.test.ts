@@ -116,7 +116,7 @@ describe('createWorkerHandler', () => {
       post: (message) => {
         posted.push(message);
       },
-      resolve: (): Resolved => {
+      resolve: (): Resolved | { error: string } => {
         throw new Error('missing content: frontline_td:hive');
       },
       now: () => 0,
@@ -150,23 +150,26 @@ describe('createWorkerHandler', () => {
     ]);
   });
 
-  it('posts an error on a second start', () => {
+  it('posts a launchFailed error stamped with message.sessionId on a second start', () => {
     const { handler, errors } = makeHandler();
     handler.onMessage({ kind: 'start', setup: setup(), sessionId: 1 });
     handler.onMessage({ kind: 'start', setup: setup(), sessionId: 2 });
     expect(errors()).toHaveLength(1);
-    expect(errors()[0]?.sessionId).toBe(1);
-    expect(errors()[0]?.launchFailed).toBeUndefined();
+    expect(errors()[0]?.sessionId).toBe(2);
+    expect(errors()[0]?.launchFailed).toBe(true);
   });
 
-  it('posts a snapshot after a 100 ms pump', () => {
+  it('emits tick-0 snapshot unconditionally in launch() and posts stepped snapshot after pump', () => {
     const { handler, advance, snapshots } = makeHandler();
     handler.onMessage({ kind: 'start', setup: setup(), sessionId: 1 });
-    advance(0);
-    advance(100);
     expect(snapshots()).toHaveLength(1);
     expect(snapshots()[0]?.sessionId).toBe(1);
-    expect(snapshots()[0]?.snapshot.tick).toBe(1);
+    expect(snapshots()[0]?.snapshot.tick).toBe(0);
+    advance(0);
+    advance(100);
+    expect(snapshots()).toHaveLength(2);
+    expect(snapshots()[1]?.sessionId).toBe(1);
+    expect(snapshots()[1]?.snapshot.tick).toBe(1);
   });
 
   it('throttles stats posts to 250 ms', () => {
@@ -181,10 +184,8 @@ describe('createWorkerHandler', () => {
   });
 
   it('posts every layer on the first snapshot', () => {
-    const { handler, advance, snapshots } = makeHandler();
+    const { handler, snapshots } = makeHandler();
     handler.onMessage({ kind: 'start', setup: setup(), sessionId: 1 });
-    advance(0);
-    advance(50);
     const layers = snapshots()[0]?.snapshot.layers ?? {};
     expect(Object.keys(layers).sort()).toEqual([READ_KEY, WRITE_KEY]);
   });
@@ -193,24 +194,28 @@ describe('createWorkerHandler', () => {
     const { handler, advance, snapshots } = makeHandler();
     handler.onMessage({ kind: 'start', setup: setup(), sessionId: 1 });
     advance(0);
-    advance(50); // tick 0: write only (first post carries all layers)
+    advance(50); // tick 0: write only
     advance(50); // tick 1: write + read changed
     advance(50); // tick 2: write only
-    const second = snapshots()[1]?.snapshot.layers ?? {};
-    expect(Object.keys(second).sort()).toEqual([READ_KEY, WRITE_KEY]);
-    const third = snapshots()[2]?.snapshot.layers ?? {};
-    expect(Object.keys(third)).toEqual([WRITE_KEY]);
-    expect(snapshots()).toHaveLength(3);
+    const first = snapshots()[0]?.snapshot.layers ?? {};
+    expect(Object.keys(first).sort()).toEqual([READ_KEY, WRITE_KEY]);
+    const tick0 = snapshots()[1]?.snapshot.layers ?? {};
+    expect(Object.keys(tick0)).toEqual([WRITE_KEY]);
+    const tick1 = snapshots()[2]?.snapshot.layers ?? {};
+    expect(Object.keys(tick1).sort()).toEqual([READ_KEY, WRITE_KEY]);
+    const tick2 = snapshots()[3]?.snapshot.layers ?? {};
+    expect(Object.keys(tick2)).toEqual([WRITE_KEY]);
+    expect(snapshots()).toHaveLength(4);
   });
 
   it('unions changed layers across ticks skipped between posts', () => {
     const { handler, advance, snapshots } = makeHandler();
     handler.onMessage({ kind: 'start', setup: setup(), sessionId: 1 });
     advance(0);
-    advance(50); // tick 0 — first post carries all layers
+    advance(50); // tick 0 — write only
     advance(150); // ticks 1,2,3 in one pump; their changes must union
-    const second = snapshots()[1]?.snapshot.layers ?? {};
-    expect(Object.keys(second).sort()).toEqual([READ_KEY, WRITE_KEY]);
+    const unioned = snapshots()[2]?.snapshot.layers ?? {};
+    expect(Object.keys(unioned).sort()).toEqual([READ_KEY, WRITE_KEY]);
   });
 
   it('never transfers kernel-held buffers: channel/layer arrays are copies', () => {
@@ -237,7 +242,7 @@ describe('createWorkerHandler', () => {
         posts.push(message);
         transfers.push(transfer);
       },
-      resolve: (): Resolved => {
+      resolve: (): Resolved | { error: string } => {
         const localQueue = createQueuedController(F1);
         const config = baseConfig({
           factions: [{ id: F1 }, { id: toFactionId(2) }],
@@ -302,19 +307,20 @@ describe('createWorkerHandler', () => {
     };
     const { handler, advance, snapshots } = makeHandler([layerModule(), inspectModule]);
     handler.onMessage({ kind: 'start', setup: setup(), sessionId: 1 });
+    expect(snapshots()[0]?.inspection).toBeNull();
     advance(0);
     advance(50);
-    expect(snapshots()[0]?.inspection).toBeNull();
+    expect(snapshots()[1]?.inspection).toBeNull();
     handler.onMessage({ kind: 'inspect', handle: spawned });
     advance(50);
-    const inspection = snapshots()[1]?.inspection;
+    const inspection = snapshots()[2]?.inspection;
     expect(inspection?.handle).toBe(spawned);
     expect(inspection?.sections['frontline_td:test.wh.inspect.section']).toEqual({
       tag: 'unit',
     });
     handler.onMessage({ kind: 'inspect', handle: null });
     advance(50);
-    expect(snapshots()[2]?.inspection).toBeNull();
+    expect(snapshots()[3]?.inspection).toBeNull();
   });
 
   it('dispatches set_speed and toggle_pause without errors', () => {
@@ -391,34 +397,36 @@ describe('createWorkerHandler', () => {
     };
     const { handler, advance, snapshots } = makeHandler([layerModule(), epochMod]);
     handler.onMessage({ kind: 'start', setup: setup(), sessionId: 1 });
-    advance(0);
-    advance(50); // tick 0 -> first snapshot includes both channels
+    // Initial tick-0 snapshot includes both channels at epoch 1.
     expect(snapshots()[0]?.sessionId).toBe(1);
     expect(snapshots()[0]?.snapshot.channels[FactionModifiersChannel.id]).toBeDefined();
     expect(snapshots()[0]?.snapshot.channels[FactionUnlocksChannel.id]).toBeDefined();
 
-    advance(50); // tick 1 -> epochs unchanged -> both omitted
+    advance(0);
+    advance(50); // tick 0 -> epochs unchanged -> both omitted
     expect(snapshots()[1]?.snapshot.channels[FactionModifiersChannel.id]).toBeUndefined();
     expect(snapshots()[1]?.snapshot.channels[FactionUnlocksChannel.id]).toBeUndefined();
 
-    advance(50); // tick 2 -> modifierEpoch bumps -> modifier channel sent, unlock omitted
-    expect(snapshots()[2]?.snapshot.channels[FactionModifiersChannel.id]).toMatchObject({
-      epoch: 2,
-    });
+    advance(50); // tick 1 -> epochs unchanged -> both omitted
+    expect(snapshots()[2]?.snapshot.channels[FactionModifiersChannel.id]).toBeUndefined();
     expect(snapshots()[2]?.snapshot.channels[FactionUnlocksChannel.id]).toBeUndefined();
 
+    advance(50); // tick 2 -> modifierEpoch bumps -> modifier channel sent, unlock omitted
+    expect(snapshots()[3]?.snapshot.channels[FactionModifiersChannel.id]).toMatchObject({
+      epoch: 2,
+    });
+    expect(snapshots()[3]?.snapshot.channels[FactionUnlocksChannel.id]).toBeUndefined();
+
     advance(50); // tick 3 -> unlockEpoch bumps -> unlock channel sent, modifier omitted
-    expect(snapshots()[3]?.snapshot.channels[FactionModifiersChannel.id]).toBeUndefined();
-    expect(snapshots()[3]?.snapshot.channels[FactionUnlocksChannel.id]).toEqual({
+    expect(snapshots()[4]?.snapshot.channels[FactionModifiersChannel.id]).toBeUndefined();
+    expect(snapshots()[4]?.snapshot.channels[FactionUnlocksChannel.id]).toEqual({
       epoch: 2,
       unlocks: ['frontline_td:unit.x'],
     });
 
-    // Restart resets tracked epochs and switches sessionId.
+    // Restart resets tracked epochs, switches sessionId, and emits fresh tick-0 snapshot.
     handler.onMessage({ kind: 'restart', setup: setup(), sessionId: 2 });
-    advance(0);
-    advance(50);
-    const restarted = snapshots()[4];
+    const restarted = snapshots()[5];
     expect(restarted?.sessionId).toBe(2);
     expect(restarted?.snapshot.channels[FactionModifiersChannel.id]).toMatchObject({ epoch: 1 });
     expect(restarted?.snapshot.channels[FactionUnlocksChannel.id]).toEqual({
@@ -442,13 +450,14 @@ describe('createWorkerHandler', () => {
     };
     const { handler, advance, snapshots } = makeHandler([layerModule(), summaryChannelMod]);
     handler.onMessage({ kind: 'start', setup: setup(), sessionId: 1 });
+    expect(snapshots()[0]?.snapshot.channels[MatchSummaryChannel.id]).toBeUndefined();
     advance(0);
     advance(50); // tick 0: ended = false -> omitted
-    expect(snapshots()[0]?.snapshot.channels[MatchSummaryChannel.id]).toBeUndefined();
+    expect(snapshots()[1]?.snapshot.channels[MatchSummaryChannel.id]).toBeUndefined();
 
     ended = true;
     advance(50); // tick 1: ended = true -> included
-    expect(snapshots()[1]?.snapshot.channels[MatchSummaryChannel.id]).toEqual({
+    expect(snapshots()[2]?.snapshot.channels[MatchSummaryChannel.id]).toEqual({
       ended: true,
       winner: 1,
       tick: 2,
@@ -473,7 +482,7 @@ describe('createWorkerHandler', () => {
       post: (message) => {
         posted.push(message);
       },
-      resolve: (): Resolved => {
+      resolve: (): Resolved | { error: string } => {
         const localQueue = createQueuedController(F1);
         const config = baseConfig({
           factions: [{ id: F1 }, { id: toFactionId(2) }],
@@ -546,37 +555,132 @@ describe('createWorkerHandler', () => {
     handler.onMessage({ kind: 'start', setup: setup(), sessionId: 2 });
     advance(0);
     advance(50);
-    expect(snapshots()).toHaveLength(1);
+    expect(snapshots()).toHaveLength(2);
     expect(snapshots()[0]?.sessionId).toBe(2);
+    expect(snapshots()[1]?.sessionId).toBe(2);
 
     // Stale stop (sessionId < activeSessionId) must not tear down the active session.
     handler.onMessage({ kind: 'stop', sessionId: 1 });
     advance(50);
-    expect(snapshots()).toHaveLength(2);
-    expect(snapshots()[1]?.sessionId).toBe(2);
+    expect(snapshots()).toHaveLength(3);
+    expect(snapshots()[2]?.sessionId).toBe(2);
 
     handler.onMessage({ kind: 'stop', sessionId: 3 });
     handler.onMessage({ kind: 'stop', sessionId: 4 });
     advance(500);
     expect(errors()).toHaveLength(0);
-    expect(snapshots()).toHaveLength(2);
+    expect(snapshots()).toHaveLength(3);
     expect(stats()).toHaveLength(0);
 
     // Starting again after stop resets layer/epoch tracking and stamps the new sessionId.
     handler.onMessage({ kind: 'start', setup: setup(), sessionId: 5 });
-    advance(0);
-    advance(50);
     expect(errors()).toHaveLength(0);
-    expect(snapshots()).toHaveLength(3);
-    expect(snapshots()[2]?.sessionId).toBe(5);
-    const restartedLayers = snapshots()[2]?.snapshot.layers ?? {};
+    expect(snapshots()).toHaveLength(4);
+    expect(snapshots()[3]?.sessionId).toBe(5);
+    const restartedLayers = snapshots()[3]?.snapshot.layers ?? {};
     expect(Object.keys(restartedLayers).sort()).toEqual([READ_KEY, WRITE_KEY]);
-    expect(snapshots()[2]?.snapshot.channels[FactionModifiersChannel.id]).toMatchObject({
+    expect(snapshots()[3]?.snapshot.channels[FactionModifiersChannel.id]).toMatchObject({
       epoch: 1,
     });
-    expect(snapshots()[2]?.snapshot.channels[FactionUnlocksChannel.id]).toEqual({
+    expect(snapshots()[3]?.snapshot.channels[FactionUnlocksChannel.id]).toEqual({
       epoch: 1,
       unlocks: [],
     });
+  });
+
+  it('delivers tick-0 snapshot and inspect when paused immediately after launch or already ended', () => {
+    const entityHolder: { handle: EntityHandle | null } = { handle: null };
+    const inspectMod: SimModule = {
+      id: 'frontline_td:test.wh.tick0_inspect',
+      install(builder) {
+        builder.onStart((ctx) => {
+          entityHolder.handle = ctx.spawn([[Faction, { id: F1 }], [InWorld]]);
+        });
+      },
+    };
+    const posted: WorkerToMain[] = [];
+    const handler = createWorkerHandler({
+      post: (m) => posted.push(m),
+      resolve: (): Resolved | { error: string } => {
+        const localQueue = createQueuedController(F1);
+        const config = baseConfig({
+          factions: [{ id: F1 }, { id: toFactionId(2) }],
+          controllers: [localQueue],
+        });
+        const modules = [layerModule(), inspectMod];
+        const sim = createSimulation(config, modules);
+        // Already ended at tick 0.
+        return { sim, localQueue, observer: F1, config, modules, ended: () => true };
+      },
+      now: () => 0,
+    });
+    handler.onMessage({ kind: 'start', setup: setup(), sessionId: 1 });
+    // Pause immediately before any pump runs.
+    handler.onMessage({ kind: 'set_speed', index: 0, speedSeq: 1 });
+    handler.pump();
+    const snaps = posted.filter((m) => m.kind === 'snapshot');
+    expect(snaps).toHaveLength(1);
+    expect(snaps[0]?.kind === 'snapshot' && snaps[0].snapshot.tick).toBe(0);
+    expect(entityHolder.handle).not.toBeNull();
+    handler.onMessage({ kind: 'inspect', handle: entityHolder.handle });
+    const inspections = posted.filter((m) => m.kind === 'inspection');
+    expect(inspections).toHaveLength(1);
+    expect(inspections[0]?.kind === 'inspection' && inspections[0].inspection?.handle).toBe(
+      entityHolder.handle,
+    );
+    const statsMsgs = posted.filter((m) => m.kind === 'stats');
+    expect(statsMsgs[0]?.kind === 'stats' && statsMsgs[0].stats.ackedSpeedSeq).toBe(1);
+  });
+
+  it('ignores inspect while host is null and resets inspectHandle across failed start to retry', () => {
+    const entityHolder: { handle: EntityHandle | null } = { handle: null };
+    const inspectMod: SimModule = {
+      id: 'frontline_td:test.wh.stale_inspect',
+      install(builder) {
+        builder.onStart((ctx) => {
+          entityHolder.handle = ctx.spawn([[Faction, { id: F1 }], [InWorld]]);
+        });
+      },
+    };
+    let shouldFail = true;
+    const posted: WorkerToMain[] = [];
+    const activeTransitions: boolean[] = [];
+    const handler = createWorkerHandler({
+      post: (m) => posted.push(m),
+      onActiveChange: (a) => activeTransitions.push(a),
+      resolve: (): Resolved | { error: string } => {
+        if (shouldFail) {
+          return { error: 'transient setup failure' };
+        }
+        const localQueue = createQueuedController(F1);
+        const config = baseConfig({
+          factions: [{ id: F1 }, { id: toFactionId(2) }],
+          controllers: [localQueue],
+        });
+        const modules = [layerModule(), inspectMod];
+        const sim = createSimulation(config, modules);
+        return { sim, localQueue, observer: F1, config, modules };
+      },
+      now: () => 0,
+    });
+    expect(handler.isActive()).toBe(false);
+    // Failed start -> host stays null.
+    handler.onMessage({ kind: 'start', setup: setup(), sessionId: 1 });
+    expect(handler.isActive()).toBe(false);
+    // In-flight inspect while host === null must be ignored and not leak into retry.
+    handler.onMessage({ kind: 'inspect', handle: 1 as EntityHandle });
+    expect(posted.filter((m) => m.kind === 'inspection')).toHaveLength(0);
+
+    // Retry succeeds -> initial snapshot must have inspection: null (not handle 1).
+    shouldFail = false;
+    handler.onMessage({ kind: 'start', setup: setup(), sessionId: 2 });
+    expect(handler.isActive()).toBe(true);
+    const snap = posted.find((m) => m.kind === 'snapshot');
+    expect(snap?.kind === 'snapshot' && snap.inspection).toBeNull();
+    expect(entityHolder.handle).toBe(1);
+
+    handler.onMessage({ kind: 'stop', sessionId: 3 });
+    expect(handler.isActive()).toBe(false);
+    expect(activeTransitions).toEqual([true, false]);
   });
 });

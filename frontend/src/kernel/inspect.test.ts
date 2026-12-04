@@ -3,6 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import { defineEvent } from '../core/index';
 import { defineComponent } from './components';
+import { defineGridLayer } from './layers';
 import type { EntityHandle } from '../core/index';
 import { NULL_HANDLE } from '../core/index';
 import { createSimulation } from './simulation';
@@ -12,6 +13,9 @@ import { baseConfig, F1, F2 } from './testing/helpers';
 
 const Health = defineComponent('frontline_td:test.inspect.hp', { hp: 'i32' });
 const Pinged = defineEvent('frontline_td:test.inspect.ping', 'all');
+const ScratchLayer = defineGridLayer('frontline_td:test.inspect.layer', 'u8', {
+  perFaction: false,
+});
 
 describe('Simulation.inspect', () => {
   it('collects non-null sections for an owned entity', () => {
@@ -76,6 +80,7 @@ describe('Simulation.inspect', () => {
       id: 'frontline_td:test.inspect',
       install(builder) {
         const healthWriter = builder.claimWriter(Health);
+        const layerWriter = builder.claimLayerWriter(ScratchLayer);
         builder.onStart((ctx) => {
           captured.push(ctx.spawn([[Faction, { id: 1 }], [InWorld], [Health, { hp: 1 }]]));
         });
@@ -89,6 +94,9 @@ describe('Simulation.inspect', () => {
           }).toThrow(/inspector/);
           expect(() => {
             ctx.write(healthWriter);
+          }).toThrow(/inspector/);
+          expect(() => {
+            ctx.writeLayer(layerWriter);
           }).toThrow(/inspector/);
           expect(() => {
             ctx.addComponent(healthWriter, target, { hp: 2 });

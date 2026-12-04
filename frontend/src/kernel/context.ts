@@ -219,6 +219,10 @@ export function createContext(i: SimInternals): SystemContext {
       return isValid(i, handle);
     },
 
+    isPendingDespawn(id: EntityId): boolean {
+      return i.pendingDespawns.has(id);
+    },
+
     spawn(init: SpawnInit): EntityHandle {
       requireNotInspector(i, 'spawn');
       requireNotAfterStructural(i, 'spawn');
@@ -353,6 +357,7 @@ export function createContext(i: SimInternals): SystemContext {
     },
 
     writeLayer(writer: GridLayerWriter, faction?: FactionId): FieldArray {
+      requireNotInspector(i, 'writeLayer');
       requireIssuedLayerWriter(i, writer);
       const array = layerArray(i, writer.layer, faction);
       ensureLayer(i, writer.layer);

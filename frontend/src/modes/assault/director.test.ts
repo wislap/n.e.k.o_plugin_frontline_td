@@ -34,6 +34,7 @@ const RAIDER = must(
   'raider unit',
 );
 const OUTPOST = must(DB.structures.byId('frontline_td:outpost'), 'outpost');
+const HIVE = must(DB.structures.byId('frontline_td:hive'), 'hive');
 const F1 = toFactionId(1);
 const F2 = toFactionId(2);
 const RNG = createRngState(1, 'test:director');
@@ -358,5 +359,93 @@ describe('assault director stats', () => {
     const cappedPayload = cappedWave?.payload as { units: number[]; strength: number };
     expect(cappedPayload.strength).toBe(8);
     expect(cappedPayload.units).toHaveLength(8);
+  });
+
+  it('recreates missing raid and hive_guard squads after wipeout or rejected init', () => {
+    const director = createDirectorController({
+      faction: F2,
+      db: DB,
+      rally: { x: 20, y: 10 },
+      hostile: new Set([Number(F1)]),
+    });
+    const hive: StructureStub = {
+      handle: 8001,
+      kind: HIVE.index,
+      x: 30,
+      y: 10,
+      faction: 2,
+      state: STATE_OPERATIONAL,
+    };
+    const initialUnits: UnitStub[] = [
+      { handle: 101, x: 30, y: 10, kind: CRAWLER.index },
+      { handle: 201, x: 31, y: 10, kind: RAIDER.index },
+    ];
+    // Tick 20: init creates hive_guard and raid.
+    const initIssued = stepDirector(director, 20, { units: initialUnits, structures: [hive] });
+    expect(
+      initIssued.some(
+        (c) => c.type === SquadsCreate.type && (c.payload as { tag?: string }).tag === 'hive_guard',
+      ),
+    ).toBe(true);
+    expect(
+      initIssued.some(
+        (c) => c.type === SquadsCreate.type && (c.payload as { tag?: string }).tag === 'raid',
+      ),
+    ).toBe(true);
+
+    // Tick 40: both squads wiped out (or init SquadsCreate rejected) -> squads: [] with new spawns.
+    const replacements: UnitStub[] = [
+      { handle: 102, x: 30, y: 10, kind: CRAWLER.index },
+      { handle: 103, x: 30, y: 11, kind: CRAWLER.index },
+      { handle: 202, x: 31, y: 10, kind: RAIDER.index },
+      { handle: 203, x: 31, y: 11, kind: RAIDER.index },
+    ];
+    const recreated = stepDirector(director, 40, {
+      units: replacements,
+      squads: [],
+      structures: [hive],
+    });
+    const guardCreate = recreated.find(
+      (c) => c.type === SquadsCreate.type && (c.payload as { tag?: string }).tag === 'hive_guard',
+    );
+    const raidCreate = recreated.find(
+      (c) => c.type === SquadsCreate.type && (c.payload as { tag?: string }).tag === 'raid',
+    );
+    expect(guardCreate).toBeDefined();
+    expect(raidCreate).toBeDefined();
+    expect((guardCreate?.payload as { units: number[]; strength: number }).units).toEqual([
+      102, 103,
+    ]);
+    expect((raidCreate?.payload as { units: number[]; strength: number }).units).toEqual([
+      202, 203,
+    ]);
+    expect((raidCreate?.payload as { strength: number }).strength).toBe(2);
+  });
+
+  it('clamps delayed wave launchTick to at least input.tick + MIN_GATHER_TICKS', () => {
+    const director = createDirectorController({
+      faction: F2,
+      db: DB,
+      rally: { x: 20, y: 10 },
+      hostile: new Set([Number(F1)]),
+    });
+    // Tick 20: init -> enters gather with gatherStart = 1800, normal launchTick = 3000.
+    stepDirector(director, 20);
+    // Pool empty past gatherStart + window (tick 3500 > 3000): no wave created.
+    expect(stepDirector(director, 3500, { units: [] })).toEqual([]);
+    // Monsters arrive at tick 3600 -> creates wave:1.
+    const created = stepDirector(director, 3600);
+    expect(
+      created.some(
+        (c) => c.type === SquadsCreate.type && (c.payload as { tag?: string }).tag === 'wave:1',
+      ),
+    ).toBe(true);
+    // Tick 3620: wave:1 is idle -> SquadsGather launchTick must be clamped >= 3620 + 200 = 3820
+    // (never stale 3000 in the past).
+    const gathered = stepDirector(director, 3620, { squads: [waveSquad('wave:1', 'idle')] });
+    const gatherCmd = gathered.find((c) => c.type === SquadsGather.type);
+    expect(gatherCmd).toBeDefined();
+    const launchTick = (gatherCmd?.payload as { launchTick: number }).launchTick;
+    expect(launchTick).toBeGreaterThanOrEqual(3620 + 10 * TICKS_PER_SECOND);
   });
 });

@@ -426,10 +426,14 @@ export function evalEntityStat(
   const add = clampBigToSafeInt(addBig);
   const rateBp = clampBigToSafeInt(rateBig);
   if (add === 0 && rateBp === 0 && multBp.length === 0 && stat.quantize === 'none') {
+    const safeBase = Number.isFinite(base) ? base : 0;
     let clamped =
-      (stat.curve.mode ?? 'mul') === 'mul' && !Number.isSafeInteger(base)
-        ? (base * STAT_BASIS_POINTS_ONE) / STAT_BASIS_POINTS_ONE
-        : base;
+      (stat.curve.mode ?? 'mul') === 'mul' && !Number.isSafeInteger(safeBase)
+        ? (safeBase * STAT_BASIS_POINTS_ONE) / STAT_BASIS_POINTS_ONE
+        : safeBase;
+    if (!Number.isFinite(clamped)) {
+      clamped = clamped > 0 ? Number.MAX_VALUE : -Number.MAX_VALUE;
+    }
     if (stat.min !== undefined && clamped < stat.min) clamped = stat.min;
     if (stat.max !== undefined && clamped > stat.max) clamped = stat.max;
     return clamped === 0 ? 0 : clamped;

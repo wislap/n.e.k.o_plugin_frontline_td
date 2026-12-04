@@ -62,6 +62,9 @@ export interface SystemContext {
   // Inverse of resolve: current handle for a live id, null for a dead one.
   handleOf(id: EntityId): EntityHandle | null;
   isValid(handle: EntityHandle): boolean;
+  // Returns true if `id` is queued for despawn in the current tick (before
+  // tick-end structural ops remove it).
+  isPendingDespawn(id: EntityId): boolean;
   spawn(init: SpawnInit): EntityHandle;
   despawn(handle: EntityHandle): void;
   addComponent<F extends FieldMap>(

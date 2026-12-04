@@ -410,4 +410,68 @@ describe('kernel structure', () => {
       sim.step();
     }).not.toThrow();
   });
+
+  it('isPendingDespawn tracks live entities queued for despawn in the current tick only', () => {
+    let hLive = 0 as EntityHandle;
+    let hKeep = 0 as EntityHandle;
+    let staleOld = 0 as EntityHandle;
+    const observed: { tick: number; phase: string; live: boolean; keep: boolean }[] = [];
+    const { module } = recordingModule('frontline_td:test.pending_despawn', (builder) => {
+      builder.onStart((ctx) => {
+        hLive = ctx.spawn([[Tag]]);
+        hKeep = ctx.spawn([[Tag]]);
+      });
+      builder.system({
+        id: 'frontline_td:test.pending_despawn.kill',
+        phase: 'resolve',
+        run(ctx) {
+          if (ctx.tick === 0) {
+            staleOld = hLive;
+            ctx.despawn(hLive);
+            observed.push({
+              tick: ctx.tick,
+              phase: 'after_despawn',
+              live: ctx.isPendingDespawn(handleId(hLive)),
+              keep: ctx.isPendingDespawn(handleId(hKeep)),
+            });
+          } else if (ctx.tick === 1) {
+            // Recycle hLive's id, then despawn the STALE generation handle:
+            // must NOT mark the recycled entity as pending despawn.
+            ctx.spawn([[Tag]]);
+          } else if (ctx.tick === 2) {
+            ctx.despawn(staleOld);
+            observed.push({
+              tick: ctx.tick,
+              phase: 'after_stale_despawn',
+              live: ctx.isPendingDespawn(handleId(staleOld)),
+              keep: ctx.isPendingDespawn(handleId(hKeep)),
+            });
+          }
+        },
+      });
+      builder.system({
+        id: 'frontline_td:test.pending_despawn.check',
+        phase: 'capture_fog',
+        run(ctx) {
+          observed.push({
+            tick: ctx.tick,
+            phase: 'capture_fog',
+            live: ctx.isPendingDespawn(handleId(hLive)),
+            keep: ctx.isPendingDespawn(handleId(hKeep)),
+          });
+        },
+      });
+    });
+    const sim = createSimulation(baseConfig(), [module]);
+    sim.step();
+    sim.step();
+    sim.step();
+    expect(observed).toEqual([
+      { tick: 0, phase: 'after_despawn', live: true, keep: false },
+      { tick: 0, phase: 'capture_fog', live: true, keep: false },
+      { tick: 1, phase: 'capture_fog', live: false, keep: false },
+      { tick: 2, phase: 'after_stale_despawn', live: false, keep: false },
+      { tick: 2, phase: 'capture_fog', live: false, keep: false },
+    ]);
+  });
 });

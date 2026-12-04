@@ -228,29 +228,33 @@ describe('createSimClient', () => {
     ]);
   });
 
-  it('recreates factory worker on restart and start-after-stop after onerror', () => {
+  it('lazy-spawns factory worker on first start and recreates on restart/start after onerror', () => {
     const created: TrackedWorker[] = [];
     const client = createSimClient(() => fakeWorker((w) => created.push(w)));
+    expect(created).toHaveLength(0);
+    // Stopping before first start must not spawn a worker.
+    client.stop();
+    expect(created).toHaveLength(0);
+
+    client.start(SETUP);
     expect(created).toHaveLength(1);
     const first = created[0];
     if (first === undefined) throw new Error('missing first worker');
-
-    client.start(SETUP);
-    expect(first.posted).toEqual([{ kind: 'start', setup: SETUP, sessionId: 1 }]);
+    expect(first.posted).toEqual([{ kind: 'start', setup: SETUP, sessionId: 2 }]);
 
     // Healthy restart reuses the existing worker and resets runtime store.
-    workerEmitStatsAndError(first, 1);
+    workerEmitStatsAndError(first, 2);
     client.restart(SETUP);
     expect(created).toHaveLength(1);
     expect(first.terminated).toBe(false);
     expect(useRuntimeStore.getState().stats).toBeNull();
     expect(useRuntimeStore.getState().error).toBeNull();
     expect(first.posted.map((m) => [m.kind, 'sessionId' in m ? m.sessionId : null])).toEqual([
-      ['start', 1],
-      ['restart', 2],
+      ['start', 2],
+      ['restart', 3],
     ]);
 
-    // Hard worker failure -> restart terminates dead worker, spawns fresh one, sends start(3).
+    // Hard worker failure -> restart terminates dead worker, spawns fresh one, sends start(4).
     first.onerror?.({ message: 'worker crashed' } as ErrorEvent);
     expect(useRuntimeStore.getState().error).toBe('worker crashed');
     client.restart(SETUP);
@@ -258,7 +262,7 @@ describe('createSimClient', () => {
     expect(created).toHaveLength(2);
     const second = created[1];
     if (second === undefined) throw new Error('missing second worker');
-    expect(second.posted).toEqual([{ kind: 'start', setup: SETUP, sessionId: 3 }]);
+    expect(second.posted).toEqual([{ kind: 'start', setup: SETUP, sessionId: 4 }]);
     expect(useRuntimeStore.getState().error).toBeNull();
 
     // Hard worker failure -> stop() -> start() also respawns cleanly.
@@ -270,10 +274,10 @@ describe('createSimClient', () => {
     expect(created).toHaveLength(3);
     const third = created[2];
     if (third === undefined) throw new Error('missing third worker');
-    expect(third.posted).toEqual([{ kind: 'start', setup: SETUP, sessionId: 5 }]);
-    second.emit({ kind: 'snapshot', sessionId: 3, snapshot: snapshot(99, {}) });
+    expect(third.posted).toEqual([{ kind: 'start', setup: SETUP, sessionId: 6 }]);
+    second.emit({ kind: 'snapshot', sessionId: 4, snapshot: snapshot(99, {}) });
     expect(client.snapshots().latest).toBeNull();
-    third.emit({ kind: 'snapshot', sessionId: 5, snapshot: snapshot(1, {}) });
+    third.emit({ kind: 'snapshot', sessionId: 6, snapshot: snapshot(1, {}) });
     expect(client.snapshots().latest?.tick).toBe(1);
   });
 
@@ -522,5 +526,65 @@ describe('createSimClient stop/idle lifecycle', () => {
       setup: SETUP,
       sessionId: 3,
     });
+  });
+
+  it('tracks lastNonZeroIndex and speedSeq/ackedSpeedSeq so stale stats never unpause and unpause restores 2x/3x speed', () => {
+    const worker = fakeWorker();
+    const client = createSimClient(worker);
+    client.start(SETUP);
+    worker.emit({
+      kind: 'stats',
+      sessionId: 1,
+      stats: { ...stats(1), speedIndex: 1, paused: false, ackedSpeedSeq: 0 },
+    });
+
+    // Switch to 3x speed (index 3) -> speedSeq = 1.
+    client.setSpeedIndex(3);
+    expect(useRuntimeStore.getState().stats?.speedIndex).toBe(3);
+    expect(useRuntimeStore.getState().stats?.paused).toBe(false);
+    expect(worker.posted[worker.posted.length - 1]).toEqual({
+      kind: 'set_speed',
+      index: 3,
+      speedSeq: 1,
+    });
+
+    // Pause -> speedSeq = 2; stale in-flight stats (ackedSpeedSeq: 1, paused: false) must be ignored.
+    client.setSpeedIndex(0);
+    expect(useRuntimeStore.getState().stats?.paused).toBe(true);
+    expect(useRuntimeStore.getState().stats?.speedIndex).toBe(0);
+    worker.emit({
+      kind: 'stats',
+      sessionId: 1,
+      stats: { ...stats(2), speedIndex: 3, paused: false, ackedSpeedSeq: 1 },
+    });
+    expect(useRuntimeStore.getState().stats?.paused).toBe(true);
+    expect(useRuntimeStore.getState().stats?.speedIndex).toBe(0);
+
+    // Acked paused stats arrive -> accepted.
+    worker.emit({
+      kind: 'stats',
+      sessionId: 1,
+      stats: { ...stats(2), speedIndex: 0, paused: true, ackedSpeedSeq: 2 },
+    });
+    expect(useRuntimeStore.getState().stats?.paused).toBe(true);
+    expect(useRuntimeStore.getState().stats?.speedIndex).toBe(0);
+
+    // Unpause via togglePause() -> must optimistically restore 3x (lastNonZeroIndex = 3), not 1x.
+    client.togglePause();
+    expect(useRuntimeStore.getState().stats?.paused).toBe(false);
+    expect(useRuntimeStore.getState().stats?.speedIndex).toBe(3);
+    expect(worker.posted[worker.posted.length - 1]).toEqual({
+      kind: 'toggle_pause',
+      speedSeq: 3,
+    });
+
+    // Stale paused stats (ackedSpeedSeq: 2) must not re-pause.
+    worker.emit({
+      kind: 'stats',
+      sessionId: 1,
+      stats: { ...stats(2), speedIndex: 0, paused: true, ackedSpeedSeq: 2 },
+    });
+    expect(useRuntimeStore.getState().stats?.paused).toBe(false);
+    expect(useRuntimeStore.getState().stats?.speedIndex).toBe(3);
   });
 });

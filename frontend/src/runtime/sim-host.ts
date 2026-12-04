@@ -29,8 +29,8 @@ export interface SimHostOptions {
 export interface SimHost {
   // Returns how many ticks ran. The first call only records the time.
   advance(nowMs: number): number;
-  setSpeedIndex(index: number): void;
-  togglePause(): void;
+  setSpeedIndex(index: number, speedSeq?: number): void;
+  togglePause(speedSeq?: number): void;
   submitLocal(command: { type: string; payload: unknown }): void;
   stats(nowMs: number): RuntimeStats;
   latestSnapshot(): Snapshot;
@@ -45,12 +45,14 @@ export interface SimHost {
   takeEvents(): SnapshotEventEntry[];
   readonly speedIndex: number;
   readonly paused: boolean;
+  readonly ackedSpeedSeq: number;
 }
 
 export function createSimHost(options: SimHostOptions): SimHost {
   const { sim, localQueue, observer } = options;
   let speedIndex = 1;
   let lastNonZeroIndex = 1;
+  let ackedSpeedSeq = 0;
   let accumulator = 0;
   let lastNow: number | null = null;
   const tickTimes: number[] = [];
@@ -89,6 +91,9 @@ export function createSimHost(options: SimHostOptions): SimHost {
     get paused() {
       return speedIndex === 0;
     },
+    get ackedSpeedSeq() {
+      return ackedSpeedSeq;
+    },
 
     advance(nowMs: number): number {
       if (lastNow === null) {
@@ -115,7 +120,7 @@ export function createSimHost(options: SimHostOptions): SimHost {
       return stepped;
     },
 
-    setSpeedIndex(index: number): void {
+    setSpeedIndex(index: number, speedSeq?: number): void {
       if (!Number.isSafeInteger(index) || index < 0 || index >= SPEED_STEPS.length) {
         throw new RangeError(`speed index must be an integer in 0..${SPEED_STEPS.length - 1}`);
       }
@@ -123,10 +128,16 @@ export function createSimHost(options: SimHostOptions): SimHost {
       if (index !== 0) {
         lastNonZeroIndex = index;
       }
+      if (speedSeq !== undefined && speedSeq > ackedSpeedSeq) {
+        ackedSpeedSeq = speedSeq;
+      }
     },
 
-    togglePause(): void {
+    togglePause(speedSeq?: number): void {
       speedIndex = speedIndex === 0 ? lastNonZeroIndex : 0;
+      if (speedSeq !== undefined && speedSeq > ackedSpeedSeq) {
+        ackedSpeedSeq = speedSeq;
+      }
     },
 
     submitLocal(command: { type: string; payload: unknown }): void {
@@ -156,6 +167,7 @@ export function createSimHost(options: SimHostOptions): SimHost {
         tick: toTick(sim.tick),
         speedIndex,
         paused: speedIndex === 0,
+        ackedSpeedSeq,
         tickRate: tickTimes.length,
         entityCount: probes[ENTITIES_PROBE] ?? 0,
         systems,
