@@ -23,7 +23,7 @@ import styles from './HudShell.module.css';
 import type { HudPanelDef, HudPanelProps } from './hud-panels';
 import { KeyGuideRail } from './KeyGuideRail';
 import { RightRail } from './RightRail';
-import { ActionButton, SegmentedTabs, TacticalPanel, ToastStack } from './kit/index';
+import { ActionButton, cx, SegmentedTabs, TacticalPanel, ToastStack } from './kit/index';
 import { useToastStore } from './toast-store';
 
 const PRIMARY_MODES: readonly { mode: PrimaryMode; actionId: string }[] = [
@@ -139,18 +139,34 @@ function ToolBannerPanel() {
   const roadConfirmKeys = formatActionKeys(resolvedBindings, 'logistics.road_confirm');
   const demolishKeys = formatActionKeys(resolvedBindings, 'build.demolish');
 
-  const toolBannerText = (() => {
+  const toolBanner: {
+    readonly title: string;
+    readonly hint: string;
+    readonly danger: boolean;
+  } | null = (() => {
     switch (tool.kind) {
       case 'place': {
         const name = localName(tool.structureKindId);
-        return t('hud.tool.place', {
-          name: t(`structure.${name}`, { defaultValue: name }),
-        });
+        return {
+          title: t('hud.tool.place', {
+            name: t(`structure.${name}`, { defaultValue: name }),
+          }),
+          hint: t('hud.tool.place_hint'),
+          danger: false,
+        };
       }
       case 'demolish':
-        return t('hud.tool.demolish');
+        return {
+          title: t('hud.tool.demolish'),
+          hint: t('hud.tool.demolish_hint'),
+          danger: true,
+        };
       case 'road':
-        return t('hud.tool.road').replace('Enter', roadConfirmKeys);
+        return {
+          title: t('hud.tool.road'),
+          hint: t('hud.tool.road_hint', { confirm: roadConfirmKeys }),
+          danger: false,
+        };
       case 'none':
         return null;
     }
@@ -186,13 +202,26 @@ function ToolBannerPanel() {
       </TacticalPanel>
     );
   }
-  if (toolBannerText === null) {
+  if (toolBanner === null) {
     return null;
   }
   return (
-    <TacticalPanel tone="mode" variant="capsule">
-      <div className={styles['bannerRow']}>
-        <span className={styles['bannerTextInfo']}>{toolBannerText}</span>
+    <TacticalPanel
+      tone={toolBanner.danger ? 'danger' : 'mode'}
+      variant="capsule"
+      className={cx(styles['toolBannerPanel'], !toolBanner.danger && styles['toolBannerAccent'])}
+      bodyClassName={styles['toolBannerBody']}
+    >
+      <div className={styles['toolBannerRow']}>
+        <span className={styles['toolBadge']}>
+          <span
+            className={cx(styles['toolDot'], toolBanner.danger && styles['toolDotDanger'])}
+            aria-hidden="true"
+          />
+          <span className={styles['toolTitle']}>{toolBanner.title}</span>
+        </span>
+        <span className={styles['toolSep']} aria-hidden="true" />
+        <span className={styles['toolHint']}>{toolBanner.hint}</span>
         <ActionButton
           size="sm"
           variant="ghost"
