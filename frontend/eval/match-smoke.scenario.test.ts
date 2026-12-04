@@ -24,9 +24,10 @@ const TICKS = 6000; // 5 minutes
 const SAMPLE_EVERY = 20; // 1 s
 const RESUPPLY_LIMIT = 120 * TPS; // continuous resupplying budget
 
-// Golden hash (EntityHandle keying in vision.memory & RoadProject per ADR 0039/0040):
-// rule/content changes may legitimately change it — update with reason.
-const GOLDEN_HASH = 'd945b196d0cb7184';
+// Golden hash (updated: frontline_td:assault.summary state drops lastTick
+// since non-ended MatchSummaryChannel returns constant tick: 0 and ended
+// uses outcome.tick): rule/content changes may legitimately change it — update with reason.
+const GOLDEN_HASH = '37dd4d9568953eab';
 
 describe('match smoke (proto_01, balanced bot vs director)', () => {
   it('plays 5 minutes: hash golden, waves launch, sane unit state', () => {

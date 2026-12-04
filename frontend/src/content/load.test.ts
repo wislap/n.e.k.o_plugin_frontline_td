@@ -139,7 +139,11 @@ describe('loadContent', () => {
         },
       },
     ];
-    const defaultDb = loadContent(sourceWith({ structures: defaultStructures }));
+    const defaultDb = loadContent(
+      sourceWith({
+        structures: defaultStructures,
+      }),
+    );
     expect(defaultDb.structures.byId('frontline_td:default_cat')?.build?.category).toBe(
       'production',
     );
@@ -241,7 +245,12 @@ describe('loadContent', () => {
         },
       },
     ];
-    const customDb = loadContent(sourceWith({ units: customUnits, structures: customStructures }));
+    const customDb = loadContent(
+      sourceWith({
+        units: customUnits,
+        structures: customStructures,
+      }),
+    );
     const scout = customDb.units.byId('frontline_td:custom_scout');
     expect(scout?.tags).toEqual([
       'frontline_td:aa_custom',
@@ -361,5 +370,288 @@ describe('proto_01 outpost points (M5 batch A)', () => {
     expect(() => loadContent(sourceWith({ structures: badStructures }))).toThrow(
       /rebuildCostBp > 0 without a build profile/,
     );
+  });
+});
+
+describe('canyon_02 map and footprints', () => {
+  const db = loadContent();
+  const map = db.maps.byId('frontline_td:canyon_02');
+  const groundCls = db.movementClasses.byId('frontline_td:ground')?.index ?? -1;
+  const outpost = db.structures.byId('frontline_td:outpost');
+  const hive = db.structures.byId('frontline_td:hive');
+  const mainBase = db.structures.byId('frontline_td:main_base');
+  const depot = db.structures.byId('frontline_td:supply_depot');
+  if (
+    map === undefined ||
+    outpost === undefined ||
+    hive === undefined ||
+    mainBase === undefined ||
+    depot === undefined
+  ) {
+    throw new Error('base pack canyon_02 or required structures missing');
+  }
+
+  function assertFlatGroundFootprint(
+    label: string,
+    point: { x: number; y: number },
+    w: number,
+    h: number,
+    targetMap: NonNullable<typeof map>,
+  ): void {
+    expect(point.x, `${label} x>=0`).toBeGreaterThanOrEqual(0);
+    expect(point.y, `${label} y>=0`).toBeGreaterThanOrEqual(0);
+    expect(point.x + w, `${label} x+w<=width`).toBeLessThanOrEqual(targetMap.width);
+    expect(point.y + h, `${label} y+h<=height`).toBeLessThanOrEqual(targetMap.height);
+    let h0 = -1;
+    for (let dy = 0; dy < h; dy++) {
+      for (let dx = 0; dx < w; dx++) {
+        const x = point.x + dx;
+        const y = point.y + dy;
+        const idx = y * targetMap.grid.width + x;
+        const surface = db.surfaces.byIndex(targetMap.grid.surfaces[idx] ?? 0);
+        expect(
+          surface && (surface.costs[groundCls] ?? -1) >= 0,
+          `${label} cell ${x},${y} passable`,
+        ).toBe(true);
+        expect(targetMap.grid.ramps[idx], `${label} cell ${x},${y} off ramps`).toBe(0);
+        expect(surface?.deposit, `${label} cell ${x},${y} not ore`).toBeUndefined();
+        const ch = targetMap.grid.heights[idx] ?? -1;
+        if (h0 < 0) {
+          h0 = ch;
+        }
+        expect(ch, `${label} cell ${x},${y} flat`).toBe(h0);
+      }
+    }
+  }
+
+  it('registers both maps in canonical alphabetical order', () => {
+    expect(db.maps.list.map((m) => m.id)).toEqual([
+      'frontline_td:canyon_02',
+      'frontline_td:proto_01',
+    ]);
+    expect(map.width).toBe(96);
+    expect(map.height).toBe(64);
+    expect(map.points['enemy_rally']).toBeDefined();
+  });
+
+  it('validates all start structure footprints have zero overlaps and passable flat ground', () => {
+    const placements = [
+      { label: 'player_start', point: map.points['player_start'], def: mainBase },
+      { label: 'border_south_supply', point: map.points['border_south_supply'], def: depot },
+      { label: 'enemy_north', point: map.points['enemy_north'], def: hive },
+      { label: 'outpost_north', point: map.points['outpost_north'], def: outpost },
+      { label: 'outpost_south', point: map.points['outpost_south'], def: outpost },
+      { label: 'outpost_center', point: map.points['outpost_center'], def: outpost },
+    ] as const;
+
+    const rects: { label: string; x: number; y: number; w: number; h: number }[] = [];
+    for (const p of placements) {
+      expect(p.point, `${p.label} defined`).toBeDefined();
+      const pt = p.point ?? { x: 0, y: 0 };
+      assertFlatGroundFootprint(p.label, pt, p.def.footprint.w, p.def.footprint.h, map);
+      const rect = { label: p.label, x: pt.x, y: pt.y, w: p.def.footprint.w, h: p.def.footprint.h };
+      for (const prev of rects) {
+        const overlaps =
+          rect.x < prev.x + prev.w &&
+          rect.x + rect.w > prev.x &&
+          rect.y < prev.y + prev.h &&
+          rect.y + rect.h > prev.y;
+        expect(overlaps, `${rect.label} overlaps ${prev.label}`).toBe(false);
+      }
+      rects.push(rect);
+    }
+
+    const hivePt = map.points['enemy_north'] ?? { x: 0, y: 0 };
+    const hiveCx = hivePt.x + hive.footprint.w / 2;
+    const hiveCy = hivePt.y + hive.footprint.h / 2;
+    const hiveEx = hive.exclusion ?? 0;
+    const opEx = outpost.exclusion ?? 0;
+    const outpostCenters: { name: string; cx: number; cy: number }[] = [];
+    for (const name of ['outpost_north', 'outpost_south', 'outpost_center'] as const) {
+      const pt = map.points[name] ?? { x: 0, y: 0 };
+      const cx = pt.x + outpost.footprint.w / 2;
+      const cy = pt.y + outpost.footprint.h / 2;
+      const dhx = cx - hiveCx;
+      const dhy = cy - hiveCy;
+      expect(dhx * dhx + dhy * dhy, `${name} outside hive exclusion`).toBeGreaterThan(
+        hiveEx * hiveEx,
+      );
+      for (const other of outpostCenters) {
+        const dx = cx - other.cx;
+        const dy = cy - other.cy;
+        expect(dx * dx + dy * dy, `${name} outside ${other.name} exclusion`).toBeGreaterThan(
+          opEx * opEx,
+        );
+      }
+      outpostCenters.push({ name, cx, cy });
+    }
+  });
+
+  it('connects player_start to all enemy and outpost points across the dual-canyon chokepoint', () => {
+    const start = map.points['player_start'] ?? { x: 0, y: 0 };
+    const isPassable = (x: number, y: number): boolean => {
+      if (x < 0 || y < 0 || x >= map.width || y >= map.height) return false;
+      const idx = y * map.width + x;
+      const surface = db.surfaces.byIndex(map.grid.surfaces[idx] ?? 0);
+      return surface !== undefined && (surface.costs[groundCls] ?? -1) >= 0;
+    };
+    const canStep = (x0: number, y0: number, x1: number, y1: number): boolean => {
+      if (!isPassable(x1, y1)) return false;
+      const h0 = map.grid.heights[y0 * map.width + x0] ?? 0;
+      const h1 = map.grid.heights[y1 * map.width + x1] ?? 0;
+      const dh = h1 - h0;
+      if (dh > 1 || dh < -1) return false;
+      if (dh === 1 && map.grid.ramps[y0 * map.width + x0] !== 1) return false;
+      if (dh === -1 && map.grid.ramps[y1 * map.width + x1] !== 1) return false;
+      if (x0 !== x1 && y0 !== y1) {
+        if (!isPassable(x1, y0) || !isPassable(x0, y1)) return false;
+      }
+      return true;
+    };
+
+    // Confirm central ridge blocks direct middle crossing at x=45, y=30
+    expect(isPassable(45, 30)).toBe(false);
+
+    const seen = new Set<number>([start.y * map.width + start.x]);
+    const queue: { x: number; y: number }[] = [start];
+    const DIRS = [
+      [0, -1],
+      [1, 0],
+      [0, 1],
+      [-1, 0],
+      [1, -1],
+      [1, 1],
+      [-1, 1],
+      [-1, -1],
+    ] as const;
+    while (queue.length > 0) {
+      const cur = queue.pop();
+      if (cur === undefined) break;
+      for (const [dx, dy] of DIRS) {
+        const nx = cur.x + dx;
+        const ny = cur.y + dy;
+        const key = ny * map.width + nx;
+        if (seen.has(key) || !canStep(cur.x, cur.y, nx, ny)) continue;
+        seen.add(key);
+        queue.push({ x: nx, y: ny });
+      }
+    }
+
+    for (const ptName of [
+      'border_south_supply',
+      'enemy_north',
+      'enemy_east',
+      'enemy_rally',
+      'outpost_north',
+      'outpost_south',
+      'outpost_center',
+    ]) {
+      const pt = map.points[ptName];
+      expect(pt, `${ptName} exists`).toBeDefined();
+      expect(seen.has((pt?.y ?? 0) * map.width + (pt?.x ?? 0)), `${ptName} reachable`).toBe(true);
+    }
+  });
+
+  it('connects plateau ramps independently through north and south canyon lanes with 2x2 heavy clearance around blocked structures', () => {
+    const blocked = new Uint8Array(map.width * map.height);
+    const placements = [
+      { pt: map.points['player_start'], def: mainBase },
+      { pt: map.points['border_south_supply'], def: depot },
+      { pt: map.points['enemy_north'], def: hive },
+      { pt: map.points['outpost_north'], def: outpost },
+      { pt: map.points['outpost_south'], def: outpost },
+      { pt: map.points['outpost_center'], def: outpost },
+    ];
+    for (const { pt, def } of placements) {
+      expect(pt).toBeDefined();
+      if (pt === undefined) continue;
+      for (let dy = 0; dy < def.footprint.h; dy += 1) {
+        for (let dx = 0; dx < def.footprint.w; dx += 1) {
+          blocked[(pt.y + dy) * map.width + (pt.x + dx)] = 1;
+        }
+      }
+    }
+
+    const edgePassable = (ax: number, ay: number, bx: number, by: number): boolean => {
+      if (ax < 0 || ay < 0 || ax >= map.width || ay >= map.height) return false;
+      if (bx < 0 || by < 0 || bx >= map.width || by >= map.height) return false;
+      const ai = ay * map.width + ax;
+      const bi = by * map.width + bx;
+      if (blocked[ai] === 1 || blocked[bi] === 1) return false;
+      const sa = db.surfaces.byIndex(map.grid.surfaces[ai] ?? 0);
+      const sb = db.surfaces.byIndex(map.grid.surfaces[bi] ?? 0);
+      if ((sa?.costs[groundCls] ?? -1) < 0 || (sb?.costs[groundCls] ?? -1) < 0) return false;
+      const dh = (map.grid.heights[bi] ?? 0) - (map.grid.heights[ai] ?? 0);
+      if (dh > 1 || dh < -1) return false;
+      if (dh === 1 && map.grid.ramps[ai] !== 1) return false;
+      if (dh === -1 && map.grid.ramps[bi] !== 1) return false;
+      return true;
+    };
+
+    const heavyPassable = (x: number, y: number): boolean =>
+      edgePassable(x, y, x + 1, y) &&
+      edgePassable(x, y, x, y + 1) &&
+      edgePassable(x + 1, y, x + 1, y + 1) &&
+      edgePassable(x, y + 1, x + 1, y + 1);
+
+    const bfsHeavy = (
+      seeds: readonly { x: number; y: number }[],
+      allowed: (x: number, y: number) => boolean,
+    ): Set<number> => {
+      const seen = new Set<number>();
+      const queue: { x: number; y: number }[] = [];
+      for (const s of seeds) {
+        if (heavyPassable(s.x, s.y) && allowed(s.x, s.y)) {
+          seen.add(s.y * map.width + s.x);
+          queue.push(s);
+        }
+      }
+      const dirs = [
+        [1, 0],
+        [-1, 0],
+        [0, 1],
+        [0, -1],
+      ] as const;
+      while (queue.length > 0) {
+        const cur = queue.shift();
+        if (cur === undefined) break;
+        for (const [dx, dy] of dirs) {
+          const nx = cur.x + dx;
+          const ny = cur.y + dy;
+          const key = ny * map.width + nx;
+          if (seen.has(key) || !allowed(nx, ny) || !heavyPassable(nx, ny)) continue;
+          const bridgesOk =
+            dx === 1
+              ? edgePassable(cur.x + 1, cur.y, nx + 1, ny) &&
+                edgePassable(cur.x + 1, cur.y + 1, nx + 1, ny + 1)
+              : dx === -1
+                ? edgePassable(cur.x, cur.y, nx, ny) && edgePassable(cur.x, cur.y + 1, nx, ny + 1)
+                : dy === 1
+                  ? edgePassable(cur.x, cur.y + 1, nx, ny + 1) &&
+                    edgePassable(cur.x + 1, cur.y + 1, nx + 1, ny + 1)
+                  : edgePassable(cur.x, cur.y, nx, ny) &&
+                    edgePassable(cur.x + 1, cur.y, nx + 1, ny);
+          if (!bridgesOk) continue;
+          seen.add(key);
+          queue.push({ x: nx, y: ny });
+        }
+      }
+      return seen;
+    };
+
+    const rally = map.points['enemy_rally'] ?? { x: 0, y: 0 };
+    const rallyKey = rally.y * map.width + rally.x;
+    // Plateau start cell near main_base reaches both north (11,41) and east (24,50) ramps.
+    const plateauReach = bfsHeavy([{ x: 14, y: 46 }], () => true);
+    expect(plateauReach.has(41 * map.width + 11)).toBe(true);
+    expect(plateauReach.has(50 * map.width + 24)).toBe(true);
+
+    // North lane: top ramp -> north of central rock ridge -> east approach -> enemy_rally.
+    const northReach = bfsHeavy([{ x: 11, y: 41 }], (x, y) => !(x >= 25 && y >= 41));
+    expect(northReach.has(rallyKey)).toBe(true);
+
+    // South lane: east ramp -> south of central rock ridge -> east approach -> enemy_rally.
+    const southReach = bfsHeavy([{ x: 24, y: 50 }], (x, y) => !(x >= 25 && y <= 21));
+    expect(southReach.has(rallyKey)).toBe(true);
   });
 });
