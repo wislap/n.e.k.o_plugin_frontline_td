@@ -141,6 +141,19 @@ export const ConstructionCompleted = defineEvent<ConstructionCompletedPayload>(
   'issuer',
 );
 
+// Payload emitted when a road-upgrade segment finishes paving.
+export type RoadSegmentCompletedPayload = {
+  issuer: number;
+  level: number;
+  cells: number;
+};
+
+// Event emitted when a road segment completes (visible to the owning issuer).
+export const RoadSegmentCompleted = defineEvent<RoadSegmentCompletedPayload>(
+  'frontline_td:construction.road_completed',
+  'issuer',
+);
+
 // Structures channel row state: unactivated blueprint reservation.
 export const STATE_BLUEPRINT = 0;
 // Structures channel row state: activated blueprint waiting on placement blockers.

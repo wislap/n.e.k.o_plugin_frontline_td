@@ -1,11 +1,10 @@
-// Content pipeline (ADR 0022): validates every base-pack registry against
-// its feature schema, checks ids, assigns numeric indices by sorting full
-// ids, runs conversions (ADR 0020) and checks cross-registry references.
-// Every problem is collected and reported in ONE error; the db is returned
-// to the caller — module-level caching is not allowed.
+// Content pipeline (ADR 0022): validates every base-pack simulation registry
+// against its feature schema, checks ids, assigns numeric indices by sorting
+// full ids, and runs conversions (ADR 0020). Every problem is collected and
+// reported in ONE error; the db is returned to the caller — module-level
+// caching is not allowed. Zero meta/campaign code enters this file or sim-worker.
 import type { ContentId } from '../core/index';
-import { MILLI, TICKS_PER_SECOND, contentId, floorDiv, parseContentId } from '../core/index';
-import { s } from '../core/index';
+import { MILLI, TICKS_PER_SECOND, contentId, floorDiv, parseContentId, s } from '../core/index';
 import type { AnySchema, Infer } from '../core/index';
 import { cargoSchema, logisticsConfigSchema } from '../features/logistics/content';
 import { decodeMap } from '../features/terrain/content';
@@ -24,7 +23,7 @@ import {
 export type { ResolvedStoreProfile, ResolvedStructure, ResolvedWeapon } from './resolve-structures';
 import type { ResolvedStoreProfile, ResolvedStructure, ResolvedWeapon } from './resolve-structures';
 
-interface Registry<T> {
+export interface Registry<T> {
   byId(id: string): T | undefined;
   byIndex(index: number): T | undefined;
   readonly list: readonly T[];
@@ -130,7 +129,7 @@ export function localName(id: string): string {
   return id.split(':')[1] ?? id;
 }
 
-function makeRegistry<T extends { index: number; id: string }>(entries: readonly T[]): Registry<T> {
+export function makeRegistry<T extends { id: string }>(entries: readonly T[]): Registry<T> {
   const byId = new Map<string, T>();
   for (const entry of entries) {
     byId.set(entry.id, entry);
@@ -142,13 +141,14 @@ function makeRegistry<T extends { index: number; id: string }>(entries: readonly
   };
 }
 
-// Validate + index one registry. Returns parsed entries sorted by full id
-// with `index` assigned, or appends to `errors`.
-function indexRegistry<S extends AnySchema>(
+// Validate + index one registry. Returns parsed entries sorted by full id,
+// or appends to `errors`.
+export function indexRegistry<S extends AnySchema>(
   registry: string,
   schema: S,
   raw: readonly unknown[],
   errors: string[],
+  requiredPrefix = BASE_PACK_PREFIX,
 ): Infer<S>[] {
   const parsed: Infer<S>[] = [];
   const seen = new Set<string>();
@@ -158,9 +158,9 @@ function indexRegistry<S extends AnySchema>(
       errors.push(`${registry}${result.path.slice(1)}: ${result.message}`);
       continue;
     }
-    const value = result.value as Infer<S> & { id?: string };
+    const value = result.value as Infer<S> & { id?: unknown };
     const id = typeof value.id === 'string' ? value.id : '';
-    if (!id.startsWith(BASE_PACK_PREFIX)) {
+    if (requiredPrefix.length > 0 && !id.startsWith(requiredPrefix)) {
       errors.push(`${registry}: id '${id}' is not in the base pack`);
     }
     if (seen.has(id)) {
@@ -190,32 +190,17 @@ export interface ContentSource {
 export function loadContent(source: ContentSource = BASE_PACK_CONTENT): ContentDb {
   const errors: string[] = [];
 
-  const classEntries = indexRegistry<typeof movementClassSchema>(
+  const classEntries = indexRegistry(
     'movementClasses',
     movementClassSchema,
     source.movementClasses,
     errors,
   );
-  const surfaceEntries = indexRegistry<typeof surfaceSchema>(
-    'surfaces',
-    surfaceSchema,
-    source.surfaces,
-    errors,
-  );
-  const unitEntries = indexRegistry<typeof unitSchema>('units', unitSchema, source.units, errors);
-  const mapEntries = indexRegistry<typeof mapSchema>('maps', mapSchema, source.maps, errors);
-  const cargoEntries = indexRegistry<typeof cargoSchema>(
-    'cargos',
-    cargoSchema,
-    source.cargos,
-    errors,
-  );
-  const structureEntries = indexRegistry<typeof structureSchema>(
-    'structures',
-    structureSchema,
-    source.structures,
-    errors,
-  );
+  const surfaceEntries = indexRegistry('surfaces', surfaceSchema, source.surfaces, errors);
+  const unitEntries = indexRegistry('units', unitSchema, source.units, errors);
+  const mapEntries = indexRegistry('maps', mapSchema, source.maps, errors);
+  const cargoEntries = indexRegistry('cargos', cargoSchema, source.cargos, errors);
+  const structureEntries = indexRegistry('structures', structureSchema, source.structures, errors);
 
   const resolvedClasses: ResolvedMovementClass[] = classEntries.map((entry, index) => ({
     id: entry.id,

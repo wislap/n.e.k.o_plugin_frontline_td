@@ -13,6 +13,7 @@ import {
   BuildCost,
   BuildSpeed,
   ROAD_SEGMENT_TAGS,
+  RoadSegmentCompleted,
   RoadWorksChannel,
   UpgradeLinksCommand,
 } from '../protocol';
@@ -215,6 +216,7 @@ export function registerRoads(
   builder.system({
     id: 'frontline_td:construction.road_progress',
     phase: 'construction',
+    emits: [RoadSegmentCompleted],
     run(ctx) {
       const consR = ctx.read(Construction);
       const cons = ctx.write(env.constructionW);
@@ -242,6 +244,11 @@ export function registerRoads(
           cells.map((c) => ({ x: c % w, y: (c / w) | 0 })),
           p.level,
         );
+        ctx.emit(RoadSegmentCompleted, {
+          issuer: p.faction,
+          level: p.level,
+          cells: cells.length,
+        });
         ctx.despawn(handle);
         p.next += 1;
         p.segment = 0;

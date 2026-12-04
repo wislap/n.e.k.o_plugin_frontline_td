@@ -9,7 +9,7 @@ import type { SimModule } from '../../../kernel/index';
 import { CombatDied } from '../../combat/protocol';
 import { ROAD_LAYER_ID } from '../../logistics/protocol';
 import { roadSegmentParts } from '../../logistics/sim/index';
-import { CancelCommand, UpgradeLinksCommand } from '../protocol';
+import { CancelCommand, RoadSegmentCompleted, UpgradeLinksCommand } from '../protocol';
 import { RoadSegment } from './components';
 import {
   BASE,
@@ -125,11 +125,17 @@ describe('construction.upgrade_links', () => {
     upgrade(w);
     runToSegment(w);
     // Run until the first segment finishes (delivery + 40 build ticks).
+    let completedEvent: unknown = null;
     for (let t = 0; t < CYCLE * 8 && (w.roadworks().projects.built[0] ?? 0) === 0; t++) {
       w.sim.step();
+      const ev = w.sim.snapshot(F1).events.find((e) => e.type === RoadSegmentCompleted.type);
+      if (ev !== undefined) {
+        completedEvent = ev.payload;
+      }
     }
     const rw = w.roadworks();
     const built = rw.projects.built[0] ?? 0;
+    expect(completedEvent).toEqual({ issuer: F1, level: 1, cells: built });
     const total = rw.projects.cells.length;
     expect(built).toBeGreaterThan(0);
     expect(built).toBeLessThan(total);
