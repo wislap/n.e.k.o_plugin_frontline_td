@@ -611,6 +611,9 @@ export function createLocalSaveStorage(opts?: {
         if (target === undefined) {
           throw new Error(`Backup '${backupId}' not found for save '${saveId}'`);
         }
+        // Why not reject restoreBackup on a future_version read-only slot: per ADR 0071 §4,
+        // restoring an older compatible backup onto a future_version slot is an explicit player
+        // recovery path.
         const current = readSaveSync(store, saveId);
         let maxRev = target.meta.revision;
         if (current.exists && !current.corrupted && current.meta !== null) {

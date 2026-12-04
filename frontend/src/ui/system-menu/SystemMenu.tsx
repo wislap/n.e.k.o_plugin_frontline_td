@@ -163,6 +163,8 @@ function PauseHubCard({
       ? styles['pauseEnterBack']
       : styles['pauseEnterOpen'];
 
+  // Why not add a nested Tab focus trap inside the inline confirm drawer: it sits inside the
+  // already focus-trapped Pause dialog and relies on Esc cancel rather than nested-trap bloat.
   const renderConfirmDrawer = (kind: ConfirmKind) => {
     const open = confirmAction === kind;
     return (

@@ -27,6 +27,8 @@ export type CaptureCompletedPayload = {
   y: number;
 };
 // Event emitted when a capture point finishes for a faction.
+// Why not restrict CaptureCompleted visibility below 'all': per ADR 0039 §已知限制, this
+// event is sim-internal (consumed by construction) with zero client/UI readers.
 export const CaptureCompleted = defineEvent<CaptureCompletedPayload>(
   'frontline_td:capture.completed',
   'all',

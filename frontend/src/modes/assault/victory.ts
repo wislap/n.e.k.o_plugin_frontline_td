@@ -109,6 +109,9 @@ export function createVictoryModule(options: VictoryOptions = {}): SimModule {
             }
           }
           const alive = participants.filter((f) => !env.eliminated.has(f));
+          // Why not check pairwise hostility for allied multi-faction victory: ADR 0035
+          // intentionally models victory as <=1 surviving participant with a scalar winner;
+          // allied team victory requires a protocol/ADR schema change.
           if (alive.length <= 1) {
             const winner = alive[0] ?? -1;
             env.ended = { winner, tick: ctx.tick };

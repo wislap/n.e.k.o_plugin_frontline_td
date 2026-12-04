@@ -302,6 +302,8 @@ export function clearActionSlot(
     return null;
   }
   const current = chordsFor(action, overrides);
+  // Why HUD chord formatters need no empty-'()' fallback: this >=1 chord invariant guarantees
+  // every bindable action always retains at least one chord.
   if (current.length <= 1 || slotIndex < 0 || slotIndex >= current.length) {
     return null;
   }

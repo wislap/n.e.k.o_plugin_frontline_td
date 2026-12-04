@@ -123,6 +123,9 @@ export function createSimClient(workerOrFactory: WorkerLike | (() => WorkerLike)
 
     worker.addEventListener('message', (event) => {
       const message = event.data;
+      // Why not guard useRuntimeStore against follow-up worker errors after launchFailed: once
+      // running flips false on launchFailed, this early return drops any subsequent messages
+      // for the failed session before they reach report().
       if (worker !== activeWorker || !running || message.sessionId !== activeSessionId) {
         return;
       }
