@@ -1,0 +1,351 @@
+// Browser E2E checks for the Command Hub (ADR 0071):
+// - 800x600 viewport fit (deploy button above the fold, TopBar truncation with 40-char save name)
+// - SaveManagerModal full CRUD (create, rename via Enter, manual backup, switch, restore, delete + reload)
+// - MailDrawer unread badge & mark read
+// - Standalone Hub Settings (Back / Esc straight to Hub without Pause underneath)
+// - DirectiveOfferModal Tab focus trap & Esc non-dismissibility
+import { expect, test, type Page } from '@playwright/test';
+
+const SDK_404 = '/plugin-ui-sdk/display.js';
+
+test.use({ locale: 'zh-CN' });
+
+function collectFailures(page: Page): string[] {
+  const failures: string[] = [];
+  page.on('pageerror', (error) => {
+    failures.push(`pageerror: ${error.message}`);
+  });
+  page.on('console', (message) => {
+    if (message.type() === 'error' && !message.location().url.includes(SDK_404)) {
+      failures.push(`console.error: ${message.text()}`);
+    }
+  });
+  page.on('requestfailed', (request) => {
+    if (!request.url().includes(SDK_404)) {
+      failures.push(`requestfailed: ${request.url()}`);
+    }
+  });
+  page.on('response', (response) => {
+    if (response.status() >= 400 && !response.url().includes(SDK_404)) {
+      failures.push(`http ${response.status()}: ${response.url()}`);
+    }
+  });
+  return failures;
+}
+
+test('800x600 Hub keeps deploy button visible above the fold and TopBar unclipped with 40-char save name', async ({
+  page,
+}) => {
+  const failures = collectFailures(page);
+  await page.setViewportSize({ width: 800, height: 600 });
+  await page.goto('/');
+  await expect(page.getByTestId('hub-screen')).toBeVisible();
+
+  const longSaveName = 'Commander-Alpha-Sector-Operations-40Char';
+  expect(longSaveName.length).toBe(40);
+
+  await page.getByTestId('hub-save-btn').click();
+  const saveModal = page.getByTestId('hub-save-manager-modal');
+  await expect(saveModal).toBeVisible();
+  await saveModal.getByRole('button', { name: '重命名' }).first().click();
+  const renameInput = saveModal.getByRole('textbox', { name: '存档显示名称' });
+  await renameInput.fill(longSaveName);
+  await renameInput.press('Enter');
+  await expect(saveModal).toContainText(longSaveName);
+  await page.keyboard.press('Escape');
+  await expect(saveModal).toHaveCount(0);
+
+  const metrics = await page.evaluate(() => {
+    const deployBtn = document.querySelector('[data-testid="hub-deploy-btn"]');
+    const saveBtn = document.querySelector('[data-testid="hub-save-btn"]');
+    const mailBtn = document.querySelector('[data-testid="hub-mail-btn"]');
+    const settingsBtn = document.querySelector('[data-testid="hub-settings-btn"]');
+    const rectOf = (el: Element | null) => {
+      if (el === null) return null;
+      const r = el.getBoundingClientRect();
+      return {
+        left: r.left,
+        top: r.top,
+        right: r.right,
+        bottom: r.bottom,
+        width: r.width,
+        height: r.height,
+      };
+    };
+    return {
+      innerW: window.innerWidth,
+      innerH: window.innerHeight,
+      scrollW: document.documentElement.scrollWidth,
+      scrollH: document.documentElement.scrollHeight,
+      deploy: rectOf(deployBtn),
+      save: rectOf(saveBtn),
+      mail: rectOf(mailBtn),
+      settings: rectOf(settingsBtn),
+    };
+  });
+
+  expect(metrics.scrollW).toBeLessThanOrEqual(metrics.innerW);
+  expect(metrics.scrollH).toBeLessThanOrEqual(metrics.innerH);
+  expect(metrics.deploy).not.toBeNull();
+  if (metrics.deploy !== null) {
+    expect(metrics.deploy.top).toBeGreaterThanOrEqual(0);
+    expect(metrics.deploy.bottom).toBeLessThanOrEqual(600);
+  }
+  for (const btn of [metrics.save, metrics.mail, metrics.settings]) {
+    expect(btn).not.toBeNull();
+    if (btn !== null) {
+      expect(btn.left).toBeGreaterThanOrEqual(0);
+      expect(btn.right).toBeLessThanOrEqual(800);
+      expect(btn.bottom).toBeLessThanOrEqual(600);
+      expect(btn.width).toBeGreaterThan(20);
+    }
+  }
+
+  expect(failures).toEqual([]);
+});
+
+test('SaveManagerModal supports create, Enter rename, manual backup, switch, restore, delete, and reload persistence', async ({
+  page,
+}) => {
+  const failures = collectFailures(page);
+  await page.goto('/');
+  await expect(page.getByTestId('hub-screen')).toBeVisible();
+
+  await page.getByTestId('hub-save-btn').click();
+  const modal = page.getByTestId('hub-save-manager-modal');
+  await expect(modal).toBeVisible();
+
+  // Create slot_2
+  const createInput = modal.getByPlaceholder(/输入新存档名称/);
+  await createInput.fill('Bravo Team');
+  await modal.getByRole('button', { name: '新建存档' }).click();
+  await expect(modal).toContainText('Bravo Team');
+  await expect(page.getByTestId('hub-save-btn')).toContainText('Bravo Team');
+
+  // Rename active slot (slot_2) via Enter
+  const slot2Card = modal.locator('article', { hasText: 'Bravo Team' });
+  await slot2Card.getByRole('button', { name: '重命名' }).click();
+  const renameInput = modal.getByRole('textbox', { name: '存档显示名称' });
+  await renameInput.fill('Bravo Command');
+  await renameInput.press('Enter');
+  await expect(modal).toContainText('Bravo Command');
+  await expect(page.getByTestId('hub-save-btn')).toContainText('Bravo Command');
+
+  // Manual backup on slot_2 and expand its backups drawer
+  const renamedCard = modal.locator('article', { hasText: 'Bravo Command' });
+  await renamedCard.getByRole('button', { name: '立即备份' }).click();
+  await expect(renamedCard).toContainText('备份 (1)');
+  await renamedCard.getByRole('button', { name: /备份 \(1\)/ }).click();
+  await expect(renamedCard).toContainText('手动');
+
+  // Switch to slot_1, then restore slot_2's backup after switching back
+  const slot1Card = modal.locator('article', { hasText: 'slot_1' });
+  await slot1Card.getByRole('button', { name: '切换' }).click();
+  await expect(slot1Card).toContainText('当前使用');
+  await expect(page.getByTestId('hub-save-btn')).toContainText('存档 1');
+
+  await renamedCard.getByRole('button', { name: '切换' }).click();
+  await expect(renamedCard).toContainText('当前使用');
+  await renamedCard.getByRole('button', { name: '恢复' }).first().click();
+  await renamedCard.getByRole('button', { name: '确认恢复' }).click();
+  await expect(renamedCard).toContainText('备份 (2)');
+  await expect(renamedCard).toContainText('恢复前');
+
+  // Reload and verify slot_2 remains active and persisted
+  await page.reload();
+  await expect(page.getByTestId('hub-screen')).toBeVisible();
+  await expect(page.getByTestId('hub-save-btn')).toContainText('Bravo Command');
+
+  // Delete slot_2, verify fallback to slot_1 persists across reload
+  await page.getByTestId('hub-save-btn').click();
+  const modalAfterReload = page.getByTestId('hub-save-manager-modal');
+  await expect(modalAfterReload).toBeVisible();
+  const cardToDelete = modalAfterReload.locator('article', { hasText: 'Bravo Command' });
+  await cardToDelete.getByRole('button', { name: '删除' }).click();
+  await cardToDelete.getByRole('button', { name: '确认删除' }).click();
+  await expect(modalAfterReload.locator('article', { hasText: 'Bravo Command' })).toHaveCount(0);
+  await expect(page.getByTestId('hub-save-btn')).toContainText('存档 1');
+
+  await page.reload();
+  await expect(page.getByTestId('hub-save-btn')).toContainText('存档 1');
+
+  expect(failures).toEqual([]);
+});
+
+test('MailDrawer shows unread badge, marks mail read, and persists across reload', async ({
+  page,
+}) => {
+  const failures = collectFailures(page);
+  await page.goto('/');
+  await expect(page.getByTestId('hub-screen')).toBeVisible();
+
+  const mailBtn = page.getByTestId('hub-mail-btn');
+  await expect(mailBtn).toContainText('1');
+  await mailBtn.click();
+
+  const drawer = page.getByTestId('hub-mail-drawer');
+  await expect(drawer).toBeVisible();
+  await expect(drawer).toContainText('1 封未读');
+
+  await drawer.getByRole('button', { name: '标为已读' }).click();
+  await expect(drawer).not.toContainText('1 封未读');
+  await page.keyboard.press('Escape');
+  await expect(drawer).toHaveCount(0);
+  await expect(mailBtn).not.toContainText('1');
+
+  await page.reload();
+  await expect(page.getByTestId('hub-mail-btn')).not.toContainText('1');
+
+  expect(failures).toEqual([]);
+});
+
+test('Hub standalone Settings returns straight to Hub via Back button and Escape without Pause underneath', async ({
+  page,
+}) => {
+  const failures = collectFailures(page);
+  await page.goto('/');
+  await expect(page.getByTestId('hub-screen')).toBeVisible();
+
+  await page.getByTestId('hub-settings-btn').click();
+  const settings = page.locator('[data-system-overlay="settings"]');
+  await expect(settings).toBeVisible();
+  await expect(page.locator('[data-system-overlay="pause"]')).toHaveCount(0);
+
+  const backBtn = settings.getByRole('button', { name: /返回/ });
+  await expect(backBtn).not.toContainText('暂停');
+  await backBtn.click();
+  await expect(settings).toHaveCount(0);
+  await expect(page.locator('[data-system-overlay="pause"]')).toHaveCount(0);
+  await expect(page.getByTestId('hub-screen')).toBeVisible();
+
+  await page.getByTestId('hub-settings-btn').click();
+  await expect(settings).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(settings).toHaveCount(0);
+  await expect(page.locator('[data-system-overlay="pause"]')).toHaveCount(0);
+  await expect(page.getByTestId('hub-screen')).toBeVisible();
+
+  expect(failures).toEqual([]);
+});
+
+test('DirectiveOfferModal traps Tab focus, ignores Escape, and resolves selection cleanly', async ({
+  page,
+}) => {
+  const failures = collectFailures(page);
+
+  // Seed ONLY the pendingOffer fixture since a full E2E win takes several minutes.
+  await page.addInitScript(() => {
+    const now = '2026-12-03T10:00:00.000Z';
+    const meta = {
+      storageFormat: 1,
+      saveId: 'slot_1',
+      displayName: '存档 1',
+      revision: 1,
+      createdAt: now,
+      updatedAt: now,
+      schemaVersion: 1,
+      summary: {
+        activeProjectId: 'frontline_td:project_red_ridge',
+        conqueredCount: 1,
+        matchesWon: 1,
+        totalTicksPlayed: 1200,
+      },
+    };
+    const profile = {
+      schemaVersion: 1,
+      permanent: {
+        simUnlocks: [],
+        metaUnlocks: [],
+        currencies: { credits: 100 },
+        equippedDoctrines: [],
+        records: {
+          'frontline_td:sector_proto_01': {
+            attempts: 1,
+            wins: 1,
+            bestTicks: 1200,
+            lastPlayedAt: now,
+          },
+        },
+        mailInbox: [
+          {
+            instanceId: 'frontline_td:mail_onboarding:2026-12-03T10:00:00.000Z:1',
+            mailId: 'frontline_td:mail_onboarding',
+            receivedAt: now,
+            read: false,
+          },
+        ],
+        stats: {
+          matchesPlayed: 1,
+          matchesWon: 1,
+          campaignsCompleted: 0,
+          totalTicksPlayed: 1200,
+        },
+      },
+      activeCampaign: {
+        campaignId: 'campaign_1',
+        projectId: 'frontline_td:project_red_ridge',
+        seed: 1,
+        startedAt: now,
+        conqueredSectors: ['frontline_td:sector_proto_01'],
+        activeDirectives: [],
+        pendingOffer: {
+          scenarioId: 'frontline_td:sector_proto_01',
+          choices: [
+            'frontline_td:directive_emergency_material',
+            'frontline_td:directive_rapid_fabrication',
+            'frontline_td:directive_overclock_turbines',
+          ],
+        },
+        sectorHistory: [
+          {
+            scenarioId: 'frontline_td:sector_proto_01',
+            outcome: 'victory',
+            tick: 1200,
+            playedAt: now,
+          },
+        ],
+      },
+    };
+    localStorage.setItem('frontline_td.v2.saves', JSON.stringify(['slot_1']));
+    localStorage.setItem('frontline_td.v2.active_save', 'slot_1');
+    localStorage.setItem('frontline_td.v2.save.slot_1.meta', JSON.stringify(meta));
+    localStorage.setItem('frontline_td.v2.save.slot_1.profile', JSON.stringify(profile));
+  });
+
+  await page.goto('/');
+  const offerModal = page.getByTestId('hub-directive-offer-modal');
+  await expect(offerModal).toBeVisible();
+  await expect(page.getByTestId('hub-screen')).toHaveAttribute('inert', '');
+
+  // Escape must NOT dismiss the mandatory directive offer.
+  await page.keyboard.press('Escape');
+  await expect(offerModal).toBeVisible();
+
+  // Tab and Shift+Tab must remain trapped inside the modal.
+  for (let i = 0; i < 5; i += 1) {
+    await page.keyboard.press('Tab');
+    const inside = await page.evaluate(() => {
+      const modal = document.querySelector('[data-testid="hub-directive-offer-modal"]');
+      return (
+        modal !== null && document.activeElement !== null && modal.contains(document.activeElement)
+      );
+    });
+    expect(inside).toBe(true);
+  }
+  await page.keyboard.press('Shift+Tab');
+  const insideAfterShift = await page.evaluate(() => {
+    const modal = document.querySelector('[data-testid="hub-directive-offer-modal"]');
+    return (
+      modal !== null && document.activeElement !== null && modal.contains(document.activeElement)
+    );
+  });
+  expect(insideAfterShift).toBe(true);
+
+  // Adopt first directive -> modal closes, Hub becomes interactive, directive appears active.
+  await offerModal.getByRole('button', { name: '采纳指令' }).first().click();
+  await expect(offerModal).toHaveCount(0);
+  await expect(page.getByTestId('hub-screen')).not.toHaveAttribute('inert', '');
+  await expect(page.getByTestId('hub-screen')).toContainText('紧急材料空投');
+
+  expect(failures).toEqual([]);
+});

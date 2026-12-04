@@ -1,14 +1,16 @@
 // Browser smoke over the production build (static/ via vite preview):
-// the app mounts, the sim worker ticks, the WebGL canvas renders more
-// than a flat colour, and Space pauses the tick.
+// boots into the Command Hub, verifies multi-map deploy (canyon_02 -> exit to
+// Hub -> proto_01) without save seeding, sim ticks, non-flat WebGL canvas,
+// and Space pause.
 //
 // The NEKO display SDK script (/plugin-ui-sdk/display.js) is expected
 // to 404 outside the plugin host — it is the only tolerated failure.
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
+import { deployFromHub } from './helpers';
 
 const SDK_404 = '/plugin-ui-sdk/display.js';
 
-test('app boots, sim ticks, canvas renders, pause stops the tick', async ({ page }) => {
+function collectFailures(page: Page): string[] {
   const failures: string[] = [];
   page.on('pageerror', (error) => {
     failures.push(`pageerror: ${error.message}`);
@@ -28,15 +30,11 @@ test('app boots, sim ticks, canvas renders, pause stops the tick', async ({ page
       failures.push(`http ${response.status()}: ${response.url()}`);
     }
   });
+  return failures;
+}
 
-  await page.goto('/');
-
-  // App mounted: R3F canvas plus the HUD element carrying the sim tick.
-  const canvas = page.locator('canvas').first();
-  await expect(canvas).toBeVisible();
+async function assertTicksAndPause(page: Page): Promise<void> {
   const tickEl = page.locator('[data-sim-tick]');
-  await expect(tickEl).toBeAttached();
-
   const readTick = async (): Promise<number> =>
     Number((await tickEl.getAttribute('data-sim-tick')) ?? '-1');
 
@@ -45,6 +43,44 @@ test('app boots, sim ticks, canvas renders, pause stops the tick', async ({ page
   const before = await readTick();
   await page.waitForTimeout(1500);
   expect(await readTick()).toBeGreaterThan(before);
+
+  // Space toggles pause: the tick stops advancing. An in-flight worker
+  // update can still bump the tick right after the key press, so wait
+  // until the value is stable before sampling `pausedAt`.
+  await page.keyboard.press('Space');
+  let pausedAt = -1;
+  await expect
+    .poll(
+      async () => {
+        const a = await readTick();
+        await page.waitForTimeout(300);
+        const b = await readTick();
+        pausedAt = a === b ? a : -1;
+        return pausedAt;
+      },
+      { timeout: 10_000 },
+    )
+    .not.toBe(-1);
+  await page.waitForTimeout(1500);
+  expect(await readTick()).toBe(pausedAt);
+}
+
+test('app boots into Hub, deploys proto_01, sim ticks, canvas renders, pause stops the tick', async ({
+  page,
+}) => {
+  const failures = collectFailures(page);
+
+  await page.goto('/');
+
+  // Fresh boot starts in Hub with both proto_01 and canyon_02 available as starting sectors.
+  await expect(page.getByTestId('hub-screen')).toBeVisible();
+  await page.getByTestId('hub-sector-canyon_02').click();
+  await expect(page.getByTestId('hub-deploy-btn')).toBeEnabled();
+
+  await deployFromHub(page, 'proto_01');
+  const canvas = page.locator('canvas:not([role="img"])').first();
+
+  await assertTicksAndPause(page);
 
   // The rendered scene is not a single flat colour: decode the canvas
   // screenshot in the browser and count distinct sampled RGB values.
@@ -70,25 +106,38 @@ test('app boots, sim ticks, canvas renders, pause stops the tick', async ({ page
   }, shot.toString('base64'));
   expect(distinctColors).toBeGreaterThan(4);
 
-  // Space toggles pause: the tick stops advancing. An in-flight worker
-  // update can still bump the tick right after the key press, so wait
-  // until the value is stable before sampling `pausedAt`.
-  await page.keyboard.press('Space');
-  let pausedAt = -1;
+  expect(failures).toEqual([]);
+});
+
+test('Hub -> deploy canyon_02 -> exit via SystemMenu -> deploy proto_01 -> pause works without save seeding', async ({
+  page,
+}) => {
+  const failures = collectFailures(page);
+
+  await page.goto('/');
+  await expect(page.getByTestId('hub-screen')).toBeVisible();
+
+  await deployFromHub(page, 'canyon_02');
+  const tickEl = page.locator('[data-sim-tick]');
   await expect
-    .poll(
-      async () => {
-        const a = await readTick();
-        await page.waitForTimeout(300);
-        const b = await readTick();
-        pausedAt = a === b ? a : -1;
-        return pausedAt;
-      },
-      { timeout: 10_000 },
-    )
-    .not.toBe(-1);
-  await page.waitForTimeout(1500);
-  expect(await readTick()).toBe(pausedAt);
+    .poll(async () => Number((await tickEl.getAttribute('data-sim-tick')) ?? '-1'), {
+      timeout: 15_000,
+    })
+    .toBeGreaterThan(0);
+
+  // Open SystemMenu via Escape and exit back to the Command Hub.
+  await page.keyboard.press('Escape');
+  await expect(page.locator('[data-system-overlay="pause"]')).toBeVisible();
+  await page.getByRole('button', { name: /返回指挥中心|Exit to Command Hub/ }).click();
+  await page.getByRole('button', { name: /确认返回|Return to Hub/ }).click();
+
+  await expect(page.getByTestId('hub-screen')).toBeVisible();
+  await expect(page.locator('[data-sim-tick]')).toHaveCount(0);
+  await expect(page.locator('canvas:not([role="img"])')).toHaveCount(0);
+
+  // Deploy proto_01 from Hub, verify sim ticks and Space pause.
+  await deployFromHub(page, 'proto_01');
+  await assertTicksAndPause(page);
 
   expect(failures).toEqual([]);
 });

@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { deployFromHub } from './helpers';
 
 const SDK_404 = '/plugin-ui-sdk/display.js';
 
@@ -29,9 +30,8 @@ function collectFailures(page: Page): string[] {
 
 async function bootAndWaitForTick(page: Page): Promise<void> {
   await page.goto('/');
-  await expect(page.locator('canvas').first()).toBeVisible();
+  await deployFromHub(page);
   const tickEl = page.locator('[data-sim-tick]');
-  await expect(tickEl).toBeAttached();
   await expect
     .poll(async () => Number((await tickEl.getAttribute('data-sim-tick')) ?? '-1'), {
       timeout: 15_000,
@@ -945,4 +945,55 @@ test.describe('en-US HUD layout', () => {
 
     expect(failures).toEqual([]);
   });
+});
+
+test('build menu 1-9 hotkeys, bottomLeft BuildPreviewPanel, and bottomRight paused draft inspector work end-to-end', async ({
+  page,
+}) => {
+  const failures = collectFailures(page);
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await bootAndWaitForTick(page);
+
+  const bottomLeft = page.locator('[data-hud-slot="bottomLeft"]');
+  const bottomCenter = page.locator('[data-hud-slot="bottomCenter"]');
+  const bottomRight = page.locator('[data-hud-slot="bottomRight"]');
+  const topCenter = page.locator('[data-hud-slot="topCenter"]');
+
+  // Enter F2 build mode and pause the simulation.
+  await page.keyboard.press('F2');
+  await expect(page.locator('[data-mode="build"]')).toBeVisible();
+  await page.keyboard.press('Space');
+  await expect(topCenter.getByRole('button', { name: /继续/ })).toBeVisible();
+
+  // Press Digit1 -> selects first build card (车站 / Station) and shows BuildPreviewPanel in bottomLeft.
+  await page.keyboard.press('Digit1');
+  await expect(topCenter).toContainText('放置 车站');
+  await expect(bottomLeft).toContainText('车站');
+  await expect(bottomLeft).toContainText('物流节点');
+
+  // Hover another build card (炮塔) -> bottomLeft previews 炮塔 (hover takes priority over active place tool).
+  await bottomCenter.getByRole('button', { name: /炮塔/ }).hover();
+  await expect(bottomLeft).toContainText('炮塔');
+  await expect(bottomLeft).toContainText('武器');
+
+  // Select 弹药厂 via click, switch placement near Main Base to queue a paused draft, then inspect + toggle + cancel it in bottomRight.
+  await bottomCenter.getByRole('button', { name: /弹药厂/ }).click();
+  await expect(topCenter).toContainText('放置 弹药厂');
+  await page.mouse.click(1280 * 0.42, 720 * 0.46);
+  await expect(topCenter).not.toContainText('放置 弹药厂');
+
+  // Click placed paused draft at (0.42, 0.46) -> pins draft in bottomRight inspector.
+  await page.mouse.click(1280 * 0.42, 720 * 0.46);
+  await expect(bottomRight).toContainText('弹药厂');
+  await expect(bottomRight).toContainText('待开工规划');
+  await bottomRight.getByRole('button', { name: '设为暂停蓝图' }).click();
+  await expect(bottomRight).toContainText('暂停蓝图规划');
+  await bottomRight.getByRole('button', { name: '撤销规划' }).click();
+  await expect(bottomRight).not.toContainText('弹药厂');
+
+  await assertHudBoundsAndNonOverlap(
+    page,
+    '1280x720 build hotkeys + bottomLeft preview + paused draft',
+  );
+  expect(failures).toEqual([]);
 });

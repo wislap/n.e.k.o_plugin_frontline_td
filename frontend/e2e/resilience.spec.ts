@@ -2,6 +2,7 @@
 // verifies WebGL context loss pauses the sim, surfaces the recovery overlay,
 // and cleanly remounts a non-flat canvas once the context is restored.
 import { expect, test } from '@playwright/test';
+import { deployFromHub } from './helpers';
 
 const SDK_404 = '/plugin-ui-sdk/display.js';
 
@@ -33,11 +34,9 @@ test('WebGL context loss pauses sim, shows recovery overlay, and restores cleanl
   });
 
   await page.goto('/');
+  await deployFromHub(page);
 
-  const canvas = page.locator('canvas').first();
-  await expect(canvas).toBeVisible();
   const tickEl = page.locator('[data-sim-tick]');
-  await expect(tickEl).toBeAttached();
 
   const readTick = async (): Promise<number> =>
     Number((await tickEl.getAttribute('data-sim-tick')) ?? '-1');
@@ -187,7 +186,7 @@ test('host display SDK stub enables fullscreen button and toggles state cleanly'
   });
 
   await page.goto('/');
-  await expect(page.locator('canvas').first()).toBeVisible();
+  await deployFromHub(page);
   const middleRight = page.locator('[data-hud-slot="middleRight"]');
   const fsBtn = middleRight.getByRole('button', { name: /全屏|Fullscreen/ });
   await expect(fsBtn).toBeEnabled();

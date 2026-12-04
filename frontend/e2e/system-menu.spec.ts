@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { deployFromHub } from './helpers';
 
 const SDK_404 = '/plugin-ui-sdk/display.js';
 
@@ -19,9 +20,8 @@ function collectFailures(page: Page): string[] {
 
 async function bootAndWaitForTick(page: Page): Promise<void> {
   await page.goto('/');
-  await expect(page.locator('canvas').first()).toBeVisible();
+  await deployFromHub(page);
   const tickEl = page.locator('[data-sim-tick]');
-  await expect(tickEl).toBeAttached();
   await expect
     .poll(async () => Number((await tickEl.getAttribute('data-sim-tick')) ?? '-1'), {
       timeout: 15_000,
@@ -99,7 +99,7 @@ test('Controls tab swaps conflicting keys, updates HUD keycaps live, and persist
 
   // Reload and verify persistence.
   await page.reload();
-  await expect(page.locator('[data-sim-tick]')).toBeAttached();
+  await deployFromHub(page);
   await expect(page.locator('[data-hud-slot="topCenter"]')).toContainText('Tab');
 
   expect(failures).toEqual([]);
@@ -224,6 +224,63 @@ test('Esc clears Controls search input first, then leaves Settings, and leaves S
   expect(failures).toEqual([]);
 });
 
+test('Pause Hub confirm drawer keeps title anchored with 0px jump and Controls tab toolbar stays single-line', async ({
+  page,
+}) => {
+  const failures = collectFailures(page);
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await bootAndWaitForTick(page);
+
+  await page.keyboard.press('Escape');
+  const pauseDialog = page.locator('[data-system-overlay="pause"]');
+  await expect(pauseDialog).toBeVisible();
+
+  const title = pauseDialog.getByRole('heading', { name: '已暂停' });
+  const titleBefore = await title.boundingBox();
+  expect(titleBefore).not.toBeNull();
+
+  // Open exit confirm drawer and assert header Y did not jump upward.
+  await pauseDialog.getByRole('button', { name: '返回指挥中心' }).click();
+  await expect(pauseDialog.getByRole('alert')).toBeVisible();
+  const titleAfterExit = await title.boundingBox();
+  expect(titleAfterExit).not.toBeNull();
+  if (titleBefore !== null && titleAfterExit !== null) {
+    expect(Math.abs(titleAfterExit.y - titleBefore.y)).toBeLessThanOrEqual(1);
+  }
+
+  // Esc dismisses confirm drawer only, keeping Pause Hub open and returning focus to trigger button.
+  await page.keyboard.press('Escape');
+  await expect(pauseDialog.getByRole('alert')).toHaveCount(0);
+  await expect(pauseDialog.getByRole('button', { name: '返回指挥中心' })).toBeFocused();
+
+  // Switch to Restart confirm drawer and assert header Y still did not jump.
+  await pauseDialog.getByRole('button', { name: '重新开始本局' }).click();
+  await expect(pauseDialog.getByRole('alert')).toBeVisible();
+  const titleAfterRestart = await title.boundingBox();
+  expect(titleAfterRestart).not.toBeNull();
+  if (titleBefore !== null && titleAfterRestart !== null) {
+    expect(Math.abs(titleAfterRestart.y - titleBefore.y)).toBeLessThanOrEqual(1);
+  }
+
+  await pauseDialog.getByRole('button', { name: '取消' }).click();
+  await expect(pauseDialog.getByRole('alert')).toHaveCount(0);
+
+  // Switch from General -> Controls and assert searchbox + category filter start on the exact same row.
+  await pauseDialog.getByRole('button', { name: '系统设置' }).click();
+  await expect(page.locator('[data-system-overlay="settings"]')).toBeVisible();
+  await page.getByRole('tab', { name: '键位与操控' }).click();
+
+  const searchBox = await page.getByRole('searchbox').boundingBox();
+  const categoryGroup = await page.getByRole('radiogroup', { name: '键位与操控' }).boundingBox();
+  expect(searchBox).not.toBeNull();
+  expect(categoryGroup).not.toBeNull();
+  if (searchBox !== null && categoryGroup !== null) {
+    expect(Math.abs(searchBox.y - categoryGroup.y)).toBeLessThan(10);
+  }
+
+  expect(failures).toEqual([]);
+});
+
 test('Restart confirmation resets the match while preserving toggled info2d preference across restart and reload', async ({
   page,
 }) => {
@@ -269,7 +326,7 @@ test('Restart confirmation resets the match while preserving toggled info2d pref
 
   // Reload and verify info2d stayed persisted.
   await page.reload();
-  await expect(page.locator('[data-sim-tick]')).toBeAttached();
+  await deployFromHub(page);
   await expect
     .poll(
       async () =>
