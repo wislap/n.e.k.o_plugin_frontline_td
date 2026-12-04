@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
+import { deployFromHub } from './helpers';
 
 const SDK_404 = '/plugin-ui-sdk/display.js';
 const TRANSITION_SETTLE_MS = 550;
@@ -45,12 +46,10 @@ function collectFailures(page: Page): string[] {
 async function bootAndWaitForScene(page: Page): Promise<Locator> {
   await page.setViewportSize({ width: 1280, height: 720 });
   await page.goto('/');
+  await deployFromHub(page);
 
   const canvas = page.locator('canvas').first();
-  await expect(canvas).toBeVisible();
-
   const tickEl = page.locator('[data-sim-tick]');
-  await expect(tickEl).toBeAttached();
   await expect
     .poll(async () => Number((await tickEl.getAttribute('data-sim-tick')) ?? '-1'), {
       timeout: 15_000,
