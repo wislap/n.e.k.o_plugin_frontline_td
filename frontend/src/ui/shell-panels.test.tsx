@@ -32,6 +32,7 @@ vi.mock('react-i18next', () => ({
 
 const { useRuntimeStore } = await import('../client/runtime-store');
 const { useToastStore } = await import('./toast-store');
+const { IconCargo, IconKeycap } = await import('./icons');
 const { SHELL_HUD_PANELS, installRejectedToastDrain } = await import('./shell-panels');
 
 function fakeWorker(): WorkerLike & { emit(message: WorkerToMain): void } {
@@ -121,6 +122,48 @@ describe('installRejectedToastDrain', () => {
     vi.advanceTimersByTime(100);
     expect(rejected).toEqual([]);
   });
+
+  it('persists cursor across re-installs via cursorRef so language switches never replay old rejections', () => {
+    const worker = fakeWorker();
+    const client = createSimClient(worker);
+    client.start({} as MatchSetup);
+    const cursorRef = { current: 0 };
+    const rejected: string[] = [];
+
+    const cleanup1 = installRejectedToastDrain(
+      client,
+      (reason) => {
+        rejected.push(`en:${reason}`);
+      },
+      cursorRef,
+    );
+    worker.emit({
+      kind: 'snapshot',
+      sessionId: 1,
+      snapshot: snapWithRejected(1, ['not_covered']),
+    });
+    expect(rejected).toEqual(['en:not_covered']);
+    cleanup1();
+
+    // Re-install with same cursorRef (e.g. after locale switch) must not replay 'not_covered'.
+    const cleanup2 = installRejectedToastDrain(
+      client,
+      (reason) => {
+        rejected.push(`zh:${reason}`);
+      },
+      cursorRef,
+    );
+    expect(rejected).toEqual(['en:not_covered']);
+
+    vi.advanceTimersByTime(100);
+    worker.emit({
+      kind: 'snapshot',
+      sessionId: 1,
+      snapshot: snapWithRejected(2, ['occupied']),
+    });
+    expect(rejected).toEqual(['en:not_covered', 'zh:occupied']);
+    cleanup2();
+  });
 });
 
 describe('ToastsPanel markup', () => {
@@ -169,5 +212,17 @@ describe('ToastsPanel markup', () => {
     expect(html).toContain('role="alert"');
     expect(html).toContain('dev.error worker crashed');
     expect(html).toContain('end.restart');
+  });
+});
+
+describe('HUD icons (H-UH-08, H-UH-09)', () => {
+  it('renders distinct glyphs for ammo vs material and reflects dynamic keycap labels', () => {
+    const ammoSvg = renderToStaticMarkup(<IconCargo id="ammo" />);
+    const materialSvg = renderToStaticMarkup(<IconCargo id="material" />);
+    expect(ammoSvg).not.toBe(materialSvg);
+
+    const keycapH = renderToStaticMarkup(<IconKeycap label="H" />);
+    expect(keycapH).toContain('>H</text>');
+    expect(keycapH).not.toContain('>K</text>');
   });
 });

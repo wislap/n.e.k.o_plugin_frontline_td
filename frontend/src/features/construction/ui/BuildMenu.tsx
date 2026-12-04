@@ -157,8 +157,10 @@ export function BuildMenuView({
 }: BuildMenuViewProps) {
   const { t } = useTranslation();
   const gridRef = useRef<HTMLDivElement>(null);
+  const cardRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
   const [canScrollLeft, setCanScrollLeft] = useState(false);
   const [canScrollRight, setCanScrollRight] = useState(false);
+  const selectedKindId = tool.kind === 'place' ? tool.structureKindId : null;
 
   const categoryTabs = useMemo(
     (): { value: CategoryFilter; label: string }[] => [
@@ -175,7 +177,7 @@ export function BuildMenuView({
   const resolvedBindings = useKeybindingStore((s) => s.resolved);
   const demolishKey = primaryKeyForAction(resolvedBindings, 'build.demolish');
   const demolishKeys = formatActionKeys(resolvedBindings, 'build.demolish');
-  const demolishHint = t('build.demolish_hint').replace('(C / Del)', `(${demolishKeys})`);
+  const demolishHint = t('build.demolish_hint', { keys: demolishKeys });
   const pauseCancels = usePausePlanStore((s) => s.cancels);
   const pauseActivates = usePausePlanStore((s) => s.activates);
   const observer = snapshot?.observer ?? 0;
@@ -202,6 +204,17 @@ export function BuildMenuView({
     el.scrollLeft = 0;
     syncScrollOverflow();
   }, [category, buildables.length, syncScrollOverflow]);
+
+  useEffect(() => {
+    if (selectedKindId === null) {
+      return;
+    }
+    const activeCard = cardRefs.current.get(selectedKindId);
+    if (activeCard !== undefined && typeof activeCard.scrollIntoView === 'function') {
+      activeCard.scrollIntoView({ inline: 'nearest', block: 'nearest' });
+      syncScrollOverflow();
+    }
+  }, [selectedKindId, category, syncScrollOverflow]);
 
   useEffect(() => {
     const el = gridRef.current;
@@ -285,7 +298,12 @@ export function BuildMenuView({
           {t('build.demolish_btn')}
         </ActionButton>
       </div>
-      <div className={styles['gridShell']}>
+      <div
+        className={cx(
+          styles['gridShell'],
+          (canScrollLeft || canScrollRight) && styles['gridShellScrollable'],
+        )}
+      >
         {canScrollLeft && (
           <button
             type="button"
@@ -320,6 +338,13 @@ export function BuildMenuView({
             return (
               <button
                 key={kind.id}
+                ref={(el) => {
+                  if (el !== null) {
+                    cardRefs.current.set(kind.id, el);
+                  } else {
+                    cardRefs.current.delete(kind.id);
+                  }
+                }}
                 type="button"
                 title={cost}
                 aria-pressed={selected}

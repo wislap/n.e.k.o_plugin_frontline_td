@@ -76,4 +76,48 @@ describe('vision inspector subject', () => {
       structure: DEPOT,
     });
   });
+
+  it('returns null when the remembered handle is no longer in VisionMemoryChannel', () => {
+    const def = visionInspectorSubjects.find((d) => d.kind === 'memory');
+    if (def === undefined) throw new Error('missing memory def');
+    const subject = {
+      kind: 'memory' as const,
+      handle: 600,
+      kindIndex: DEPOT.index,
+      x: 44,
+      y: 45,
+      faction: ENEMY,
+      state: STATE_OPERATIONAL,
+    };
+    const emptyMem: VisionMemory = {
+      handles: Float64Array.from([]),
+      kind: Uint16Array.from([]),
+      x: Uint16Array.from([]),
+      y: Uint16Array.from([]),
+      faction: Uint16Array.from([]),
+      state: Uint8Array.from([]),
+    };
+    expect(
+      def.resolve({
+        db,
+        map,
+        snapshot: makeSnapshot({ [VisionMemoryChannel.id]: emptyMem }),
+        isHostile,
+        subject,
+        selected: new Set(),
+        inspection: null,
+      }),
+    ).toBeNull();
+    expect(
+      def.resolve({
+        db,
+        map,
+        snapshot: makeSnapshot({}),
+        isHostile,
+        subject,
+        selected: new Set(),
+        inspection: null,
+      }),
+    ).toBeNull();
+  });
 });

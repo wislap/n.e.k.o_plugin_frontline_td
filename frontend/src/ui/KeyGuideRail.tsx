@@ -41,10 +41,7 @@ export function KeyGuideRail() {
   const modeTitle =
     modeGroup === undefined
       ? ''
-      : t(modeGroup.titleKey, { defaultValue: modeGroup.titleKey }).replace(
-          `(${modeBinding.defaultKey})`,
-          `(${modeKey})`,
-        );
+      : t(modeGroup.titleKey, { key: modeKey, defaultValue: modeGroup.titleKey });
 
   return (
     <TacticalPanel
@@ -66,7 +63,11 @@ export function KeyGuideRail() {
           </div>
           {modeGroup.entries.map((entry) => (
             <div key={`${modeGroup.titleKey}:${entry.descKey}`} className={styles['entry']}>
-              <Kbd active>{entry.keys}</Kbd>
+              <Kbd active>
+                {entry.keysKey !== undefined
+                  ? t(entry.keysKey, { defaultValue: entry.keys })
+                  : entry.keys}
+              </Kbd>
               <span className={styles['desc']}>
                 {t(entry.descKey, { defaultValue: entry.descKey })}
               </span>
@@ -80,7 +81,11 @@ export function KeyGuideRail() {
           <div className={styles['globalTitle']}>{t('hud.guide_global_section')}</div>
           {globalGroup.entries.map((entry) => (
             <div key={`${globalGroup.titleKey}:${entry.descKey}`} className={styles['entry']}>
-              <Kbd>{entry.keys}</Kbd>
+              <Kbd>
+                {entry.keysKey !== undefined
+                  ? t(entry.keysKey, { defaultValue: entry.keys })
+                  : entry.keys}
+              </Kbd>
               <span className={styles['desc']}>
                 {t(entry.descKey, { defaultValue: entry.descKey })}
               </span>

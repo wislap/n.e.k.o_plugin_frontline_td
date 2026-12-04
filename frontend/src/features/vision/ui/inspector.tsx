@@ -31,12 +31,18 @@ const memory = defineInspectorSubject({
   hostile: false,
   resolve({ db, snapshot, subject }): MemoryView | null {
     const mem = readChannel(snapshot, VisionMemoryChannel) ?? undefined;
-    const i = mem === undefined ? -1 : indexOfHandle(mem.handles, subject.handle);
-    const kindIndex = i === -1 ? subject.kindIndex : (mem?.kind[i] ?? subject.kindIndex);
-    const x = i === -1 ? subject.x : (mem?.x[i] ?? subject.x);
-    const y = i === -1 ? subject.y : (mem?.y[i] ?? subject.y);
-    const faction = i === -1 ? subject.faction : (mem?.faction[i] ?? subject.faction);
-    const stateCode = i === -1 ? subject.state : (mem?.state[i] ?? subject.state);
+    if (mem === undefined) {
+      return null;
+    }
+    const i = indexOfHandle(mem.handles, subject.handle);
+    if (i === -1) {
+      return null;
+    }
+    const kindIndex = mem.kind[i] ?? subject.kindIndex;
+    const x = mem.x[i] ?? subject.x;
+    const y = mem.y[i] ?? subject.y;
+    const faction = mem.faction[i] ?? subject.faction;
+    const stateCode = mem.state[i] ?? subject.state;
     const structure = db.structures.byIndex(kindIndex) ?? null;
     return {
       kind: 'memory',

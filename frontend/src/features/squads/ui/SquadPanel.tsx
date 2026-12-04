@@ -158,7 +158,7 @@ export function SquadPanel({ ctx }: HudPanelProps) {
 
   if (squads.length === 0) {
     const squadCreateKeys = formatActionGroupKeys(resolvedBindings, SQUAD_CREATE_ACTION_IDS);
-    const emptyHint = t('squad.empty_hint').replace('Ctrl+1-9', squadCreateKeys);
+    const emptyHint = t('squad.empty_hint', { keys: squadCreateKeys });
     return (
       <TacticalPanel tone="mode" compact className={styles['panel']}>
         <div className={styles['row']}>
@@ -226,6 +226,8 @@ export function SquadPanel({ ctx }: HudPanelProps) {
                 <button
                   type="button"
                   className={styles['miniBtn']}
+                  title={t('squad.count_decrease')}
+                  aria-label={t('squad.count_decrease')}
                   onClick={() => {
                     setStrength(squad, -1);
                   }}
@@ -235,6 +237,8 @@ export function SquadPanel({ ctx }: HudPanelProps) {
                 <button
                   type="button"
                   className={styles['miniBtn']}
+                  title={t('squad.count_increase')}
+                  aria-label={t('squad.count_increase')}
                   onClick={() => {
                     setStrength(squad, 1);
                   }}

@@ -1,7 +1,10 @@
+import type { TFunction } from 'i18next';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import { defineStat } from '../../core/index';
-import { ModifiersSection } from './kit';
+import en from '../../i18n/locales/en.json';
+import zhCN from '../../i18n/locales/zh-CN.json';
+import { ModifiersSection, resolveModifierSourceLabel } from './kit';
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -116,5 +119,29 @@ describe('ModifiersSection formatRateBp precision', () => {
     expect(html).toMatch(/class="[^"]*tagOk[^"]*"[^>]*>[^<]*mod\.overclock \+1\.5/);
     expect(html).toMatch(/class="[^"]*tagOk[^"]*"[^>]*>[^<]*mod\.cooldown_cut -100%/);
     expect(html).toMatch(/class="[^"]*tagWarn[^"]*"[^>]*>[^<]*mod\.delay \+0\.5s/);
+  });
+
+  it('resolves doctrine and directive pack modifier sources via localized hub.pack titles', () => {
+    const lookup = (bundle: Record<string, unknown>): TFunction =>
+      ((key: string, opts?: { defaultValue?: string }) => {
+        let cur: unknown = bundle;
+        for (const part of key.split('.')) {
+          cur = (cur as Record<string, unknown> | undefined)?.[part];
+        }
+        return typeof cur === 'string' ? cur : (opts?.defaultValue ?? key);
+      }) as unknown as TFunction;
+
+    const tEn = lookup(en);
+    const tZh = lookup(zhCN);
+    expect(resolveModifierSourceLabel('frontline_td:doctrine_fortified_line', tEn)).toBe(
+      'Fortified Line',
+    );
+    expect(resolveModifierSourceLabel('frontline_td:doctrine_fortified_line', tZh)).toBe(
+      '要塞防线',
+    );
+    expect(resolveModifierSourceLabel('frontline_td:directive_artillery_calibrations', tEn)).toBe(
+      'Artillery Calibrations',
+    );
+    expect(resolveModifierSourceLabel('frontline_td:logistics.energy_low', tEn)).toBe('low energy');
   });
 });

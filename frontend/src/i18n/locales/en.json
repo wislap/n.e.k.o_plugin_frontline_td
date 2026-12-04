@@ -1,6 +1,6 @@
 {
   "app": {
-    "title": "frontline_td",
+    "title": "Frontline TD",
     "status": "In development"
   },
   "dev": {
@@ -65,7 +65,7 @@
       "unlocked": "Lock View: Off",
       "compass_n": "N",
       "reset_north": "Reset North",
-      "reset_north_hint": "Reset camera to North (N / Home)"
+      "reset_north_hint": "Reset camera to North ({{keys}})"
     },
     "mode": {
       "command": "Command",
@@ -81,7 +81,7 @@
       "road_hint": "Click extend · Shift+Click toggle · {{confirm}} confirm",
       "exit": "Exit"
     },
-    "demolish_confirm_prompt": "Demolish {{count}} operational building(s)? Press C/Del again or click to confirm",
+    "demolish_confirm_prompt": "Demolish {{count}} operational building(s)? Press {{keys}} again or click to confirm",
     "demolish_confirm_btn": "Confirm Demolish",
     "demolish_cancel_btn": "Cancel",
     "selected": "{{count}} selected",
@@ -113,9 +113,17 @@
     "close": "Close",
     "group": {
       "global": "Global",
-      "command": "Command Mode (F1)",
-      "build": "Build Mode (F2)",
-      "logistics": "Logistics Mode (F3)"
+      "command": "Command Mode ({{key}})",
+      "build": "Build Mode ({{key}})",
+      "logistics": "Logistics Mode ({{key}})"
+    },
+    "gesture": {
+      "orbit_camera": "MMB / Alt+Drag",
+      "grab_pan": "Shift+MMB",
+      "right_click": "Right-click",
+      "ctrl_right_click": "Ctrl+Right-click",
+      "shift_click": "Shift+Click",
+      "wasd_arrows": "WASD / Arrows"
     },
     "key": {
       "pause": "Pause / Resume",
@@ -247,6 +255,10 @@
     "reset_action_aria": "Reset {{action}} to default",
     "mouse_gestures": "Mouse & Fixed Gestures"
   },
+  "controls": {
+    "reset_conflict_affected": "Default key conflicts with: {{actions}}",
+    "press_key_compact": "Press…"
+  },
   "build": {
     "category": {
       "all": "All",
@@ -258,7 +270,7 @@
     "time_sec": "{{s}}s",
     "demolish_btn": "Demolish",
     "demolish_button": "Demolish",
-    "demolish_hint": "Demolish / Cancel (C / Del): toggles demolish tool if nothing is selected; operational buildings require confirmation",
+    "demolish_hint": "Demolish / Cancel ({{keys}}): toggles demolish tool if nothing is selected; operational buildings require confirmation",
     "rebuild_all": "Rebuild ({{count}})",
     "scroll_left": "Scroll build bar left",
     "scroll_right": "Scroll build bar right",
@@ -373,7 +385,7 @@
     "button": "Roads",
     "tool_btn": "Road Tool",
     "confirm_btn": "Order",
-    "button_hint": "Road tool (R): click a link to auto-extend the main route",
+    "button_hint": "Road tool ({{keys}}): click a link to auto-extend the main route",
     "preview_title": "Road works",
     "cells": "{{n}} cells to pave",
     "cost": "{{n}} {{cargo}}",
@@ -381,7 +393,7 @@
     "quota_out": "Quota out: {{old}} → ~{{next}}",
     "quota_in": "Quota in: {{old}} → ~{{next}}",
     "carried": "Carried volume out/in: {{out}} / {{inn}}",
-    "hint": "Click a selected link or press Enter to order; Shift-click toggles one link",
+    "hint": "Click a selected link or press {{keys}} to order; Shift-click toggles one link",
     "intercept": "Intercepted −{{pct}}%"
   },
   "reason": {
@@ -496,16 +508,17 @@
   "stock": {
     "per_sec": "/s",
     "rate": "{{value}}/s",
+    "column_aria": "{{cargo}}: {{amount}}",
     "priority_prefix": "Priority",
     "priorities": "Priority: {{order}} (click to swap)"
   },
   "panel": {
     "selected": "{{count}} selected",
-    "multi_hint": "In Build mode: G activate blueprints | C/Del demolish/cancel",
+    "multi_hint": "In Build mode: {{activate}} activate blueprints | {{demolish}} demolish/cancel",
     "loading": "Inspecting…",
     "hp": "HP {{hp}}/{{max}}",
     "weapon_ready": "Weapon ready",
-    "weapon_reloading": "Weapon ready in {{ticks}} ticks",
+    "weapon_reloading": "Weapon ready in {{seconds}}s",
     "ammo": "ammo {{count}}",
     "production": "Production",
     "next_unit": "next {{name}}",
@@ -514,8 +527,10 @@
   },
   "squad": {
     "disband": "Disband squad",
+    "count_decrease": "Decrease target squad size",
+    "count_increase": "Increase target squad size",
     "create_btn": "+ Squad",
-    "empty_hint": "Select own units and press Ctrl+1-9 or click + Squad",
+    "empty_hint": "Select own units and press {{keys}} or click + Squad",
     "center_hint": "Double-click to center",
     "phase": {
       "moving": "moving",
@@ -673,6 +688,7 @@
       "noop_badge": "Memory Only",
       "ephemeral_badge": "Session Only",
       "readonly_badge": "Read-Only",
+      "corrupted_badge": "Corrupted",
       "incompatible_warning": "Save \"{{saveId}}\" uses newer schema v{{version}}; loaded default profile safely.",
       "future_version_warning": "Save \"{{saveId}}\" uses newer schema v{{version}} and is locked in read-only mode to prevent data loss. Restore a compatible backup or create a new slot.",
       "corrupted_warning": "Save \"{{saveId}}\" is corrupted and locked in read-only recovery mode. Open Save Manager to restore a backup or create a new slot.",
@@ -694,6 +710,7 @@
       "delete_confirm": "Permanently delete save \"{{name}}\" and all its backups?",
       "delete_confirm_btn": "Confirm Delete",
       "no_backups": "No timestamped backups yet.",
+      "backups_loading": "Loading backups…",
       "revision": "Rev r{{rev}}",
       "restore_btn": "Restore",
       "restore_confirm_btn": "Confirm Restore",
@@ -740,15 +757,16 @@
           "sender": "Field Inspectorate"
         },
         "project_complete": {
-          "subject": "Completion Audit: Red Ridge Corridor Secured",
-          "body": "All Red Ridge sectors are conquered and the completion bonus has been credited. You may start a new project anytime.",
+          "subject": "Completion Audit: {{project}} Secured",
+          "body": "All sectors in {{project}} are conquered, and the {{credits}}-credit completion bonus has been credited. You may start a new project anytime.",
           "sender": "Frontier Audit Bureau"
         }
       }
     }
   },
   "capture": {
-    "contested": "contested"
+    "contested": "contested",
+    "obscured": "Capture obscured (fog)"
   },
   "minimap": {
     "aria_label": "Strategic minimap"

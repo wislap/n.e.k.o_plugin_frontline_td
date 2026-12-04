@@ -23,6 +23,7 @@ export interface RuinView {
   x: number;
   y: number;
   structure: ResolvedStructure | null;
+  progressKnown: boolean;
   progressBp: number;
   leader: number;
   owner: number;
@@ -46,6 +47,7 @@ const ruin = defineInspectorSubject({
     const contentId = structure?.id ?? 'unknown';
     const cp = readChannel(snapshot, CapturePointsChannel) ?? undefined;
     const ci = cp === undefined ? -1 : indexOfHandle(cp.handles, subject.handle);
+    const progressKnown = ci !== -1;
     return {
       kind: 'ruin',
       handle: subject.handle,
@@ -53,10 +55,11 @@ const ruin = defineInspectorSubject({
       x: structures.x[i] ?? 0,
       y: structures.y[i] ?? 0,
       structure,
-      progressBp: ci === -1 ? 0 : (cp?.progressBp[ci] ?? 0),
-      leader: ci === -1 ? 0 : (cp?.leader[ci] ?? 0),
-      owner: ci === -1 ? 0 : (cp?.owner[ci] ?? 0),
-      contested: ci !== -1 && (cp?.contested[ci] ?? 0) !== 0,
+      progressKnown,
+      progressBp: progressKnown ? (cp?.progressBp[ci] ?? 0) : 0,
+      leader: progressKnown ? (cp?.leader[ci] ?? 0) : 0,
+      owner: progressKnown ? (cp?.owner[ci] ?? 0) : 0,
+      contested: progressKnown && (cp?.contested[ci] ?? 0) !== 0,
     };
   },
   title(view, t) {
@@ -70,15 +73,25 @@ const ruin = defineInspectorSubject({
     return (
       <>
         <div className={styles['kvValue']}>{t('inspector.coords', { x: view.x, y: view.y })}</div>
-        <MeterBar
-          bp={view.progressBp}
-          tone="mode"
-          label={t('inspector.capture_label')}
-          valueText={`${Math.round(view.progressBp / 100)}%`}
-        />
-        {view.contested && (
+        {view.progressKnown ? (
+          <>
+            <MeterBar
+              bp={view.progressBp}
+              tone="mode"
+              label={t('inspector.capture_label')}
+              valueText={`${Math.round(view.progressBp / 100)}%`}
+            />
+            {view.contested && (
+              <div className={styles['tagRow']}>
+                <span className={cx(styles['tag'], styles['tagWarn'])}>
+                  {t('capture.contested')}
+                </span>
+              </div>
+            )}
+          </>
+        ) : (
           <div className={styles['tagRow']}>
-            <span className={cx(styles['tag'], styles['tagWarn'])}>{t('capture.contested')}</span>
+            <span className={styles['tag']}>{t('capture.obscured')}</span>
           </div>
         )}
       </>

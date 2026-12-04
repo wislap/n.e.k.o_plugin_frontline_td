@@ -1,6 +1,6 @@
 {
   "app": {
-    "title": "frontline_td 星际开荒塔防",
+    "title": "星际开荒塔防",
     "status": "原型开发中"
   },
   "dev": {
@@ -65,7 +65,7 @@
       "unlocked": "视角锁定：关",
       "compass_n": "N",
       "reset_north": "镜头归北",
-      "reset_north_hint": "归位正北视角 (N / Home)"
+      "reset_north_hint": "归位正北视角 ({{keys}})"
     },
     "mode": {
       "command": "指挥",
@@ -81,7 +81,7 @@
       "road_hint": "点击延伸 · Shift+点击单选 · {{confirm}} 下单",
       "exit": "退出"
     },
-    "demolish_confirm_prompt": "确认拆除 {{count}} 个运转中建筑？再按 C/Del 或点击确认",
+    "demolish_confirm_prompt": "确认拆除 {{count}} 个运转中建筑？再按 {{keys}} 或点击确认",
     "demolish_confirm_btn": "确认拆除",
     "demolish_cancel_btn": "取消",
     "selected": "已选中 {{count}} 个",
@@ -113,9 +113,17 @@
     "close": "关闭",
     "group": {
       "global": "全局",
-      "command": "指挥模式 (F1)",
-      "build": "建造模式 (F2)",
-      "logistics": "物流模式 (F3)"
+      "command": "指挥模式 ({{key}})",
+      "build": "建造模式 ({{key}})",
+      "logistics": "物流模式 ({{key}})"
+    },
+    "gesture": {
+      "orbit_camera": "中键 / Alt+拖拽",
+      "grab_pan": "Shift+中键",
+      "right_click": "右键",
+      "ctrl_right_click": "Ctrl+右键",
+      "shift_click": "Shift+点击",
+      "wasd_arrows": "WASD / 方向键"
     },
     "key": {
       "pause": "暂停 / 继续",
@@ -247,6 +255,10 @@
     "reset_action_aria": "恢复「{{action}}」默认键位",
     "mouse_gestures": "鼠标与固定手势"
   },
+  "controls": {
+    "reset_conflict_affected": "默认键位与以下动作冲突：{{actions}}",
+    "press_key_compact": "按键…"
+  },
   "build": {
     "category": {
       "all": "全部",
@@ -258,7 +270,7 @@
     "time_sec": "{{s}}秒",
     "demolish_btn": "拆除",
     "demolish_button": "拆除",
-    "demolish_hint": "拆除 / 取消 (C / Del)：无选中时进入拆除工具，选中运转中建筑需二次确认",
+    "demolish_hint": "拆除 / 取消 ({{keys}})：无选中时进入拆除工具，选中运转中建筑需二次确认",
     "rebuild_all": "重建受损 ({{count}})",
     "scroll_left": "向左滚动建造栏",
     "scroll_right": "向右滚动建造栏",
@@ -373,7 +385,7 @@
     "button": "道路",
     "tool_btn": "道路工具",
     "confirm_btn": "下单",
-    "button_hint": "道路工具（R）：点击路段自动延伸主线",
+    "button_hint": "道路工具（{{keys}}）：点击路段自动延伸主线",
     "preview_title": "道路工程",
     "cells": "待铺设 {{n}} 格",
     "cost": "{{n}} {{cargo}}",
@@ -381,7 +393,7 @@
     "quota_out": "流出配额：{{old}} → 约 {{next}}",
     "quota_in": "流入配额：{{old}} → 约 {{next}}",
     "carried": "实际运载 出/入：{{out}} / {{inn}}",
-    "hint": "再次点击已选路段或按 Enter 下单；Shift+点击 单选/取消单段",
+    "hint": "再次点击已选路段或按 {{keys}} 下单；Shift+点击 单选/取消单段",
     "intercept": "被拦截 −{{pct}}%"
   },
   "reason": {
@@ -496,16 +508,17 @@
   "stock": {
     "per_sec": "/秒",
     "rate": "{{value}}/秒",
+    "column_aria": "{{cargo}}：{{amount}}",
     "priority_prefix": "优先",
     "priorities": "优先级：{{order}}（点击交换）"
   },
   "panel": {
     "selected": "已选中 {{count}} 个",
-    "multi_hint": "建造模式下：G 开工蓝图 | C/Del 拆除/取消",
+    "multi_hint": "建造模式下：{{activate}} 开工蓝图 | {{demolish}} 拆除/取消",
     "loading": "正在读取…",
     "hp": "HP {{hp}}/{{max}}",
     "weapon_ready": "武器就绪",
-    "weapon_reloading": "武器还需 {{ticks}} tick 就绪",
+    "weapon_reloading": "武器冷却 {{seconds}} 秒",
     "ammo": "弹药 {{count}}",
     "production": "生产",
     "next_unit": "下一台 {{name}}",
@@ -514,8 +527,10 @@
   },
   "squad": {
     "disband": "解散小队",
+    "count_decrease": "减少小队编制人数",
+    "count_increase": "增加小队编制人数",
     "create_btn": "+ 小队",
-    "empty_hint": "选中己方单位后按 Ctrl+1-9 或点击 + 小队编队",
+    "empty_hint": "选中己方单位后按 {{keys}} 或点击 + 小队编队",
     "center_hint": "双击居中视角",
     "phase": {
       "moving": "移动中",
@@ -673,6 +688,7 @@
       "noop_badge": "仅内存",
       "ephemeral_badge": "临时会话",
       "readonly_badge": "只读",
+      "corrupted_badge": "已损坏",
       "incompatible_warning": "存档「{{saveId}}」来自更高版本（v{{version}}），已安全以默认档案载入。",
       "future_version_warning": "存档「{{saveId}}」来自更高版本（v{{version}}），已锁定为只读保护模式。请恢复兼容备份或新建存档。",
       "corrupted_warning": "存档「{{saveId}}」数据已损坏，已锁定为只读保护模式。请通过存档管理恢复备份或新建存档。",
@@ -694,6 +710,7 @@
       "delete_confirm": "确认永久删除存档「{{name}}」及其全部备份吗？",
       "delete_confirm_btn": "确认删除",
       "no_backups": "暂无时间戳备份。",
+      "backups_loading": "正在读取备份…",
       "revision": "版本 r{{rev}}",
       "restore_btn": "恢复",
       "restore_confirm_btn": "确认恢复",
@@ -740,15 +757,16 @@
           "sender": "前线督察科"
         },
         "project_complete": {
-          "subject": "竣工审计：红脊走廊全线贯通",
-          "body": "红脊工程全部扇区已攻克，竣工奖金已拨付。您可随时开启新一轮工程试炼。",
+          "subject": "竣工审计：{{project}} 全线贯通",
+          "body": "{{project}} 全部扇区已攻克，竣工奖金 {{credits}} 信用点已拨付。您可随时开启新一轮工程试炼。",
           "sender": "拓荒审计署"
         }
       }
     }
   },
   "capture": {
-    "contested": "争夺中"
+    "contested": "争夺中",
+    "obscured": "占领未知（迷雾）"
   },
   "minimap": {
     "aria_label": "战略小地图"

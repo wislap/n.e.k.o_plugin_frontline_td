@@ -23,7 +23,7 @@ import {
 import { classifyCancelSelection } from '../rules/index';
 import { findOverlappingDraftIdForHandle, usePausePlanStore } from './pause-plan';
 
-const MAX_BLUEPRINTS_PER_COMMAND = 256;
+const MAX_HANDLES_PER_COMMAND = 256;
 
 function isPaused(): boolean {
   return useRuntimeStore.getState().stats?.paused === true;
@@ -34,10 +34,10 @@ function submitChunkedBlueprints(
   commandType: string,
   blueprints: readonly number[],
 ): void {
-  for (let i = 0; i < blueprints.length; i += MAX_BLUEPRINTS_PER_COMMAND) {
+  for (let i = 0; i < blueprints.length; i += MAX_HANDLES_PER_COMMAND) {
     client.submit({
       type: commandType,
-      payload: { blueprints: blueprints.slice(i, i + MAX_BLUEPRINTS_PER_COMMAND) },
+      payload: { blueprints: blueprints.slice(i, i + MAX_HANDLES_PER_COMMAND) },
     });
   }
 }
@@ -50,7 +50,12 @@ export function submitOrQueueCancel(client: SimClient, targets: readonly number[
     }
     return;
   }
-  client.submit({ type: CancelCommand.type, payload: { targets: [...targets] } });
+  for (let i = 0; i < targets.length; i += MAX_HANDLES_PER_COMMAND) {
+    client.submit({
+      type: CancelCommand.type,
+      payload: { targets: targets.slice(i, i + MAX_HANDLES_PER_COMMAND) },
+    });
+  }
 }
 
 export function handleDemolishPress(client: SimClient, db: ContentDb): void {

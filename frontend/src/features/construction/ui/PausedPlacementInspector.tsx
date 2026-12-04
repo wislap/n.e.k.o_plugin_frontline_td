@@ -12,7 +12,7 @@ import {
 } from '../../../ui/inspector/index';
 import { ActionButton, cx } from '../../../ui/kit/index';
 import { useToastStore } from '../../../ui/toast-store';
-import { usePausePlanStore } from './pause-plan';
+import { usePausePlanStore, type TogglePlacementValidation } from './pause-plan';
 import { computeStructureBuildProfile, type StructureBuildProfile } from './structure-catalog';
 import { StructureSpecSummary } from './StructureSpecSummary';
 
@@ -30,6 +30,7 @@ export interface PausedPlacementView {
   readonly blueprint: boolean;
   readonly activate: boolean;
   readonly profile: StructureBuildProfile | null;
+  readonly validation: TogglePlacementValidation | null;
 }
 
 function PausedPlacementSubjectView({
@@ -46,10 +47,19 @@ function PausedPlacementSubjectView({
   const expired = liveDraft === null || liveDraft.flushed;
 
   useEffect(() => {
-    if (ctx.actions.isPinned && expired) {
-      useInspectorStore.getState().unpin();
+    if (!expired) {
+      return;
     }
-  }, [ctx.actions.isPinned, expired]);
+    const inspector = useInspectorStore.getState();
+    if (ctx.actions.isPinned) {
+      inspector.unpin();
+    } else if (
+      inspector.hovered?.kind === 'paused_placement' &&
+      inspector.hovered.draftId === view.draftId
+    ) {
+      inspector.setHovered(null);
+    }
+  }, [ctx.actions.isPinned, expired, view.draftId]);
 
   if (expired) {
     return null;
@@ -119,7 +129,9 @@ function PausedPlacementSubjectView({
             size="sm"
             variant="default"
             onClick={() => {
-              usePausePlanStore.getState().togglePlacementMode(liveDraft.id);
+              usePausePlanStore
+                .getState()
+                .togglePlacementMode(liveDraft.id, view.validation ?? undefined);
             }}
           >
             {t(isDormantBlueprint ? 'inspector.draft_to_build' : 'inspector.draft_to_blueprint')}
@@ -146,7 +158,7 @@ export const pausedPlacementSubject = defineInspectorSubject({
   kind: 'paused_placement',
   inspects: false,
   hostile: false,
-  resolve({ db, snapshot, subject }): PausedPlacementView | null {
+  resolve({ db, map, snapshot, isHostile, subject }): PausedPlacementView | null {
     const draft = usePausePlanStore
       .getState()
       .placements.find((p) => p.id === subject.draftId && !p.flushed);
@@ -157,6 +169,8 @@ export const pausedPlacementSubject = defineInspectorSubject({
     const observer = snapshot?.observer ?? 0;
     const profile =
       structure !== null ? computeStructureBuildProfile(db, snapshot, observer, structure) : null;
+    const validation: TogglePlacementValidation | null =
+      map !== null && snapshot !== null ? { db, map, snapshot, isHostile } : null;
     return {
       kind: 'paused_placement',
       draftId: draft.id,
@@ -168,6 +182,7 @@ export const pausedPlacementSubject = defineInspectorSubject({
       blueprint: draft.blueprint,
       activate: draft.activate,
       profile,
+      validation,
     };
   },
   title(view, t) {
