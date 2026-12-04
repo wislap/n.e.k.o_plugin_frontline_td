@@ -101,17 +101,3 @@
   backdrop-filter: none;
   overflow: visible;
 }
-
-/* The top-centre context hint (tone-mode) is a light capsule with dark
-   ink; the gauge pill keeps its own dark instrument look. */
-:global([data-hud-slot='topCenter']) .tone-mode {
-  border: none;
-  background: var(--surface-pill);
-  color: var(--ink-dark);
-}
-
-:global([data-hud-slot='topCenter']) .tone-mode .body,
-:global([data-hud-slot='topCenter']) .tone-mode .body span {
-  color: var(--ink-dark);
-  text-shadow: none;
-}

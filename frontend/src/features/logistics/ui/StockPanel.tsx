@@ -10,7 +10,7 @@ import { createStockRateTracker } from '../../../client/stock-rate';
 import { useSnapshotValue } from '../../../client/use-snapshot';
 import { localName } from '../../../content/index';
 import { IconCargo, IconSwap } from '../../../ui/icons';
-import { ActionButton, RateBadge, TacticalPanel } from '../../../ui/kit/index';
+import { cx, RateBadge, TacticalPanel } from '../../../ui/kit/index';
 import {
   ADJUSTABLE_CLASSES,
   LogisticsNetworkChannel,
@@ -61,6 +61,7 @@ export function StockPanel({ ctx }: HudPanelProps) {
   const adjustable = network.priorities.filter((p): p is CargoClassName =>
     (ADJUSTABLE_CLASSES as readonly string[]).includes(p),
   );
+  const [leadPriority, trailPriority] = adjustable;
 
   const unmetEntries = UNMET_REASONS.map((reason, i) => ({
     reason,
@@ -76,16 +77,15 @@ export function StockPanel({ ctx }: HudPanelProps) {
           const rateMilli = rates[cargo] ?? 0;
           return (
             <div key={id} className={styles['row']} data-cargo={cargoKey}>
-              <IconCargo id={cargoKey} size={13} className={styles['cargoIcon']} />
-              <span className={styles['cargoName']}>
-                {t(`cargo.${cargoKey}`, { defaultValue: cargoKey })}
-              </span>
-              <div className={styles['metrics']}>
+              <div className={styles['stockPrimary']}>
+                <IconCargo id={cargoKey} size={13} className={styles['cargoIcon']} />
                 <span className={styles['amount']}>{Math.floor(milli / 1000)}</span>
+              </div>
+              <div className={styles['rateSlot']}>
                 <RateBadge
                   milliPerSec={rateMilli}
                   suffix={t('stock.per_sec')}
-                  className={rateMilli === 0 ? styles['rateZero'] : undefined}
+                  className={cx(styles['rateBadge'], rateMilli === 0 && styles['rateZero'])}
                 />
               </div>
             </div>
@@ -110,12 +110,15 @@ export function StockPanel({ ctx }: HudPanelProps) {
         </div>
       )}
 
-      {adjustable.length === 2 && (
+      {adjustable.length === 2 && leadPriority !== undefined && trailPriority !== undefined && (
         <div className={styles['footer']}>
-          <ActionButton
-            size="sm"
+          <button
+            type="button"
             className={styles['priorityBtn']}
             title={t('stock.priorities', {
+              order: adjustable.map((c) => t(`class.${c}`)).join(' ⇄ '),
+            })}
+            aria-label={t('stock.priorities', {
               order: adjustable.map((c) => t(`class.${c}`)).join(' ⇄ '),
             })}
             onClick={() => {
@@ -125,13 +128,14 @@ export function StockPanel({ ctx }: HudPanelProps) {
               });
             }}
           >
-            <IconSwap size={13} />
-            <span className={styles['priorityLabel']}>
-              {t('stock.priorities', {
-                order: adjustable.map((c) => t(`class.${c}`)).join(' ⇄ '),
-              })}
+            <IconSwap size={12} className={styles['priorityIcon']} />
+            <span className={styles['priorityPrefix']}>{t('stock.priority_prefix')}</span>
+            <span className={styles['priorityLead']}>{t(`class.${leadPriority}`)}</span>
+            <span className={styles['prioritySep']} aria-hidden="true">
+              ›
             </span>
-          </ActionButton>
+            <span className={styles['priorityTrail']}>{t(`class.${trailPriority}`)}</span>
+          </button>
         </div>
       )}
     </TacticalPanel>

@@ -167,9 +167,66 @@
   font-size: var(--text-sm);
 }
 
-.bannerTextInfo {
+.toolBannerPanel {
+  max-width: 100%;
+}
+
+.toolBannerAccent {
+  border-color: var(--mode-accent-glow);
+}
+
+.toolBannerBody {
+  padding: var(--space-1) var(--space-2) var(--space-1) var(--space-3);
+}
+
+.toolBannerRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+}
+
+.toolBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.toolDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--mode-accent);
+  box-shadow: 0 0 6px var(--mode-accent-glow);
+  flex-shrink: 0;
+}
+
+.toolDotDanger {
+  background: var(--semantic-danger);
+  box-shadow: 0 0 6px var(--semantic-danger-glow);
+}
+
+.toolTitle {
   color: var(--text-primary);
   font-size: var(--text-sm);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.toolSep {
+  width: 1px;
+  height: 12px;
+  background: var(--border-subtle);
+  flex-shrink: 0;
+}
+
+.toolHint {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  line-height: 1.3;
+  white-space: nowrap;
 }
 
 .marqueeBox {
@@ -214,6 +271,15 @@
     height: 22px;
     padding: 0 6px;
     font-size: var(--text-xs);
+  }
+
+  .toolSep {
+    display: none;
+  }
+
+  .toolHint {
+    white-space: normal;
+    text-align: center;
   }
 }
 

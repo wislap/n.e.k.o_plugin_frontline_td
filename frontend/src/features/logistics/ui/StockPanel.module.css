@@ -5,23 +5,38 @@
   pointer-events: auto;
 }
 
+/* Fixed-width tabular columns with two tiers (primary amount + reserved rate slot)
+   so fluctuating values and zero-rate hiding cause 0px horizontal or vertical jitter. */
 .rows {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 68px;
+  justify-content: end;
+  gap: var(--space-2);
 }
 
 .row {
   display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  min-width: 0;
+  color: var(--ink);
+  text-shadow: 0 1px 6px var(--shadow-glyph);
+}
+
+.stockPrimary {
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
-  padding: 2px 4px;
+  justify-content: flex-end;
+  gap: 4px;
+  width: 100%;
 }
 
 .cargoIcon {
   flex-shrink: 0;
   color: var(--text-muted);
+  filter: drop-shadow(0 1px 3px var(--shadow-glyph));
 }
 
 /* Per-resource glyph colours (visual hierarchy by colour, not opacity). */
@@ -38,157 +53,183 @@
   color: var(--resource-ammo);
 }
 
-.cargoName {
-  color: var(--text-secondary);
-  font-size: var(--text-sm);
-  font-weight: 500;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.metrics {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-  flex-shrink: 0;
-}
-
 .amount {
-  color: var(--text-primary);
+  min-width: 3ch;
+  text-align: right;
+  color: var(--ink-white);
   font-family: var(--font-mono);
   font-size: var(--text-sm);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
+  line-height: 1.2;
 }
 
+.rateSlot {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  width: 100%;
+  min-height: 17px;
+}
+
+.rateBadge {
+  padding: 0 4px;
+  line-height: 1.4;
+}
+
+/* Reserve layout box instead of collapsing display:none to prevent jitter. */
+.rateZero {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+/* Compact tactical alert cards matching --radius-panel instead of giant capsule pills. */
 .warnings {
   display: flex;
   flex-direction: column;
   gap: var(--space-1);
   margin-top: var(--space-2);
-  padding-top: var(--space-2);
-  border-top: 1px solid var(--border-subtle);
 }
 
 .warnItem {
   display: flex;
   flex-direction: column;
-  gap: 1px;
-  padding: 4px 6px;
-  border-radius: var(--radius-btn);
+  gap: 2px;
+  padding: 7px 10px;
+  border-radius: var(--radius-panel);
   border: 1px solid var(--semantic-warn-glow);
-  border-left: 2px solid var(--semantic-warn);
-  background: var(--semantic-warn-dim);
+  border-left: 3px solid var(--semantic-warn);
+  background: var(--surface-panel);
+  backdrop-filter: var(--backdrop-blur);
+  box-shadow: var(--shadow-panel);
 }
 
 .warnHead {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   gap: var(--space-2);
-  color: var(--semantic-warn);
-  font-size: var(--text-xs);
+  color: var(--semantic-warn-text);
+  font-size: var(--text-sm);
   font-weight: 600;
+  line-height: 1.25;
 }
 
 .warnCount {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  min-width: 20px;
+  padding: 1px 6px;
+  border-radius: var(--radius-btn);
+  background: var(--semantic-warn-dim);
+  color: var(--semantic-warn);
   font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-weight: 700;
   font-variant-numeric: tabular-nums;
 }
 
 .warnSuggest {
   color: var(--text-secondary);
   font-size: var(--text-xs);
-  line-height: 1.3;
+  line-height: 1.38;
 }
 
 .footer {
   margin-top: var(--space-2);
-  padding-top: var(--space-2);
-  border-top: 1px solid var(--border-subtle);
-}
-
-.priorityBtn {
-  width: 100%;
-  justify-content: center;
-}
-
-/* field skin: resources float via variant="frameless" as glyph + number +
-   rate in white with a soft shadow — no warehouse table chrome. The priority
-   swap is a small round icon button; its text lives in the tooltip. */
-.rows {
-  flex-direction: row;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 2px var(--space-2);
-}
-
-/* Zero-rate badges add noise without information; hiding them keeps the
-   resource row on a single line at every supported width. */
-.rateZero {
-  display: none;
-}
-
-.row {
-  padding: 0;
-  gap: 4px;
-  background: transparent;
-  color: var(--ink);
-  text-shadow: 0 1px 6px var(--shadow-glyph);
-}
-
-.cargoIcon {
-  filter: drop-shadow(0 1px 3px var(--shadow-glyph));
-}
-
-.cargoName {
-  display: none;
-}
-
-.amount {
-  color: var(--ink-white);
-}
-
-.warnings {
-  border-top: none;
-}
-
-.warnItem {
-  border-radius: var(--radius-btn);
-  border: none;
-  background: var(--surface-stock-warn);
-}
-
-.footer {
-  margin-top: var(--space-1);
-  padding-top: 0;
-  border-top: none;
   display: flex;
   justify-content: flex-end;
 }
 
 .priorityBtn {
-  width: 30px;
-  min-width: 0;
-  height: 30px;
-  padding: 0;
-  border: none;
-  border-radius: 50%;
-  background: var(--surface-pill);
-  color: var(--ink-dark);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 9px;
+  max-width: 100%;
+  border-radius: var(--radius-btn);
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-panel);
+  backdrop-filter: var(--backdrop-blur);
+  color: var(--text-secondary);
+  font-family: var(--font-sans);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
   box-shadow: 0 2px 8px var(--shadow-drop);
+  transition:
+    border-color 120ms var(--ease-snap),
+    background-color 120ms var(--ease-snap),
+    color 120ms var(--ease-snap);
 }
 
-.priorityLabel {
-  display: none;
+.priorityBtn:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-elevated);
+  color: var(--text-primary);
+}
+
+.priorityBtn:focus-visible {
+  outline: 2px solid var(--mode-accent);
+  outline-offset: 2px;
+}
+
+.priorityIcon {
+  flex-shrink: 0;
+  color: var(--text-muted);
+}
+
+.priorityPrefix {
+  color: var(--text-muted);
+}
+
+.priorityLead {
+  color: var(--text-primary);
+  font-weight: 600;
+  text-transform: capitalize;
+}
+
+.prioritySep {
+  color: var(--text-muted);
+}
+
+.priorityTrail {
+  color: var(--text-muted);
+  text-transform: capitalize;
+}
+
+@media (max-width: 1080px) {
+  .rows {
+    grid-auto-columns: 60px;
+    gap: var(--space-1);
+  }
+}
+
+@media (max-width: 920px) {
+  .rows {
+    grid-auto-columns: 54px;
+    gap: var(--space-1);
+  }
 }
 
 @media (max-height: 700px) {
   .warnings {
     margin-top: var(--space-1);
-    padding-top: var(--space-1);
-    max-height: 52px;
+    max-height: 58px;
     overflow-y: auto;
+  }
+
+  .warnItem {
+    padding: 5px 8px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .priorityBtn {
+    transition: none;
   }
 }
