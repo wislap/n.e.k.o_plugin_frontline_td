@@ -21,20 +21,25 @@
 
 | 名称 | 种类 | 说明 |
 |---|---|---|
-| `CampaignProjectDef` | interface |  |
-| `composeBaseScenarioSetup` | function |  |
 | `ContentDb` | interface |  |
 | `loadContent` | function |  |
-| `loadMetaCatalog` | function |  |
 | `localName` | function | Local name of a content id ('pack:name' → 'name'); ids without a namespace pass through unchanged. |
-| `MetaCatalog` | interface |  |
-| `ModifierPackDef` | interface |  |
 | `ResolvedMap` | interface |  |
 | `ResolvedStoreProfile` | interface |  |
 | `ResolvedStructure` | interface |  |
 | `ResolvedSurface` | interface |  |
 | `ResolvedUnit` | interface |  |
 | `ResolvedWeapon` | interface | Damage in milli units, cooldown in ticks, cost amount in milli. |
+
+## src/content/meta.ts
+
+| 名称 | 种类 | 说明 |
+|---|---|---|
+| `CampaignProjectDef` | interface |  |
+| `composeBaseScenarioSetup` | function |  |
+| `loadMetaCatalog` | function |  |
+| `MetaCatalog` | interface |  |
+| `ModifierPackDef` | interface |  |
 | `ScenarioDef` | interface |  |
 
 ## src/core/index.ts
@@ -43,6 +48,7 @@
 |---|---|---|
 | `allStatDefs` | function | Return all registered stat definitions sorted ascending by id. |
 | `AnySchema` | type |  |
+| `checkFootprintTerrain` | function |  |
 | `COMMAND_REJECTED` | event def |  |
 | `CommandDef` | interface |  |
 | `CommandEnvelope` | interface |  |
@@ -58,6 +64,7 @@
 | `distance` | function | Math.sqrt is IEEE correctly-rounded and therefore deterministic (ADR 0006). |
 | `EntityHandle` | type |  |
 | `EntityId` | type |  |
+| `evaluateFootprintTerrain` | function |  |
 | `evaluateStat` | function | Evaluate a stat through the 4-stage pipeline: add -> curve(rateBp) -> BigInt mult_bp -> clamp/quantize. |
 | `EventDef` | interface |  |
 | `EventVisibility` | type |  |
@@ -70,6 +77,8 @@
 | `FactionUnlocksChannel` | channel def | Built-in kernel snapshot channel carrying unlocked content ids for the observer faction. |
 | `FactionUnlocksSnapshot` | interface | Observer-scoped faction unlock snapshot channel payload. |
 | `floorDiv` | function | True floor division (rounds toward -Infinity, unlike Math.trunc division). |
+| `FootprintRect` | interface |  |
+| `FootprintTerrainView` | interface |  |
 | `formatModifierValue` | function | Format a single modifier contribution according to its op and the stat's displayUnit. |
 | `getStatDef` | function | Look up a registered stat definition by id. |
 | `handleGeneration` | function |  |
@@ -81,15 +90,18 @@
 | `IntentDef` | interface | Intents are like events but always invisible to snapshots and allow exactly one reader. |
 | `isContentUnlocked` | function | Check whether content gated by requiresUnlock is unlocked in the snapshot's FactionUnlocksChannel. |
 | `isPackId` | function |  |
+| `isSurfaceBuildableForClass` | function |  |
 | `lnMilli` | function | round(1000 * ln(valueMilli / 1000)) for valueMilli >= 1000, integer-only (no Math.log — ADR 0006): the mantissa is range-reduced to [1, 2) in micro units by repeated halving, then ln(y) = 2·atanh((y−1)/(y+1)) is summed as a fixed-point series. |
 | `matchesSubjectTags` | function | Check whether subjectTags satisfies all requiredTags (empty requiredTags always matches). |
 | `MILLI` | const |  |
 | `ModifierOp` | type | Supported modifier operations in the three-stage stat evaluation pipeline. |
 | `NULL_HANDLE` | const |  |
+| `overlapsAnyRect` | function |  |
 | `packHandle` | function |  |
 | `parseContentId` | function |  |
 | `readChannel` | function |  |
 | `readLayer` | function |  |
+| `rectsOverlap` | function |  |
 | `rngNextIntBelow` | function | Unbiased integer in [0, n) via rejection sampling; n in 1..2^32. |
 | `RngState` | type |  |
 | `s` | export | A tiny schema DSL deriving both the TS type and the runtime validator. |
@@ -567,6 +579,7 @@
 | `clearanceFootprintSize` | function |  |
 | `ClearanceTier` | type |  |
 | `clearanceTierForRadius` | function |  |
+| `HEAVY_COVER_OFFSETS` | const | Anchor offsets (dx, dy) from a cell (cx, cy) whose 2x2 heavy footprint covers (cx, cy), in deterministic scan order. |
 | `heightStepPassable` | function | The 8-neighbour edge rule (ADR 0015): a step is allowed when both cells are passable for the class and either the heights are equal, or \|dh\| = 1 and the LOWER cell is a ramp. |
 | `spiralOffsets` | function | Square spiral offsets around (cx,cy), ring by ring, fixed traversal order. |
 | `STANDARD_RADIUS_MAX` | const |  |
@@ -676,6 +689,37 @@
 | `visionMinimapMarks` | const |  |
 | `visionMinimapRasters` | const |  |
 
+## src/host/display.ts
+
+| 名称 | 种类 | 说明 |
+|---|---|---|
+| `DisplayMode` | type |  |
+| `DisplayResult` | interface |  |
+| `displayState` | function |  |
+| `DisplayState` | interface |  |
+| `exitDisplayMode` | function |  |
+| `initDisplayState` | function |  |
+| `onDisplayStateChange` | function |  |
+| `requestDisplayMode` | function |  |
+| `resetDisplayCacheForTests` | function |  |
+
+## src/host/storage.ts
+
+| 名称 | 种类 | 说明 |
+|---|---|---|
+| `BackupReason` | type |  |
+| `BackupRecord` | interface |  |
+| `createLocalSaveStorage` | function |  |
+| `createNoopSaveStorage` | function |  |
+| `isValidSaveId` | function |  |
+| `SaveMetaWriteInput` | interface |  |
+| `SaveReadResult` | interface |  |
+| `SaveSlotInfo` | interface |  |
+| `SaveStorage` | interface |  |
+| `SaveSummarySnapshot` | interface |  |
+| `StorageBackendKind` | type |  |
+| `StorageBootstrap` | interface |  |
+
 ## src/kernel/index.ts
 
 | 名称 | 种类 | 说明 |
@@ -714,15 +758,51 @@
 | `VisibilityQuery` | type | Per-observer visibility predicate injected into snapshot channel builders (M5 fog): vision wires its layer query in app/; filtered features declare it optional and default to all-visible. |
 | `WriteView` | type |  |
 
+## src/meta/index.ts
+
+| 名称 | 种类 | 说明 |
+|---|---|---|
+| `abandonCampaign` | function |  |
+| `ActiveCampaignV1` | interface |  |
+| `AvailableSectorsResult` | interface |  |
+| `buildSaveSummary` | function |  |
+| `chooseDirective` | function |  |
+| `composeMatchSetup` | function |  |
+| `createDefaultProfile` | function |  |
+| `CREDITS_CURRENCY_KEY` | const |  |
+| `DefaultProfileOptions` | interface |  |
+| `DirectiveOfferV1` | interface |  |
+| `drawDirectiveChoices` | function |  |
+| `equipDoctrine` | function |  |
+| `MailInstanceV1` | interface |  |
+| `markMailRead` | function |  |
+| `MAX_MAIL_INBOX` | const |  |
+| `MAX_SECTOR_HISTORY` | const |  |
+| `PermanentProfileV1` | interface |  |
+| `PlayerProfileV1` | interface |  |
+| `ProfileSaveSummary` | interface |  |
+| `ProfileStatsV1` | interface |  |
+| `resolveAvailableSectors` | function |  |
+| `resolveBorderBonusesForSector` | function |  |
+| `ResolvedDoctrineGroup` | interface |  |
+| `resolveDoctrineGroups` | function |  |
+| `sanitizeProfile` | function |  |
+| `SanitizeProfileResult` | interface |  |
+| `ScenarioRecord` | interface |  |
+| `SectorOutcomeV1` | interface |  |
+| `settleMatch` | function |  |
+| `SettleMatchContext` | interface |  |
+| `SettleMatchResult` | interface |  |
+| `startCampaign` | function |  |
+| `StartCampaignParams` | interface |  |
+| `validateEquippedDoctrines` | function |  |
+
 ## src/modes/assault/index.ts
 
 | 名称 | 种类 | 说明 |
 |---|---|---|
-| `ASSAULT_MODE_ID` | const |  |
 | `AssaultChannel` | channel def | Snapshot channel carrying the assault match outcome and eliminated factions. |
-| `assaultDirector` | function | Create the deterministic assault AI director controller for `faction`. |
 | `assaultEnded` | function | Predicate checking whether the assault match has ended in `snapshot`. |
-| `AssaultModeContext` | interface | Mode-wiring context passed to assaultModules by src/app/. |
 | `assaultModules` | function | Create the assault mode sim modules (victory checks, match probes, and summary). |
 | `AssaultState` | interface | Per-observer assault match state payload. |
 | `defaultSetup` | function |  |
@@ -763,6 +843,17 @@
 | `SceneLayerDef` | interface |  |
 | `SceneLayerProps` | interface |  |
 
+## src/render/theme/index.ts
+
+| 名称 | 种类 | 说明 |
+|---|---|---|
+| `isSoftwareRenderer` | function |  |
+| `PostEffects` | function |  |
+| `RenderVisual` | interface |  |
+| `SceneLighting` | function |  |
+| `ThemeBackground` | function |  |
+| `VISUAL` | const | The approved field look (b8bd104) exactly: 'dim' fog film, strong distance haze, sunlit meadow, no grading. |
+
 ## src/testing/index.ts
 
 | 名称 | 种类 | 说明 |
@@ -770,6 +861,21 @@
 | `denseUnits` | function | Read the dense-units snapshot channel for one faction (the common `dense(sim)` helper previously copy-pasted per test world). |
 | `makeGrid` | function | Grid builder from ASCII rows: '.' (anything else) = flat ground, '#' = rock surface 1, '^' or 'r' = ramp, 'p' = plateau (height 1), '1'..'9' = height level. |
 | `must` | function | Require a base-pack entry by name: throws with the entry name when the registry lookup misses (a content bug, not a test expectation). |
+
+## src/ui/hub/index.ts
+
+| 名称 | 种类 | 说明 |
+|---|---|---|
+| `EndSettlementSummary` | interface |  |
+| `HubDirectiveOfferView` | interface |  |
+| `HubDoctrineGroupView` | interface |  |
+| `HubIncompatibleSaveWarning` | interface |  |
+| `HubPackView` | interface |  |
+| `HubProjectView` | interface |  |
+| `HubReadOnlyReason` | type |  |
+| `HubScreen` | function |  |
+| `HubSectorView` | interface |  |
+| `MailInstanceView` | interface |  |
 
 ## src/ui/hud-panels.ts
 

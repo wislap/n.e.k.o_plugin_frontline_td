@@ -25,18 +25,18 @@
 - 只做任务要求的改动，顺手发现的问题列出来汇报，不顺手改。新增模块、改模块边界或公共接口前，先简述方案。
 - 每个里程碑做完停下评审，通过后再开始下一个。下一步候选见 [architecture.md §1.4](docs/design/architecture.md#14-下一步候选)，开工前确认优先级。
 - 发起或处理代码评审与优化清单：须基于最新 `main` 与运行验证，禁止纯静态盲扫或脱离功能 `README.md` 与就地 `"Why Not"` 注释拿通用八股报错，也禁止未经源码或运行实证直接采信外部诊断；逐条核实并分成"已修 / 属实 / 不实 / 需负责人定"；"问题属实"不等于"值得改"，须评估复杂度与实质收益，统一原语与架构整洁优先于局部修补；属实修复配回归测试，黄金哈希变化说明原因，主线拍板结论沉淀为 ADR（如 0043、0045、0065）。
-- 交付时如实报告跑了哪些检查、结果如何。Playwright `e2e/` 覆盖冒烟与 HUD/模式/小地图/防重叠及 3D↔2D 镜头过渡交互；迷雾视觉观感、"再来一局"、多局重开 WebGL 显存等仍列为人工验证项（Human Gate），不写成"已验证"。交付前通读一遍自己的 diff。
+- 交付时如实报告跑了哪些检查、结果如何。Playwright `e2e/` 覆盖 6 个套件（冒烟、指挥中心/存档、系统菜单、HUD/模式/小地图/防重叠、3D↔2D 镜头过渡与 WebGL 恢复）；仍待实机体验的人工验证项（Human Gate）统一见 [architecture.md §1.4](docs/design/architecture.md#14-下一步候选)，不写成"已验证"。交付前通读一遍自己的 diff。
 
-## 分层与依赖（工具强制，见 ADR 0007）
-- 模拟层（`core/`、`kernel/`、`features/*/sim/`、`features/*/rules/`）是无头游戏核心，只通过命令、快照、事件与外界交互（ADR 0004）。
-- `features/*/render/`、`features/*/ui/`、`modes/*/ui/`、`client/`、`input/`、`render/`、`ui/`、`dev/` 等客户端层 **禁止 import 任何 `sim/`、`kernel/`、`runtime/`**。需要共享的纯规则放在 `features/*/rules/`。
-- 跨功能引用只能走公共入口（`sim/index.ts`、`rules/index.ts`、`render/index.ts(x)` [跨功能 `render/` 间仍互禁]、`ui/index.ts(x)`、`protocol.ts`、`content.ts`），禁止深入内部文件与循环依赖。只有 `app/` 可装配全部模块；`eval/` 仅可引用上述公共入口及 `modes/*/index.ts`、`app/resolve-setup.ts`。
+## 分层与依赖（工具强制，见 ADR 0007、0063、0071）
+- 模拟层（`core/`、`kernel/`、`features/*/sim/`、`features/*/rules/`）是无头游戏核心，只通过命令、快照、事件与外界交互（ADR 0004）；局外纯域 `src/meta/` 仅可被 `app/` 与 `meta/` 自身引用（`not-to-meta`、`sim-worker-not-to-meta`、`content-index-not-to-meta` 强制隔离 `sim-worker` 与 `content/index.ts` 不接触局外数据，局外内容经 `content/meta.ts` 导出）。
+- `features/*/render/`、`features/*/ui/`、`modes/*/ui/`、`client/`、`input/`、`render/`、`ui/`、`host/`、`i18n/`、`dev/` 等客户端层 **禁止 import 任何 `sim/`、`kernel/`、`runtime/`**；`ui/`、`features/*/ui/`、`modes/` 禁止依赖 `render/` 与 `features/*/render/`（`ui-not-to-render`）。需要共享的纯规则放在 `features/*/rules/`。
+- 跨功能引用只能走公共入口（`sim/index.ts`、`rules/index.ts`、`render/index.ts(x)` [跨功能 `render/` 间仍互禁]、`ui/index.ts(x)`、`protocol.ts`、`content.ts`），禁止深入内部文件与循环依赖。只有 `app/` 可装配全部模块；`eval/`（`eval-src-public-only`）仅可引用 `core`/`kernel`/`content`/`protocol` 的 `index.ts`、各功能 `sim/index.ts` / `rules/index.ts` / `protocol.ts` / `content.ts`、`modes/*/index.ts` 与 `app/resolve-setup.ts`（禁 `render/`、`ui/`）。
 - 客户端壳层（`render/`、`ui/`、`client/`、`input/`、`dev/`、`host/`、`i18n/`）**禁止 import 任何 `features/*`**（含类型导入与测试）：场景层、HUD 面板、检视器主题、小地图贡献、画布意图处理器都由功能声明、`app/` 装配（ADR 0062、0063）。
 - 玩法专属代码放在 `modes/<mode>/`，只有 `app/` 可以引用它。通用模块不感知玩法，禁止按玩法 ID 写特判（ADR 0019）。
 - 违反依赖规则时修改设计，不要修改规则。规则本身的改动属于架构级改动，须经负责人拍板并写 ADR。
 
 ## 模拟层硬性规则（ADR 0006、0008）
-以下前两条由 lint 强制，作用于纯度区：`core/`、`kernel/`、`content/`、`protocol/`、`features/*/sim/`、`features/*/rules/`、`features/*/content.ts`、`features/*/protocol.ts`、`modes/*/`（`ui/` 除外）。
+以下前两条由 lint 强制，作用于纯度区：`core/`、`kernel/`、`content/`、`meta/`、`protocol/`、`features/*/sim/`、`features/*/rules/`、`features/*/content.ts`、`features/*/protocol.ts`、`modes/*/`（`ui/` 除外）。
 - 禁止 `Math.random`、`Date`、`performance`、DOM 全局对象。随机数只用 `core` 提供的带种子 RNG 流。
 - 禁止直接调用超越函数与幂算子（`Math.sin`、`cos`、`tan`、`atan2`、`exp`、`log`、`pow`、`hypot`、`cbrt` 及 `**` 运算符等），一律用 `core` 的确定性数学。
 - 不依赖帧时间。每个 tick 推进固定的 50ms 模拟时间。
@@ -45,7 +45,7 @@
 - 组件视图在每次系统运行时从 kernel 获取，不跨 tick 保存（存储会扩容，ADR 0020）。
 - 创建、删除实体和增删组件在 tick 末统一生效，新实体从下一个 tick 起才出现在查询里（ADR 0026）。
 - 可开关的机制写成独立的组件 + 系统，由玩法决定注册，不在系统里按玩法写分支；通用规则对各阵营对称（ADR 0019）。
-- 新增 RNG 流要在 `app/` 中登记用途（ADR 0023）。
+- 模拟层新增 RNG 流要在 `app/` 中登记用途（ADR 0023）；局外纯域（`src/meta/`）的确定性流（如 `meta.directives`）独立于模拟内核注册。
 - 内容 ID 和所有注册表键用 `包ID:名字`；已发布的 ID 不改名。存档不写数字索引是目标而非现状（ADR 0022，实现：部分）：当前组件字段保存 u16 内容索引，存档与内容版本绑定。
 - 跨 tick 只保存实体句柄（ID + 代数），使用前先校验有效性。
 - 按 id 读组件数组前先 `ctx.has` 该组件（或用保证含有的查询）：id 会被回收，"id 有效"不等于"该 id 有此组件"（ADR 0040）。
@@ -75,6 +75,8 @@
 - 跨帧保存对模拟数据的引用时用稳定键（句柄、句柄对），不存会重排的下标（ADR 0045）。
 - Active Pause 与 WebGL 上下文恢复（[ADR 0065](docs/adr/0065-third-review-remediation-and-agent-guardrails.md)、[ADR 0069](docs/adr/0069-construction-lifecycle-pause-plan-rebuild-and-capture.md)）：模拟暂停时 `frameloop` 保持 `"always"` 以维持镜头阻尼、Dolly-Zoom 与放置幽灵实时响应（禁止在暂停时切为 `"demand"`）；暂停期建造/撤销/激活草案留在 `usePausePlanStore`，恢复运行前按 `Cancel -> Place -> Activate -> Deactivate` 确定性冲刷；仅在 `document.hidden` 或 WebGL 上下文丢失时切为 `"never"`，并在上下文恢复后从 live worker 快照重挂 `<Canvas>`。
 - 纯 Node UI 测试纪律（[ADR 0065](docs/adr/0065-third-review-remediation-and-agent-guardrails.md)）：单元与场景测试运行于纯 Node（不引入 `jsdom`/`happy-dom`）；状态订阅/控制器抽离为纯 `.ts` 辅助直接单测，静态渲染用 `renderToStaticMarkup`，真实 DOM/WebGL 交由 `e2e/`，严禁 `vi.mock('react')` 手写 Hook 替身（`ratchet` `viMockReact: 0` 守门）。
+- 系统菜单与叠加层栈（[ADR 0070](docs/adr/0070-system-pause-menu-overlay-stack-and-preferences.md)）：模态弹窗（系统菜单、`EndScreen`、Hub 存档/邮件/强制指令）统一由 `useOverlayStore` + `installOverlayPauseBridge` 托管 `Esc` 分层回退、`hasInputBlocker()` 战场屏蔽与暂停归属恢复；改键走单一真源 `input/keymap.ts` + `useKeybindingStore`。
+- 指挥中心、双态生命周期与存档（[ADR 0071](docs/adr/0071-meta-foundation-hub-lifecycle-and-local-saves.md)）：`AppRoot` 管理 `hub ↔ match`（退回 Hub 时 `SimClient.stop()` 并卸载 `<GameCanvas>` 释放显存；部署/重开须**先 `pauseBridge.onRestart()` 后 `resetClientState()`**）；存档与偏好统一走异步 `SaveStorage`（`host/storage.ts`）与 `client/preferences.ts`，宿主显示状态经 `host/display.ts` 异步缓存读取。
 
 ## 加东西之前
 - 先查索引，找已有实现。有就复用或扩展，不要复制一份再改。
@@ -82,7 +84,7 @@
 - 第三处出现相似逻辑时，先合并成共享实现，再继续改动。
 - 替换旧实现时直接删掉旧的，不要留下 `_v2`、`_old` 这类并存副本，也不要用开关长期保留多套实现。
 - 新增依赖前先说明理由。版本用精确版本号，并且优先选发布满 7 天的版本。
-- 改动范围对照 [architecture.md §7.4](docs/design/architecture.md) 的"典型改动的预期影响范围"。明显超出预期范围时，先停下来说明原因。
+- 改动范围对照 [architecture.md §7.4](docs/design/architecture.md#74-典型改动的预期影响范围) 的"典型改动的预期影响范围"。明显超出预期范围时，先停下来说明原因。
 
 ## 禁止事项
 - 不要留死代码、被注释掉的代码、未使用的导入、临时调试输出、没有意义的 TODO。
@@ -92,7 +94,7 @@
 - 文档抽象层级（ADR 0061）：ADR 记决策不记调参，调整已有参数不新写 ADR（原因写进提交信息）；功能 README 只写职责与可核对的不变量（≤80 行、单行 ≤200 字符），`architecture.md` 只写总览；调参常数在代码里集中命名，不写裸数字。人工验收项写进 architecture.md §1.4。
 - 不要修改已有 ADR 的正文。决策被推翻时，新写一篇 ADR 来取代它。头部元数据（状态、部分取代、实现）可以更新；落地了某篇 ADR 的未实现部分时，更新它的「实现」行（ADR 0044）。
 - 不要修改 `.github/workflows/verify.yml` 和 `release.yml`。它们是插件市场托管的模板。
-- 不要在运行时下载或执行代码（`eval`、`new Function`、远程 URL 的动态 `import()`）。只有 `host/` 可以访问网络（ADR 0023，lint 强制）。
+- 不要在运行时下载或执行代码（`eval`、`new Function`、远程 URL 的动态 `import()`）。只有 `host/` 可以访问网络及 `localStorage` / `sessionStorage`（ADR 0023、0071，lint 强制）。
 - 不要用实体数量上限之类的"保险丝"掩盖性能问题，从根源优化。不要把性能阈值或平衡关系写成代码测试，它们属于 `frontend/eval/`（ADR 0024）。
 
 ## 语言
@@ -103,14 +105,14 @@
 ```bash
 npm ci
 npm run verify   # = verify:static / test / verify:build 三路并发执行（提交前跑全量）
-npm run e2e      # 浏览器端到端（冒烟 + HUD/模式/小地图/防重叠 + 镜头过渡，首次需 npx playwright install chromium）；不进 verify
+npm run e2e      # 浏览器端到端 6 套件（冒烟 / Hub 存档 / 系统菜单 / HUD 模式小地图 / 镜头过渡 / WebGL 恢复，首次需 npx playwright install chromium）；不进 verify
 ```
 - 日常迭代用分段命令：`npm run verify:static`、`npm run test:unit`、`npx vitest --changed`。
 - 视觉对比（本地 gitignore 基线 `frontend/.shots/base`，首次在干净 `main` 跑 `npm run shots -- base` 建立）：纯重构/优化须经 `npm run shots -- <label>` + `npm run shots:diff -- <label> base` 证明 `0%` 像素差异；修复视觉缺陷或收敛统一原语允许改变画面，须先对齐方案或实机确认，落地后同步重录 `base`（统一原语优先于为凑 `0%` 保留多套实现）。基线在 Windows + D3D11 GPU 下截取，跨 GPU / SwiftShader（`FTD_GL=software`）的 diff 无意义。
 - 测试分两层：全对局/耗时 >~3 s 的测试命名 `*.scenario.test.ts`（`npm run test:scenario`），其余为 unit。
 - 本地 lint/format/typecheck 有缓存（`node_modules/.cache/`）；缓存不追踪跨文件类型变化，`rm -rf node_modules/.cache` 可复位，存疑以冷跑/CI 为准。
 - Windows 下运行 Vitest 必须保持大写盘符工作目录（如 PowerShell `Set-Location "D:\..."`）；`cmd /c cd /d d:\...` 的小写盘符会导致 Vitest 模块与 runner 路径匹配失败。
-- Playwright 本地默认 9 并发共享真 GPU，高负载偶发抢占帧率时可传 `npx playwright test --workers=4`；CI 无 GPU 走 SwiftShader 软件光栅（慢 4–6 倍），含读像素/截图的单个 `e2e` 用例须控制采样帧数并压在 `<35 s` 内。更新 `eval/baselines/` 必须在空载 CPU 下单进程串行运行。
+- Playwright 本地默认 4 并发共享真 GPU（`playwright.config.ts`），高负载偶发抢占帧率时可传 `npx playwright test --workers=1` 或 `--workers=2`；CI 无 GPU 走 SwiftShader 软件光栅（慢 4–6 倍），含读像素/截图的单个 `e2e` 用例须控制采样帧数并压在 `<35 s` 内。更新 `eval/baselines/` 必须在空载 CPU 下单进程串行运行。
 - 黄金哈希（kernel determinism、`eval/match-smoke.scenario.test.ts`）允许随规则变化更新：常量在同一次提交里改，提交信息写明原因。
 - `npm run build` 会更新 `static/`，`npm run gen:index` 会更新 `docs/generated/`，这两处的变更都要一起提交。
 

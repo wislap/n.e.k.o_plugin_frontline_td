@@ -16,7 +16,8 @@
 - 部分取代：0031（修正源从仅实体扩展为实体与阵营双层，检视器按组件相关性归因（`bindStat`）并支持三段式曲线与净倍率汇总，区分 `add`/`rate_bp`/`mult_bp`）
 - 部分取代：0035（导演波次上限与喘息间隔接入 `DirectorWaveCap` / `DirectorBreather` 统计量管线）
 - 部分取代：0039（视野半径由静态固定值扩展为经 `VisionRange` 对数曲线动态求值）
-- 部分取代：0047（内核契约组件清单新增 `SubjectTags`，由内核定义归属并由建造/单位模块写入）
+- 部分取代：0043（废弃 `MoveSpeed` 唯一统计量与仅倍率合成的 `combineStat`，改为开放注册 `defineStat` 与三段式通用数值管线）
+- 部分取代：0047（内核契约组件清单新增 `SubjectTags`，由内核定义归属、实体 spawn 时附带并禁止功能模块 `claimWriter` 改写）
 - 部分取代：0066（`PowerOutModifier`、`EnergyLowModifier`、`EnergyEmptyModifier` 迁入第三段独立乘区 `mult_bp`，根除断电被加法攻速稀释漏洞）
 
 ## 背景
