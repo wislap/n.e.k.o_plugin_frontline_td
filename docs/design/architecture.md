@@ -48,7 +48,8 @@ M2、M3 是团队后续开发时 AI 和人都会模仿的参考实现，逐行�
   - 寻路与集群运动手感：开阔地斜线直行、大群过障碍整团同侧绕行、点建筑或岩壁时目标吸附到己方一侧、混编小队同步出发（ADR 0055–0059）。负责人试玩确认寻路明显改善（2026-11-22），混编小队待有第二种单位后再验；
   - NEKO 宿主内 `F1`–`F3`、`Tab` 能否被游戏拦截（ADR 0048）。负责人确认通过（2026-11-22）；
   - 电量耗尽改为硬停止（`emptySpeedBp = -10000`，[ADR 0068](../adr/0068-energy-blackout-hard-stop-and-stranded-squad-isolation.md)）后，覆盖区外断电的单位无法自行移动回补（需新建覆盖充电；多人小队会自动隔离停机成员）。待负责人试玩确认这一后果可接受；
-  - 系统暂停菜单、`Esc` 逐层返回、画质工作台与三槽位改键/冲突交换手感，待负责人实机试玩体验（[ADR 0070](../adr/0070-system-pause-menu-overlay-stack-and-preferences.md)）。
+  - 系统暂停菜单、`Esc` 逐层返回、画质工作台与三槽位改键/冲突交换手感，待负责人实机试玩体验（[ADR 0070](../adr/0070-system-pause-menu-overlay-stack-and-preferences.md)）；
+  - 指挥中心（Hub）选关部署（`proto_01` / `canyon_02`）、教条切换、战后结算与指令三选一、多槽位存档/备份恢复及退出指挥中心显存释放，待负责人实机试玩验收（[ADR 0071](../adr/0071-meta-foundation-hub-lifecycle-and-local-saves.md)）。
 - **试玩验证核心循环**（§1.3 第 4 条），据此决定 Rogue 奖励与局外成长（早期讨论见 `game_design.md` §4.3）。
 - **玩法设计讨论**：以 `game_design.md` §8、§9.1 作为待决选题池（该文已归档无直接约束力，见 [ADR 0064](../adr/0064-downgrade-game-design-doc-to-historical-draft.md)），由负责人重新拍板后立 ADR 推进。
 - **内容扩充**：更多据点类型（目标一局 6–10 次攻占）、更多防御建筑与兵种、中立据点、对拍机器人学会占点（见 §13）。
@@ -157,7 +158,7 @@ M2、M3 是团队后续开发时 AI 和人都会模仿的参考实现，逐行�
 | 死代码检查 | knip |
 | 重复代码检查 | 暂不引入（jscpd 以后按需） |
 | i18n | `i18next`（27.0.1，MIT）+ `react-i18next`（17.1.13，MIT）；键类型由 zh-CN 推导；eslint-plugin-i18next 禁止 JSX 字面量；中英键完整性由测试保证 |
-| 局外进度 / 存档 | 以后再定 |
+| 局外进度 / 存档 | 局外指挥中心（`src/meta/` + `ui/hub/`）与异步 `SaveStorage` 本地分槽存档+滚动备份（`frontline_td.v2.*`），未来宿主目录/zip 持久化仅替换存储适配器（[ADR 0071](../adr/0071-meta-foundation-hub-lifecycle-and-local-saves.md)） |
 | 许可证 | MIT |
 
 实际锁定版本（按 M0 / 7 天规则选定，见 `frontend/package.json`）：Node 本机 24.19.0；bitecs 0.4.0；@react-three/fiber 9.8.2（peer：react `>=19 <19.4`）；@react-three/postprocessing 3.2.2；postprocessing 6.39.6；n8ao 2.0.2；three 0.187.0；react 19.3.1；zustand 5.1.0；i18next 27.0.1；react-i18next 17.1.13；vite 8.3.6；typescript 6.0.3（不采用 7.0.2）；vitest 5.1.0。
@@ -206,23 +207,25 @@ frontend/src/
 │   ├── protocol.ts 本功能的命令、事件、快照通道
 │   ├── README.md   固定章节：职责 / 公开接口 / 拥有的组件 / 不变量 / 对应设计
 │   └── *.test.ts   场景测试
-├── modes/<mode>/  玩法装配：参与阵营、控制者、开局状态、胜负条件（当前只有 assault）
-├── content/     内容数据（建筑、怪物、地图）+ 拼装 schema + 校验
-├── protocol/    拼装各功能通道 + 编解码
-├── runtime/     Worker 入口、时钟与变速、快照缓冲与图层/epoch 通道差量投递
-├── client/      快照读取/插值/差量重组/事件驱动订阅（use-snapshot.ts）、地形高程采样（world.ts）、拾取数学（picking.ts）、画布输入状态（canvas-input.ts）、贡献点注册表协议（contributions.ts）、截图模式（capture-mode.ts）、小地图底图与几何（minimap-model.ts）、客户端交互/选择/检视/镜头状态与集中会话重置
+├── modes/<mode>/  玩法装配：参与阵营、控制者、开局状态、胜负条件与摘要采集（当前只有 assault）
+├── content/     内容数据（建筑、怪物、地图、场景、教条组、修正包、战役项目、审计邮件）+ 纯模拟 `loadContent()` 与主线程 `loadMetaCatalog()` 校验 + `composeBaseScenarioSetup`
+├── meta/        局外进度纯域（纯度区）：档案清洗与未来版本/损坏只读隔离、`simUnlocks`/`metaUnlocks` 分离、排他教条/有向战区/边境加成规则、开局装配 `composeMatchSetup` 与战后结算状态机
+├── protocol/    拼装各功能通道（含终局 `MatchSummaryChannel` 与 `sessionId` 消息令牌）+ 编解码
+├── runtime/     Worker 入口（含 `idle` 空闲态、`sessionId` 过滤与终局统计省略）、时钟与变速、快照缓冲与图层/epoch 通道差量投递
+├── client/      快照读取/插值/差量重组/事件驱动订阅（use-snapshot.ts）、叠加层栈（overlay-store.ts 含 Hub 模态）、地形高程采样（world.ts）、拾取数学（picking.ts）、画布输入状态（canvas-input.ts）、贡献点注册表协议（contributions.ts）、截图模式（capture-mode.ts）、小地图底图与几何（minimap-model.ts）、战术地图缩略图（map-preview.ts 含 `activeAnchors` 门控）、跨局偏好防抖协调（preferences.ts）、客户端交互/选择/检视/镜头状态与集中会话重置
 ├── render/      渲染公共设施：画布（GameCanvas）、轨道镜头与 Dolly-Zoom 过渡（camera/、camera-transition.ts）、主题与后处理（theme/、PostEffects）、阴影/雾与覆盖层 uniforms（cover-uniforms.ts、shaders.ts）、线缓冲（line-buffer.ts）、实例写入与 GPU 性能探针
-├── ui/          8 槽位战术 HUD 外壳（HudShell）、右侧工具栏（RightRail）、快捷键引导栏（KeyGuideRail）、战略小地图（Minimap）、战情检视器（inspector/，经 StatDef 元数据与 core/stats 保持功能无关）与离线原语组件库（kit/）
+├── ui/          8 槽位战术 HUD 外壳（HudShell）、右侧工具栏（RightRail）、快捷键引导栏（KeyGuideRail）、战略小地图（Minimap）、战情检视器（inspector/）、系统菜单（system-menu/）、指挥中心（hub/）与离线原语组件库（kit/）
 ├── input/       键鼠 → 意图 → 命令
 ├── i18n/        zh-CN / en 文案与类型化取词
-├── host/        NEKO 桥接（显示模式；以后接解说）
+├── host/        NEKO 桥接（显示模式）、页面可见性暂停（visibility.ts）与异步 `SaveStorage` 本地分槽存档/滚动备份端口（以后接宿主目录持久化与解说）
 ├── dev/         调试面板
 ├── testing/     共享测试辅助（仅测试代码可引用，ADR 0043）
-└── app/         装配入口：main/App（主线程）、sim-registry + sim-worker（Worker 端）、scene-layers.ts / hud-panels.tsx / inspector-subjects.ts / minimap-contributions.ts / canvas-intents.ts / modes.ts / selection-pruning.ts（客户端贡献点装配，ADR 0062）、dispatch（意图路由）、resolve-setup、assault 场景测试
+└── app/         装配入口：main + AppRoot + hub-view-model（主线程双态生命周期、并发安全的槽位控制器与结算）、App（对局内装配）、sim-registry + sim-worker（Worker 端，隔离 meta）、scene-layers.ts / hud-panels.tsx / inspector-subjects.ts / minimap-contributions.ts / canvas-intents.ts / modes.ts / selection-pruning.ts（客户端贡献点装配，ADR 0062）、dispatch（意图路由）、resolve-setup、assault 场景测试
 ```
 
 ### 6.4 依赖规则（dependency-cruiser 强制）
 - `core` 不依赖任何内部模块；`kernel` 只依赖 `core`（npm 仅允许 `bitecs`）。
+- `meta` / `content` / `protocol` / `sim-worker`（`meta-deps`、`content-deps`、`protocol-deps`、`not-to-meta`、`sim-worker-not-to-meta`、`no-npm-in-sim-layer`）：`src/meta/` 只可依赖 `src/meta/`、`core/index.ts`、`content/index.ts` 与 `protocol/index.ts`（纳入纯度区并禁止 npm 依赖）；`src/content/` 与 `src/protocol/` 严守下层边界；除 `src/app/` 与 `src/meta/` 自身外，任何模块（含 `ui/`、`client/`、`features/`、`modes/`）禁止依赖 `src/meta/`；`sim-worker`、`resolve-setup` 与 `sim-registry` 禁止引用 `src/meta/`、`meta-catalog.ts` 与 `compose-setup.ts`；ESLint `networkGlobalsBlock` 禁止在 `src/host/` 以外直接访问 `localStorage` / `sessionStorage`（[ADR 0071](../adr/0071-meta-foundation-hub-lifecycle-and-local-saves.md)）。
 - `features/*/sim`（`sim-deps`）可依赖 `core`、`kernel`、`content`、`testing/`、本功能 `sim/` / `rules/` / `content.ts` / `protocol.ts`，以及**其他功能 `sim/index.ts`、`rules/index.ts`、`protocol.ts`、`content.ts`**。
 - `features/*/rules`（`rules-deps`）只依赖 `core`、`content`（不含根 `protocol/`）、本功能 `rules/`，以及各功能的 `rules/index.ts`、`protocol.ts`、`content.ts`。这是"客户端不得依赖模拟层"的**有意例外**：用于消除 UI 与 sim 重复实现同一规则（例如可否建造、是否买得起）。
 - 客户端层（`client-not-to-sim`：`features/*/render`、`features/*/ui`、`modes/*/ui`、`client/`、`input/`、`render/`、`ui/`、`host/`、`i18n/`，以及 `dev/`）**禁止依赖任何 `features/*/sim/`、`kernel/`、`runtime/`**。
@@ -398,7 +401,7 @@ Rogue 奖励、前哨加成、相邻加成、补给不足减益、驻防加成�
 - **代码测试只管正确性**：确定性与状态哈希、场景行为、内容 schema 与引用完整性、运行时不变量（无 NaN、无悬空句柄）、阵营对称性。性能与平衡不写成代码测试，由评估框架负责（ADR 0024）。
 - **无头运行器** `runScenario(地图, 种子, 命令序列, tick 数, 探针) → 统计` 由测试与评估框架共用，不为评估另写模拟逻辑。
 - 测试直接调用 sim，不经 Worker。
-- 浏览器端到端检查由 Playwright 覆盖（[ADR 0041](../adr/0041-governance-and-indexes-v2.md)），包含基础冒烟、HUD/交互模式/小地图/多分辨率防重叠以及 3D↔2D 镜头过渡检查（`e2e/camera-transition.spec.ts` 等）；视觉回归通过 `npm run shots -- <label>` + `npm run shots:diff -- <label> base` 在本地核对逐像素差异，多局重开显存与主观美感仍列为人工验证项。
+- 浏览器端到端检查由 Playwright 覆盖（[ADR 0041](../adr/0041-governance-and-indexes-v2.md)），包含基础冒烟（`e2e/smoke.spec.ts`）、指挥中心与存档/邮件/设置/强制指令模态（`e2e/hub.spec.ts`）、HUD/交互模式/小地图/多分辨率防重叠以及 3D↔2D 镜头过渡检查（`e2e/camera-transition.spec.ts` 等）；视觉回归通过 `npm run shots -- <label>` + `npm run shots:diff -- <label> base` 在本地核对逐像素差异，多局重开显存与主观美感仍列为人工验证项。
 
 ---
 
@@ -447,7 +450,7 @@ TS strict、ESLint、Prettier、Vitest、dependency-cruiser、knip、Playwright�
 
 | 事项 | 状态 |
 |---|---|
-| 局外进度与存档位置 | 以后再定。已核实（2026-11-15）：面板 iframe 用相对路径 `/plugin/<id>/ui/` 加载并带 `allow-same-origin`，与插件管理页及所有插件共用插件服务器的源；端口默认 48916，冲突时启动器会换端口（`launcher_core/runtime.py` 的 `_pick_fallback_port`），源随之改变。因此 localStorage / IndexedDB 既与其他插件混用，又可能整体丢失，不能存档。倾向经 Python 薄壳写入插件数据目录（SDK 提供 `data_path` 与 `PluginStore`） |
+| 局外进度与存档位置 | 浏览器侧底座已由 `SaveStorage` 本地分槽存档+滚动备份（`frontline_td.v2.*`）与指挥中心落地（[ADR 0071](../adr/0071-meta-foundation-hub-lifecycle-and-local-saves.md)）；**宿主侧持久化适配器待定**：面板 iframe 共用插件服务器源，若端口回退变化（`_pick_fallback_port`）会导致 `localStorage` 随源失效，后续需通过 Python 薄壳或 SDK `PluginStore` / `data_path` 接入宿主插件数据目录与 zip 归档导出 |
 | 关闭 / 切换面板时 iframe 是否销毁 | 原型不处理；以后做存档时一并解决 |
 | 具体规模数值（地图格数、预期单位数） | 随地图设计确定；全局单位按千级以上考虑（设计清单 D16，见 [ADR 0033](../adr/0033-design-checklist-referenced-items.md)），不设上限 |
 | 重复代码检测（jscpd）、许可证白名单检查、CODEOWNERS | 出现实际需要时引入 |
@@ -469,7 +472,6 @@ TS strict、ESLint、Prettier、Vitest、dependency-cruiser、knip、Playwright�
 | 许可证：维持 MIT 还是改用 copyleft（设计清单 A7 未定，见 [ADR 0033](../adr/0033-design-checklist-referenced-items.md)） | 先维持 MIT（MIT 代码可并入将来的 GPL 版本，反向则需全体贡献者同意）；接受外部贡献前定下 |
 | 中立据点（开局无归属、可被双方夺取；玩家可建据点） | 以后；当前版本据点全部开局归敌方（ADR 0038） |
 | 机器人攻占据点 | 以后；对拍机器人尚不占点，平衡数据主要量机器人短板（ADR 0038） |
-| 局外科技占位 | `MatchSetup.factions[].carryIn.unlocks`/`modifiers` 注入与前后端消费已就位（[ADR 0067](../adr/0067-global-stat-curves-modifier-and-unlock-domains.md)）；局外持久化与前端科技界面待定 |
 | 嵌套编组（小队套小队） | 以后；M4 小队是单层（ADR 0034） |
 | 延迟效果队列（ADR 0021） | 已实现但尚无生产使用方；首个使用方出现前保留 |
 | 平衡：开局 rush 过快（24 机器人约 1 分钟破 hive，eval 数据见 ADR 0037） | M4 用户决定不调数值；M5 数据（ADR 0038）显示据点驻军已让该缺口消失，整体数值仍有意未调 |

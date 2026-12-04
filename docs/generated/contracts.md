@@ -59,7 +59,7 @@
 | `frontline_td:construction.activate` | construction | 20 | 0 | — | — |
 | `frontline_td:construction.salvage_gc` | construction | 20 | 0 | — | — |
 | `frontline_td:construction.capture_rebuild` | construction | 1 | 0 | `frontline_td:capture.completed` | — |
-| `frontline_td:construction.road_progress` | construction | 1 | 0 | — | — |
+| `frontline_td:construction.road_progress` | construction | 1 | 0 | — | `frontline_td:construction.road_completed` |
 | `frontline_td:construction.tick_state` | capture_fog | 1 | 0 | — | — |
 
 - 命令：`frontline_td:construction.activate`、`frontline_td:construction.cancel`、`frontline_td:construction.deactivate`、`frontline_td:construction.place`、`frontline_td:construction.upgrade_links`
@@ -147,6 +147,16 @@
 
 - 探针：`frontline_td:assault.hivehp.f1`、`frontline_td:assault.hivehp.f2`、`frontline_td:assault.stock.f1.ammo`、`frontline_td:assault.stock.f1.energy`、`frontline_td:assault.stock.f1.material`、`frontline_td:assault.stock.f1.ore`、`frontline_td:assault.stock.f2.ammo`、`frontline_td:assault.stock.f2.energy`、`frontline_td:assault.stock.f2.material`、`frontline_td:assault.stock.f2.ore`、`frontline_td:assault.structures.f1`、`frontline_td:assault.structures.f2`、`frontline_td:assault.units.f1`、`frontline_td:assault.units.f2`、`frontline_td:assault.waves.f1`、`frontline_td:assault.waves.f2`
 
+### `frontline_td:assault.summary`
+
+| 系统 | 阶段 | 每 N tick | 偏移 | 读取 | 发出 |
+|---|---|---|---|---|---|
+| `frontline_td:assault.summary.collect` | capture_fog | 1 | 0 | `frontline_td:capture.completed`、`frontline_td:combat.died`、`frontline_td:construction.completed`、`frontline_td:construction.road_completed`、`frontline_td:squads.launched` | — |
+
+- 快照通道：`frontline_td:match.summary`
+
+- 模块状态：`frontline_td:assault.summary`
+
 ### `kernel`
 
 无系统。
@@ -224,6 +234,7 @@
 | `frontline_td:construction.completed` | event | issuer |
 | `frontline_td:construction.deactivate` | command | — |
 | `frontline_td:construction.place` | command | — |
+| `frontline_td:construction.road_completed` | event | issuer |
 | `frontline_td:construction.upgrade_links` | command | — |
 | `frontline_td:kernel.command_rejected` | event | issuer |
 | `frontline_td:logistics.consume` | intent | — |
