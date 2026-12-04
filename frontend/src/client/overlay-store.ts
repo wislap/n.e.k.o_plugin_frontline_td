@@ -5,9 +5,10 @@ import { create } from 'zustand';
 import type { SettingsTabId } from '../input/intents';
 
 type SystemOverlayId = 'pause' | 'settings';
+export type HubOverlayId = 'hub-save-manager' | 'hub-mail' | 'hub-directive-offer';
 
 export interface OverlayEntry {
-  readonly id: SystemOverlayId | (string & {});
+  readonly id: SystemOverlayId | HubOverlayId | (string & {});
   readonly blocksInput: boolean;
   readonly pausesSim: boolean;
   readonly dismissible: boolean;
@@ -21,7 +22,9 @@ export interface OverlayState {
   readonly willResumeOnClose: boolean;
   readonly activeTab: SettingsTabId;
   openPause(): void;
-  openSettings(tab?: SettingsTabId): void;
+  openSettings(tab?: SettingsTabId, options?: { standalone?: boolean }): void;
+  openHubOverlay(id: HubOverlayId, opts?: { readonly dismissible?: boolean }): void;
+  closeHubOverlay(id: HubOverlayId): void;
   setSettingsTab(tab: SettingsTabId): void;
   pushOverlay(entry: OverlayEntry): void;
   popDismissible(): boolean;
@@ -71,16 +74,45 @@ export const useOverlayStore = create<OverlayState>()((set, get) => {
         ),
       }));
     },
-    openSettings: (tab) => {
+    openSettings: (tab, options) => {
       const targetTab = tab ?? get().activeTab;
+      const standalone = options?.standalone === true;
+      set((s) => {
+        if (standalone) {
+          return {
+            activeTab: targetTab,
+            // Hub standalone settings: keep pause absent so Esc/Back closes straight to Hub.
+            stack: upsertTop(
+              s.stack.filter((e) => e.id !== 'pause'),
+              makeSettingsEntry(targetTab),
+            ),
+          };
+        }
+        return {
+          activeTab: targetTab,
+          // Ensure pause stays underneath so Esc walks back settings -> pause -> game.
+          stack: upsertTop(
+            s.stack.some((e) => e.id === 'pause') ? s.stack : upsertTop(s.stack, PAUSE_ENTRY),
+            makeSettingsEntry(targetTab),
+          ),
+        };
+      });
+    },
+    openHubOverlay: (id, opts) => {
       set((s) => ({
-        activeTab: targetTab,
-        // Ensure pause stays underneath so Esc walks back settings -> pause -> game.
-        stack: upsertTop(
-          s.stack.some((e) => e.id === 'pause') ? s.stack : upsertTop(s.stack, PAUSE_ENTRY),
-          makeSettingsEntry(targetTab),
-        ),
+        stack: upsertTop(s.stack, {
+          id,
+          blocksInput: true,
+          pausesSim: false,
+          dismissible: opts?.dismissible ?? true,
+        }),
       }));
+    },
+    closeHubOverlay: (id) => {
+      set((s) => {
+        const next = s.stack.filter((e) => e.id !== id);
+        return next.length === s.stack.length ? s : { stack: next };
+      });
     },
     setSettingsTab: (tab) => {
       set((s) => ({
