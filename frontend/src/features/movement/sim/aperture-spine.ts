@@ -33,10 +33,11 @@ export function steerApertureSpine(
   let k = Math.min(maxIdx, routeOut.gate[id] as number);
 
   // Dynamic blocker guard: release promptly so smooth flow field reroutes on obstacle changes.
+  // Gate anchors (gc.ax, gc.ay) are baked at chain.tier, so always check passability at chain.tier.
   const checkEnd = Math.min(maxIdx, k + 10);
   for (let c = k; c <= checkEnd; c++) {
     const gc = gates[c];
-    if (gc !== undefined && !terrain.passable(gc.ax, gc.ay, cls, tier)) {
+    if (gc !== undefined && !terrain.passable(gc.ax, gc.ay, cls, chain.tier)) {
       releaseRouteFollow(store, routeOut, id);
       return false;
     }

@@ -1,6 +1,19 @@
 import { describe, expect, it } from 'vitest';
+import { contentId, toFactionId } from '../../../core/index';
+import { loadContent } from '../../../content/index';
+import type { ResolvedSurface } from '../../../content/index';
+import { createSimulation, Faction, InWorld } from '../../../kernel/index';
+import type { SimConfig, SimModule } from '../../../kernel/index';
+import { makeGrid } from '../../../testing/index';
+import { createCombatModule } from '../../combat/sim/index';
+import { Structure } from '../../construction/sim/index';
+import { createLogisticsModule } from '../../logistics/sim/index';
+import { createPathingModule } from '../../pathing/sim/index';
 import type { PathingApi } from '../../pathing/sim/index';
-import { traceRoute } from './routing';
+import { CLEARANCE_STANDARD } from '../../terrain/rules/index';
+import { createTerrainApi } from '../../terrain/sim/index';
+import { retargetStructure, traceRoute } from './routing';
+import { DEPOT, F2, structureInit } from './test-world';
 
 const ROUTE_MAX_CELLS = 512;
 
@@ -80,5 +93,70 @@ describe('traceRoute', () => {
     const { pathing, released } = makeGridPathing(new Map());
     expect(traceRoute(pathing, 0, 0.5, 0.5, 5.5, 5.5)).toBeNull();
     expect(released).toEqual([1]);
+  });
+});
+
+describe('retargetStructure', () => {
+  it('does not wrap horizontally across opposite map edges (H-MC-09)', () => {
+    // 16x12 map split vertically by a wall at x=8; enemy 2x2 depot sits on the
+    // east edge at (14, 4) (footprint covers x=14..15, y=4..5).
+    // West-edge cell (0, 6) at dx=-1 previously wrapped to (15, 5) in flat coords!
+    const rows = Array.from({ length: 12 }, () => '.'.repeat(8) + '#' + '.'.repeat(7));
+    const db = loadContent();
+    const grid = makeGrid(rows);
+    const surfaces: ResolvedSurface[] = [
+      { id: contentId('a:g'), index: 0, costs: [10], speedBp: 10000, color: '#000000' },
+      { id: contentId('a:x'), index: 1, costs: [-1], speedBp: 10000, color: '#000000' },
+    ];
+    const terrain = createTerrainApi(grid, surfaces);
+    const pathing = createPathingModule(terrain, 1);
+    const logistics = createLogisticsModule(db, terrain, { starts: [], hasWeapon: () => false });
+    const combat = createCombatModule();
+    let result: { x: number; y: number } | null | undefined;
+    const probeMod: SimModule = {
+      id: 'frontline_td:test.retarget_wrap_probe',
+      install(builder) {
+        builder.onStart((ctx) => {
+          ctx.spawn([[Faction, { id: F2 }], [InWorld], ...structureInit(DEPOT, 14, 4)]);
+        });
+        builder.system({
+          id: 'frontline_td:test.retarget_wrap_probe.sys',
+          phase: 'orders',
+          run(ctx) {
+            if (ctx.tick === 1) {
+              expect(ctx.query([Structure, Faction, InWorld]).length).toBeGreaterThan(0);
+              result = retargetStructure(
+                ctx,
+                {
+                  db,
+                  terrain,
+                  pathing: pathing.api,
+                  combat,
+                  logistics,
+                  energyCargo: 0,
+                },
+                toFactionId(1),
+                0,
+                0.5,
+                6.5,
+                CLEARANCE_STANDARD,
+              );
+            }
+          },
+        });
+      },
+    };
+    const cfg: SimConfig = {
+      seed: 1,
+      factions: [{ id: toFactionId(1) }, { id: F2 }],
+      relations: [{ a: toFactionId(1), b: F2, relation: 'hostile' }],
+      grid: { width: grid.width, height: grid.height },
+      rngStreams: [],
+      controllers: [],
+    };
+    const sim = createSimulation(cfg, [pathing.module, logistics, combat, probeMod]);
+    sim.step();
+    sim.step();
+    expect(result).toBeNull();
   });
 });

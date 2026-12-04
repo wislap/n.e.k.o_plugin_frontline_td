@@ -18,7 +18,7 @@ import { CargoCapacity, SLOT_EXPORT, SLOT_SITE } from '../../logistics/protocol'
 import { MoveCommand, MoveTarget } from '../../movement/sim/index';
 import { StructuresChannel } from '../../construction/protocol';
 import type { ConstructionStructures } from '../../construction/protocol';
-import { FireRate, Health, healthFraction } from './index';
+import { FireRate, Health, Weapon, healthFraction } from './index';
 import {
   AttackDamage,
   CombatDied,
@@ -1136,5 +1136,87 @@ describe('ADR 0067 combat stats and MaxHealth epoch sync', () => {
       .events(SHOT)
       .filter((p) => (p as { from: number }).from === Number(wShrink.handles[0]));
     expect(turretShotsShrink).toHaveLength(0);
+  });
+
+  it('combat inspector guards missing Health and reports live non-export/non-site costStock', () => {
+    let weaponOnlyHandle = 0 as EntityHandle;
+    const extraMod: SimModule = {
+      id: 'frontline_td:test.inspector_guards',
+      install(builder) {
+        const domain = builder.claimModifierDomain('frontline_td:test.insp_cap_dom');
+        builder.onStart((ctx) => {
+          // Shrink CargoCapacity to 0.1x so a 40_000-cap slot holding 10_000 has liveAmt 4_000.
+          ctx.setModifierDomain(domain, F1, [
+            {
+              stat: CargoCapacity.id,
+              op: 'mult_bp',
+              value: -9000,
+              source: 'frontline_td:test.insp_shrink',
+            },
+          ]);
+          // Spawn a Weapon-only entity WITHOUT Health (must report hp=0, max=0, not DEV poison).
+          weaponOnlyHandle = ctx.spawn([
+            [Faction, { id: 1 }],
+            [InWorld],
+            [
+              Weapon,
+              {
+                range: 6,
+                damage: 5_000,
+                cooldown: 10,
+                readyAt: 0,
+                target: 0,
+                costCargo: AMMO,
+                costAmount: 1_000,
+              },
+            ],
+          ]);
+        });
+      },
+    };
+    const mixedSlots = (comp: unknown, init: Record<string, number>) =>
+      comp === CargoStore
+        ? {
+            ...init,
+            cargo1: AMMO,
+            baseCap1: 40_000,
+            cap1: 40_000,
+            amt1: 10_000,
+            flags1: 0,
+            cargo2: AMMO,
+            baseCap2: 0,
+            cap2: 10_000,
+            amt2: 7_000,
+            flags2: SLOT_EXPORT,
+            cargo3: AMMO,
+            baseCap3: 0,
+            cap3: 10_000,
+            amt3: 5_000,
+            flags3: SLOT_SITE,
+          }
+        : init;
+
+    const w = makeWorld({
+      rows: FLAT,
+      factions: [1, 2],
+      entities: [{ parts: structureInit(TURRET, 10, 10, mixedSlots) }],
+      extraModules: [extraMod],
+    });
+    run(w, 1);
+
+    // Weapon-only entity without Health must report hp=0, max=0 (never 2147483647).
+    const weaponOnly = w.sim.inspect(F1, weaponOnlyHandle);
+    const woCombat = weaponOnly?.sections['frontline_td:combat'] as
+      { hp: number; max: number; costCargo?: number; costStock?: number } | undefined;
+    expect(woCombat).toBeDefined();
+    expect(woCombat?.hp).toBe(0);
+    expect(woCombat?.max).toBe(0);
+    expect(woCombat?.costStock).toBe(0);
+
+    // Turret with live slot (amt=10_000 clamped to liveCap=4_000) + export/site slots (excluded).
+    const turretCombat = w.inspect(0, 'frontline_td:combat') as
+      { hp: number; max: number; costCargo?: number; costStock?: number } | undefined;
+    expect(turretCombat?.costCargo).toBe(AMMO);
+    expect(turretCombat?.costStock).toBe(4_000);
   });
 });

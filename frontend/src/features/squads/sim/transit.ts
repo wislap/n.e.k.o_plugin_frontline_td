@@ -9,6 +9,7 @@ import { effectiveMoveSpeed, Mover, Position } from '../../movement/sim/index';
 import {
   CLEARANCE_HEAVY,
   CLEARANCE_STANDARD,
+  HEAVY_COVER_OFFSETS,
   clearanceAnchorCell,
   clearanceAnchorCenter,
   clearanceTierForRadius,
@@ -52,35 +53,52 @@ function resolveSquadGoalAtTier(
   if (!terrain.inBounds(rx, ry)) {
     return null;
   }
-  const rawGx = clearanceAnchorCell(goalX, tier);
-  const rawGy = clearanceAnchorCell(goalY, tier);
-  if (!terrain.inBounds(rawGx, rawGy)) {
+  const cx = Math.floor(goalX);
+  const cy = Math.floor(goalY);
+  if (!terrain.inBounds(cx, cy)) {
     return null;
   }
-  if (terrain.passable(rawGx, rawGy, cls, tier)) {
-    return pathing.reachable(rx, ry, rawGx, rawGy, cls, tier) ? { gx: rawGx, gy: rawGy } : null;
+  if (tier === CLEARANCE_STANDARD) {
+    if (terrain.passable(cx, cy, cls, CLEARANCE_STANDARD)) {
+      return pathing.reachable(rx, ry, cx, cy, cls, CLEARANCE_STANDARD) ? { gx: cx, gy: cy } : null;
+    }
+  } else {
+    let hasPassableCover = false;
+    for (const [ox, oy] of HEAVY_COVER_OFFSETS) {
+      const ax = cx - ox;
+      const ay = cy - oy;
+      if (terrain.passable(ax, ay, cls, CLEARANCE_HEAVY)) {
+        hasPassableCover = true;
+        if (pathing.reachable(rx, ry, ax, ay, cls, CLEARANCE_HEAVY)) {
+          return { gx: ax, gy: ay };
+        }
+      }
+    }
+    if (hasPassableCover) {
+      return null;
+    }
   }
   let bestScore = Infinity;
   let bestX = -1;
   let bestY = -1;
-  for (const [dx, dy] of spiralOffsets(rawGx, rawGy, terrain.width, terrain.height)) {
+  for (const [dx, dy] of spiralOffsets(cx, cy, terrain.width, terrain.height)) {
     const ring = Math.max(Math.abs(dx), Math.abs(dy));
     if (ring > SQUAD_GOAL_SNAP_RING) {
       break;
     }
-    const cx = rawGx + dx;
-    const cy = rawGy + dy;
-    if (!terrain.passable(cx, cy, cls, tier) || !pathing.reachable(rx, ry, cx, cy, cls, tier)) {
+    const sx = cx + dx;
+    const sy = cy + dy;
+    if (!terrain.passable(sx, sy, cls, tier) || !pathing.reachable(rx, ry, sx, sy, cls, tier)) {
       continue;
     }
-    const ccx = clearanceAnchorCenter(cx, tier);
-    const ccy = clearanceAnchorCenter(cy, tier);
+    const ccx = clearanceAnchorCenter(sx, tier);
+    const ccy = clearanceAnchorCenter(sy, tier);
     const faceDistSq = (ccx - refX) * (ccx - refX) + (ccy - refY) * (ccy - refY);
     const score = (dx * dx + dy * dy) * SLOT_SCORE_CELL_WEIGHT + faceDistSq;
     if (score < bestScore) {
       bestScore = score;
-      bestX = cx;
-      bestY = cy;
+      bestX = sx;
+      bestY = sy;
     }
   }
   return bestX >= 0 ? { gx: bestX, gy: bestY } : null;
@@ -242,6 +260,7 @@ export function emitTransitGuide(
     memberInfos.length < 2 ||
     squad.slots === undefined
   ) {
+    releaseGuideIfActive(ctx, squad);
     return;
   }
 

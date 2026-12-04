@@ -5,7 +5,11 @@ import { distance } from '../../../core/index';
 import type { SystemContext } from '../../../kernel/index';
 import { MoveIntent } from '../../movement/protocol';
 import { MoveTarget } from '../../movement/sim/index';
-import { clearanceAnchorCenter, type ClearanceTier } from '../../terrain/rules/index';
+import {
+  clearanceAnchorCell,
+  clearanceAnchorCenter,
+  type ClearanceTier,
+} from '../../terrain/rules/index';
 import type { SquadsDeps } from './deps';
 import {
   computeFormationLayout,
@@ -143,6 +147,7 @@ function rebuildSquadSlots(
     emitted.add(m.handle);
   }
   squad.slots = nextSlots;
+  squad.slotBaseline = nextSlots.length;
   squad.lastGoal = { x: goalX, y: goalY };
   ctx.emit(MoveIntent, {
     units: emitUnits,
@@ -152,10 +157,11 @@ function rebuildSquadSlots(
   });
 }
 
-// Same-destination pass: bucket members as missing (no slot), idle-far
-// (stopped early outside ARRIVE_DIST) or settled, indexed by squad.slots.
+// Same-destination pass: bucket members as missing (no slot or obstructed slot),
+// idle-far (stopped early outside ARRIVE_DIST) or settled, indexed by squad.slots.
 function classifySquadMembers(
   ctx: SystemContext,
+  deps: SquadsDeps,
   squad: Squad,
   memberInfos: readonly FormationMemberInfo[],
 ): {
@@ -172,9 +178,22 @@ function classifySquadMembers(
   const missing: FormationMemberInfo[] = [];
   const idleFar: FormationMemberInfo[] = [];
   const settled: FormationMemberInfo[] = [];
+  const obstructedHandles = new Set<number>();
   for (const m of memberInfos) {
     const s = slotByHandle.get(m.handle);
     if (s === undefined) {
+      missing.push(m);
+    } else if (
+      !deps.terrain.inBounds(Math.floor(s.destX), Math.floor(s.destY)) ||
+      !deps.terrain.passable(
+        clearanceAnchorCell(s.destX, m.tier),
+        clearanceAnchorCell(s.destY, m.tier),
+        m.cls,
+        m.tier,
+      )
+    ) {
+      obstructedHandles.add(m.handle);
+      slotByHandle.delete(m.handle);
       missing.push(m);
     } else if (
       (tgt.active[m.id] ?? 0) === 0 &&
@@ -184,6 +203,9 @@ function classifySquadMembers(
     } else {
       settled.push(m);
     }
+  }
+  if (obstructedHandles.size > 0 && squad.slots !== undefined) {
+    squad.slots = squad.slots.filter((s) => !obstructedHandles.has(s.handle));
   }
   return { slotByHandle, missing, idleFar, settled };
 }
@@ -277,6 +299,9 @@ function projectMissingMembers(
     subsetSlots.push({ x: dest.x, y: dest.y });
     emitted.add(m.handle);
   }
+  if (squad.slots !== undefined) {
+    squad.slotBaseline = Math.max(squad.slotBaseline ?? 0, squad.slots.length);
+  }
   return { emitGx: res.emitGx, emitGy: res.emitGy };
 }
 
@@ -297,8 +322,9 @@ export function ensureSquadSlotsAndEmitMove(
     return emitted;
   }
 
-  const goalChanged = goalX !== squad.lastGoal.x || goalY !== squad.lastGoal.y;
-  const prevSlotCount = squad.slots?.length ?? 0;
+  const goalChanged =
+    squad.lastGoal === undefined || goalX !== squad.lastGoal.x || goalY !== squad.lastGoal.y;
+  const prevSlotCount = squad.slotBaseline ?? squad.slots?.length ?? 0;
   const significantAttrition =
     squad.slots !== undefined &&
     prevSlotCount > 0 &&
@@ -316,7 +342,12 @@ export function ensureSquadSlotsAndEmitMove(
     return emitted;
   }
 
-  const { slotByHandle, missing, idleFar, settled } = classifySquadMembers(ctx, squad, memberInfos);
+  const { slotByHandle, missing, idleFar, settled } = classifySquadMembers(
+    ctx,
+    deps,
+    squad,
+    memberInfos,
+  );
 
   if (missing.length === 0 && idleFar.length === 0) {
     return emitted;

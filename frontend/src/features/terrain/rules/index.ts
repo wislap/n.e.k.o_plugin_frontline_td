@@ -2,6 +2,7 @@ export {
   CLEARANCE_HEAVY,
   CLEARANCE_STANDARD,
   CLEARANCE_TIERS,
+  HEAVY_COVER_OFFSETS,
   STANDARD_RADIUS_MAX,
   clearanceAnchorCell,
   clearanceAnchorCenter,

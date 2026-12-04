@@ -173,11 +173,19 @@ export function retargetStructure(
     // makes this anchor a goal cell.
     let adjacent = false;
     for (let dy = -1; dy <= size && !adjacent; dy++) {
+      const ny = y + dy;
+      if (ny < 0 || ny >= terrain.height) {
+        continue;
+      }
       for (let dx = -1; dx <= size && !adjacent; dx++) {
         if (dx >= 0 && dx < size && dy >= 0 && dy < size) {
           continue;
         }
-        if (foot.has((y + dy) * width + x + dx)) {
+        const nx = x + dx;
+        if (nx < 0 || nx >= width) {
+          continue;
+        }
+        if (foot.has(ny * width + nx)) {
           adjacent = true;
         }
       }

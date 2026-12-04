@@ -265,6 +265,49 @@ describe('pathing vs blocked cells', () => {
     simB.step();
     expect(simB.hash()).toBe(simA.hash());
   });
+
+  it('save/restore on diagonal ramp/cliff grid and 1-tick deferred GoalField eviction preserve exact parity', () => {
+    const grid = makeGrid(['r...', '.11.', '.11.', '....']);
+    const make = () => {
+      const terrain = createTerrainModule(grid, ROCK);
+      const pathing = createPathingModule(terrain.api, 1);
+      terrain.api.onBlockedChange((cells) => {
+        pathing.api.invalidateCells(cells);
+      });
+      return { terrain, pathing, modules: [terrain.module, pathing.module] as SimModule[] };
+    };
+    const a = make();
+    const simA = createSimulation(config(grid), a.modules);
+    simA.step();
+    // Warm compValid via reachable() before save, and also park a released goal field.
+    const gA = a.pathing.api.acquireGoal(1, 1, CLS, CLEARANCE_STANDARD);
+    expect(a.pathing.api.reachable(0, 0, 1, 1, CLS, CLEARANCE_STANDARD)).toBe(false);
+    expect(a.pathing.api.directionAt(gA, 0, 0)).toBeNull();
+    const tmpGoal = a.pathing.api.acquireGoal(3, 3, CLS, CLEARANCE_STANDARD);
+    expect(a.pathing.api.directionAt(tmpGoal, 0, 0)).not.toBeNull();
+    a.pathing.api.releaseGoal(tmpGoal);
+    // Re-acquire within same tick (deferred parked GoalField hit).
+    const tmpGoal2 = a.pathing.api.acquireGoal(3, 3, CLS, CLEARANCE_STANDARD);
+    expect(tmpGoal2).toBe(tmpGoal);
+    const dBeforeSave = a.pathing.api.directionAt(tmpGoal2, 0, 0);
+    expect(dBeforeSave).not.toBeNull();
+    a.pathing.api.releaseGoal(tmpGoal2);
+
+    const saved = simA.serialize();
+    simA.step();
+    simA.step();
+
+    // Restored sim starts with compValid=false and empty parkedFields; must match bit-for-bit.
+    const b = make();
+    const simB = restoreSimulation(config(grid), b.modules, saved);
+    expect(b.pathing.api.directionAt(gA, 0, 0)).toBeNull();
+    const tmpB = b.pathing.api.acquireGoal(3, 3, CLS, CLEARANCE_STANDARD);
+    expect(b.pathing.api.directionAt(tmpB, 0, 0)).toEqual(dBeforeSave);
+    b.pathing.api.releaseGoal(tmpB);
+    simB.step();
+    simB.step();
+    expect(simB.hash()).toBe(simA.hash());
+  });
 });
 
 describe('dijkstra maxCost', () => {

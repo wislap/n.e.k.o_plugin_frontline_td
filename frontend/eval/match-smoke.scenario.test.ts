@@ -24,10 +24,11 @@ const TICKS = 6000; // 5 minutes
 const SAMPLE_EVERY = 20; // 1 s
 const RESUPPLY_LIMIT = 120 * TPS; // continuous resupplying budget
 
-// Golden hash (updated: frontline_td:assault.summary state drops lastTick
-// since non-ended MatchSummaryChannel returns constant tick: 0 and ended
-// uses outcome.tick): rule/content changes may legitimately change it — update with reason.
-const GOLDEN_HASH = '37dd4d9568953eab';
+// Golden hash (updated: Wave 1 deterministic sim fixes — symmetric diagonal
+// stepCost0, normalized approach steering, deferred GoalField eviction, and
+// assault director/logistics fixes): rule/content changes may legitimately
+// change it — update with reason.
+const GOLDEN_HASH = '2f4ca5bad6df933a';
 
 describe('match smoke (proto_01, balanced bot vs director)', () => {
   it('plays 5 minutes: hash golden, waves launch, sane unit state', () => {

@@ -96,11 +96,15 @@ export function updateSquad(
   const pos = ctx.read(Position);
   const mover = ctx.read(Mover);
 
-  // Drop dead members; empty squads are deleted (a gathering squad
-  // persists until launch).
+  // Drop dead members and prune dead slot entries; empty squads are deleted
+  // (a gathering squad persists until launch).
   const alive = squad.members.filter((h) => ctx.resolve(h as EntityHandle) !== null);
   if (alive.length !== squad.members.length) {
     squad.members = alive;
+    if (squad.slots !== undefined) {
+      const aliveSet = new Set(alive);
+      squad.slots = squad.slots.filter((s) => aliveSet.has(s.handle));
+    }
   }
   if (
     squad.members.length === 0 &&
@@ -136,8 +140,10 @@ export function updateSquad(
       radius: 0,
     };
     squad.phase = 'moving';
+    delete squad.lastGoal;
     delete squad.heading;
     delete squad.slots;
+    delete squad.slotBaseline;
     releaseGuideIfActive(ctx, squad);
     ctx.emit(SquadsLaunched, {
       squad: squad.id,
@@ -247,7 +253,8 @@ export function updateSquad(
     }
     if (
       move.length > 0 &&
-      (distance(0, 0, hx - squad.lastGoal.x, hy - squad.lastGoal.y) >= REGOAL_DRIFT ||
+      (squad.lastGoal === undefined ||
+        distance(0, 0, hx - squad.lastGoal.x, hy - squad.lastGoal.y) >= REGOAL_DRIFT ||
         needsMove(ctx, move, hx, hy))
     ) {
       const reservedCells = new Set<number>();
@@ -371,6 +378,7 @@ export function updateSquad(
       }
       if (next === null) {
         squad.phase = 'holding';
+        delete squad.lastGoal;
         releaseGuideIfActive(ctx, squad);
       } else {
         squad.phase = 'moving';
@@ -416,10 +424,14 @@ export function updateSquad(
   }
 
   // Strays (>10 cells from the centroid, e.g. reinforcements) get
-  // a move to their persistent squad slot. An idle squad has no goal —
-  // lastGoal is still the (0,0) placeholder, so skip the recall.
+  // a move to their persistent squad slot. Idle squads and blocked
+  // advances with no resolved lastGoal have no recall target, so skip.
   if (order.kind === 'idle') {
     releaseGuideIfActive(ctx, squad);
+    return;
+  }
+  const goalTarget = order.kind === 'guard' ? { x: order.x, y: order.y } : squad.lastGoal;
+  if (goalTarget === undefined) {
     return;
   }
   const slotByHandle = new Map<number, SquadSlot>();
@@ -433,16 +445,14 @@ export function updateSquad(
       !slotByHandle.has(m.handle),
   );
   if (hasUnassignedStray) {
-    const goalTargetX = order.kind === 'guard' ? order.x : squad.lastGoal.x;
-    const goalTargetY = order.kind === 'guard' ? order.y : squad.lastGoal.y;
     const newlyMoved = ensureSquadSlotsAndEmitMove(
       ctx,
       deps,
       squad,
       activeInfos,
       c,
-      goalTargetX,
-      goalTargetY,
+      goalTarget.x,
+      goalTarget.y,
     );
     for (const h of newlyMoved) {
       movedHandles.add(h);
@@ -462,13 +472,13 @@ export function updateSquad(
       const s = slotByHandle.get(m.handle);
       strayHandles.push(m.handle);
       straySlots.push(
-        s !== undefined ? { x: s.destX, y: s.destY } : { x: squad.lastGoal.x, y: squad.lastGoal.y },
+        s !== undefined ? { x: s.destX, y: s.destY } : { x: goalTarget.x, y: goalTarget.y },
       );
     }
     ctx.emit(MoveIntent, {
       units: strayHandles,
-      x: squad.lastGoal.x,
-      y: squad.lastGoal.y,
+      x: goalTarget.x,
+      y: goalTarget.y,
       slots: straySlots,
     });
   }

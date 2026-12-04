@@ -192,10 +192,19 @@ export function createSlotCache(terrain: TerrainApi, cls: number, tier: Clearanc
           const ny = y + (i === 1 || i === 2 ? 1 : -1);
           const dni = ny * width + nx;
           const cd = ensureCellMeta(nx, ny, dni);
+          if (cd < 0) {
+            continue;
+          }
+          const hd = metaHeight[dni] as number;
+          const rd = metaRamp[dni] as number;
+          const f1i = y * width + nx;
+          const f2i = ny * width + x;
+          const h1 = metaHeight[f1i] as number;
+          const h2 = metaHeight[f2i] as number;
           if (
-            cd >= 0 &&
-            (h0 === (metaHeight[dni] as number) ||
-              stepPassable(h0, metaHeight[dni] as number, r0, metaRamp[dni] as number))
+            (h0 === hd || stepPassable(h0, hd, r0, rd)) &&
+            (h1 === hd || stepPassable(h1, hd, metaRamp[f1i] as number, rd)) &&
+            (h2 === hd || stepPassable(h2, hd, metaRamp[f2i] as number, rd))
           ) {
             mask |= 1 << (4 + i);
             const diagScaled = (((cd * 14) / 10) | 0) * COST_SCALE;

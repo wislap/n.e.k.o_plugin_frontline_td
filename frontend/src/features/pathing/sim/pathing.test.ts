@@ -478,6 +478,46 @@ describe('clearance tiers and smoothDirectionAt', () => {
       expect(resA.dy === resB.dy).toBe(true);
     }
   });
+
+  it('diagonal ramp/cliff symmetry keeps directionAt identical before/after reachable() and across save/restore', () => {
+    // 2x2 grid: (0,0) is ramp h=0, (1,0) & (0,1) are flat h=0, (1,1) is cliff h=1.
+    const rows = ['r.', '.1'];
+    const cold = makePathing(rows);
+    const goalCold = cold.api.acquireGoal(1, 1, CLS, CLEARANCE_STANDARD);
+    // Before reachable() (compValid === false): must still return null.
+    expect(cold.api.directionAt(goalCold, 0, 0)).toBeNull();
+    // After reachable() (compValid === true): identical null result.
+    expect(cold.api.reachable(0, 0, 1, 1, CLS, CLEARANCE_STANDARD)).toBe(false);
+    expect(cold.api.directionAt(goalCold, 0, 0)).toBeNull();
+
+    // Reverse query (goal at (0,0), start at (1,1)) is also null both before & after.
+    const warm = makePathing(rows);
+    const goalWarm = warm.api.acquireGoal(0, 0, CLS, CLEARANCE_STANDARD);
+    expect(warm.api.directionAt(goalWarm, 1, 1)).toBeNull();
+    expect(warm.api.reachable(1, 1, 0, 0, CLS, CLEARANCE_STANDARD)).toBe(false);
+    expect(warm.api.directionAt(goalWarm, 1, 1)).toBeNull();
+  });
+
+  it('clamps out-of-bounds acquireGoal coordinates so negative heavy anchors never alias other tiers', () => {
+    const rows = Array.from({ length: 6 }, () => '.'.repeat(8));
+    const { api } = makePathing(rows);
+    const cornerStd = api.acquireGoal(7, 5, CLS, CLEARANCE_STANDARD);
+    const negHeavy = api.acquireGoal(-1, 0, CLS, CLEARANCE_HEAVY);
+
+    // Must not collide on flat key: distinct IDs, each refcount 1.
+    expect(negHeavy).not.toBe(cornerStd);
+    expect(api.goalRefCount(cornerStd)).toBe(1);
+    expect(api.goalRefCount(negHeavy)).toBe(1);
+    // Clamped (-1, 0) heavy anchor shares the same key as (0, 0) heavy anchor.
+    const originHeavy = api.acquireGoal(0, 0, CLS, CLEARANCE_HEAVY);
+    expect(originHeavy).toBe(negHeavy);
+    expect(api.goalRefCount(negHeavy)).toBe(2);
+
+    api.releaseGoal(originHeavy);
+    api.releaseGoal(negHeavy);
+    expect(api.goalRefCount(negHeavy)).toBe(0);
+    expect(api.goalRefCount(cornerStd)).toBe(1);
+  });
 });
 
 // Brute-force BFS/Dijkstra over the terrain for the cross-sector test.
