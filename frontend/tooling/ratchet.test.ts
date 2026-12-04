@@ -76,14 +76,33 @@ describe('measure', () => {
     expect(longFileWarnings(root)).toEqual([`${path.join('src', 'exact800.ts')}: 800 lines`]);
   });
 
-  it('exempts tests, test-world, and kernel testing scaffolding', () => {
+  it('exempts tests, specs, test-world, and kernel testing scaffolding from longFiles only', () => {
     writeFileSync(path.join(root, 'src', 'a.test.ts'), lines(900));
     writeFileSync(path.join(root, 'src', 'test-world.ts'), lines(900));
     mkdirSync(path.join(root, 'src', 'kernel', 'testing'), { recursive: true });
     writeFileSync(path.join(root, 'src', 'kernel', 'testing', 'harness.ts'), lines(900));
+    mkdirSync(path.join(root, 'e2e'), { recursive: true });
+    writeFileSync(
+      path.join(root, 'e2e', 'suite.spec.ts'),
+      `${lines(900)}\nconst y = 1 ${AS_ANY};\n// ${TS_IGNORE}\n// ${ESLINT_DISABLE_LINE}\n`,
+    );
     const metrics = measure(root);
     expect(metrics.longFiles).toBe(0);
+    expect(metrics.asAny).toBe(1);
+    expect(metrics.tsIgnore).toBe(1);
+    expect(metrics.eslintDisable).toBe(1);
     expect(longFileWarnings(root)).toEqual([]);
+  });
+
+  it('scans eval and e2e helpers for all metrics including longFiles', () => {
+    mkdirSync(path.join(root, 'eval'), { recursive: true });
+    mkdirSync(path.join(root, 'e2e'), { recursive: true });
+    writeFileSync(path.join(root, 'eval', 'bench.ts'), `${lines(801)}\nconst a = 1 ${AS_ANY};\n`);
+    writeFileSync(path.join(root, 'e2e', 'helpers.ts'), `${lines(801)}\n// ${TS_IGNORE}\n`);
+    const metrics = measure(root);
+    expect(metrics.longFiles).toBe(2);
+    expect(metrics.asAny).toBe(1);
+    expect(metrics.tsIgnore).toBe(1);
   });
 });
 

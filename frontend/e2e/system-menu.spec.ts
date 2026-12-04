@@ -105,6 +105,61 @@ test('Controls tab swaps conflicting keys, updates HUD keycaps live, and persist
   expect(failures).toEqual([]);
 });
 
+test('ControlsSection cancels capture on backdrop click without closing Settings and supports keyboard Swap flow', async ({
+  page,
+}) => {
+  const failures = collectFailures(page);
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await bootAndWaitForTick(page);
+
+  await page.getByTestId('system-menu-trigger').click();
+  await page.getByRole('button', { name: '系统设置' }).click();
+  const settings = page.locator('[data-system-overlay="settings"]');
+  await expect(settings).toBeVisible();
+  await page.getByRole('tab', { name: '键位与操控' }).click();
+
+  const pauseRow = page.locator('[data-keybinding-action="global.pause"]');
+  const pausePrimarySlot = pauseRow.getByRole('button', { name: /修改/ }).first();
+  await expect(pausePrimarySlot).toBeVisible();
+
+  // 1) Enter capture, click Settings backdrop corner -> cancels capture ONLY, Settings stays open.
+  await pausePrimarySlot.click();
+  await expect(pausePrimarySlot).toContainText(/按键/);
+  await page.mouse.click(4, 4);
+  await expect(settings).toBeVisible();
+  await expect(pausePrimarySlot).not.toContainText(/按键/);
+
+  // 2) Enter capture, trigger conflict with Tab -> capture exits immediately; Esc clears notice first.
+  await pausePrimarySlot.click();
+  await page.keyboard.press('Tab');
+  const alert = settings.getByRole('alert');
+  await expect(alert).toBeVisible();
+  await expect(alert).toContainText('Tab');
+  await expect(pausePrimarySlot).not.toContainText(/按键/);
+
+  await page.keyboard.press('Escape');
+  await expect(alert).toHaveCount(0);
+  await expect(settings).toBeVisible();
+
+  // 3) Re-trigger conflict, navigate by keyboard to Swap button, and activate via Enter.
+  await pausePrimarySlot.click();
+  await page.keyboard.press('Tab');
+  await expect(alert).toBeVisible();
+  const swapBtn = alert.getByRole('button', { name: '一键交换' });
+  await expect(swapBtn).toBeVisible();
+  await swapBtn.focus();
+  await expect(swapBtn).toBeFocused();
+  await page.keyboard.press('Enter');
+
+  await expect(alert).toHaveCount(0);
+  await expect(pauseRow).toContainText('Tab');
+  await expect(page.locator('[data-keybinding-action="global.camera_toggle"]')).toContainText(
+    'Space',
+  );
+
+  expect(failures).toEqual([]);
+});
+
 test('800x600 Settings drawer keeps nav rail anchored with 0px shift and zero overflow across all 3 tabs', async ({
   page,
 }) => {

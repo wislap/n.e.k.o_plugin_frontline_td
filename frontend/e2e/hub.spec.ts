@@ -349,3 +349,304 @@ test('DirectiveOfferModal traps Tab focus, ignores Escape, and resolves selectio
 
   expect(failures).toEqual([]);
 });
+
+test('corrupted-.meta save surfaces recovery row with backup list and restores cleanly across reload', async ({
+  page,
+}) => {
+  const failures = collectFailures(page);
+
+  await page.addInitScript(() => {
+    if (sessionStorage.getItem('__ftd_seeded_corrupt_meta') === '1') return;
+    sessionStorage.setItem('__ftd_seeded_corrupt_meta', '1');
+
+    const now = '2026-12-03T11:00:00.000Z';
+    const goodMeta = {
+      storageFormat: 1,
+      saveId: 'slot_1',
+      displayName: 'Alpha Recovery',
+      revision: 3,
+      createdAt: now,
+      updatedAt: now,
+      schemaVersion: 1,
+      summary: {
+        activeProjectId: 'frontline_td:project_red_ridge',
+        conqueredCount: 1,
+        matchesWon: 1,
+        totalTicksPlayed: 2400,
+      },
+    };
+    const goodProfile = {
+      schemaVersion: 1,
+      permanent: {
+        simUnlocks: [],
+        metaUnlocks: [],
+        currencies: { credits: 250 },
+        equippedDoctrines: [],
+        records: {},
+        mailInbox: [
+          {
+            instanceId: 'frontline_td:mail_onboarding:2026-12-03T11:00:00.000Z:1',
+            mailId: 'frontline_td:mail_onboarding',
+            receivedAt: now,
+            read: true,
+          },
+        ],
+        stats: {
+          matchesPlayed: 1,
+          matchesWon: 1,
+          campaignsCompleted: 0,
+          totalTicksPlayed: 2400,
+        },
+      },
+      activeCampaign: {
+        campaignId: 'campaign_recover',
+        projectId: 'frontline_td:project_red_ridge',
+        seed: 7,
+        startedAt: now,
+        conqueredSectors: ['frontline_td:sector_proto_01'],
+        activeDirectives: [],
+        pendingOffer: null,
+        sectorHistory: [],
+      },
+    };
+    const backups = [
+      {
+        record: {
+          backupId: 'slot_1-20261203T110000Z-manual',
+          saveId: 'slot_1',
+          createdAt: now,
+          reason: 'manual',
+          revision: 3,
+        },
+        meta: goodMeta,
+        profile: goodProfile,
+      },
+    ];
+
+    localStorage.setItem('frontline_td.v2.saves', JSON.stringify(['slot_1']));
+    localStorage.setItem('frontline_td.v2.active_save', 'slot_1');
+    localStorage.setItem('frontline_td.v2.save.slot_1.meta', '{corrupted-meta-json');
+    localStorage.setItem('frontline_td.v2.save.slot_1.profile', JSON.stringify(goodProfile));
+    localStorage.setItem('frontline_td.v2.save.slot_1.backups', JSON.stringify(backups));
+  });
+
+  await page.goto('/');
+  await expect(page.getByTestId('hub-screen')).toBeVisible();
+  const banner = page.getByTestId('hub-readonly-banner');
+  await expect(banner).toBeVisible();
+  await expect(banner).toContainText('已损坏');
+  await expect(page.getByTestId('hub-deploy-btn')).toBeDisabled();
+
+  await page.getByTestId('hub-recovery-save-btn').click();
+  const modal = page.getByTestId('hub-save-manager-modal');
+  await expect(modal).toBeVisible();
+
+  const corruptedCard = modal.locator('article[data-save-corrupted="true"]');
+  await expect(corruptedCard).toHaveCount(1);
+  await expect(corruptedCard).toContainText('已损坏');
+  await expect(corruptedCard).toContainText('备份 (1)');
+  await expect(corruptedCard).toContainText('手动');
+
+  await corruptedCard.getByRole('button', { name: '恢复' }).click();
+  await corruptedCard.getByRole('button', { name: '确认恢复' }).click();
+
+  await expect(modal.locator('article[data-save-corrupted="true"]')).toHaveCount(0);
+  await expect(modal).toContainText('Alpha Recovery');
+  await page.keyboard.press('Escape');
+  await expect(modal).toHaveCount(0);
+
+  await expect(page.getByTestId('hub-readonly-banner')).toHaveCount(0);
+  await expect(page.getByTestId('hub-save-btn')).toContainText('Alpha Recovery');
+  await expect(page.getByTestId('hub-deploy-btn')).toBeEnabled();
+
+  await page.reload();
+  await expect(page.getByTestId('hub-readonly-banner')).toHaveCount(0);
+  await expect(page.getByTestId('hub-save-btn')).toContainText('Alpha Recovery');
+
+  expect(failures).toEqual([]);
+});
+
+test('future schemaVersion (99) save shows future_version warning banner and locks Deploy', async ({
+  page,
+}) => {
+  const failures = collectFailures(page);
+
+  await page.addInitScript(() => {
+    const now = '2026-12-03T12:00:00.000Z';
+    const meta = {
+      storageFormat: 1,
+      saveId: 'slot_1',
+      displayName: 'Future Slot',
+      revision: 5,
+      createdAt: now,
+      updatedAt: now,
+      schemaVersion: 99,
+      summary: {
+        activeProjectId: 'frontline_td:project_red_ridge',
+        conqueredCount: 0,
+        matchesWon: 0,
+        totalTicksPlayed: 0,
+      },
+    };
+    const profile = {
+      schemaVersion: 99,
+      permanent: {
+        simUnlocks: [],
+        metaUnlocks: [],
+        currencies: { credits: 0 },
+        equippedDoctrines: [],
+        records: {},
+        mailInbox: [],
+        stats: {
+          matchesPlayed: 0,
+          matchesWon: 0,
+          campaignsCompleted: 0,
+          totalTicksPlayed: 0,
+        },
+      },
+      activeCampaign: null,
+    };
+    localStorage.setItem('frontline_td.v2.saves', JSON.stringify(['slot_1']));
+    localStorage.setItem('frontline_td.v2.active_save', 'slot_1');
+    localStorage.setItem('frontline_td.v2.save.slot_1.meta', JSON.stringify(meta));
+    localStorage.setItem('frontline_td.v2.save.slot_1.profile', JSON.stringify(profile));
+  });
+
+  await page.goto('/');
+  await expect(page.getByTestId('hub-screen')).toBeVisible();
+  const banner = page.getByTestId('hub-readonly-banner');
+  await expect(banner).toBeVisible();
+  await expect(banner).toContainText('v99');
+  await expect(banner).toContainText('更高版本');
+  await expect(page.getByTestId('hub-deploy-btn')).toBeDisabled();
+
+  expect(failures).toEqual([]);
+});
+
+test.describe('en-US Hub layout', () => {
+  test.use({ locale: 'en-US' });
+
+  test('800x600 populated en-US Hub displays Frontline TD and keeps sticky Deploy CTA visible inside viewport', async ({
+    page,
+  }) => {
+    const failures = collectFailures(page);
+    await page.setViewportSize({ width: 800, height: 600 });
+
+    await page.addInitScript(() => {
+      const now = '2026-12-03T12:30:00.000Z';
+      const meta = {
+        storageFormat: 1,
+        saveId: 'slot_1',
+        displayName: 'Commander Vanguard',
+        revision: 4,
+        createdAt: now,
+        updatedAt: now,
+        schemaVersion: 1,
+        summary: {
+          activeProjectId: 'frontline_td:project_red_ridge',
+          conqueredCount: 1,
+          matchesWon: 2,
+          totalTicksPlayed: 3600,
+        },
+      };
+      const profile = {
+        schemaVersion: 1,
+        permanent: {
+          simUnlocks: [],
+          metaUnlocks: ['frontline_td:doctrine_fortified_line'],
+          currencies: { credits: 320 },
+          equippedDoctrines: ['frontline_td:doctrine_fortified_line'],
+          records: {
+            'frontline_td:sector_proto_01': {
+              attempts: 2,
+              wins: 2,
+              bestTicks: 1800,
+              lastPlayedAt: now,
+            },
+          },
+          mailInbox: [
+            {
+              instanceId: 'frontline_td:mail_onboarding:2026-12-03T12:30:00.000Z:1',
+              mailId: 'frontline_td:mail_onboarding',
+              receivedAt: now,
+              read: false,
+            },
+          ],
+          stats: {
+            matchesPlayed: 2,
+            matchesWon: 2,
+            campaignsCompleted: 0,
+            totalTicksPlayed: 3600,
+          },
+        },
+        activeCampaign: {
+          campaignId: 'campaign_en_populated',
+          projectId: 'frontline_td:project_red_ridge',
+          seed: 42,
+          startedAt: now,
+          conqueredSectors: ['frontline_td:sector_proto_01'],
+          activeDirectives: [
+            'frontline_td:directive_emergency_material',
+            'frontline_td:directive_rapid_fabrication',
+          ],
+          pendingOffer: null,
+          sectorHistory: [
+            {
+              scenarioId: 'frontline_td:sector_proto_01',
+              outcome: 'victory',
+              tick: 1800,
+              playedAt: now,
+            },
+          ],
+        },
+      };
+      localStorage.setItem('frontline_td.v2.saves', JSON.stringify(['slot_1']));
+      localStorage.setItem('frontline_td.v2.active_save', 'slot_1');
+      localStorage.setItem('frontline_td.v2.save.slot_1.meta', JSON.stringify(meta));
+      localStorage.setItem('frontline_td.v2.save.slot_1.profile', JSON.stringify(profile));
+    });
+
+    await page.goto('/');
+    const hub = page.getByTestId('hub-screen');
+    await expect(hub).toBeVisible();
+    await expect(hub.getByRole('heading', { level: 1 })).toHaveText('Frontline TD');
+
+    const deployBtn = page.getByTestId('hub-deploy-btn');
+    await expect(deployBtn).toBeVisible();
+    await expect(deployBtn).toBeEnabled();
+
+    const layout = await page.evaluate(() => {
+      const btn = document.querySelector('[data-testid="hub-deploy-btn"]');
+      const r = btn?.getBoundingClientRect() ?? null;
+      return {
+        innerW: window.innerWidth,
+        innerH: window.innerHeight,
+        scrollW: document.documentElement.scrollWidth,
+        scrollH: document.documentElement.scrollHeight,
+        deploy: r
+          ? {
+              left: r.left,
+              top: r.top,
+              right: r.right,
+              bottom: r.bottom,
+              width: r.width,
+              height: r.height,
+            }
+          : null,
+      };
+    });
+
+    expect(layout.scrollW).toBeLessThanOrEqual(layout.innerW);
+    expect(layout.scrollH).toBeLessThanOrEqual(layout.innerH);
+    expect(layout.deploy).not.toBeNull();
+    if (layout.deploy !== null) {
+      expect(layout.deploy.left).toBeGreaterThanOrEqual(0);
+      expect(layout.deploy.top).toBeGreaterThanOrEqual(0);
+      expect(layout.deploy.right).toBeLessThanOrEqual(800);
+      expect(layout.deploy.bottom).toBeLessThanOrEqual(600);
+      expect(layout.deploy.height).toBeGreaterThan(24);
+    }
+
+    expect(failures).toEqual([]);
+  });
+});

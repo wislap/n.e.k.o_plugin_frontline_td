@@ -1,27 +1,29 @@
 /**
  * ratchet: code-health metrics that may only improve.
  *
- * Metrics are counted over frontend/src and frontend/tooling (fixtures
- * excluded) and compared against ratchet.json:
+ * Metrics are counted over frontend/src, frontend/tooling (fixtures
+ * excluded), frontend/eval, and frontend/e2e and compared against
+ * ratchet.json:
  *   ratchet            fail if any metric regressed; also fail if a metric
  *                      improved without the baseline being updated
  *   ratchet --update   write current values to ratchet.json; refuses to raise
  *                      a baseline unless --allow-increase is also passed
  */
-import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const FRONTEND_ROOT = path.resolve(import.meta.dirname, '..');
 const BASELINE_PATH = path.join(FRONTEND_ROOT, 'ratchet.json');
-const SCANNED_DIRS = ['src', 'tooling'];
+const SCANNED_DIRS = ['src', 'tooling', 'eval', 'e2e'];
 // File-length policy (replaces ADR 0017's flat 400-line limit): files
 // over LONG_FILE_RED_LINES count into the ratcheted `longFiles` metric;
-// files in the yellow band are only printed as warnings. Tests and
-// kernel testing scaffolding are exempt from both.
+// files in the yellow band are only printed as warnings. Unit/E2E tests
+// (*.test.ts(x), *.spec.ts(x)) and kernel testing scaffolding are exempt
+// from line-count limits ONLY (never from asAny/tsIgnore/eslintDisable).
 const LONG_FILE_RED_LINES = 800;
 const LONG_FILE_YELLOW_LINES = 600;
-const LONG_FILE_EXEMPT = /\.test\.tsx?$|test-world\.ts$/;
+const LONG_FILE_EXEMPT = /\.(?:test|spec)\.tsx?$|test-world\.ts$/;
 const LONG_FILE_EXEMPT_DIR = `${path.sep}src${path.sep}kernel${path.sep}testing${path.sep}`;
 
 function isLongFileExempt(file: string): boolean {
@@ -87,7 +89,11 @@ export function measure(frontendRoot: string = FRONTEND_ROOT): Metrics {
     viMockReact: 0,
   };
   for (const dir of SCANNED_DIRS) {
-    for (const file of sourceFiles(path.join(frontendRoot, dir))) {
+    const dirPath = path.join(frontendRoot, dir);
+    if (!existsSync(dirPath)) {
+      continue;
+    }
+    for (const file of sourceFiles(dirPath)) {
       const text = readFileSync(file, 'utf8');
       metrics.asAny += countInText(text, PATTERNS.asAny);
       metrics.tsIgnore += countInText(text, PATTERNS.tsIgnore);
@@ -107,7 +113,11 @@ export function measure(frontendRoot: string = FRONTEND_ROOT): Metrics {
 export function longFileWarnings(frontendRoot: string = FRONTEND_ROOT): string[] {
   const warnings: string[] = [];
   for (const dir of SCANNED_DIRS) {
-    for (const file of sourceFiles(path.join(frontendRoot, dir))) {
+    const dirPath = path.join(frontendRoot, dir);
+    if (!existsSync(dirPath)) {
+      continue;
+    }
+    for (const file of sourceFiles(dirPath)) {
       if (isLongFileExempt(file)) {
         continue;
       }

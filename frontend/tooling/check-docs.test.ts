@@ -39,16 +39,28 @@ describe('checkDocs', () => {
     expect(checkDocs(root)).toEqual([]);
   });
 
-  it('flags a markdown file outside the whitelist (including docs/guides and arbitrary docs/design)', () => {
+  it('flags a markdown file outside the whitelist (including docs/guides, arbitrary docs/design, nested docs/adr, and rogue docs/generated)', () => {
     stage('NOTES.md', '# notes\n');
     stage('docs/guides/guide.md', '# guide\n');
     stage('docs/design/arbitrary-proposal.md', '# proposal\n');
+    stage('docs/adr/sub/notes.md', '# nested adr\n');
+    stage('docs/generated/rogue.md', '# rogue\n');
+    stage('docs/generated/sub/extra.md', '# nested generated\n');
+    stage('docs/generated/adr-index.md', '# adr index\n');
+    stage('docs/generated/contracts.md', '# contracts\n');
+    stage('docs/generated/exports.md', '# exports\n');
     const errors = checkDocs(root).join('\n');
     expect(errors).toMatch('NOTES.md: markdown file outside the whitelist');
     expect(errors).toMatch('docs/guides/guide.md: markdown file outside the whitelist');
     expect(errors).toMatch(
       'docs/design/arbitrary-proposal.md: markdown file outside the whitelist',
     );
+    expect(errors).toMatch('docs/adr/sub/notes.md: markdown file outside the whitelist');
+    expect(errors).toMatch('docs/generated/rogue.md: markdown file outside the whitelist');
+    expect(errors).toMatch('docs/generated/sub/extra.md: markdown file outside the whitelist');
+    expect(errors).not.toMatch('docs/generated/adr-index.md');
+    expect(errors).not.toMatch('docs/generated/contracts.md');
+    expect(errors).not.toMatch('docs/generated/exports.md');
   });
 
   it('flags a broken relative link', () => {
@@ -162,6 +174,11 @@ describe('checkFeatureReadme', () => {
     const wrongOrder = `# f\n\n## 职责\n\n## 拥有的组件\n\n## 公开接口\n\n## 不变量\n\n## 对应设计\n`;
     expect(checkFeatureReadme(wrongOrder)).toMatch('## 公开接口');
   });
+
+  it('ignores ## headings inside fenced code blocks', () => {
+    const withFence = `# f\n\n${FEATURE_README_HEADINGS.join('\n\n```md\n## Fake Heading\n```\n\n')}\n`;
+    expect(checkFeatureReadme(withFence)).toBeNull();
+  });
 });
 
 describe('checkDesignSection', () => {
@@ -242,6 +259,17 @@ x
 
     const withCode = `${valid}\n\`\`\`md\nADR 9999\n\`\`\`\n\`ADR 9998\`\n`;
     expect(checkFeatureReadmeRefs(withCode)).toBeNull();
+  });
+
+  it('parses chained ADR citations such as ADR 0040/0099 and ADR 0040、0047', () => {
+    const chainedMissing = valid.replace('（ADR 0040）', '（ADR 0040/0099）');
+    expect(checkFeatureReadmeRefs(chainedMissing)).toMatch('ADR 0099');
+
+    const chainedMultiMissing = valid.replace('（ADR 0040）', '（ADR 0040/0047、0098）');
+    expect(checkFeatureReadmeRefs(chainedMultiMissing)).toMatch('ADR 0098');
+
+    const chainedLinked = valid.replace('（ADR 0040）', '（ADR 0040/0047）');
+    expect(checkFeatureReadmeRefs(chainedLinked)).toBeNull();
   });
 });
 

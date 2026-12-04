@@ -5,6 +5,7 @@ export const GENERATED_HEADER = '<!-- 自动生成，勿手改：npm run gen:ind
 const ADR_NAME_RE = /^(\d{4})-([a-z0-9]+(?:-[a-z0-9]+)*)\.md$/;
 const ADR_H1_RE = /^# (\d{4})\. (.+)$/;
 const ADR_STATUS_RE = /^- 状态：(已采纳|待定|已废弃|已取代（见 \d{4}）)$/;
+const SUPERSEDED_BY_RE = /^已取代（见 (\d{4})）$/;
 const ADR_DATE_RE = /^- 日期：(\d{4}-\d{2}-\d{2})$/;
 const GITHUB_ID = '[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})';
 const ADR_DECIDERS_RE = new RegExp(`^- 决策者：(${GITHUB_ID}(?:, ${GITHUB_ID})*)$`);
@@ -14,6 +15,7 @@ const ADR_DOMAIN_LINE_RE = /^- 领域：(.+)$/;
 // older one (one line per superseded ADR; the note is free text inside
 // full-width parens). Old ADRs are never edited — the index derives
 // the supersession note from this line.
+const ADR_PARTIAL_PREFIX_RE = /^- 部分取代[:：]/;
 const ADR_PARTIAL_RE = /^- 部分取代：(\d{4})（(.+)）$/;
 // Required header line: implementation status (ADR 0044). 已实现 may
 // carry an optional （注：…）; 部分/未实现 must carry a concrete （缺：…）.
@@ -174,10 +176,32 @@ export function scanAdrs(adrDir: string): AdrScanResult {
       }
     }
 
-    const partialSupersedes = header
-      .map((line) => ADR_PARTIAL_RE.exec(line))
-      .filter((m): m is RegExpExecArray => m !== null)
-      .map((m) => ({ number: m[1] ?? '', note: m[2] ?? '' }));
+    const partialSupersedes: AdrPartialSupersession[] = [];
+    const seenPartialTargets = new Set<string>();
+    for (const line of header) {
+      if (!ADR_PARTIAL_PREFIX_RE.test(line)) {
+        continue;
+      }
+      const m = ADR_PARTIAL_RE.exec(line);
+      if (m === null) {
+        errors.push(
+          `${fileName}: malformed '部分取代' line '${line}' (expected '- 部分取代：NNNN（说明）')`,
+        );
+        continue;
+      }
+      const targetNumber = m[1] ?? '';
+      const targetNote = m[2] ?? '';
+      if (targetNote.trim() === '') {
+        errors.push(`${fileName}: '部分取代' target ${targetNumber} requires a non-empty note`);
+        continue;
+      }
+      if (seenPartialTargets.has(targetNumber)) {
+        errors.push(`${fileName}: duplicate '部分取代' target ${targetNumber}`);
+        continue;
+      }
+      seenPartialTargets.add(targetNumber);
+      partialSupersedes.push({ number: targetNumber, note: targetNote });
+    }
 
     entries.push({
       number,
@@ -193,9 +217,20 @@ export function scanAdrs(adrDir: string): AdrScanResult {
     });
   }
 
-  // Partial supersession targets must exist and be older (ADR numbers
-  // are zero-padded, so lexical order is chronological).
+  // Supersession targets must exist and obey chronological direction
+  // (ADR numbers are zero-padded, so lexical order is chronological):
+  //   - '部分取代' points to an older ADR (target < entry.number)
+  //   - '已取代（见 NNNN）' points to a newer ADR (target > entry.number)
   for (const entry of entries) {
+    const supersededMatch = SUPERSEDED_BY_RE.exec(entry.status);
+    if (supersededMatch !== null) {
+      const replacement = supersededMatch[1] ?? '';
+      if (!numbers.has(replacement)) {
+        errors.push(`${entry.fileName}: '已取代' target ${replacement} does not exist`);
+      } else if (replacement <= entry.number) {
+        errors.push(`${entry.fileName}: '已取代' target ${replacement} is not a newer ADR`);
+      }
+    }
     for (const target of entry.partialSupersedes) {
       if (!numbers.has(target.number)) {
         errors.push(`${entry.fileName}: '部分取代' target ${target.number} does not exist`);

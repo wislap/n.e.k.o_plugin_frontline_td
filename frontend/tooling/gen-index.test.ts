@@ -4,7 +4,12 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ADR_DOMAINS, renderAdrIndex, scanAdrs } from './gen-adr-index.ts';
 import type { AdrEntry } from './gen-adr-index.ts';
-import { checkComponentOwnership, exportSurfaceFiles, renderExports } from './gen-index.ts';
+import {
+  checkComponentOwnership,
+  exportSurfaceFiles,
+  renderContracts,
+  renderExports,
+} from './gen-index.ts';
 
 let dir: string;
 let adrDir: string;
@@ -198,6 +203,47 @@ describe('scanAdrs', () => {
     );
     expect(scanAdrs(adrDir).errors.join('\n')).toMatch('not an older ADR');
   });
+
+  it('flags malformed 部分取代 lines instead of silently dropping them', () => {
+    writeAdr('0001-x.md');
+    writeAdr(
+      '0002-y.md',
+      adr('0002', 'Y').replace(
+        '- 领域：工程',
+        '- 领域：工程\n- 部分取代：0001(half-width)\n- 部分取代：0001\n- 部分取代: 0001（半角冒号）\n- 部分取代：0001（   ）',
+      ),
+    );
+    const errors = scanAdrs(adrDir).errors;
+    expect(errors.filter((e) => e.includes('malformed'))).toHaveLength(3);
+    expect(errors.some((e) => e.includes('non-empty note'))).toBe(true);
+  });
+
+  it('flags duplicate 部分取代 targets in the same ADR', () => {
+    writeAdr('0001-x.md');
+    writeAdr(
+      '0002-y.md',
+      adr('0002', 'Y').replace(
+        '- 领域：工程',
+        '- 领域：工程\n- 部分取代：0001（第一条）\n- 部分取代：0001（第二条）',
+      ),
+    );
+    expect(scanAdrs(adrDir).errors.join('\n')).toMatch("duplicate '部分取代' target 0001");
+  });
+
+  it('validates 已取代（见 NNNN）targets exist and are strictly newer', () => {
+    writeAdr('0001-a.md', adr('0001', 'A', { 状态: '已取代（见 0002）' }));
+    writeAdr('0002-b.md', adr('0002', 'B'));
+    expect(scanAdrs(adrDir).errors).toEqual([]);
+
+    writeAdr('0002-b.md', adr('0002', 'B', { 状态: '已取代（见 9999）' }));
+    expect(scanAdrs(adrDir).errors.join('\n')).toMatch("'已取代' target 9999 does not exist");
+
+    writeAdr('0002-b.md', adr('0002', 'B', { 状态: '已取代（见 0001）' }));
+    expect(scanAdrs(adrDir).errors.join('\n')).toMatch("'已取代' target 0001 is not a newer ADR");
+
+    writeAdr('0002-b.md', adr('0002', 'B', { 状态: '已取代（见 0002）' }));
+    expect(scanAdrs(adrDir).errors.join('\n')).toMatch("'已取代' target 0002 is not a newer ADR");
+  });
 });
 
 describe('renderAdrIndex', () => {
@@ -363,11 +409,27 @@ describe('renderExports', () => {
         .find((l) => l.includes('`DemoNs`')) ?? '';
     expect(row).toContain('| namespace | Namespace docs. |');
   });
+
+  it('throws when a declared export surface file does not exist or has no exports', () => {
+    expect(() => renderExports(['src/core/NONEXISTENT.ts'], dir)).toThrow(
+      'export surface file not found: src/core/NONEXISTENT.ts',
+    );
+    writeFileSync(path.join(dir, 'side-effect.ts'), 'const x = 1;\nvoid x;\n');
+    expect(() => renderExports(['side-effect.ts'], dir)).toThrow(
+      'export surface file has no module exports: side-effect.ts',
+    );
+  });
 });
 
 describe('exportSurfaceFiles', () => {
-  it('includes feature content.ts, mode index/protocol, client shell files, and testing entry', () => {
+  it('includes meta, hub, theme, host, feature content.ts, mode index/protocol, client shell, and testing entry', () => {
     const files = exportSurfaceFiles();
+    expect(files).toContain('src/content/meta.ts');
+    expect(files).toContain('src/meta/index.ts');
+    expect(files).toContain('src/ui/hub/index.ts');
+    expect(files).toContain('src/render/theme/index.ts');
+    expect(files).toContain('src/host/storage.ts');
+    expect(files).toContain('src/host/display.ts');
     expect(files).toContain('src/features/logistics/content.ts');
     expect(files).toContain('src/modes/assault/index.ts');
     expect(files).toContain('src/modes/assault/protocol.ts');
@@ -379,6 +441,119 @@ describe('exportSurfaceFiles', () => {
     expect(files).toContain('src/render/scene.ts');
     expect(files).toContain('src/client/contributions.ts');
     expect(files).toContain('src/client/canvas-input.ts');
+  });
+
+  it('throws when any declared required surface file is missing', () => {
+    expect(() => exportSurfaceFiles(dir)).toThrow(/missing declared export surface file\(s\):/);
+  });
+});
+
+describe('renderContracts', () => {
+  it('renders phase-grouped system execution order and deterministic stat/modifier summaries', () => {
+    const out = renderContracts(
+      {
+        phases: ['orders', 'movement'],
+        modules: [
+          {
+            id: 'mod_a',
+            systems: [
+              {
+                id: 'mod_a.move',
+                phase: 'movement',
+                everyTicks: 1,
+                offset: 0,
+                reads: [],
+                emits: [],
+              },
+            ],
+            commands: [],
+            effects: [],
+            channels: [],
+            states: [],
+            inspectors: [],
+            probes: [],
+            modifierDomains: [],
+            unlockDomains: [],
+          },
+          {
+            id: 'mod_b',
+            systems: [
+              {
+                id: 'mod_b.orders',
+                phase: 'orders',
+                everyTicks: 1,
+                offset: 0,
+                reads: [],
+                emits: [],
+              },
+              {
+                id: 'mod_b.steer',
+                phase: 'movement',
+                everyTicks: 20,
+                offset: 5,
+                reads: [],
+                emits: [],
+              },
+            ],
+            commands: [],
+            effects: [],
+            channels: [],
+            states: [],
+            inspectors: [],
+            probes: [],
+            modifierDomains: [],
+            unlockDomains: [],
+          },
+        ],
+        components: [],
+        layers: [],
+        messages: [],
+      },
+      [
+        {
+          id: 'p:speed',
+          curve: { kind: 'hyperbolic', capBp: 20000, halfAtBp: 10000 },
+          min: 10,
+          max: 500,
+          quantize: 'floor',
+          lowerIsBetter: false,
+          displayUnit: 'milli',
+        },
+        {
+          id: 'p:cost',
+          curve: { kind: 'linear' },
+          min: 1,
+          max: undefined,
+          quantize: 'round',
+          lowerIsBetter: true,
+          displayUnit: 'raw',
+        },
+      ],
+      [
+        { id: 'p:speed_buff', stat: { id: 'p:speed' }, op: 'rate_bp' },
+        { id: 'p:cost_add', stat: { id: 'p:cost' }, op: 'add' },
+      ],
+    );
+    const phaseSection = out.slice(out.indexOf('## 阶段执行顺序'), out.indexOf('## 模块'));
+    expect(phaseSection.indexOf('`mod_b.orders`')).toBeGreaterThan(-1);
+    expect(phaseSection.indexOf('`mod_b.orders`')).toBeLessThan(
+      phaseSection.indexOf('`mod_a.move`'),
+    );
+    expect(phaseSection.indexOf('`mod_a.move`')).toBeLessThan(
+      phaseSection.indexOf('`mod_b.steer`'),
+    );
+    expect(phaseSection).toContain('| movement | `mod_b.steer` | `mod_b` | 20 | 5 |');
+
+    const statSection = out.slice(out.indexOf('## 统计量'), out.indexOf('## 实体修饰器'));
+    expect(statSection.indexOf('`p:cost`')).toBeLessThan(statSection.indexOf('`p:speed`'));
+    expect(statSection).toContain('| `p:cost` | linear | ≥ 1 | round | raw | 是 |');
+    expect(statSection).toContain(
+      '| `p:speed` | hyperbolic(capBp=20000, halfAtBp=10000) | [10, 500] | floor | milli | 否 |',
+    );
+
+    const modSection = out.slice(out.indexOf('## 实体修饰器'));
+    expect(modSection.indexOf('`p:cost_add`')).toBeLessThan(modSection.indexOf('`p:speed_buff`'));
+    expect(modSection).toContain('| `p:speed_buff` | `p:speed` | rate_bp |');
   });
 });
 

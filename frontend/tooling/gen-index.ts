@@ -56,11 +56,79 @@ interface ManifestLike {
   messages: { type: string; kind: string; visibility?: string }[];
 }
 
+interface CurveSpecLike {
+  readonly kind: string;
+  readonly mode?: 'mul' | 'offset';
+  readonly scaleBp?: number;
+  readonly capBp?: number;
+  readonly halfAtBp?: number;
+  readonly pivotBp?: number;
+  readonly maxGainBp?: number;
+  readonly slopeBp?: number;
+}
+
+export interface StatDefLike {
+  readonly id: string;
+  readonly curve: CurveSpecLike;
+  readonly min: number | undefined;
+  readonly max: number | undefined;
+  readonly quantize: string;
+  readonly lowerIsBetter: boolean;
+  readonly displayUnit: string;
+}
+
+export interface ModifierDefLike {
+  readonly id: string;
+  readonly stat: { readonly id: string };
+  readonly op: string;
+}
+
 const LIST_SEP = '、';
 const EMPTY = '—';
 
 function orEmpty(items: readonly string[]): string {
   return items.length === 0 ? EMPTY : items.map((i) => `\`${i}\``).join(LIST_SEP);
+}
+
+function formatCurve(curve: CurveSpecLike): string {
+  const params: string[] = [];
+  switch (curve.kind) {
+    case 'linear':
+      if (curve.scaleBp !== undefined && curve.scaleBp !== 10_000) {
+        params.push(`scaleBp=${curve.scaleBp}`);
+      }
+      break;
+    case 'hyperbolic':
+      params.push(`capBp=${curve.capBp}`, `halfAtBp=${curve.halfAtBp}`);
+      break;
+    case 'log':
+      params.push(`scaleBp=${curve.scaleBp}`);
+      if (curve.pivotBp !== undefined && curve.pivotBp !== 10_000) {
+        params.push(`pivotBp=${curve.pivotBp}`);
+      }
+      break;
+    case 'sigmoid':
+    case 'tanh':
+      params.push(`maxGainBp=${curve.maxGainBp}`, `slopeBp=${curve.slopeBp}`);
+      break;
+  }
+  if (curve.mode !== undefined && curve.mode !== 'mul') {
+    params.push(`mode=${curve.mode}`);
+  }
+  return params.length === 0 ? curve.kind : `${curve.kind}(${params.join(', ')})`;
+}
+
+function formatBounds(min: number | undefined, max: number | undefined): string {
+  if (min !== undefined && max !== undefined) {
+    return `[${min}, ${max}]`;
+  }
+  if (min !== undefined) {
+    return `≥ ${min}`;
+  }
+  if (max !== undefined) {
+    return `≤ ${max}`;
+  }
+  return EMPTY;
 }
 
 // Every defined component must show up in the manifest with an owner:
@@ -81,7 +149,11 @@ export function checkComponentOwnership(
   return errors;
 }
 
-function renderContracts(manifest: ManifestLike): string {
+export function renderContracts(
+  manifest: ManifestLike,
+  stats: readonly StatDefLike[] = [],
+  modifiers: readonly ModifierDefLike[] = [],
+): string {
   const out: string[] = [
     GENERATED_HEADER,
     '',
@@ -89,8 +161,25 @@ function renderContracts(manifest: ManifestLike): string {
     '',
     `阶段顺序：${manifest.phases.join(' → ')}`,
     '',
-    '## 模块',
+    '## 阶段执行顺序',
+    '',
+    '| 阶段 | 系统 | 模块 | 每 N tick | 偏移 |',
+    '|---|---|---|---|---|',
   ];
+  for (const phase of manifest.phases) {
+    for (const module of manifest.modules) {
+      for (const system of module.systems) {
+        if (system.phase !== phase) {
+          continue;
+        }
+        out.push(
+          `| ${phase} | \`${system.id}\` | \`${module.id}\` | ${system.everyTicks} | ${system.offset} |`,
+        );
+      }
+    }
+  }
+
+  out.push('', '## 模块');
   for (const module of manifest.modules) {
     out.push('', `### \`${module.id}\``, '');
     if (module.systems.length === 0) {
@@ -155,6 +244,42 @@ function renderContracts(manifest: ManifestLike): string {
   for (const m of manifest.messages) {
     out.push(`| \`${m.type}\` | ${m.kind} | ${m.visibility ?? EMPTY} |`);
   }
+
+  if (stats.length > 0) {
+    out.push(
+      '',
+      '## 统计量',
+      '',
+      '| 统计量 | 曲线 | 范围 | 量化 | 单位 | 越低越好 |',
+      '|---|---|---|---|---|---|',
+    );
+    const sortedStats = [...stats].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    for (const stat of sortedStats) {
+      out.push(
+        `| \`${stat.id}\` | ${formatCurve(stat.curve)} | ${formatBounds(stat.min, stat.max)} | ` +
+          `${stat.quantize} | ${stat.displayUnit} | ${stat.lowerIsBetter ? '是' : '否'} |`,
+      );
+    }
+  }
+
+  if (modifiers.length > 0) {
+    out.push('', '## 实体修饰器', '', '| 修饰器 | 统计量 | 运算 |', '|---|---|---|');
+    const sortedModifiers = [...modifiers].sort((a, b) =>
+      a.stat.id < b.stat.id
+        ? -1
+        : a.stat.id > b.stat.id
+          ? 1
+          : a.id < b.id
+            ? -1
+            : a.id > b.id
+              ? 1
+              : 0,
+    );
+    for (const mod of sortedModifiers) {
+      out.push(`| \`${mod.id}\` | \`${mod.stat.id}\` | ${mod.op} |`);
+    }
+  }
+
   return [...out, ''].join('\n');
 }
 
@@ -282,58 +407,81 @@ function leadingComment(decl: ts.Declaration): string {
   return firstSentence(joined).replace(/\|/g, '\\|');
 }
 
-const CLIENT_SURFACE_FILES = [
+const REQUIRED_SURFACE_FILES = [
+  'src/core/index.ts',
+  'src/kernel/index.ts',
+  'src/content/index.ts',
+  'src/content/meta.ts',
+  'src/protocol/index.ts',
+  'src/meta/index.ts',
+  'src/testing/index.ts',
   'src/ui/kit/index.ts',
+  'src/ui/hub/index.ts',
   'src/ui/hud-panels.ts',
   'src/ui/inspector/index.ts',
   'src/ui/minimap/index.tsx',
   'src/render/scene.ts',
+  'src/render/theme/index.ts',
   'src/client/contributions.ts',
   'src/client/canvas-input.ts',
+  'src/host/storage.ts',
+  'src/host/display.ts',
 ];
 
 function subdirs(dir: string): string[] {
+  if (!existsSync(dir)) {
+    return [];
+  }
   return readdirSync(dir, { withFileTypes: true })
     .filter((entry) => entry.isDirectory())
     .map((entry) => entry.name)
     .sort();
 }
 
-function addIfExists(files: Set<string>, candidates: readonly string[]): void {
+function addIfExists(
+  files: Set<string>,
+  candidates: readonly string[],
+  frontendRoot: string,
+): void {
   for (const candidate of candidates) {
-    if (existsSync(path.join(FRONTEND_ROOT, candidate))) files.add(candidate);
+    if (existsSync(path.join(frontendRoot, candidate))) files.add(candidate);
   }
 }
 
 // Why not include src/i18n/index.ts in exportSurfaceFiles(): it is a pure side-effect
 // i18next.init + module augmentation file with 0 TypeScript exports.
-export function exportSurfaceFiles(): string[] {
-  const files = new Set<string>([
-    'src/core/index.ts',
-    'src/kernel/index.ts',
-    'src/content/index.ts',
-    'src/protocol/index.ts',
-    'src/testing/index.ts',
-  ]);
-  addIfExists(files, CLIENT_SURFACE_FILES);
-  for (const feature of subdirs(path.join(FRONTEND_ROOT, 'src', 'features'))) {
-    addIfExists(files, [
-      `src/features/${feature}/protocol.ts`,
-      `src/features/${feature}/content.ts`,
-      ...['sim', 'rules', 'render', 'ui'].flatMap((sub) => [
-        `src/features/${feature}/${sub}/index.ts`,
-        `src/features/${feature}/${sub}/index.tsx`,
-      ]),
-    ]);
+export function exportSurfaceFiles(frontendRoot: string = FRONTEND_ROOT): string[] {
+  const missing = REQUIRED_SURFACE_FILES.filter((rel) => !existsSync(path.join(frontendRoot, rel)));
+  if (missing.length > 0) {
+    throw new Error(`missing declared export surface file(s): ${missing.join(', ')}`);
   }
-  for (const mode of subdirs(path.join(FRONTEND_ROOT, 'src', 'modes'))) {
-    addIfExists(files, [
-      `src/modes/${mode}/index.ts`,
-      `src/modes/${mode}/index.tsx`,
-      `src/modes/${mode}/protocol.ts`,
-      `src/modes/${mode}/ui/index.ts`,
-      `src/modes/${mode}/ui/index.tsx`,
-    ]);
+  const files = new Set<string>(REQUIRED_SURFACE_FILES);
+  for (const feature of subdirs(path.join(frontendRoot, 'src', 'features'))) {
+    addIfExists(
+      files,
+      [
+        `src/features/${feature}/protocol.ts`,
+        `src/features/${feature}/content.ts`,
+        ...['sim', 'rules', 'render', 'ui'].flatMap((sub) => [
+          `src/features/${feature}/${sub}/index.ts`,
+          `src/features/${feature}/${sub}/index.tsx`,
+        ]),
+      ],
+      frontendRoot,
+    );
+  }
+  for (const mode of subdirs(path.join(frontendRoot, 'src', 'modes'))) {
+    addIfExists(
+      files,
+      [
+        `src/modes/${mode}/index.ts`,
+        `src/modes/${mode}/index.tsx`,
+        `src/modes/${mode}/protocol.ts`,
+        `src/modes/${mode}/ui/index.ts`,
+        `src/modes/${mode}/ui/index.tsx`,
+      ],
+      frontendRoot,
+    );
   }
   return [...files].sort();
 }
@@ -360,9 +508,12 @@ export function renderExports(
   const out: string[] = [GENERATED_HEADER, '', '# 公共导出清单'];
   for (const rel of files) {
     const source = program.getSourceFile(path.join(frontendRoot, rel));
-    const symbol = source !== undefined ? checker.getSymbolAtLocation(source) : undefined;
-    if (source === undefined || symbol === undefined) {
-      continue;
+    if (source === undefined) {
+      throw new Error(`export surface file not found: ${rel}`);
+    }
+    const symbol = checker.getSymbolAtLocation(source);
+    if (symbol === undefined) {
+      throw new Error(`export surface file has no module exports: ${rel}`);
     }
     out.push('', `## ${rel}`, '', '| 名称 | 种类 | 说明 |', '|---|---|---|');
     const rows = checker
@@ -425,9 +576,13 @@ const GENERATORS: Generator[] = [
         const kernel = (await load('/src/kernel/components.ts')) as {
           COMPONENT_REGISTRY: Map<string, unknown>;
         };
+        const statsMod = (await load('/src/kernel/stats.ts')) as {
+          allStatDefs: () => readonly StatDefLike[];
+          allModifierSources: () => readonly ModifierDefLike[];
+        };
         const manifest = resolved.sim.describe();
         return {
-          content: renderContracts(manifest),
+          content: renderContracts(manifest, statsMod.allStatDefs(), statsMod.allModifierSources()),
           errors: checkComponentOwnership(manifest, kernel.COMPONENT_REGISTRY.keys()),
         };
       });

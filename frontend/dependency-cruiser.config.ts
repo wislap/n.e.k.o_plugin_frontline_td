@@ -54,11 +54,11 @@ const config: IConfiguration = {
       name: 'meta-deps',
       severity: 'error',
       comment:
-        'src/meta may only import src/meta, src/core/index.ts, src/content/index.ts and src/protocol/index.ts.',
+        'src/meta may only import src/meta, src/core/index.ts, src/content/index.ts, src/content/meta.ts and src/protocol/index.ts.',
       from: { path: `^${META}` },
       to: {
         path: '^src/',
-        pathNot: '^src/(meta/|core/index[.]ts$|content/index[.]ts$|protocol/index[.]ts$)',
+        pathNot: '^src/(meta/|core/index[.]ts$|content/(index|meta)[.]ts$|protocol/index[.]ts$)',
       },
     },
     {
@@ -75,6 +75,17 @@ const config: IConfiguration = {
       },
     },
     {
+      name: 'content-index-not-to-meta',
+      severity: 'error',
+      comment:
+        'src/content/index.ts is the sim-safe content barrel and must not reach src/meta/ or meta-only content modules (ADR 0071).',
+      from: { path: '^src/content/index[.]ts$' },
+      to: {
+        path: '^src/(meta/|content/(meta|meta-catalog|compose-setup|meta-schema)[.]ts$)',
+        reachable: true,
+      },
+    },
+    {
       name: 'protocol-deps',
       severity: 'error',
       comment:
@@ -86,12 +97,44 @@ const config: IConfiguration = {
       },
     },
     {
+      name: 'runtime-deps',
+      severity: 'error',
+      comment:
+        'src/runtime may only import src/runtime, src/core/index.ts, src/kernel/index.ts, and src/protocol/index.ts.',
+      from: { path: '^src/runtime/', pathNot: '\\.test\\.tsx?$' },
+      to: {
+        path: '^src/',
+        pathNot: '^src/(runtime/|core/index[.]ts$|kernel/index[.]ts$|protocol/index[.]ts$)',
+      },
+    },
+    {
+      name: 'host-deps',
+      severity: 'error',
+      comment:
+        'src/host is the thin host/browser adapter layer and may only import src/host, src/core/index.ts, and src/protocol/index.ts.',
+      from: { path: '^src/host/' },
+      to: {
+        path: '^src/',
+        pathNot: '^src/(host/|core/index[.]ts$|protocol/index[.]ts$)',
+      },
+    },
+    {
+      name: 'no-npm-in-host',
+      severity: 'error',
+      comment: 'src/host must stay framework-free and never import runtime npm libraries.',
+      from: { path: '^src/host/' },
+      to: { dependencyTypes: ['npm'] },
+    },
+    {
       name: 'sim-worker-not-to-meta',
       severity: 'error',
       comment:
-        'sim-worker, resolve-setup, and sim-registry must not import src/meta/ or main-thread meta catalog/setup compilers.',
+        'sim-worker, resolve-setup, and sim-registry must not transitively reach src/meta/ or main-thread meta catalog/setup compilers (ADR 0071).',
       from: { path: '^src/app/(sim-worker|resolve-setup|sim-registry)[.]ts$' },
-      to: { path: '^src/(meta/|content/(meta-catalog|compose-setup)[.]ts$)' },
+      to: {
+        path: '^src/(meta/|content/(meta|meta-catalog|compose-setup)[.]ts$)',
+        reachable: true,
+      },
     },
     {
       name: 'sim-deps',
@@ -127,10 +170,31 @@ const config: IConfiguration = {
       name: 'client-not-to-sim',
       severity: 'error',
       comment:
-        'R6: client-side code (features render/ui, client, input, render, ui,' +
-        ' host, i18n, dev) must not import sim/, kernel/ or runtime/ (ADR 0007).',
-      from: { path: `^${CLIENT_SIDE}` },
-      to: { path: '^src/(features/[^/]+/sim|kernel|runtime)/' },
+        'R6: client-side code (features render/ui, modes ui, client, input, render, ui,' +
+        ' host, i18n, dev) must not transitively reach sim/, kernel/, runtime/, or non-UI mode modules (ADR 0007).',
+      from: { path: `^${CLIENT_SIDE}`, pathNot: '\\.test\\.tsx?$' },
+      to: {
+        path: '^src/((features/[^/]+/sim|kernel|runtime)/|modes/[^/]+/(?!ui/|protocol[.]ts$))',
+        reachable: true,
+      },
+    },
+    {
+      name: 'client-test-not-to-sim',
+      severity: 'error',
+      comment:
+        'R6: client-side tests may import src/testing/ helpers, but must not directly import sim/, kernel/, runtime/, or non-UI mode modules.',
+      from: { path: `^${CLIENT_SIDE}.*\\.test\\.tsx?$` },
+      to: {
+        path: '^src/((features/[^/]+/sim|kernel|runtime)/|modes/[^/]+/(?!ui/|protocol[.]ts$))',
+      },
+    },
+    {
+      name: 'input-not-to-client',
+      severity: 'error',
+      comment:
+        'ADR 0070: client/ -> input/ is strictly unidirectional; src/input/ must not import src/client/.',
+      from: { path: '^src/input/' },
+      to: { path: '^src/client/' },
     },
     {
       name: 'cross-feature-public-only',
@@ -170,13 +234,28 @@ const config: IConfiguration = {
       to: { path: `^${META}` },
     },
     {
+      name: 'meta-public-only',
+      severity: 'error',
+      comment: 'External consumers of src/meta/ must import through src/meta/index.ts (ADR 0071).',
+      from: { path: '^src/', pathNot: `^${META}` },
+      to: { path: `^${META}`, pathNot: `^${META}index[.]ts$` },
+    },
+    {
+      name: 'ui-hub-public-only',
+      severity: 'error',
+      comment:
+        'External consumers of src/ui/hub/ must import through src/ui/hub/index.ts (ADR 0071).',
+      from: { path: '^src/', pathNot: '^src/ui/hub/' },
+      to: { path: '^src/ui/hub/', pathNot: '^src/ui/hub/index[.]ts$' },
+    },
+    {
       name: 'no-npm-in-sim-layer',
       severity: 'error',
       comment:
-        'R9: core, content, protocol, meta, features sim/rules/content/protocol and non-UI modes may not import' +
+        'R9: core, content, protocol, meta, runtime, features sim/rules/content/protocol and non-UI modes may not import' +
         ' npm packages; kernel may only import bitecs (ADR 0007/0009).',
       from: {
-        path: `^(${CORE}|${CONTENT}|${PROTOCOL}|${META}|src/features/[^/]+/(sim|rules)/|src/features/[^/]+/(content|protocol)[.]ts$|src/modes/[^/]+/(?!ui/))`,
+        path: `^(${CORE}|${CONTENT}|${PROTOCOL}|${META}|src/runtime/|src/features/[^/]+/(sim|rules)/|src/features/[^/]+/(content|protocol)[.]ts$|src/modes/[^/]+/(?!ui/))`,
       },
       to: { dependencyTypes: ['npm'] },
     },
@@ -245,14 +324,34 @@ const config: IConfiguration = {
       to: { path: '^src/modes/' },
     },
     {
+      name: 'modes-sim-not-to-client',
+      severity: 'error',
+      comment:
+        'Non-UI mode modules belong to the simulation layer and must not import client/, ui/, host/, input/, runtime/, i18n/, dev/, or render/.',
+      from: { path: '^src/modes/[^/]+/(?!ui/)' },
+      to: { path: '^src/(client|ui|host|input|runtime|i18n|dev|render)/' },
+    },
+    {
       name: 'modes-public-only',
       severity: 'error',
       comment:
-        'Modes may only consume features through the cross-feature public' +
-        ' files (sim/index.ts, rules/index.ts, render/ui index, protocol.ts,' +
-        ' content.ts) (ADR 0019).',
-      from: { path: '^src/modes/' },
-      to: { path: '^src/features/', pathNot: `^${CROSS_FEATURE_PUBLIC}` },
+        'Non-UI mode modules may only consume features through sim-safe public' +
+        ' files (sim/index.ts, rules/index.ts, protocol.ts, content.ts) — never ui/ or render/ (ADR 0019).',
+      from: { path: '^src/modes/[^/]+/(?!ui/)' },
+      to: { path: '^src/features/', pathNot: `^${SIM_PUBLIC}$` },
+    },
+    {
+      name: 'modes-ui-public-only',
+      severity: 'error',
+      comment:
+        'Mode UI modules may only consume features through client-safe public' +
+        ' files (rules/index.ts, ui/index.ts(x), protocol.ts, content.ts).',
+      from: { path: '^src/modes/[^/]+/ui/' },
+      to: {
+        path: '^src/features/',
+        pathNot:
+          '^src/features/[^/]+/(rules/index[.]ts|ui/index[.]tsx?|protocol[.]ts|content[.]ts)$',
+      },
     },
     {
       name: 'no-node-builtins-in-src',
