@@ -26,7 +26,7 @@ const BEAM_LIFT = 0.6;
 
 export function BeamsLayer({ ctx }: SceneLayerProps) {
   const { client, heights } = ctx;
-  const { width: mapWidth, height: mapHeight } = ctx.map.grid;
+  const { width: mapWidth, height: mapHeight, ramps } = ctx.map.grid;
   // Mutable GPU-side state lives behind a ref: created lazily inside
   // useFrame, attached to the object imperatively, disposed on unmount.
   const bufRef = useRef<LineBuffer | null>(null);
@@ -36,7 +36,13 @@ export function BeamsLayer({ ctx }: SceneLayerProps) {
     };
   }, []);
   const active = useRef<Beam[]>([]);
-  const eventCursor = useRef(0);
+  // Start from the current tail of the event log so WebGL context-restore
+  // remounts do not replay up to 256 historical tracers simultaneously.
+  const eventCursor = useRef<number | null>(null);
+  useEffect(() => {
+    eventCursor.current = client.eventsSince(Number.MAX_SAFE_INTEGER).cursor;
+    active.current.length = 0;
+  }, [client]);
   const wasEmptyRef = useRef(true);
   const segsRef = useRef<THREE.LineSegments>(null);
   const tempColorRef = useRef(new THREE.Color());
@@ -50,6 +56,7 @@ export function BeamsLayer({ ctx }: SceneLayerProps) {
     const buf = bufRef.current;
     bindLineBuffer(segs, buf);
     const now = renderNowMs();
+    eventCursor.current ??= client.eventsSince(Number.MAX_SAFE_INTEGER).cursor;
     const delivered = client.eventsSince(eventCursor.current);
     eventCursor.current = delivered.cursor;
     const latest = client.snapshots().latest;
@@ -107,10 +114,12 @@ export function BeamsLayer({ ctx }: SceneLayerProps) {
       color.copy(BEAM_COLOR).multiplyScalar(fade);
       const base = count * 6;
       positions[base] = beam.x0;
-      positions[base + 1] = terrainY(heights, mapWidth, mapHeight, beam.x0, beam.y0) + BEAM_LIFT;
+      positions[base + 1] =
+        terrainY(heights, mapWidth, mapHeight, beam.x0, beam.y0, ramps) + BEAM_LIFT;
       positions[base + 2] = beam.y0;
       positions[base + 3] = beam.x1;
-      positions[base + 4] = terrainY(heights, mapWidth, mapHeight, beam.x1, beam.y1) + BEAM_LIFT;
+      positions[base + 4] =
+        terrainY(heights, mapWidth, mapHeight, beam.x1, beam.y1, ramps) + BEAM_LIFT;
       positions[base + 5] = beam.y1;
       colors[base] = color.r;
       colors[base + 1] = color.g;

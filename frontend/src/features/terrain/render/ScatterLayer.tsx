@@ -139,6 +139,7 @@ export function ScatterLayer({ ctx }: SceneLayerProps) {
     const camState = useCameraStore.getState();
     const camCenter = camState.center;
     const camQ = Math.floor(camCenter.x / 4) * 4096 + Math.floor(camCenter.y / 4);
+    const grassDensity = useUiStore.getState().grassDensity;
     const watched = watchedRef.current;
     if (
       occupiedRef.current !== null &&
@@ -148,14 +149,26 @@ export function ScatterLayer({ ctx }: SceneLayerProps) {
       watched[3] === road &&
       watched[4] === vision &&
       watched[5] === camQ &&
-      watched[6] === heights
+      watched[6] === heights &&
+      watched[7] === grassDensity &&
+      watched[8] === effectiveShowGrass
     ) {
       if (grassTimeRef.current !== null) {
         grassTimeRef.current.value = renderNowMs() / 1000;
       }
       return;
     }
-    watchedRef.current = [structures, salvage, roadworks, road, vision, camQ, heights];
+    watchedRef.current = [
+      structures,
+      salvage,
+      roadworks,
+      road,
+      vision,
+      camQ,
+      heights,
+      grassDensity,
+      effectiveShowGrass,
+    ];
 
     const cells = grid.width * grid.height;
     const occupied = (occupiedRef.current ??= new Uint8Array(cells));
@@ -218,7 +231,7 @@ export function ScatterLayer({ ctx }: SceneLayerProps) {
       grid.height,
       writerRef.current,
       colorRef.current,
-      effectiveShowGrass ? useUiStore.getState().grassDensity : 0,
+      effectiveShowGrass ? grassDensity : 0,
       meadowTint,
       camCenter.x,
       camCenter.y,

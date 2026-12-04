@@ -9,6 +9,12 @@ import type { SceneLayerProps } from '../../../render/scene';
 import { terrainY } from '../../../client/world';
 import { InstanceWriter } from '../../../render/instance-writer';
 import { markBuilt } from '../../../render/use-gpu-resource';
+import {
+  STATE_BLUEPRINT,
+  STATE_RUIN,
+  STATE_SITE,
+  STATE_WAITING,
+} from '../../construction/protocol';
 import { VisionMemoryChannel } from '../protocol';
 import { readChannel } from '../../../core/index';
 
@@ -18,7 +24,7 @@ const CAP = 4096;
 
 export function MemoryLayer({ ctx }: SceneLayerProps) {
   const { client, db, heights } = ctx;
-  const { width: mapWidth, height: mapHeight } = ctx.map.grid;
+  const { width: mapWidth, height: mapHeight, ramps } = ctx.map.grid;
   const meshRef = useRef<THREE.InstancedMesh>(null);
   const builtFor = useRef<ArrayLike<number> | null>(null);
   const writer = useMemo(() => new InstanceWriter(), []);
@@ -31,6 +37,7 @@ export function MemoryLayer({ ctx }: SceneLayerProps) {
     const memory = readChannel(client.snapshots().latest, VisionMemoryChannel) ?? undefined;
     if (memory === undefined) {
       mesh.count = 0;
+      mesh.visible = false;
       return;
     }
     if (!markBuilt(builtFor, memory.handles)) {
@@ -46,12 +53,19 @@ export function MemoryLayer({ ctx }: SceneLayerProps) {
       const h = kind.footprint.h;
       const cx = (memory.x[i] ?? 0) + w / 2;
       const cy = (memory.y[i] ?? 0) + h / 2;
-      const height = kind.visual.height;
+      const state = memory.state[i] ?? 0;
+      const full = kind.visual.height;
+      const height =
+        state === STATE_RUIN
+          ? 0.35
+          : state === STATE_BLUEPRINT || state === STATE_WAITING || state === STATE_SITE
+            ? full * 0.5
+            : full;
       writer.set(
         mesh,
         count,
         cx,
-        terrainY(heights, mapWidth, mapHeight, cx, cy) + height / 2,
+        terrainY(heights, mapWidth, mapHeight, cx, cy, ramps) + height / 2,
         cy,
         w * 0.9,
         height,
@@ -60,7 +74,10 @@ export function MemoryLayer({ ctx }: SceneLayerProps) {
       count += 1;
     }
     mesh.count = count;
-    mesh.instanceMatrix.needsUpdate = true;
+    mesh.visible = count > 0;
+    if (count > 0) {
+      mesh.instanceMatrix.needsUpdate = true;
+    }
   });
 
   return (

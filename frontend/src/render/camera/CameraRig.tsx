@@ -34,8 +34,10 @@ import {
 import { getCameraElevationField, sampleCameraElevation } from '../../client/world';
 import { writeCameraTransitionState } from '../camera-transition';
 import { getSceneCameras, syncActiveSceneCamera } from '../composer-ref';
+import { DOME_RADIUS } from '../theme/ThemeBackground';
 
 const ORTHO_HEIGHT = 200;
+const MIN_ORTHO_FAR = DOME_RADIUS + 120;
 // Pan speed: one full visible ground height per second.
 const PAN_SPEED = 1.0;
 // Keyboard yaw rotation speed (Q / E) in radians per second.
@@ -116,7 +118,7 @@ function applyOrthoPose(
   ortho.top = h / 2;
   ortho.bottom = -h / 2;
   ortho.near = clip.near;
-  ortho.far = clip.far;
+  ortho.far = Math.max(clip.far, MIN_ORTHO_FAR);
   ortho.updateProjectionMatrix();
   ortho.position.set(x, ORTHO_HEIGHT + centerY, y);
   ortho.rotation.set(-Math.PI / 2, -yaw, 0);

@@ -14,6 +14,7 @@ import {
   isReservedChord,
   KEYBINDING_GROUPS,
   KEY_ACTIONS,
+  MOUSE_GESTURE_ENTRIES,
   keybindingGroups,
   resolveKeybindings,
 } from './keymap';
@@ -314,7 +315,7 @@ describe('conflicts, held camera protection, atomic swap, and safe reset', () =>
     ).toBe('Ctrl+1-9');
   });
 
-  it('detects conflict on single-action reset and offers clean forceOverrides', () => {
+  it('detects conflict on single-action reset, reports all cascade-affected actions, and preserves unrelated overrides', () => {
     const overrides = {
       'global.camera_toggle': [{ code: 'KeyP' }],
       'global.pause': [{ code: 'Tab' }],
@@ -323,7 +324,32 @@ describe('conflicts, held camera protection, atomic swap, and safe reset', () =>
     expect(res.status).toBe('conflict');
     if (res.status === 'conflict') {
       expect(res.conflict.actionId).toBe('global.pause');
+      expect(res.affectedActionIds).toEqual(['global.pause']);
       expect(res.forceOverrides).toEqual({});
+    }
+
+    // Cascade: resetting pause (Space) reverts camera_toggle (Space -> Tab),
+    // which in turn drops keymap_help (Tab -> default K), while preserving unrelated demolish (KeyV).
+    const cascadeRes = evaluateResetAction('global.pause', {
+      'global.pause': [{ code: 'KeyX' }],
+      'global.camera_toggle': [{ code: 'Space' }],
+      'global.keymap_help': [{ code: 'Tab' }],
+      'build.demolish': [{ code: 'KeyV' }],
+    });
+    expect(cascadeRes.status).toBe('conflict');
+    if (cascadeRes.status === 'conflict') {
+      expect(cascadeRes.conflict.actionId).toBe('global.camera_toggle');
+      expect(cascadeRes.affectedActionIds).toEqual(['global.camera_toggle', 'global.keymap_help']);
+      expect(cascadeRes.forceOverrides).toEqual({
+        'build.demolish': [{ code: 'KeyV' }],
+      });
+    }
+  });
+
+  it('exposes i18n keysKey on all fixed mouse gesture entries', () => {
+    expect(MOUSE_GESTURE_ENTRIES).toHaveLength(6);
+    for (const entry of MOUSE_GESTURE_ENTRIES) {
+      expect(entry.keysKey).toMatch(/^help\.gesture\./);
     }
   });
 

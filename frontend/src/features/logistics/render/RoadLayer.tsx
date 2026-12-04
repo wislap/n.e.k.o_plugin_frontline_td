@@ -10,7 +10,7 @@ import * as THREE from 'three';
 import { VISUAL } from '../../../render/theme/index';
 import { InstanceWriter } from '../../../render/instance-writer';
 import { markBuilt, useGpuResource } from '../../../render/use-gpu-resource';
-import { terrainY } from '../../../client/world';
+import { cellCornerHeights } from '../../../client/world';
 import { readLayer } from '../../../core/index';
 import type { SceneLayerProps } from '../../../render/scene';
 import { GLSL_COVER, type CoverUniforms } from '../../../render/cover-uniforms';
@@ -97,23 +97,26 @@ export function RoadLayer({ ctx }: SceneLayerProps) {
     if (layer === null || !markBuilt(builtFor, layer)) {
       return;
     }
-    const { width, height } = map.grid;
+    const { width, height, ramps } = map.grid;
     let count = 0;
     for (let y = 0; y < height && count < CAP; y++) {
       for (let x = 0; x < width && count < CAP; x++) {
         if ((layer[y * width + x] ?? 0) < 1) {
           continue;
         }
-        writer.set(
-          mesh,
-          count,
-          x + 0.5,
-          terrainY(heights, width, height, x + 0.5, y + 0.5) + LIFT,
-          y + 0.5,
-          0.96,
-          1,
-          0.96,
-        );
+        const ch = cellCornerHeights(x, y, width, height, heights, ramps);
+        if (ch.isRamp) {
+          const midY = (ch.nw + ch.ne + ch.sw + ch.se) / 4 + LIFT;
+          const dyX = ch.ne - ch.nw;
+          const dyZ = ch.sw - ch.nw;
+          const rz = dyX !== 0 ? Math.atan(dyX) : 0;
+          const rx = dyZ !== 0 ? -Math.atan(dyZ) : 0;
+          const sx = dyX !== 0 ? 0.96 * Math.hypot(1, dyX) : 0.96;
+          const sz = dyZ !== 0 ? 0.96 * Math.hypot(1, dyZ) : 0.96;
+          writer.setEuler(mesh, count, x + 0.5, midY, y + 0.5, rx, 0, rz, sx, 1, sz);
+        } else {
+          writer.set(mesh, count, x + 0.5, ch.nw + LIFT, y + 0.5, 0.96, 1, 0.96);
+        }
         count += 1;
       }
     }

@@ -12,9 +12,10 @@ import {
 import { useInteractionStore, type SecondaryTool } from '../../../client/interaction-store';
 import { useSelectionStore } from '../../../client/selection-store';
 import type { SnapshotPair } from '../../../client/sim-client';
-import type { Snapshot } from '../../../core/index';
+import { readChannel, type Snapshot } from '../../../core/index';
 import { createDashRingMaterial } from '../../../render/dash-ring';
 import { InstanceWriter } from '../../../render/instance-writer';
+import { OVERLAY_Y } from '../../../render/overlay-elevation';
 import {
   ChannelPositionInterpolator,
   interpAlpha,
@@ -44,7 +45,8 @@ const INITIAL_CAPACITY_VERTICES = 1024;
 const INITIAL_CIRCLE_CAP = 64;
 const RING_SEGMENTS = 64;
 const VERTS_PER_BRACKET = 16;
-const LIFT = 0.07;
+const BRACKET_LIFT = OVERLAY_Y.selectionBracket;
+const CIRCLE_LIFT = OVERLAY_Y.selectionCircle;
 const EMPTY_TARGETS: readonly number[] = [];
 
 const BRACKET_COLORS: Readonly<Record<HighlightBracket['tone'], string>> = {
@@ -86,12 +88,39 @@ function isUnitSubject(
   return subject !== null && (subject.kind === 'own_unit' || subject.kind === 'hostile_unit');
 }
 
+function hasSelectedUnitGroup(
+  snapshot: Snapshot,
+  selected: ReadonlySet<number>,
+  observer: number,
+): boolean {
+  if (selected.size < 2) {
+    return false;
+  }
+  const dense = readChannel(snapshot, DenseUnitsChannel);
+  if (dense === null) {
+    return false;
+  }
+  let count = 0;
+  for (let i = 0; i < dense.handles.length; i++) {
+    if ((dense.faction[i] ?? 0) === observer && selected.has(dense.handles[i] ?? 0)) {
+      count += 1;
+      if (count >= 2) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 function populateUnitFocusMap(
   interp: ChannelPositionInterpolator<DenseUnits>,
   pair: SnapshotPair,
   alpha: number,
   hovered: HoverSubject | null,
   pinned: PinnableSubject | null,
+  selected: ReadonlySet<number>,
+  observer: number,
+  includeSelectedUnits: boolean,
   unitMap: Map<number, InterpEntity>,
   unitPool: InterpEntity[],
 ): void {
@@ -102,13 +131,16 @@ function populateUnitFocusMap(
   }
   const hUnit = isUnitSubject(hovered) ? hovered.handle : null;
   const pUnit = isUnitSubject(pinned) ? pinned.handle : null;
-  if (hUnit === null && pUnit === null) {
+  if (hUnit === null && pUnit === null && !includeSelectedUnits) {
     return;
   }
   let poolIdx = 0;
   for (let i = 0; i < latest.handles.length; i++) {
     const handle = latest.handles[i] ?? 0;
-    if (handle !== hUnit && handle !== pUnit) {
+    const isFocus = handle === hUnit || handle === pUnit;
+    const isSelectedOwn =
+      includeSelectedUnits && (latest.faction[i] ?? 0) === observer && selected.has(handle);
+    if (!isFocus && !isSelectedOwn) {
       continue;
     }
     const pos = interp.interpolated(latest, i, alpha);
@@ -123,7 +155,10 @@ function populateUnitFocusMap(
     }
     poolIdx += 1;
     unitMap.set(handle, slot);
-    if (hUnit === pUnit || unitMap.size === (hUnit !== null && pUnit !== null ? 2 : 1)) {
+    if (
+      !includeSelectedUnits &&
+      (hUnit === pUnit || unitMap.size === (hUnit !== null && pUnit !== null ? 2 : 1))
+    ) {
       break;
     }
   }
@@ -162,6 +197,7 @@ function writeBrackets(
   buf: LineBuffer,
   brackets: readonly HighlightBracket[],
   heights: ArrayLike<number>,
+  ramps: ArrayLike<number>,
   mapWidth: number,
   mapHeight: number,
   tempColor: THREE.Color,
@@ -195,7 +231,8 @@ function writeBrackets(
     const r = tempColor.r;
     const g = tempColor.g;
     const bl = tempColor.b;
-    const y = terrainY(heights, mapWidth, mapHeight, b.x + b.w / 2, b.y + b.h / 2) + LIFT;
+    const y =
+      terrainY(heights, mapWidth, mapHeight, b.x + b.w / 2, b.y + b.h / 2, ramps) + BRACKET_LIFT;
     const arm = Math.min(0.65, Math.max(0.18, Math.min(b.w, b.h) * 0.24));
     const x0 = b.x;
     const x1 = b.x + b.w;
@@ -221,6 +258,7 @@ function writeCircles(
   rings: THREE.InstancedMesh,
   circles: readonly HighlightCircle[],
   heights: ArrayLike<number>,
+  ramps: ArrayLike<number>,
   mapWidth: number,
   mapHeight: number,
   writer: InstanceWriter,
@@ -244,7 +282,7 @@ function writeCircles(
     if (c === undefined) {
       continue;
     }
-    const y = terrainY(heights, mapWidth, mapHeight, c.cx, c.cy) + LIFT;
+    const y = terrainY(heights, mapWidth, mapHeight, c.cx, c.cy, ramps) + CIRCLE_LIFT;
     writer.setFlat(rings, i, c.cx, y, c.cy, c.radius, c.radius);
     tempColor.set(accent !== null && c.kind === 'weapon_own' ? accent : CIRCLE_COLORS[c.kind]);
     rings.setColorAt(i, tempColor);
@@ -262,7 +300,7 @@ function writeCircles(
 
 export function SelectionHighlightLayer({ ctx }: SceneLayerProps) {
   const { client, db, heights, isHostile } = ctx;
-  const { width: mapWidth, height: mapHeight } = ctx.map.grid;
+  const { width: mapWidth, height: mapHeight, ramps } = ctx.map.grid;
   const theme = VISUAL;
   const [circleCap, setCircleCap] = useState(INITIAL_CIRCLE_CAP);
 
@@ -351,7 +389,8 @@ export function SelectionHighlightLayer({ ctx }: SceneLayerProps) {
     const demolishConfirmTargets = interaction.demolishConfirm?.targets ?? EMPTY_TARGETS;
     const pausedPlacements = usePausePlanStore.getState().placements;
 
-    const hasUnitFocus = isUnitSubject(hovered) || isUnitSubject(pinned);
+    const includeSelectedUnits = hasSelectedUnitGroup(pair.latest, selected, pair.latest.observer);
+    const hasUnitFocus = isUnitSubject(hovered) || isUnitSubject(pinned) || includeSelectedUnits;
     const alpha = hasUnitFocus ? interpAlpha(renderNowMs(), pair.receivedAt, pair.intervalMs) : 1;
 
     const sameStatic =
@@ -381,6 +420,9 @@ export function SelectionHighlightLayer({ ctx }: SceneLayerProps) {
       alpha,
       hovered,
       pinned,
+      selected,
+      pair.latest.observer,
+      includeSelectedUnits,
       unitMapRef.current,
       unitPoolRef.current,
     );
@@ -415,6 +457,7 @@ export function SelectionHighlightLayer({ ctx }: SceneLayerProps) {
       buf,
       brackets,
       heights,
+      ramps,
       mapWidth,
       mapHeight,
       tempColorRef.current,
@@ -424,6 +467,7 @@ export function SelectionHighlightLayer({ ctx }: SceneLayerProps) {
       rings,
       circles,
       heights,
+      ramps,
       mapWidth,
       mapHeight,
       writerRef.current,

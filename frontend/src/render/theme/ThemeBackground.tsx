@@ -10,8 +10,8 @@ import { useGpuResource } from '../use-gpu-resource';
 import { VISUAL } from './visual';
 import type { RenderVisual } from './visual';
 
-const DOME_RADIUS = 380;
-const TACTICAL_BG = '#0c0f11';
+export const DOME_RADIUS = 380;
+export const TACTICAL_BG = '#0c0f11';
 
 function buildDomeMaterial(theme: RenderVisual): THREE.ShaderMaterial {
   const bg = theme.background;

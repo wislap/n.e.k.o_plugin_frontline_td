@@ -3,7 +3,7 @@
 // and vertical cliff faces where a neighbour is lower. Produces
 // position/index arrays; the component turns them into a three
 // BufferGeometry.
-import { HEIGHT_STEP } from '../../../client/world';
+import { cellCornerHeights, HEIGHT_STEP, RAMP_DIRS } from '../../../client/world';
 
 export interface TerrainGeometryData {
   positions: Float32Array;
@@ -12,15 +12,6 @@ export interface TerrainGeometryData {
 
 type Corner = readonly [number, number, number];
 type QuadCorners = readonly [Corner, Corner, Corner, Corner];
-
-// Ramp cells slope towards the first higher neighbour in this fixed order
-// (east, south, west, north) — deterministic, mirrors the terrain rule.
-const RAMP_DIRS = [
-  { dx: 1, dy: 0 },
-  { dx: 0, dy: 1 },
-  { dx: -1, dy: 0 },
-  { dx: 0, dy: -1 },
-] as const;
 
 interface QuadCursor {
   v: number;
@@ -76,45 +67,6 @@ function writeQuad(
   indices[cursor.i + 4] = base + 2;
   indices[cursor.i + 5] = base + 3;
   cursor.i += 6;
-}
-
-function cellCornerHeights(
-  cx: number,
-  cy: number,
-  width: number,
-  height: number,
-  heights: ArrayLike<number>,
-  ramps: ArrayLike<number>,
-): { nw: number; sw: number; se: number; ne: number; isRamp: boolean } {
-  const idx = cy * width + cx;
-  const hLevel = heights[idx] ?? 0;
-  const h = hLevel * HEIGHT_STEP;
-  const isRamp = (ramps[idx] ?? 0) === 1;
-  if (!isRamp) {
-    return { nw: h, sw: h, se: h, ne: h, isRamp: false };
-  }
-  let dir: { dx: number; dy: number } = RAMP_DIRS[0];
-  for (const d of RAMP_DIRS) {
-    const nx = cx + d.dx;
-    const ny = cy + d.dy;
-    const nh =
-      nx < 0 || ny < 0 || nx >= width || ny >= height ? -1 : (heights[ny * width + nx] ?? 0);
-    if (nh === hLevel + 1) {
-      dir = d;
-      break;
-    }
-  }
-  const hi = h + HEIGHT_STEP;
-  if (dir.dx === 1) {
-    return { nw: h, sw: h, se: hi, ne: hi, isRamp: true };
-  }
-  if (dir.dx === -1) {
-    return { nw: hi, sw: hi, se: h, ne: h, isRamp: true };
-  }
-  if (dir.dy === 1) {
-    return { nw: h, sw: hi, se: hi, ne: h, isRamp: true };
-  }
-  return { nw: hi, sw: h, se: h, ne: hi, isRamp: true };
 }
 
 export function buildTerrainGeometry(

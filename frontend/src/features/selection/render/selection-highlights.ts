@@ -282,8 +282,9 @@ export function collectSelectionHighlights(input: SelectionHighlightInput): {
         if (!selected.has(handle) || (denseUnits.faction[i] ?? 0) !== observer) {
           continue;
         }
-        const ux = denseUnits.x[i] ?? 0;
-        const uy = denseUnits.y[i] ?? 0;
+        const interp = units.get(handle);
+        const ux = interp !== undefined ? interp.x : (denseUnits.x[i] ?? 0);
+        const uy = interp !== undefined ? interp.y : (denseUnits.y[i] ?? 0);
         if (ux < minX) minX = ux;
         if (uy < minY) minY = uy;
         if (ux > maxX) maxX = ux;
@@ -303,9 +304,22 @@ export function collectSelectionHighlights(input: SelectionHighlightInput): {
     }
   }
 
+  const demolishDraftId =
+    toolKind === 'demolish' && demolishHoverHandle === null && hovered?.kind === 'paused_placement'
+      ? hovered.draftId
+      : null;
+  if (demolishDraftId !== null) {
+    const draft = pausedPlacements?.find((p) => !p.flushed && p.id === demolishDraftId);
+    if (draft !== undefined) {
+      brackets.push({ x: draft.x, y: draft.y, w: draft.w, h: draft.h, tone: 'danger' });
+    }
+  }
+
   // 4. Pinned entity bracket.
   const pinnedHandle = pinned !== null && 'handle' in pinned ? pinned.handle : null;
-  if (pinned !== null && pinned.kind !== 'multi_own') {
+  const pinnedIsDangerDraft =
+    pinned?.kind === 'paused_placement' && pinned.draftId === demolishDraftId;
+  if (pinned !== null && pinned.kind !== 'multi_own' && !pinnedIsDangerDraft) {
     if (pinnedHandle === null || !dangerHandles.has(pinnedHandle)) {
       const box = resolveSubjectBox(
         db,
@@ -331,8 +345,10 @@ export function collectSelectionHighlights(input: SelectionHighlightInput): {
     }
   }
 
-  // 5. Hovered entity bracket (skip cell, multi_own, and handles already danger/pinned).
+  // 5. Hovered entity bracket (skip cell, multi_own, and handles/drafts already danger/pinned).
   const hoveredHandle = hovered !== null && 'handle' in hovered ? hovered.handle : null;
+  const hoveredIsDangerDraft =
+    hovered?.kind === 'paused_placement' && hovered.draftId === demolishDraftId;
   const samePinnedDraft =
     hovered?.kind === 'paused_placement' &&
     pinned?.kind === 'paused_placement' &&
@@ -342,6 +358,7 @@ export function collectSelectionHighlights(input: SelectionHighlightInput): {
     hovered.kind !== 'cell' &&
     hovered.kind !== 'multi_own' &&
     !samePinnedDraft &&
+    !hoveredIsDangerDraft &&
     (hoveredHandle === null ||
       (!dangerHandles.has(hoveredHandle) && hoveredHandle !== pinnedHandle))
   ) {
@@ -360,21 +377,50 @@ export function collectSelectionHighlights(input: SelectionHighlightInput): {
     }
   }
 
-  // 6. Range & logistics circles (deduplicated by handle + kind).
+  // 6. Range & logistics circles (deduplicated by keyId + kind).
   const seenCircles = new Set<string>();
   const pushCircle = (
-    handle: number,
+    keyId: string | number,
     cx: number,
     cy: number,
     radius: number,
     kind: HighlightCircle['kind'],
   ): void => {
-    const key = `${handle}:${kind}`;
+    const key = `${keyId}:${kind}`;
     if (seenCircles.has(key)) {
       return;
     }
     seenCircles.add(key);
     circles.push({ cx, cy, radius, kind });
+  };
+
+  const emitKindCircles = (
+    keyId: string | number,
+    st: NonNullable<ReturnType<ContentDb['structures']['byIndex']>>,
+    faction: number,
+    cx: number,
+    cy: number,
+  ): boolean => {
+    let emitted = false;
+    if (st.weapon !== undefined && st.weapon.range > 0) {
+      const kind: HighlightCircle['kind'] =
+        faction === observer || !isHostile(observer, faction) ? 'weapon_own' : 'weapon_hostile';
+      const range = snapshotFactionStat(snapshot, faction, WeaponRange, st.weapon.range, st.tags);
+      pushCircle(keyId, cx, cy, range, kind);
+      emitted = true;
+    }
+    if (st.node !== undefined && faction === observer) {
+      if (st.node.service > 0) {
+        pushCircle(keyId, cx, cy, st.node.service, 'service');
+        emitted = true;
+      }
+      if (st.node.connect > 0) {
+        // node.connect is stored in cost units (cells × 10).
+        pushCircle(keyId, cx, cy, st.node.connect / 10, 'connect');
+        emitted = true;
+      }
+    }
+    return emitted;
   };
 
   const emitStructureCircles = (handle: number, row: number): boolean => {
@@ -388,26 +434,7 @@ export function collectSelectionHighlights(input: SelectionHighlightInput): {
     const faction = structures.faction[row] ?? 0;
     const cx = (structures.x[row] ?? 0) + st.footprint.w / 2;
     const cy = (structures.y[row] ?? 0) + st.footprint.h / 2;
-    let emitted = false;
-    if (st.weapon !== undefined && st.weapon.range > 0) {
-      const kind: HighlightCircle['kind'] =
-        faction === observer || !isHostile(observer, faction) ? 'weapon_own' : 'weapon_hostile';
-      const range = snapshotFactionStat(snapshot, faction, WeaponRange, st.weapon.range, st.tags);
-      pushCircle(handle, cx, cy, range, kind);
-      emitted = true;
-    }
-    if (st.node !== undefined && faction === observer) {
-      if (st.node.service > 0) {
-        pushCircle(handle, cx, cy, st.node.service, 'service');
-        emitted = true;
-      }
-      if (st.node.connect > 0) {
-        // node.connect is stored in cost units (cells × 10).
-        pushCircle(handle, cx, cy, st.node.connect / 10, 'connect');
-        emitted = true;
-      }
-    }
-    return emitted;
+    return emitKindCircles(handle, st, faction, cx, cy);
   };
 
   const focus =
@@ -421,6 +448,20 @@ export function collectSelectionHighlights(input: SelectionHighlightInput): {
         if (row !== -1) {
           focusStructureHandle = focus.handle;
           emitStructureCircles(focus.handle, row);
+        }
+      }
+    } else if (focus.kind === 'paused_placement') {
+      const draft = pausedPlacements?.find((p) => !p.flushed && p.id === focus.draftId);
+      if (draft !== undefined) {
+        const st = db.structures.byId(draft.kindId);
+        if (st !== undefined) {
+          emitKindCircles(
+            `draft:${draft.id}`,
+            st,
+            observer,
+            draft.x + draft.w / 2,
+            draft.y + draft.h / 2,
+          );
         }
       }
     } else if (focus.kind === 'own_unit' || focus.kind === 'hostile_unit') {

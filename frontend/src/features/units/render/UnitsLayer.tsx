@@ -14,6 +14,7 @@ import type { SceneLayerProps } from '../../../render/scene';
 import { VISUAL } from '../../../render/theme/index';
 import { DenseUnitsChannel, type DenseUnits } from '../protocol';
 import { InstanceWriter } from '../../../render/instance-writer';
+import { OVERLAY_Y } from '../../../render/overlay-elevation';
 import { bindGeometry, useGpuResource } from '../../../render/use-gpu-resource';
 import { terrainY } from '../../../client/world';
 import { factionColorHex } from '../../../render/faction-colors';
@@ -94,6 +95,11 @@ function ensureUnitDimAttr(
 ): THREE.InstancedBufferAttribute {
   let attr = dimAttrRef.current;
   if (attr === null || attr.count !== capacity) {
+    if (attr !== null && mesh.geometry.getAttribute('aDim') === attr) {
+      // Release the overwritten GPU VBO via WebGLGeometries' dispose hook
+      // before attaching the resized attribute.
+      mesh.geometry.dispose();
+    }
     attr = new THREE.InstancedBufferAttribute(new Float32Array(capacity).fill(1), 1);
     attr.setUsage(THREE.DynamicDrawUsage);
     mesh.geometry.setAttribute('aDim', attr);
@@ -118,6 +124,7 @@ function updateUnitsFrame(
   scales: readonly number[],
   lowThresholdBp: number,
   heights: ArrayLike<number>,
+  ramps: ArrayLike<number>,
   mapWidth: number,
   mapHeight: number,
   capacity: number,
@@ -223,7 +230,7 @@ function updateUnitsFrame(
   for (let i = 0; i < n; i++) {
     const handle = latest.handles[i] ?? 0;
     const { x, y } = interp.interpolated(latest, i, alpha);
-    const groundY = terrainY(heights, mapWidth, mapHeight, x, y);
+    const groundY = terrainY(heights, mapWidth, mapHeight, x, y, ramps);
     const kind = latest.kind[i] ?? 0;
     const radius = radii[kind] ?? 0.35;
     const scale = scales[kind] ?? 1;
@@ -264,7 +271,7 @@ function updateUnitsFrame(
         // Rings sit at ~1.6x unit radius — small enough to stay
         // per-unit, large enough to clear the body silhouette.
         const ringScale = radius * RING_SCALE_THEMED;
-        writer.setFlat(ring, rings, x, groundY + 0.055, y, ringScale, ringScale);
+        writer.setFlat(ring, rings, x, groundY + OVERLAY_Y.unitRing, y, ringScale, ringScale);
         rings += 1;
       }
     }
@@ -295,7 +302,7 @@ function updateUnitsFrame(
 
 export function UnitsLayer({ ctx }: SceneLayerProps) {
   const { client, db, heights } = ctx;
-  const { width: mapWidth, height: mapHeight } = ctx.map.grid;
+  const { width: mapWidth, height: mapHeight, ramps } = ctx.map.grid;
   const radii = useMemo(() => db.units.list.map((u) => u.radius), [db]);
   const scales = useMemo(() => db.units.list.map((u) => u.visual.scale), [db]);
   const lowThresholdBp = db.logistics.lowThresholdBp;
@@ -339,6 +346,7 @@ export function UnitsLayer({ ctx }: SceneLayerProps) {
       scales,
       lowThresholdBp,
       heights,
+      ramps,
       mapWidth,
       mapHeight,
       capacity,

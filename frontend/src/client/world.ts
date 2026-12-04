@@ -26,17 +26,82 @@ export function heightLevelAt(
   return heights[y * width + x] ?? null;
 }
 
-// Scene Y of the terrain surface at fractional cell coordinates (nearest
-// cell — used for unit placement and markers).
+// Ramp cells slope towards the first higher neighbour in this fixed order
+// (east, south, west, north) — deterministic, shared by terrain mesh,
+// terrainY, and 3D ground picking.
+export const RAMP_DIRS = [
+  { dx: 1, dy: 0 },
+  { dx: 0, dy: 1 },
+  { dx: -1, dy: 0 },
+  { dx: 0, dy: -1 },
+] as const;
+
+export function cellCornerHeights(
+  cx: number,
+  cy: number,
+  width: number,
+  height: number,
+  heights: ArrayLike<number>,
+  ramps?: ArrayLike<number>,
+  heightStep: number = HEIGHT_STEP,
+): { nw: number; sw: number; se: number; ne: number; isRamp: boolean } {
+  const idx = cy * width + cx;
+  const hLevel = heights[idx] ?? 0;
+  const h = hLevel * heightStep;
+  const isRamp = ramps !== undefined && (ramps[idx] ?? 0) === 1;
+  if (!isRamp) {
+    return { nw: h, sw: h, se: h, ne: h, isRamp: false };
+  }
+  let dir: { dx: number; dy: number } = RAMP_DIRS[0];
+  for (const d of RAMP_DIRS) {
+    const nx = cx + d.dx;
+    const ny = cy + d.dy;
+    const nh =
+      nx < 0 || ny < 0 || nx >= width || ny >= height ? -1 : (heights[ny * width + nx] ?? 0);
+    if (nh === hLevel + 1) {
+      dir = d;
+      break;
+    }
+  }
+  const hi = h + heightStep;
+  if (dir.dx === 1) {
+    return { nw: h, sw: h, se: hi, ne: hi, isRamp: true };
+  }
+  if (dir.dx === -1) {
+    return { nw: hi, sw: hi, se: h, ne: h, isRamp: true };
+  }
+  if (dir.dy === 1) {
+    return { nw: h, sw: hi, se: hi, ne: h, isRamp: true };
+  }
+  return { nw: hi, sw: h, se: h, ne: hi, isRamp: true };
+}
+
+// Scene Y of the terrain surface at fractional cell coordinates. Samples
+// bilinear slope height on ramp cells when `ramps` is supplied, matching
+// terrain/render/geometry.ts.
 export function terrainY(
   heights: ArrayLike<number>,
   width: number,
   height: number,
   x: number,
   y: number,
+  ramps?: ArrayLike<number>,
+  heightStep: number = HEIGHT_STEP,
 ): number {
-  const level = heightLevelAt(heights, width, height, Math.floor(x), Math.floor(y)) ?? 0;
-  return level * HEIGHT_STEP;
+  const cx = Math.floor(x);
+  const cy = Math.floor(y);
+  if (cx < 0 || cy < 0 || cx >= width || cy >= height) {
+    return 0;
+  }
+  if (ramps === undefined || (ramps[cy * width + cx] ?? 0) !== 1) {
+    return (heights[cy * width + cx] ?? 0) * heightStep;
+  }
+  const ch = cellCornerHeights(cx, cy, width, height, heights, ramps, heightStep);
+  const fx = x - cx;
+  const fy = y - cy;
+  const top = ch.nw + (ch.ne - ch.nw) * fx;
+  const bot = ch.sw + (ch.se - ch.sw) * fx;
+  return top + (bot - top) * fy;
 }
 
 export interface CameraElevationField {

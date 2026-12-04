@@ -30,10 +30,10 @@ const cursorMove = defineCanvasIntentHandler({
   id: 'selection.cursor_move',
   kind: 'cursor.move',
   handle(intent, env, nowMs) {
-    const { width: mapWidth, height: mapHeight } = env.map.grid;
+    const { width: mapWidth, height: mapHeight, ramps } = env.map.grid;
     cursorState.setScreen(intent.x, intent.y);
     const ray: Ray = env.rayAt(intent.x, intent.y);
-    const ground = pickGround(ray, env.heights, mapWidth, mapHeight);
+    const ground = pickGround(ray, env.heights, mapWidth, mapHeight, HEIGHT_STEP, ramps);
     cursorState.setGround(ground);
     const latest = env.client.snapshots().latest;
     const observer = latest?.observer ?? -1;
@@ -52,6 +52,7 @@ const cursorMove = defineCanvasIntentHandler({
       units,
       CLICK_RADIUS_CELLS,
       pausedPlacements,
+      ramps,
     );
     useInspectorStore.getState().setHovered(picked.subject);
 
@@ -76,10 +77,20 @@ const cursorMove = defineCanvasIntentHandler({
         latest,
         observer,
         CLICK_RADIUS_CELLS,
+        pausedPlacements,
+        ramps,
       );
-      interaction.setDemolishHover(
-        hit === null ? null : { handle: hit.handle, refunds: hit.refunds },
-      );
+      if (hit === null) {
+        interaction.setDemolishHover(null);
+      } else if (hit.pausedDraftId !== undefined) {
+        interaction.setDemolishHover(null);
+        useInspectorStore.getState().setHovered({
+          kind: 'paused_placement',
+          draftId: hit.pausedDraftId,
+        });
+      } else {
+        interaction.setDemolishHover({ handle: hit.handle, refunds: hit.refunds });
+      }
     }
   },
 });
@@ -88,9 +99,9 @@ const selectClick = defineCanvasIntentHandler({
   id: 'selection.select_click',
   kind: 'select.click',
   handle(intent, env, nowMs) {
-    const { width: mapWidth, height: mapHeight } = env.map.grid;
+    const { width: mapWidth, height: mapHeight, ramps } = env.map.grid;
     const ray: Ray = env.rayAt(intent.x, intent.y);
-    const ground = pickGround(ray, env.heights, mapWidth, mapHeight);
+    const ground = pickGround(ray, env.heights, mapWidth, mapHeight, HEIGHT_STEP, ramps);
     const selection = useSelectionStore.getState();
     const inspector = useInspectorStore.getState();
     const latest = env.client.snapshots().latest;
@@ -110,6 +121,7 @@ const selectClick = defineCanvasIntentHandler({
       units,
       CLICK_RADIUS_CELLS,
       pausedPlacements,
+      ramps,
     );
     if (picked.subject === null) {
       if (!intent.additive) {
@@ -220,6 +232,8 @@ export const selectionCanvasIntents: readonly CanvasIntentHandlerDef[] = [
     handle() {
       cursorState.setGround(null);
       useInspectorStore.getState().setHovered(null);
+      useRoadToolStore.getState().setRoadHover(-1);
+      useInteractionStore.getState().setDemolishHover(null);
     },
   }),
   selectClick,

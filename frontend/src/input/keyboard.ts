@@ -49,7 +49,18 @@ export function intentForKey(
     return exact;
   }
 
-  // Pass 2: Shift-stripped fallback for legacy Shift+Space / Shift+1..9
+  // Pass 2: layout-independent '?' fallback when neither Ctrl/Meta nor Alt is held.
+  // Checked before Shift-stripped fallback so layouts where '?' is Shift+Minus (or a
+  // bare Slash rebind) do not hijack '?'.
+  if (
+    chord.ctrl !== true &&
+    chord.alt !== true &&
+    (event.key === '?' || (event.code === 'Slash' && chord.shift === true))
+  ) {
+    return { kind: 'ui.toggle_keymap_help' };
+  }
+
+  // Pass 3: Shift-stripped fallback for legacy Shift+Space / Shift+1..9
   // gestures, checked only after all exact Shift+X bindings across both layers.
   if (chord.shift === true && chord.ctrl !== true && chord.alt !== true) {
     const bareKey = chordKey({ code: chord.code });
@@ -57,15 +68,6 @@ export function intentForKey(
     if (fallback !== undefined) {
       return fallback;
     }
-  }
-
-  // Pass 3: layout-independent '?' fallback when neither Ctrl/Meta nor Alt is held.
-  if (
-    chord.ctrl !== true &&
-    chord.alt !== true &&
-    (event.key === '?' || (event.code === 'Slash' && chord.shift === true))
-  ) {
-    return { kind: 'ui.toggle_keymap_help' };
   }
 
   return null;
@@ -84,7 +86,17 @@ export function installKeyboard(
     const blocked = isBlocked?.() === true;
     onShiftChange?.(blocked ? false : ke.shiftKey);
     if (blocked) {
-      if (!ke.repeat && !ke.isComposing && ke.code === 'Escape') {
+      if (
+        !ke.defaultPrevented &&
+        !ke.repeat &&
+        !ke.isComposing &&
+        ke.key !== 'Process' &&
+        !ke.ctrlKey &&
+        !ke.metaKey &&
+        !ke.altKey &&
+        !ke.shiftKey &&
+        ke.code === 'Escape'
+      ) {
         ke.preventDefault();
         dispatch({ kind: 'escape' });
       }

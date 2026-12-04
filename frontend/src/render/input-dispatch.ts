@@ -18,6 +18,7 @@ import type { Intent } from '../input/intents';
 import { pickGround, type Ray } from '../client/picking';
 import type { CanvasInputEnv, CanvasIntentHandlerDef } from '../client/canvas-input';
 import { getCameraElevationField, sampleCameraElevation, terrainY } from '../client/world';
+import { cameraTransitionState } from './camera-transition';
 
 export interface DispatchEnv {
   client: SimClient;
@@ -26,7 +27,7 @@ export interface DispatchEnv {
   heights: ArrayLike<number>;
   isHostile?: (observer: number, faction: number) => boolean;
   camera: THREE.Camera | (() => THREE.Camera);
-  size: { height: number };
+  size: { height: number } | (() => { height: number });
   // Canvas element bounds for screen → NDC/box projection.
   rect: () => { left: number; top: number; width: number; height: number };
 }
@@ -36,7 +37,7 @@ export function makeDispatch(
   canvasIntents: ReadonlyMap<Intent['kind'], CanvasIntentHandlerDef>,
 ): (intent: Intent) => void {
   const { client, db, map, heights } = env;
-  const { width: mapWidth, height: mapHeight } = map.grid;
+  const { width: mapWidth, height: mapHeight, ramps } = map.grid;
   const raycaster = new THREE.Raycaster();
   const camOrGetter = env.camera;
   const getCamera: () => THREE.Camera =
@@ -65,7 +66,7 @@ export function makeDispatch(
   };
 
   const groundAt = (sx: number, sy: number): { x: number; y: number } | null => {
-    return pickGround(rayAt(sx, sy), heights, mapWidth, mapHeight);
+    return pickGround(rayAt(sx, sy), heights, mapWidth, mapHeight, undefined, ramps);
   };
 
   // Screen-pixel projection of a world point (box selection), checking frustum Z depth.
@@ -75,7 +76,11 @@ export function makeDispatch(
     elevOffset = 0,
   ): { x: number; y: number; inFront: boolean } => {
     const rect = env.rect();
-    const v = new THREE.Vector3(x, terrainY(heights, mapWidth, mapHeight, x, y) + elevOffset, y);
+    const v = new THREE.Vector3(
+      x,
+      terrainY(heights, mapWidth, mapHeight, x, y, ramps) + elevOffset,
+      y,
+    );
     v.project(getCamera());
     return {
       x: ((v.x + 1) / 2) * rect.width + rect.left,
@@ -100,6 +105,17 @@ export function makeDispatch(
     switch (intent.kind) {
       case 'camera.zoom': {
         const cam = useCameraStore.getState();
+        // While CameraRig is blending between 3D perspective and 2D ortho (or
+        // on the frame immediately after a mode flip), live rays use the
+        // transitioning camera rather than settled target-mode math; zoom
+        // smoothly around the current center to avoid erratic anchor drift.
+        const settled =
+          (cam.mode === 'tactical' && cameraTransitionState.blend >= 1 - 1e-3) ||
+          (cam.mode === 'spectate' && cameraTransitionState.blend <= 1e-3);
+        if (!settled) {
+          cam.zoomToward(intent.delta, null);
+          return;
+        }
         const ground = groundAt(intent.x, intent.y);
         const rect = env.rect();
         const ndcX = rect.width > 0 ? ((intent.x - rect.left) / rect.width) * 2 - 1 : 0;
@@ -109,7 +125,9 @@ export function makeDispatch(
         const localSmoothY = sampleCameraElevation(elevField, cam.center.x, cam.center.y);
         const centerY = spectateFocusElevation(cam.zoom, elevField.baseY, localSmoothY);
         const planeY =
-          ground !== null ? terrainY(heights, mapWidth, mapHeight, ground.x, ground.y) : centerY;
+          ground !== null
+            ? terrainY(heights, mapWidth, mapHeight, ground.x, ground.y, ramps)
+            : centerY;
         cam.zoomToward(intent.delta, ground, {
           ndcX,
           ndcY,
@@ -127,7 +145,7 @@ export function makeDispatch(
         const g = groundAt(intent.x, intent.y);
         const cam = useCameraStore.getState();
         if (g !== null) {
-          panPlaneY = terrainY(heights, mapWidth, mapHeight, g.x, g.y);
+          panPlaneY = terrainY(heights, mapWidth, mapHeight, g.x, g.y, ramps);
         } else {
           const elevField = getCameraElevationField(heights, mapWidth, mapHeight);
           panPlaneY = spectateFocusElevation(
@@ -156,7 +174,9 @@ export function makeDispatch(
             dy *= s;
           }
         } else {
-          const cpp = extent / Math.max(1, env.size.height);
+          const rectH = env.rect().height;
+          const fallbackH = typeof env.size === 'function' ? env.size().height : env.size.height;
+          const cpp = extent / Math.max(1, rectH > 0 ? rectH : fallbackH);
           const fallback = rotatePanVector(
             { x: (intent.prevX - intent.x) * cpp, y: (intent.prevY - intent.y) * cpp },
             cam.yaw,

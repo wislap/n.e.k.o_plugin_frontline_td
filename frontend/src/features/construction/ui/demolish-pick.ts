@@ -16,15 +16,18 @@ import { classifyCancelSelection } from '../rules/index';
 import {
   RoadWorksChannel,
   STATE_BLUEPRINT,
+  STATE_SITE,
   STATE_WAITING,
   StructuresChannel,
   type ConstructionStructures,
   type RoadWorks,
 } from '../protocol';
+import { findPausedPlacementAt, type PausedPlacement } from './pause-plan';
 
 export interface DemolishPick {
   handle: number;
   refunds: { cargo: number; milli: number }[];
+  pausedDraftId?: number;
 }
 
 // Own structure whose footprint contains (x, y) — also used by
@@ -122,59 +125,102 @@ export function pickDemolishableByRay(
   snapshot: Snapshot | null,
   observer: number,
   radius = 0.6,
+  pausedPlacements?: readonly PausedPlacement[],
+  ramps?: ArrayLike<number>,
 ): DemolishPick | null {
   const structures = readChannel(snapshot, StructuresChannel);
   const roadWorks = readChannel(snapshot, RoadWorksChannel);
   const nRay = normalizeRay(ray);
-  if (nRay !== null && structures !== null) {
-    const maxT = groundMaxT(nRay, groundHit, heights, mapDims, heightStep);
+  if (nRay !== null) {
+    const maxT = groundMaxT(nRay, groundHit, heights, mapDims, heightStep, ramps);
     let bestT = Infinity;
     let bestPick: DemolishPick | null = null;
-    for (let i = 0; i < structures.handles.length; i++) {
-      if ((structures.faction[i] ?? 0) !== observer) {
-        continue;
+    if (structures !== null) {
+      for (let i = 0; i < structures.handles.length; i++) {
+        if ((structures.faction[i] ?? 0) !== observer) {
+          continue;
+        }
+        const handle = structures.handles[i] ?? 0;
+        const result = classifyCancelSelection(
+          db,
+          structures,
+          roadWorks,
+          observer,
+          [handle],
+          snapshot,
+        );
+        if (result.cancellable.length === 0) {
+          continue;
+        }
+        const kind = db.structures.byIndex(structures.kind[i] ?? 0);
+        if (kind === undefined) {
+          continue;
+        }
+        const sx = structures.x[i] ?? 0;
+        const sy = structures.y[i] ?? 0;
+        const baseY = surfaceHeightAt(
+          heights,
+          mapDims.width,
+          mapDims.height,
+          sx + kind.footprint.w / 2,
+          sy + kind.footprint.h / 2,
+          heightStep,
+          ramps,
+        );
+        const state = structures.state[i] ?? 0;
+        const full = kind.visual.height;
+        const boxHeight =
+          state === STATE_BLUEPRINT || state === STATE_WAITING
+            ? full * 0.5
+            : state === STATE_SITE
+              ? Math.max(0.35, full * ((structures.progressBp[i] ?? 0) / 10000))
+              : full;
+        const t = rayAabbHitT(
+          nRay,
+          sx,
+          baseY,
+          sy,
+          sx + kind.footprint.w,
+          baseY + Math.max(0.3, boxHeight),
+          sy + kind.footprint.h,
+        );
+        if (t !== null && t <= maxT && t < bestT) {
+          bestT = t;
+          bestPick = { handle, refunds: result.refunds };
+        }
       }
-      const handle = structures.handles[i] ?? 0;
-      const result = classifyCancelSelection(
-        db,
-        structures,
-        roadWorks,
-        observer,
-        [handle],
-        snapshot,
-      );
-      if (result.cancellable.length === 0) {
-        continue;
-      }
-      const kind = db.structures.byIndex(structures.kind[i] ?? 0);
-      if (kind === undefined) {
-        continue;
-      }
-      const sx = structures.x[i] ?? 0;
-      const sy = structures.y[i] ?? 0;
-      const baseY = surfaceHeightAt(
-        heights,
-        mapDims.width,
-        mapDims.height,
-        sx + kind.footprint.w / 2,
-        sy + kind.footprint.h / 2,
-        heightStep,
-      );
-      const state = structures.state[i] ?? 0;
-      const full = kind.visual.height;
-      const boxHeight = state === STATE_BLUEPRINT || state === STATE_WAITING ? full * 0.5 : full;
-      const t = rayAabbHitT(
-        nRay,
-        sx,
-        baseY,
-        sy,
-        sx + kind.footprint.w,
-        baseY + Math.max(0.3, boxHeight),
-        sy + kind.footprint.h,
-      );
-      if (t !== null && t <= maxT && t < bestT) {
-        bestT = t;
-        bestPick = { handle, refunds: result.refunds };
+    }
+    if (pausedPlacements !== undefined) {
+      for (const p of pausedPlacements) {
+        if (p.flushed) {
+          continue;
+        }
+        const kind = db.structures.byId(p.kindId);
+        if (kind === undefined) {
+          continue;
+        }
+        const baseY = surfaceHeightAt(
+          heights,
+          mapDims.width,
+          mapDims.height,
+          p.x + p.w / 2,
+          p.y + p.h / 2,
+          heightStep,
+          ramps,
+        );
+        const t = rayAabbHitT(
+          nRay,
+          p.x,
+          baseY,
+          p.y,
+          p.x + p.w,
+          baseY + Math.max(0.35, kind.visual.height),
+          p.y + p.h,
+        );
+        if (t !== null && t <= maxT && t < bestT) {
+          bestT = t;
+          bestPick = { handle: -1, refunds: [], pausedDraftId: p.id };
+        }
       }
     }
     if (bestPick !== null) {
@@ -182,7 +228,18 @@ export function pickDemolishableByRay(
     }
   }
 
-  return groundHit !== null
-    ? pickDemolishableAt(db, snapshot, observer, groundHit.x, groundHit.y, radius)
-    : null;
+  if (groundHit === null) {
+    return null;
+  }
+  const livePick = pickDemolishableAt(db, snapshot, observer, groundHit.x, groundHit.y, radius);
+  if (livePick !== null) {
+    return livePick;
+  }
+  if (pausedPlacements !== undefined) {
+    const draft = findPausedPlacementAt(pausedPlacements, groundHit.x, groundHit.y);
+    if (draft !== null) {
+      return { handle: -1, refunds: [], pausedDraftId: draft.id };
+    }
+  }
+  return null;
 }

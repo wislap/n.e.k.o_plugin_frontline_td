@@ -236,4 +236,27 @@ describe('installGpuInstrumentation perObject gate', () => {
     instr.uninstall();
     expect(Reflect.get(pass, 'render')).toBe(passRender);
   });
+
+  it('restores and releases replaced composer passes on rebuild', () => {
+    const { renderer, composer, pass, passRender } = createFakeRendererAndGl();
+    const scene = new THREE.Scene();
+
+    const instr = installGpuInstrumentation(renderer, () => composer, scene);
+    expect(Reflect.get(pass, 'render')).not.toBe(passRender);
+
+    // Replace composer pass list (simulating debug-toggle composer rebuild).
+    const pass2Render = vi.fn();
+    const pass2 = { name: 'Pass2', render: pass2Render };
+    composer.passes.splice(0, composer.passes.length, pass2 as unknown as Pass);
+
+    instr.beginFrame();
+    instr.endFrame();
+
+    // Old pass is restored immediately and new pass is wrapped.
+    expect(Reflect.get(pass, 'render')).toBe(passRender);
+    expect(Reflect.get(pass2, 'render')).not.toBe(pass2Render);
+
+    instr.uninstall();
+    expect(Reflect.get(pass2, 'render')).toBe(pass2Render);
+  });
 });

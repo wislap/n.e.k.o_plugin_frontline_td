@@ -282,25 +282,30 @@ export function createThemedTerrainMaterial(
             * step(0.0, vTerWorld.z) * step(vTerWorld.z, uMapSize.y);
           float oreCell = step(0.5, texture2D(uSurfaceMap, (tacCell + 0.5) / uMapSize).r) * tacIn;
           if (oreCell > 0.5) {
-            vec2 cf = fract(vTerWorld.xz);
-            vec2 fw = max(fwidth(vTerWorld.xz) * 1.6, vec2(0.03));
-            float nW = step(1.0, tacCell.x)
-              * step(0.5, texture2D(uSurfaceMap, (tacCell + vec2(-0.5, 0.5)) / uMapSize).r);
-            float nE = step(tacCell.x + 1.5, uMapSize.x)
-              * step(0.5, texture2D(uSurfaceMap, (tacCell + vec2(1.5, 0.5)) / uMapSize).r);
-            float nN = step(1.0, tacCell.y)
-              * step(0.5, texture2D(uSurfaceMap, (tacCell + vec2(0.5, -0.5)) / uMapSize).r);
-            float nS = step(tacCell.y + 1.5, uMapSize.y)
-              * step(0.5, texture2D(uSurfaceMap, (tacCell + vec2(0.5, 1.5)) / uMapSize).r);
-            float tacRim = max(
-              max((1.0 - nW) * (1.0 - smoothstep(0.0, fw.x * 1.4, cf.x)),
-                  (1.0 - nE) * (1.0 - smoothstep(0.0, fw.x * 1.4, 1.0 - cf.x))),
-              max((1.0 - nN) * (1.0 - smoothstep(0.0, fw.y * 1.4, cf.y)),
-                  (1.0 - nS) * (1.0 - smoothstep(0.0, fw.y * 1.4, 1.0 - cf.y)))
-            );
-            float hatch = smoothstep(0.38, 0.5, abs(fract((vTerWorld.x + vTerWorld.z) * 1.5) - 0.5));
-            vec3 tacOreFill = mix(vec3(0.145, 0.12, 0.072), vec3(0.195, 0.158, 0.085), hatch);
-            tacCol = mix(tacOreFill, vec3(0.68, 0.48, 0.13), tacRim * 0.88);
+            float oreFogG = texture2D(uFtdFogMap, (tacCell + 0.5) / uFtdFogMapSize).g;
+            float oreExplored = 1.0 - smoothstep(0.60, 0.78, oreFogG);
+            if (oreExplored > 0.001) {
+              vec2 cf = fract(vTerWorld.xz);
+              vec2 fw = max(fwidth(vTerWorld.xz) * 1.6, vec2(0.03));
+              float nW = step(1.0, tacCell.x)
+                * step(0.5, texture2D(uSurfaceMap, (tacCell + vec2(-0.5, 0.5)) / uMapSize).r);
+              float nE = step(tacCell.x + 1.5, uMapSize.x)
+                * step(0.5, texture2D(uSurfaceMap, (tacCell + vec2(1.5, 0.5)) / uMapSize).r);
+              float nN = step(1.0, tacCell.y)
+                * step(0.5, texture2D(uSurfaceMap, (tacCell + vec2(0.5, -0.5)) / uMapSize).r);
+              float nS = step(tacCell.y + 1.5, uMapSize.y)
+                * step(0.5, texture2D(uSurfaceMap, (tacCell + vec2(0.5, 1.5)) / uMapSize).r);
+              float tacRim = max(
+                max((1.0 - nW) * (1.0 - smoothstep(0.0, fw.x * 1.4, cf.x)),
+                    (1.0 - nE) * (1.0 - smoothstep(0.0, fw.x * 1.4, 1.0 - cf.x))),
+                max((1.0 - nN) * (1.0 - smoothstep(0.0, fw.y * 1.4, cf.y)),
+                    (1.0 - nS) * (1.0 - smoothstep(0.0, fw.y * 1.4, 1.0 - cf.y)))
+              );
+              float hatch = smoothstep(0.38, 0.5, abs(fract((vTerWorld.x + vTerWorld.z) * 1.5) - 0.5));
+              vec3 tacOreFill = mix(vec3(0.145, 0.12, 0.072), vec3(0.195, 0.158, 0.085), hatch);
+              vec3 tacOreCol = mix(tacOreFill, vec3(0.68, 0.48, 0.13), tacRim * 0.88);
+              tacCol = mix(tacCol, tacOreCol, oreExplored);
+            }
           }
           gl_FragColor.rgb = mix(gl_FragColor.rgb, tacCol, uInfo2D);
           gl_FragColor.rgb = ftdCoverApply(gl_FragColor.rgb, vTerWorld.xz);
