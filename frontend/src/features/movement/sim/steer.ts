@@ -6,7 +6,11 @@ import { MILLI, TICKS_PER_SECOND, type EntityId } from '../../../core/index';
 import type { ComponentWriter, SystemContext, WriteView } from '../../../kernel/index';
 import { MoveSpeed } from '../protocol';
 import type { PathingApi } from '../../pathing/sim/index';
-import { clearanceTierForRadius, type ClearanceTier } from '../../terrain/rules/index';
+import {
+  clearanceAnchorCell,
+  clearanceTierForRadius,
+  type ClearanceTier,
+} from '../../terrain/rules/index';
 import type { TerrainApi } from '../../terrain/sim/index';
 import { FormationGuide, MoveTarget, Mover, Position, RouteFollow } from './components';
 import { clearFormationGuide, releaseHeldGoal } from './intents';
@@ -166,13 +170,25 @@ export function effectiveMoveSpeed(
 
 // Held unit (active === 2): deadband prevents separation oscillation;
 // steer smoothly back toward the slot when pushed outside it. Writes the
-// velocity directly.
+// velocity directly. Clears the hold when the slot itself becomes blocked
+// or unwalkable from the unit's position so squads can re-resolve it.
 function steerHolding(frame: SteerFrame, unit: SteerUnit): void {
   const { ctx, terrain, vel, maxScx, maxScy } = frame;
-  const { id, px, py, dx, dy, dist } = unit;
+  const { id, px, py, tx, ty, dx, dy, dist, cls, tier } = unit;
+  if (
+    !terrain.inBounds(Math.floor(tx), Math.floor(ty)) ||
+    !terrain.passable(clearanceAnchorCell(tx, tier), clearanceAnchorCell(ty, tier), cls, tier)
+  ) {
+    stopUnit(frame, unit);
+    return;
+  }
   if (dist <= HOLD_DEADBAND_DIST) {
     vel.x[id] = 0;
     vel.y[id] = 0;
+    return;
+  }
+  if (!lineWalkable(terrain, cls, px, py, tx, ty, tier)) {
+    stopUnit(frame, unit);
     return;
   }
   const scx = Math.min(maxScx, Math.max(0, Math.floor(px)));
@@ -210,25 +226,26 @@ function pickDirection(frame: SteerFrame, unit: SteerUnit): boolean {
     unit.picked = true;
     return true;
   }
-  if (
-    (routeActive[id] as number) === 1 &&
-    steerRouteFollow(routes, terrain, frame.routeOut, id, px, py, cls, tier, rs)
-  ) {
-    if (directLine && dist > 1e-6) {
-      const rLen = Math.sqrt(rs.dx * rs.dx + rs.dy * rs.dy);
-      const tFade = (DIRECT_DIST - dist) / (DIRECT_DIST - DIRECT_SLOT_DIST);
-      const rx = rLen > 1e-9 ? rs.dx / rLen : 0;
-      const ry = rLen > 1e-9 ? rs.dy / rLen : 0;
-      unit.dirX = rx + (dx / dist - rx) * tFade;
-      unit.dirY = ry + (dy / dist - ry) * tFade;
-      unit.approaching = dist <= ROUTE_APPROACH_DIST;
-    } else {
-      unit.dirX = rs.dx;
-      unit.dirY = rs.dy;
-      unit.approaching = false;
+  if ((routeActive[id] as number) === 1) {
+    const chain = routes.getChain(frame.routeOut.chain[id] as number);
+    const spineTier = chain !== undefined ? chain.tier : tier;
+    if (steerRouteFollow(routes, terrain, frame.routeOut, id, px, py, cls, spineTier, rs)) {
+      if (directLine && dist > 1e-6) {
+        const rLen = Math.sqrt(rs.dx * rs.dx + rs.dy * rs.dy);
+        const tFade = (DIRECT_DIST - dist) / (DIRECT_DIST - DIRECT_SLOT_DIST);
+        const rx = rLen > 1e-9 ? rs.dx / rLen : 0;
+        const ry = rLen > 1e-9 ? rs.dy / rLen : 0;
+        unit.dirX = rx + (dx / dist - rx) * tFade;
+        unit.dirY = ry + (dy / dist - ry) * tFade;
+        unit.approaching = dist <= ROUTE_APPROACH_DIST;
+      } else {
+        unit.dirX = rs.dx;
+        unit.dirY = rs.dy;
+        unit.approaching = false;
+      }
+      unit.picked = true;
+      return true;
     }
-    unit.picked = true;
-    return true;
   }
   if (directLine) {
     unit.dirX = dx;
@@ -462,6 +479,8 @@ export function makeSteer(
       unit.dy = dy;
       unit.dist = Math.sqrt(dx * dx + dy * dy);
       if (active === 2) {
+        unit.cls = moverCls[id] as number;
+        unit.tier = clearanceTierForRadius(moverRadius[id] as number);
         unit.speed = moverSpeed[id] as number;
         steerHolding(frame, unit);
         continue;
@@ -485,8 +504,10 @@ export function makeSteer(
       }
       const dirX = unit.dirX;
       const dirY = unit.dirY;
-      const approachingSlot = unit.approaching;
-      const len = approachingSlot ? unit.dist : Math.sqrt(dirX * dirX + dirY * dirY);
+      // Always normalize by the actual picked vector length: in the route
+      // approach band (DIRECT_SLOT_DIST < dist <= ROUTE_APPROACH_DIST),
+      // pickDirection emits a unit-scale blended vector with approaching=true.
+      const len = Math.sqrt(dirX * dirX + dirY * dirY);
       if (len <= 0) {
         velX[id] = 0;
         velY[id] = 0;

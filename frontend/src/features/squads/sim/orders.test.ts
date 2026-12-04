@@ -1006,4 +1006,127 @@ describe('squads AI', () => {
     w.sim.step();
     expect(squad(w, 2)?.members).toEqual([Number(recycled)]);
   });
+
+  it('guard stray recall returns to guard origin instead of dead enemy cell after engage (V-SK-01)', () => {
+    // 5-unit guard squad: 4 units sit right at guard origin (6, 10) while 1 unit
+    // sits at (19, 10) (> STRAY_DIST=10 from centroid ~8.6). A weak hostile spawns
+    // at (20, 10) inside guard radius=15, gets engaged (overwriting lastGoal to (20, 10)),
+    // and quickly dies. The stray at x~19 must return toward guard origin (6, 10),
+    // never oscillating around the dead enemy cell at x=20.
+    const weakEnemy = (comp: unknown, init: Record<string, number>) =>
+      comp === Health ? { ...init, hp: 500, max: 500, baseMax: 500 } : init;
+    const w = world({
+      factions: [1, 2],
+      entities: [
+        { parts: robotInit(ROBOT, 6, 9), faction: 1 },
+        { parts: robotInit(ROBOT, 6, 10), faction: 1 },
+        { parts: robotInit(ROBOT, 6, 11), faction: 1 },
+        { parts: robotInit(ROBOT, 7, 10), faction: 1 },
+        { parts: robotInit(ROBOT, 19, 10), faction: 1 },
+        { parts: robotInit(ROBOT, 20, 10, weakEnemy), faction: F2 },
+      ],
+    });
+    w.issue('frontline_td:squads.create', {
+      units: [0, 1, 2, 3, 4].map((i) => Number(w.handles[i])),
+    });
+    w.issue('frontline_td:squads.order', { squad: 1, kind: 'guard', x: 6, y: 10, radius: 15 });
+    run(w, 250);
+
+    // Enemy is dead and the far unit (index 4) has returned near the guard origin (x ~ 6).
+    expect(w.hp(5)).toBe(-1);
+    expect(w.pos(4).x).toBeLessThan(11);
+  });
+
+  it('blocked advance with no retarget does not march strays to (0,0) and rejects OOB orders (H-MC-08)', () => {
+    // Wall completely seals x=20 so advance to (25, 10) is unreachable with no hostile structures.
+    // Two spread-out members (> STRAY_DIST apart) must stay put instead of marching to (0, 0).
+    const rows = Array.from({ length: 20 }, () => '.'.repeat(20) + '#' + '.'.repeat(9));
+    const w = world({
+      rows,
+      entities: [
+        { parts: robotInit(ROBOT, 10, 4), faction: 1 },
+        { parts: robotInit(ROBOT, 10, 17), faction: 1 },
+      ],
+    });
+    createAll(w);
+    // Out-of-bounds SquadsOrder & SquadsGather must be rejected cleanly.
+    w.issue('frontline_td:squads.order', { squad: 1, kind: 'advance', x: -5, y: 10 });
+    w.issue('frontline_td:squads.gather', {
+      squad: 1,
+      x: 5,
+      y: 5,
+      launchTick: 100,
+      targetX: 999,
+      targetY: 5,
+    });
+    run(w, 2);
+    expect(squad(w)?.order.kind).toBe('idle');
+
+    // Now issue valid blocked advance to (25, 10): no retarget exists, so squad holds and
+    // neither member marches toward (0, 0).
+    w.issue('frontline_td:squads.order', { squad: 1, kind: 'advance', x: 25, y: 10 });
+    run(w, 120);
+    expect(squad(w)?.phase).toBe('holding');
+    expect(w.pos(0).x).toBeGreaterThan(8);
+    expect(w.pos(1).x).toBeGreaterThan(8);
+  });
+
+  it('releases FormationGuide on SquadsDisband, idle SquadsAssign, and 2->1 member drop (H-MC-07)', () => {
+    const db = loadContent();
+    const raider = db.units.byId('frontline_td:raider');
+    expect(raider).toBeDefined();
+    if (raider === undefined) {
+      return;
+    }
+    const readGuides = (worldRef: World): number[] => {
+      const saved = worldRef.sim.serialize() as {
+        entities: {
+          data: Record<string, Record<string, Record<string, number>>>;
+        };
+      };
+      return Object.values(saved.entities.data).map(
+        (c) => c['frontline_td:movement.formation_guide']?.['active'] ?? 0,
+      );
+    };
+
+    // Case 1: SquadsDisband clears active FormationGuide on members.
+    const wDisband = world({
+      entities: [
+        { parts: robotInit(ROBOT, 4, 10), faction: 1 },
+        { parts: robotInit(raider, 4, 11), faction: 1 },
+      ],
+    });
+    createAll(wDisband);
+    wDisband.issue('frontline_td:squads.order', { squad: 1, kind: 'advance', x: 26, y: 10 });
+    run(wDisband, 15);
+    expect(readGuides(wDisband).some((a) => a === 1)).toBe(true);
+    wDisband.issue('frontline_td:squads.disband', { squad: 1 });
+    run(wDisband, 3);
+    expect(readGuides(wDisband).every((a) => a === 0)).toBe(true);
+
+    // Case 2: SquadsAssign moving 1 member from a 2-unit guided squad to an idle squad
+    // clears FormationGuide on BOTH the moved member and the 1 remaining member.
+    const wAssign = world({
+      entities: [
+        { parts: robotInit(ROBOT, 4, 10), faction: 1 },
+        { parts: robotInit(raider, 4, 11), faction: 1 },
+        { parts: robotInit(ROBOT, 4, 4), faction: 1 },
+      ],
+    });
+    wAssign.issue('frontline_td:squads.create', {
+      units: [Number(wAssign.handles[0]), Number(wAssign.handles[1])],
+    });
+    wAssign.issue('frontline_td:squads.create', {
+      units: [Number(wAssign.handles[2])],
+    });
+    wAssign.issue('frontline_td:squads.order', { squad: 1, kind: 'advance', x: 26, y: 10 });
+    run(wAssign, 15);
+    expect(readGuides(wAssign).some((a) => a === 1)).toBe(true);
+    wAssign.issue('frontline_td:squads.assign', {
+      squad: 2,
+      units: [Number(wAssign.handles[1])],
+    });
+    run(wAssign, 3);
+    expect(readGuides(wAssign).every((a) => a === 0)).toBe(true);
+  });
 });

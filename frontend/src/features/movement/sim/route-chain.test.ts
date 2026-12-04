@@ -259,4 +259,36 @@ describe('route chains & spatial clustering (ADR 0056)', () => {
     }
     expect(simB.hash()).toBe(simA.hash());
   });
+
+  it('maintains cruise speed across the 3.8..4.6 route approach band without speed collapse (H-MC-03)', () => {
+    // Obstacle forces a route chain, then clear line of sight opens in the 3.8..4.6 approach band.
+    const rows = obstacleMap(32, 16, 12, 14, 5, 8);
+    const units = [
+      { x: 6, y: 6, speed: 0.125, radius: 0.35 },
+      { x: 6, y: 7, speed: 0.125, radius: 0.35 },
+      { x: 7, y: 6, speed: 0.125, radius: 0.35 },
+      { x: 7, y: 7, speed: 0.125, radius: 0.35 },
+    ];
+    const w = makeWorld(rows, units);
+    w.sim.submit(move(w.handles, 22, 6));
+
+    let bandSamples = 0;
+    let minBandSpeed = Infinity;
+    for (let t = 0; t < 300; t++) {
+      w.sim.step();
+      const p = w.pos(0);
+      const dx = 22.5 - p.x;
+      const dy = 6.5 - p.y;
+      const dist = Math.sqrt(dx * dx + dy * dy);
+      if (dist > 3.9 && dist <= 4.5 && w.active(0) === 1) {
+        const v = w.vel(0);
+        const spd = Math.sqrt(v.x * v.x + v.y * v.y);
+        bandSamples += 1;
+        minBandSpeed = Math.min(minBandSpeed, spd);
+      }
+    }
+    expect(bandSamples).toBeGreaterThan(0);
+    // Previously collapsed to ~0.03 (~24% of 0.125); must stay well above 0.085.
+    expect(minBandSpeed).toBeGreaterThan(0.085);
+  });
 });

@@ -264,4 +264,22 @@ describe('TerrainApi heavy clearance (tier = 1)', () => {
     expect(api.passable(0, 0, CLS, CLEARANCE_HEAVY)).toBe(true);
     expect(api.stepCost(0, 0, 1, 0, CLS, CLEARANCE_HEAVY)).toBe(10);
   });
+
+  it('keeps diagonal stepCost symmetric across ramp/cliff quads (checks all 4 orthogonal legs)', () => {
+    // 2x2 quad: (0,0) is a ramp at h=0, (1,0) and (0,1) are flat h=0 (not ramps),
+    // and (1,1) is an un-ramped cliff plateau at h=1.
+    // Stepping (0,0)->(1,1) must be rejected because flanks (1,0)->(1,1) and (0,1)->(1,1)
+    // are impassable cliffs, matching the reverse (1,1)->(0,0) = -1.
+    const api = createTerrainApi(makeGrid([0, 0, 0, 1], [1, 0, 0, 0], [0, 0, 0, 0], 2), SURFACES);
+    expect(api.stepCost(0, 0, 1, 1, CLS, CLEARANCE_STANDARD)).toBe(-1);
+    expect(api.stepCost(1, 1, 0, 0, CLS, CLEARANCE_STANDARD)).toBe(-1);
+
+    // When both flanks are ramps, all 4 orthogonal legs are passable so diagonal is symmetric.
+    const ramped = createTerrainApi(
+      makeGrid([0, 0, 0, 1], [1, 1, 1, 0], [0, 0, 0, 0], 2),
+      SURFACES,
+    );
+    expect(ramped.stepCost(0, 0, 1, 1, CLS, CLEARANCE_STANDARD)).toBe(14);
+    expect(ramped.stepCost(1, 1, 0, 0, CLS, CLEARANCE_STANDARD)).toBe(14);
+  });
 });

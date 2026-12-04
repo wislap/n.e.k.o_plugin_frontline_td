@@ -544,23 +544,34 @@ export function createCombatModule(): CombatModule {
 
       // Inspector: hp, weapon ready/target, cost cargo stock.
       builder.inspector(COMBAT_INSPECTOR_ID, (ctx, id) => {
-        if (!ctx.has(Health, id) && !ctx.has(Weapon, id)) {
+        const hasHealth = ctx.has(Health, id);
+        const hasWeapon = ctx.has(Weapon, id);
+        if (!hasHealth && !hasWeapon) {
           return null;
         }
         const h = ctx.read(Health);
         const wp = ctx.read(Weapon);
         const store = ctx.read(CargoStore);
-        const base = {
-          hp: h.hp[id] ?? 0,
-          max: h.max[id] ?? 0,
-        };
-        if (ctx.has(Weapon, id)) {
+        const base = hasHealth
+          ? {
+              hp: h.hp[id] ?? 0,
+              max: h.max[id] ?? 0,
+            }
+          : {
+              hp: 0,
+              max: 0,
+            };
+        if (hasWeapon) {
           const costCargo = wp.costCargo[id] ?? FREE_COST_CARGO;
           let costStock = 0;
           if (costCargo !== FREE_COST_CARGO && ctx.has(CargoStore, id)) {
             for (let i = 0; i < CARGO_SLOTS; i++) {
-              if (sget(store, 'cargo', i, id) === costCargo) {
-                costStock += sget(store, 'amt', i, id);
+              if (
+                sget(store, 'cargo', i, id) === costCargo &&
+                (sget(store, 'flags', i, id) & (SLOT_SITE | SLOT_EXPORT)) === 0
+              ) {
+                const { amt: liveAmt } = readLiveSlot(ctx, store, i, id);
+                costStock += liveAmt;
               }
             }
           }

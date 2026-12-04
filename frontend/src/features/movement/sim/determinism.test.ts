@@ -15,10 +15,11 @@ const F1 = toFactionId(1);
 const F2 = toFactionId(2);
 const TICKS = 400;
 // This world installs terrain + pathing + movement + units only. Re-derived
-// for ADR 0067 (SubjectTags baked onto units + serialized kernel tag/domain
-// state in serializeState). Any further change to movement or those serialized
-// inputs legitimately changes the hash; update it in the same commit with the reason.
-const GOLDEN_HASH = 'dda3b084d99a113c';
+// after H-MC-01/H-MC-03/H-MC-06/H-MC-12d fixes (symmetric diagonal stepCost,
+// approach-band direction normalization, horizontal bucket bounds, and per-tick
+// velocity+push clamping). Any further change to movement or serialized inputs
+// legitimately changes the hash; update it in the same commit with the reason.
+const GOLDEN_HASH = '3ebab5469f75e888';
 
 function makeSim() {
   const db = loadContent();

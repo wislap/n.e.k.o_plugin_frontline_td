@@ -30,6 +30,12 @@ const OVERTAKE_WRAP_FACTOR = 0.35;
 // Per-tick push clamp relative to unit base speed.
 const MAX_PUSH_SPEED_FACTOR = 1.15;
 const MIN_MAX_PUSH = 0.06;
+// Per-tick total velocity+push component cap: strictly < 1.0 so integrate's
+// single-cell stepCost/canStep never rejects a pushed unit for skipping 2 cells.
+const MAX_STEP_COMPONENT = 0.99;
+// Out-of-bounds bucket key stride (collision-free for |bx| < 524288).
+const OOB_KEY_STRIDE = 1048576;
+const OOB_KEY_BIAS = 524288;
 // Mass floor so zero-radius movers still yield deterministically.
 const MASS_EPS = 0.01;
 // Front-mover cone: |cos| above this threshold counts as "same direction";
@@ -103,16 +109,17 @@ export function makeSeparate(terrain: TerrainApi, velW: () => VelWriter) {
     // Insert in reverse slot order so singly-linked bucket traversal yields ascending slot order.
     for (let slot = count - 1; slot >= 0; slot--) {
       const id = ids[slot] as number;
-      const bx = Math.min(Math.floor((posX[id] as number) / BUCKET), bucketCols - 1);
+      const bx = Math.floor((posX[id] as number) / BUCKET);
       const by = Math.floor((posY[id] as number) / BUCKET);
-      const key = by * bucketCols + bx;
-      if (bx >= 0 && key >= 0 && key < totalBuckets) {
+      if (bx >= 0 && bx < bucketCols && by >= 0 && by < bucketRows) {
+        const key = by * bucketCols + bx;
         next[slot] = head[key] as number;
         head[key] = slot;
       } else {
         if (oobBuckets === null) {
           oobBuckets = new Map();
         }
+        const key = by * OOB_KEY_STRIDE + (bx + OOB_KEY_BIAS);
         let list = oobBuckets.get(key);
         if (list === undefined) {
           list = [];
@@ -302,15 +309,17 @@ export function makeSeparate(terrain: TerrainApi, velW: () => VelWriter) {
       const bx = Math.floor(ax / BUCKET);
       const by = Math.floor(ay / BUCKET);
       for (let n = 0; n < 9; n++) {
-        const nbKey = (by + (NB_DY[n] as number)) * bucketCols + bx + (NB_DX[n] as number);
-        if (nbKey >= 0 && nbKey < totalBuckets) {
+        const nbx = bx + (NB_DX[n] as number);
+        const nby = by + (NB_DY[n] as number);
+        if (nbx >= 0 && nbx < bucketCols && nby >= 0 && nby < bucketRows) {
+          const nbKey = nby * bucketCols + nbx;
           let other = head[nbKey] as number;
           while (other !== -1) {
             resolvePair(slot, other, a, ax, ay, ar, ma, fa, actA, vax, vay);
             other = next[other] as number;
           }
         } else if (oobBuckets !== null) {
-          const list = oobBuckets.get(nbKey);
+          const list = oobBuckets.get(nby * OOB_KEY_STRIDE + (nbx + OOB_KEY_BIAS));
           if (list !== undefined) {
             for (let j = 0; j < list.length; j++) {
               resolvePair(slot, list[j] ?? 0, a, ax, ay, ar, ma, fa, actA, vax, vay);
@@ -338,8 +347,10 @@ export function makeSeparate(terrain: TerrainApi, velW: () => VelWriter) {
         pxPush *= scale;
         pyPush *= scale;
       }
-      velWX[id] = (velWX[id] as number) + pxPush;
-      velWY[id] = (velWY[id] as number) + pyPush;
+      const nextVx = (velWX[id] as number) + pxPush;
+      const nextVy = (velWY[id] as number) + pyPush;
+      velWX[id] = Math.max(-MAX_STEP_COMPONENT, Math.min(MAX_STEP_COMPONENT, nextVx));
+      velWY[id] = Math.max(-MAX_STEP_COMPONENT, Math.min(MAX_STEP_COMPONENT, nextVy));
     }
   }
 

@@ -19,6 +19,9 @@ export function canStep(
   tx: number,
   ty: number,
 ): boolean {
+  if (tx < 0 || ty < 0 || tx >= terrain.width || ty >= terrain.height) {
+    return false;
+  }
   const tcx = clearanceAnchorCell(tx, tier);
   const tcy = clearanceAnchorCell(ty, tier);
   return (tcx === ccx && tcy === ccy) || terrain.stepCost(ccx, ccy, tcx, tcy, cls, tier) >= 0;
@@ -33,6 +36,12 @@ export function lineWalkable(
   y1: number,
   tier: ClearanceTier = CLEARANCE_STANDARD,
 ): boolean {
+  if (
+    !terrain.inBounds(Math.floor(x0), Math.floor(y0)) ||
+    !terrain.inBounds(Math.floor(x1), Math.floor(y1))
+  ) {
+    return false;
+  }
   let cx = clearanceAnchorCell(x0, tier);
   let cy = clearanceAnchorCell(y0, tier);
   const ex = clearanceAnchorCell(x1, tier);

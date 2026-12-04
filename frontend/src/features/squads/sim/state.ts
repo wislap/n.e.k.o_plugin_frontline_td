@@ -41,8 +41,8 @@ export interface Squad {
   strength: number;
   order: SquadOrder;
   phase: SquadPhase;
-  // Last goal the members were sent to (re-goal threshold 2 cells).
-  lastGoal: { x: number; y: number };
+  // Last goal the members were sent to (re-goal threshold 2 cells); undefined until assigned.
+  lastGoal?: { x: number; y: number };
   // Hostile handle a guard keeps chasing until it leaves the leash.
   engage?: number;
   // Last tick a blocked-route retarget ran (throttle: RETARGET_PERIOD).
@@ -51,6 +51,8 @@ export interface Squad {
   route?: number[];
   // Persistent role-ordered formation slots (ADR 0054).
   slots?: SquadSlot[];
+  // Live slot count baseline for 30% attrition rebuilds without dead-handle inflation.
+  slotBaseline?: number;
   // Cached advance heading for incremental reinforcement projection (ADR 0058).
   heading?: SquadHeading;
   // True while scalar FormationGuideIntent cruise caps are active on members.
@@ -77,11 +79,12 @@ interface SavedSquad {
   strength: number;
   order: Serializable;
   phase: string;
-  lastGoal: Serializable;
+  lastGoal?: Serializable;
   engage?: number;
   retarget?: number;
   route?: number[];
   slots?: Serializable;
+  slotBaseline?: number;
   heading?: Serializable;
   guideActive?: boolean;
   immediate?: boolean;
@@ -98,8 +101,10 @@ export function saveSquads(env: SquadsEnv): Serializable {
         strength: sq.strength,
         order: sq.order as unknown as Serializable,
         phase: sq.phase,
-        lastGoal: { ...sq.lastGoal },
       };
+      if (sq.lastGoal !== undefined) {
+        out.lastGoal = { ...sq.lastGoal };
+      }
       if (sq.tag !== undefined) {
         out.tag = sq.tag;
       }
@@ -114,6 +119,9 @@ export function saveSquads(env: SquadsEnv): Serializable {
       }
       if (sq.slots !== undefined) {
         out.slots = sq.slots.map((s) => ({ ...s }));
+      }
+      if (sq.slotBaseline !== undefined) {
+        out.slotBaseline = sq.slotBaseline;
       }
       if (sq.heading !== undefined) {
         out.heading = { ...sq.heading };
@@ -134,7 +142,7 @@ export function loadSquads(env: SquadsEnv, data: Serializable): void {
   env.next = saved.next;
   env.squads = new Map(
     saved.squads.map((sq) => {
-      const lastGoal = sq.lastGoal as unknown as { x: number; y: number };
+      const lastGoal = sq.lastGoal as unknown as { x: number; y: number } | undefined;
       return [
         sq.id,
         {
@@ -144,7 +152,7 @@ export function loadSquads(env: SquadsEnv, data: Serializable): void {
           strength: sq.strength,
           order: { ...(sq.order as unknown as SquadOrder) },
           phase: sq.phase as SquadPhase,
-          lastGoal: { x: lastGoal.x, y: lastGoal.y },
+          ...(lastGoal !== undefined ? { lastGoal: { x: lastGoal.x, y: lastGoal.y } } : {}),
           ...(sq.tag !== undefined ? { tag: sq.tag } : {}),
           ...(sq.engage !== undefined ? { engage: sq.engage } : {}),
           ...(sq.retarget !== undefined ? { retarget: sq.retarget } : {}),
@@ -152,6 +160,7 @@ export function loadSquads(env: SquadsEnv, data: Serializable): void {
           ...(sq.slots !== undefined
             ? { slots: (sq.slots as unknown as SquadSlot[]).map((s) => ({ ...s })) }
             : {}),
+          ...(sq.slotBaseline !== undefined ? { slotBaseline: sq.slotBaseline } : {}),
           ...(sq.heading !== undefined
             ? { heading: { ...(sq.heading as unknown as SquadHeading) } }
             : {}),

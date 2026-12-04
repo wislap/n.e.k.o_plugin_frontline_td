@@ -4,6 +4,7 @@ import type { PathingApi } from '../../pathing/sim/index';
 import {
   CLEARANCE_HEAVY,
   CLEARANCE_STANDARD,
+  HEAVY_COVER_OFFSETS,
   clearanceAnchorCell,
   clearanceAnchorCenter,
   clearanceTierForRadius,
@@ -17,13 +18,6 @@ const HEAVY_TIER = CLEARANCE_HEAVY;
 
 const INTENT_SNAP_RING = 32;
 export const COMMAND_SNAP_RING = 3;
-
-const HEAVY_COVER_OFFSETS: readonly [number, number][] = [
-  [0, 0],
-  [1, 0],
-  [0, 1],
-  [1, 1],
-];
 
 export interface MoveGroup {
   cls: number;

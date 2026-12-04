@@ -126,6 +126,12 @@ export function createPathingModule(
   // Derived caches (never serialized).
   const pools = createEikonalPools();
   const fieldSlots: (GoalField | undefined)[] = [];
+  // 1-tick deferred GoalField eviction cache: released fields stay reusable
+  // across same-tick probe/intent handoffs and 1-unit re-orders before returning
+  // to the pool on the following tick's cleanup sweep.
+  const MAX_PARKED_FIELDS = 16;
+  let parkedFields = new Map<number, GoalField>();
+  let expiringFields = new Map<number, GoalField>();
   const totalSlots = classCount * TIER_COUNT;
   const slotCaches: (SlotCache | undefined)[] = Array.from({ length: totalSlots }, () => undefined);
   const scratch: Direction = { dx: 0, dy: 0 };
@@ -144,6 +150,64 @@ export function createPathingModule(
     return sc;
   }
 
+  function parkField(key: number, field: GoalField): void {
+    const prev = parkedFields.get(key);
+    if (prev !== undefined) {
+      releaseGoalField(pools, prev);
+      parkedFields.delete(key);
+    }
+    const prevExp = expiringFields.get(key);
+    if (prevExp !== undefined) {
+      releaseGoalField(pools, prevExp);
+      expiringFields.delete(key);
+    }
+    if (parkedFields.size >= MAX_PARKED_FIELDS) {
+      const oldest = parkedFields.entries().next();
+      if (!oldest.done) {
+        releaseGoalField(pools, oldest.value[1]);
+        parkedFields.delete(oldest.value[0]);
+      }
+    }
+    parkedFields.set(key, field);
+  }
+
+  function takeParkedField(key: number): GoalField | undefined {
+    const current = parkedFields.get(key);
+    if (current !== undefined) {
+      parkedFields.delete(key);
+      return current;
+    }
+    const expiring = expiringFields.get(key);
+    if (expiring !== undefined) {
+      expiringFields.delete(key);
+      return expiring;
+    }
+    return undefined;
+  }
+
+  function recycleParkedFields(): void {
+    for (const field of parkedFields.values()) {
+      releaseGoalField(pools, field);
+    }
+    parkedFields.clear();
+    for (const field of expiringFields.values()) {
+      releaseGoalField(pools, field);
+    }
+    expiringFields.clear();
+  }
+
+  function sweepParkedFields(): void {
+    for (const field of expiringFields.values()) {
+      releaseGoalField(pools, field);
+    }
+    expiringFields.clear();
+    if (parkedFields.size > 0) {
+      const tmp = expiringFields;
+      expiringFields = parkedFields;
+      parkedFields = tmp;
+    }
+  }
+
   function recycleAllFields(): void {
     for (let i = 0; i < fieldSlots.length; i++) {
       const field = fieldSlots[i];
@@ -152,6 +216,7 @@ export function createPathingModule(
         fieldSlots[i] = undefined;
       }
     }
+    recycleParkedFields();
   }
 
   function resetCaches(): void {
@@ -168,8 +233,12 @@ export function createPathingModule(
   function ensureGoalField(goalId: number, goal: Goal): GoalField {
     let field = fieldSlots[goalId];
     if (field === undefined) {
-      const sc = ensureSlotCache(goal.cls, goal.tier);
-      field = acquireGoalField(pools, terrain, sc, goal.x, goal.y, goal.cls, goal.tier);
+      const key = goalKey(goal.x, goal.y, goal.cls, goal.tier);
+      field = takeParkedField(key);
+      if (field === undefined) {
+        const sc = ensureSlotCache(goal.cls, goal.tier);
+        field = acquireGoalField(pools, terrain, sc, goal.x, goal.y, goal.cls, goal.tier);
+      }
       fieldSlots[goalId] = field;
     }
     return field;
@@ -299,9 +368,11 @@ export function createPathingModule(
   }
 
   function acquireGoal(x: number, y: number, cls: number, tier: ClearanceTier = STD_TIER): number {
-    // Goals are cells: quantize so callers may pass entity positions.
-    const gx = Math.floor(x);
-    const gy = Math.floor(y);
+    // Goals are cells: quantize and clamp to valid grid bounds so out-of-bounds
+    // coordinates cannot collide across rows, classes, or clearance tiers in
+    // the flat goalKey space.
+    const gx = Math.max(0, Math.min(terrain.width - 1, Math.floor(x)));
+    const gy = Math.max(0, Math.min(terrain.height - 1, Math.floor(y)));
     const resolvedTier: ClearanceTier = tier === HEAVY_TIER ? HEAVY_TIER : STD_TIER;
     const key = goalKey(gx, gy, cls, resolvedTier);
     const existing = goalByKey.get(key);
@@ -327,12 +398,13 @@ export function createPathingModule(
     if (goal.refcount > 0) {
       return;
     }
+    const key = goalKey(goal.x, goal.y, goal.cls, goal.tier);
     goalSlots[goalId] = undefined;
-    goalByKey.delete(goalKey(goal.x, goal.y, goal.cls, goal.tier));
+    goalByKey.delete(key);
     const field = fieldSlots[goalId];
     if (field !== undefined) {
-      releaseGoalField(pools, field);
       fieldSlots[goalId] = undefined;
+      parkField(key, field);
     }
     // Lowest-free-id reuse: keep the free list sorted.
     const insertAt = freeIds.findIndex((f) => f > goalId);
@@ -532,6 +604,13 @@ export function createPathingModule(
   const module: SimModule = {
     id: 'frontline_td:pathing',
     install(builder) {
+      builder.system({
+        id: 'frontline_td:pathing.evict_fields',
+        phase: 'cleanup',
+        run() {
+          sweepParkedFields();
+        },
+      });
       builder.state('frontline_td:pathing.goals', {
         save(): Serializable {
           const entries: {

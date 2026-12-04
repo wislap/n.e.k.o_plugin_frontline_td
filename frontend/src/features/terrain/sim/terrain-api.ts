@@ -155,8 +155,14 @@ function buildApi(
     }
     const cost = costAt(bx, by, cls);
     if (dx === 1 && dy === 1) {
-      // No corner cutting: both orthogonal legs must be passable.
-      if (!edgePassable(ax, ay, bx, ay, cls) || !edgePassable(ax, ay, ax, by, cls)) {
+      // No corner cutting: all four orthogonal legs around the 2x2 quad must
+      // be passable so diagonal step cost and reachability are symmetric.
+      if (
+        !edgePassable(ax, ay, bx, ay, cls) ||
+        !edgePassable(ax, ay, ax, by, cls) ||
+        !edgePassable(bx, ay, bx, by, cls) ||
+        !edgePassable(ax, by, bx, by, cls)
+      ) {
         return -1;
       }
       return floorDiv(cost * DIAGONAL_SCALE_NUM, DIAGONAL_SCALE_DEN);

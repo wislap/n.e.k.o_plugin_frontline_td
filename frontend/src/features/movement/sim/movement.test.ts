@@ -15,6 +15,7 @@ import { makeGrid } from '../../../testing/index';
 import { createPathingModule } from '../../pathing/sim/index';
 import { createTerrainApi } from '../../terrain/sim/index';
 import { MoveSpeed as ProtocolMoveSpeed } from '../protocol';
+import { MoveTarget, Velocity } from './components';
 import { MoveSpeed, createMovementModule, effectiveMoveSpeed, moverComponents } from './index';
 import { F1, makeWorld, move, rejections, run } from './test-world';
 import type { SpawnUnit } from './test-world';
@@ -547,5 +548,104 @@ describe('movement', () => {
       simB.step();
     }
     expect(simB.hash()).toBe(simA.hash());
+  });
+
+  it('clears holding active=2 when the holding slot becomes dynamically blocked (H-MC-05)', () => {
+    const rows = Array.from({ length: 8 }, () => '.'.repeat(12));
+    const grid = makeGrid(rows);
+    const surfaces: ResolvedSurface[] = [
+      { id: contentId('a:g'), index: 0, costs: [10], speedBp: 10000, color: '#000000' },
+    ];
+    const terrain = createTerrainApi(grid, surfaces);
+    const pathing = createPathingModule(terrain, 1);
+    terrain.onBlockedChange((cells) => {
+      pathing.api.invalidateCells(cells);
+    });
+    const movement = createMovementModule(terrain, pathing.api);
+    let h0!: EntityHandle;
+    let h1!: EntityHandle;
+    const probeMod: SimModule = {
+      id: 'frontline_td:test.holding_obstructed',
+      install(builder) {
+        builder.onStart((ctx) => {
+          h0 = ctx.spawn([
+            [Faction, { id: 1 }],
+            [InWorld],
+            ...moverComponents(3.5, 3.5, 0.125, 0.35, 0),
+          ]);
+          h1 = ctx.spawn([
+            [Faction, { id: 1 }],
+            [InWorld],
+            ...moverComponents(4.5, 5.5, 0.125, 0.35, 0),
+          ]);
+        });
+        builder.probe('frontline_td:test.hold_a0', (ctx) => {
+          const id0 = ctx.resolve(h0);
+          return id0 === null ? -1 : (ctx.read(MoveTarget).active[id0] ?? -1);
+        });
+        builder.probe('frontline_td:test.hold_vx0', (ctx) => {
+          const id0 = ctx.resolve(h0);
+          return id0 === null ? -1 : (ctx.read(Velocity).x[id0] ?? -1);
+        });
+        builder.probe('frontline_td:test.hold_vy0', (ctx) => {
+          const id0 = ctx.resolve(h0);
+          return id0 === null ? -1 : (ctx.read(Velocity).y[id0] ?? -1);
+        });
+        builder.probe('frontline_td:test.hold_a1', (ctx) => {
+          const id1 = ctx.resolve(h1);
+          return id1 === null ? -1 : (ctx.read(MoveTarget).active[id1] ?? -1);
+        });
+      },
+    };
+    const config: SimConfig = {
+      seed: 1,
+      factions: [{ id: F1 }],
+      relations: [],
+      grid: { width: grid.width, height: grid.height },
+      rngStreams: [],
+      controllers: [],
+    };
+    const sim = createSimulation(config, [pathing.module, movement, probeMod]);
+    sim.submit(move([h0], 6, 3));
+    sim.submit(move([h1], 6, 5));
+    for (let t = 0; t < 80; t++) {
+      sim.step();
+    }
+    const readHold = () => {
+      const p = sim.probes();
+      return {
+        a0: p['frontline_td:test.hold_a0'] ?? -1,
+        vx0: p['frontline_td:test.hold_vx0'] ?? -1,
+        vy0: p['frontline_td:test.hold_vy0'] ?? -1,
+        a1: p['frontline_td:test.hold_a1'] ?? -1,
+      };
+    };
+    expect(readHold().a0).toBe(2);
+    expect(readHold().a1).toBe(2);
+
+    // Block h0's holding slot (6, 3); h1's slot (6, 5) stays passable.
+    terrain.setBlocked([{ x: 6, y: 3 }], true);
+    sim.step();
+    expect(readHold()).toEqual({ a0: 0, vx0: 0, vy0: 0, a1: 2 });
+  });
+
+  it('clamps combined velocity + separation push below 1 cell/tick so fast packed units never stall (H-MC-12d)', () => {
+    const rows = Array.from({ length: 6 }, () => '.'.repeat(24));
+    const w = makeWorld(rows, [
+      { x: 2, y: 2, radius: 0.35, speed: 0.85 },
+      { x: 2, y: 2, radius: 0.35, speed: 0.85 },
+    ]);
+    w.sim.submit(move(w.handles, 20, 2));
+    for (let t = 0; t < 40; t++) {
+      w.sim.step();
+      for (let i = 0; i < 2; i++) {
+        const v = w.vel(i);
+        expect(Math.abs(v.x)).toBeLessThanOrEqual(0.99 + 1e-9);
+        expect(Math.abs(v.y)).toBeLessThanOrEqual(0.99 + 1e-9);
+      }
+    }
+    // Both units made strong progress toward x=20 rather than stalling at x=2.
+    expect(w.pos(0).x).toBeGreaterThan(15);
+    expect(w.pos(1).x).toBeGreaterThan(15);
   });
 });

@@ -11,6 +11,7 @@ import { SquadMember } from './components';
 import type { SquadsDeps } from './deps';
 import { SQUAD_PERIOD, updateSquad } from './orders';
 import type { Squad, SquadsEnv } from './state';
+import { releaseGuideIfActive } from './transit';
 
 type MemberFields = { squad: 'u16' };
 
@@ -41,6 +42,9 @@ export function installSquadsUpdate(
           squad.members = squad.members.filter((m) => m !== h);
           if (squad.slots !== undefined) {
             squad.slots = squad.slots.filter((s) => s.handle !== h);
+          }
+          if (squad.members.length < 2) {
+            releaseGuideIfActive(ctx, squad);
           }
         }
         ctx.write(memberW).squad[id] = 0;

@@ -4,6 +4,7 @@
 import type { EntityHandle, EntityId, FactionId } from '../../../core/index';
 import type { ComponentWriter, SimBuilder, SystemContext } from '../../../kernel/index';
 import { Faction } from '../../../kernel/index';
+import { FormationGuideIntent } from '../../movement/protocol';
 import { Mover } from '../../movement/sim/index';
 import {
   CLEARANCE_HEAVY,
@@ -23,6 +24,7 @@ import { SquadMember } from './components';
 import type { Squad, SquadsEnv } from './state';
 import type { SquadsDeps } from './deps';
 import { traceRoute } from './routing';
+import { releaseGuideIfActive } from './transit';
 
 type MemberWriter = ComponentWriter<{ squad: 'u16' }>;
 
@@ -88,10 +90,25 @@ function removeFromSquad(
   if (squad === undefined) {
     return;
   }
-  const drop = new Set<number>(ids.map((id) => ctx.handleOf(id as EntityId) ?? id));
+  const droppedHandles: number[] = [];
+  for (const id of ids) {
+    const h = ctx.handleOf(id as EntityId);
+    if (h !== null) {
+      droppedHandles.push(Number(h));
+    }
+  }
+  const drop = new Set<number>(droppedHandles);
   squad.members = squad.members.filter((h) => !drop.has(h));
   if (squad.slots !== undefined) {
     squad.slots = squad.slots.filter((s) => !drop.has(s.handle));
+  }
+  if (squad.guideActive === true) {
+    if (droppedHandles.length > 0) {
+      ctx.emit(FormationGuideIntent, { units: droppedHandles, active: false });
+    }
+    if (squad.members.length < 2) {
+      releaseGuideIfActive(ctx, squad);
+    }
   }
   for (const id of ids) {
     writeMember(ctx, memberW, id, 0);
@@ -137,52 +154,67 @@ export function installSquadCommands(
   memberW: MemberWriter,
   deps: SquadsDeps,
 ): void {
-  builder.command(SquadsCreate, (ctx, payload, issuer) => {
-    const ids = validUnits(ctx, payload.units, issuer);
-    if (ids === null || ids.length === 0) {
-      ctx.reject(ids === null ? 'invalid_units' : 'no_units');
-      return;
-    }
-    const id = env.next++;
-    const squad: Squad = {
-      id,
-      faction: issuer,
-      ...(payload.tag !== undefined ? { tag: payload.tag } : {}),
-      members: [],
-      strength: payload.strength ?? ids.length,
-      order: { kind: 'idle', x: 0, y: 0, radius: 6 },
-      phase: 'holding',
-      lastGoal: { x: 0, y: 0 },
-    };
-    env.squads.set(id, squad);
-    addToSquad(memberW, env, ctx, squad, ids);
-  });
+  builder.command(
+    SquadsCreate,
+    (ctx, payload, issuer) => {
+      const ids = validUnits(ctx, payload.units, issuer);
+      if (ids === null || ids.length === 0) {
+        ctx.reject(ids === null ? 'invalid_units' : 'no_units');
+        return;
+      }
+      const id = env.next++;
+      const squad: Squad = {
+        id,
+        faction: issuer,
+        ...(payload.tag !== undefined ? { tag: payload.tag } : {}),
+        members: [],
+        strength: payload.strength ?? ids.length,
+        order: { kind: 'idle', x: 0, y: 0, radius: 6 },
+        phase: 'holding',
+      };
+      env.squads.set(id, squad);
+      addToSquad(memberW, env, ctx, squad, ids);
+    },
+    { emits: [FormationGuideIntent] },
+  );
 
-  builder.command(SquadsAssign, (ctx, payload, issuer) => {
-    const squad = env.squads.get(payload.squad);
-    if (squad === undefined || squad.faction !== issuer) {
-      ctx.reject('no_squad');
-      return;
-    }
-    const ids = validUnits(ctx, payload.units, issuer);
-    if (ids === null) {
-      ctx.reject('invalid_units');
-      return;
-    }
-    addToSquad(memberW, env, ctx, squad, ids);
-  });
+  builder.command(
+    SquadsAssign,
+    (ctx, payload, issuer) => {
+      const squad = env.squads.get(payload.squad);
+      if (squad === undefined || squad.faction !== issuer) {
+        ctx.reject('no_squad');
+        return;
+      }
+      const ids = validUnits(ctx, payload.units, issuer);
+      if (ids === null) {
+        ctx.reject('invalid_units');
+        return;
+      }
+      addToSquad(memberW, env, ctx, squad, ids);
+      if (squad.order.kind === 'idle') {
+        releaseGuideIfActive(ctx, squad);
+      }
+    },
+    { emits: [FormationGuideIntent] },
+  );
 
-  builder.command(SquadsDisband, (ctx, payload, issuer) => {
-    const squad = env.squads.get(payload.squad);
-    if (squad === undefined || squad.faction !== issuer) {
-      ctx.reject('no_squad');
-      return;
-    }
-    for (const id of memberIds(ctx, squad)) {
-      writeMember(ctx, memberW, id, 0);
-    }
-    env.squads.delete(payload.squad);
-  });
+  builder.command(
+    SquadsDisband,
+    (ctx, payload, issuer) => {
+      const squad = env.squads.get(payload.squad);
+      if (squad === undefined || squad.faction !== issuer) {
+        ctx.reject('no_squad');
+        return;
+      }
+      releaseGuideIfActive(ctx, squad);
+      for (const id of memberIds(ctx, squad)) {
+        writeMember(ctx, memberW, id, 0);
+      }
+      env.squads.delete(payload.squad);
+    },
+    { emits: [FormationGuideIntent] },
+  );
 
   builder.command(SquadsSetStrength, (ctx, payload, issuer) => {
     const squad = env.squads.get(payload.squad);
@@ -199,19 +231,34 @@ export function installSquadCommands(
       ctx.reject('no_squad');
       return;
     }
+    if (!deps.terrain.inBounds(Math.floor(payload.x), Math.floor(payload.y))) {
+      ctx.reject('invalid_target');
+      return;
+    }
     const radius = payload.kind === 'guard' ? (payload.radius ?? 6) : 0;
     squad.order = { kind: payload.kind, x: payload.x, y: payload.y, radius };
     squad.phase = 'moving';
     squad.immediate = true;
+    delete squad.engage;
+    delete squad.retarget;
+    delete squad.lastGoal;
     delete squad.route;
     delete squad.heading;
     delete squad.slots;
+    delete squad.slotBaseline;
   });
 
   builder.command(SquadsGather, (ctx, payload, issuer) => {
     const squad = env.squads.get(payload.squad);
     if (squad === undefined || squad.faction !== issuer) {
       ctx.reject('no_squad');
+      return;
+    }
+    if (
+      !deps.terrain.inBounds(Math.floor(payload.x), Math.floor(payload.y)) ||
+      !deps.terrain.inBounds(Math.floor(payload.targetX), Math.floor(payload.targetY))
+    ) {
+      ctx.reject('invalid_target');
       return;
     }
     squad.order = {
@@ -225,8 +272,12 @@ export function installSquadCommands(
     };
     squad.phase = 'moving';
     squad.immediate = true;
+    delete squad.engage;
+    delete squad.retarget;
+    delete squad.lastGoal;
     delete squad.heading;
     delete squad.slots;
+    delete squad.slotBaseline;
     // Store the predicted gather→target route (pathing descent
     // polyline, capped at 512 cells); the snapshot shows it and the
     // advance order follows it at launchTick.

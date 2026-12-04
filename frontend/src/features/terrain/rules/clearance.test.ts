@@ -3,6 +3,7 @@ import {
   CLEARANCE_HEAVY,
   CLEARANCE_STANDARD,
   CLEARANCE_TIERS,
+  HEAVY_COVER_OFFSETS,
   STANDARD_RADIUS_MAX,
   type ClearanceTier,
   clearanceAnchorCell,
@@ -57,5 +58,23 @@ describe('clearance rules', () => {
       clearanceAnchorCell(clearanceAnchorCenter(4, CLEARANCE_STANDARD), CLEARANCE_STANDARD),
     ).toBe(4);
     expect(clearanceAnchorCell(clearanceAnchorCenter(4, CLEARANCE_HEAVY), CLEARANCE_HEAVY)).toBe(4);
+  });
+
+  it('clamps negative and out-of-bounds heavy/standard anchors and exports heavy cover offsets', () => {
+    expect(clearanceAnchorCell(0, CLEARANCE_HEAVY)).toBe(0);
+    expect(clearanceAnchorCell(0.49, CLEARANCE_HEAVY)).toBe(0);
+    expect(clearanceAnchorCell(-2.5, CLEARANCE_HEAVY)).toBe(0);
+    expect(clearanceAnchorCell(-0.1, CLEARANCE_STANDARD)).toBe(0);
+    // Optional extent clamps to the rightmost legal anchor (extent - footprintSize).
+    expect(clearanceAnchorCell(15.9, CLEARANCE_STANDARD, 16)).toBe(15);
+    expect(clearanceAnchorCell(20, CLEARANCE_STANDARD, 16)).toBe(15);
+    expect(clearanceAnchorCell(15.9, CLEARANCE_HEAVY, 16)).toBe(14);
+    expect(clearanceAnchorCell(20, CLEARANCE_HEAVY, 16)).toBe(14);
+    expect(HEAVY_COVER_OFFSETS).toEqual([
+      [0, 0],
+      [1, 0],
+      [0, 1],
+      [1, 1],
+    ]);
   });
 });
