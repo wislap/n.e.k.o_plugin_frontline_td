@@ -65,6 +65,8 @@ function makeEnv(
   const client: SimClient = {
     start: vi.fn(),
     restart: vi.fn(),
+    stop: vi.fn(),
+    isRunning: () => true,
     submit,
     setSpeedIndex: vi.fn(),
     togglePause: vi.fn(),

@@ -66,20 +66,21 @@ describe('ThreatBanner selector & dedupe', () => {
   it('selects threat summary and preserves reference across equal summaries', () => {
     const worker = fakeWorker();
     const client = createSimClient(worker);
+    client.start({} as MatchSetup);
     const read = createSnapshotReader(client, selectThreat, sameThreat);
 
     expect(read()).toBeNull();
 
-    worker.emit({ kind: 'snapshot', snapshot: snapshotWithThreat(10, 100) });
+    worker.emit({ kind: 'snapshot', sessionId: 1, snapshot: snapshotWithThreat(10, 100) });
     const first = read();
     expect(first).toEqual({ count: 4, ticksLeft: 100 });
 
     // Same remaining ticks -> sameThreat holds -> cached reference preserved.
-    worker.emit({ kind: 'snapshot', snapshot: snapshotWithThreat(20, 100) });
+    worker.emit({ kind: 'snapshot', sessionId: 1, snapshot: snapshotWithThreat(20, 100) });
     expect(read()).toBe(first);
 
     // Remaining ticks changes -> returns updated summary.
-    worker.emit({ kind: 'snapshot', snapshot: snapshotWithThreat(20, 60) });
+    worker.emit({ kind: 'snapshot', sessionId: 1, snapshot: snapshotWithThreat(20, 60) });
     const updated = read();
     expect(updated).toEqual({ count: 4, ticksLeft: 60 });
     expect(updated).not.toBe(first);
@@ -94,10 +95,12 @@ describe('ThreatBanner markup', () => {
   it('renders threat banner, clears synchronously on client swap, and renders again on new threat', () => {
     const workerA = fakeWorker();
     const clientA = createSimClient(workerA);
-    workerA.emit({ kind: 'snapshot', snapshot: snapshotWithThreat(10, 100) });
+    clientA.start({} as MatchSetup);
+    workerA.emit({ kind: 'snapshot', sessionId: 1, snapshot: snapshotWithThreat(10, 100) });
 
     const workerB = fakeWorker();
     const clientB = createSimClient(workerB);
+    clientB.start({} as MatchSetup);
 
     const htmlA = renderToStaticMarkup(
       <ThreatBanner ctx={{ client: clientA } as unknown as HudContext} />,
@@ -111,14 +114,14 @@ describe('ThreatBanner markup', () => {
     expect(htmlSwap).toBe('');
 
     // Receiving a threat snapshot on clientB renders the new threat.
-    workerB.emit({ kind: 'snapshot', snapshot: snapshotWithThreat(20, 40) });
+    workerB.emit({ kind: 'snapshot', sessionId: 1, snapshot: snapshotWithThreat(20, 40) });
     const htmlB = renderToStaticMarkup(
       <ThreatBanner ctx={{ client: clientB } as unknown as HudContext} />,
     );
     expect(htmlB).toContain('hud.threat:4:00:02');
 
     // Snapshot with no threats renders empty.
-    workerB.emit({ kind: 'snapshot', snapshot: emptySnapshot(30) });
+    workerB.emit({ kind: 'snapshot', sessionId: 1, snapshot: emptySnapshot(30) });
     const htmlCleared = renderToStaticMarkup(
       <ThreatBanner ctx={{ client: clientB } as unknown as HudContext} />,
     );

@@ -1,12 +1,10 @@
-// EndScreen unit tests: verifies observer-relative outcome rendering and
-// that enemy waves count sums hostile waves.* probes instead of reading the
-// winning player's own waves probe (which is 0 on victory).
+// EndScreen unit tests: verifies MatchSummaryChannel outcome rendering, zero
+// empty settlement strip, and Decision 4c-A forced return-to-claim CTA.
 import { renderToStaticMarkup } from 'react-dom/server';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { toFactionId, toTick, type Snapshot } from '../../../core/index';
-import type { WorkerToMain } from '../../../protocol/index';
+import { MatchSummaryChannel, type MatchSetup, type WorkerToMain } from '../../../protocol/index';
 import { createSimClient, type WorkerLike } from '../../../client/sim-client';
-import { AssaultChannel } from '../protocol';
 
 vi.mock('zustand', async () => {
   const { createStore } = await import('zustand/vanilla');
@@ -27,16 +25,17 @@ vi.mock('zustand', async () => {
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
-    t: (key: string, opts?: { count?: number; time?: string }) =>
+    t: (key: string, opts?: { count?: number; time?: string; credits?: number }) =>
       opts?.count !== undefined
         ? `${key}:${opts.count}`
         : opts?.time !== undefined
           ? `${key}:${opts.time}`
-          : key,
+          : opts?.credits !== undefined
+            ? `${key}:${opts.credits}`
+            : key,
   }),
 }));
 
-const { useRuntimeStore } = await import('../../../client/runtime-store');
 const { EndScreen } = await import('./EndScreen');
 
 function fakeWorker(): WorkerLike & { emit(message: WorkerToMain): void } {
@@ -52,16 +51,52 @@ function fakeWorker(): WorkerLike & { emit(message: WorkerToMain): void } {
   };
 }
 
-function endedSnapshot(observer: number, winner: number, tick = 2400): Snapshot {
+function endedSnapshot(
+  observer: number,
+  winner: number,
+  tick = 2400,
+  overrides?: {
+    unitsAlive?: number;
+    structuresAlive?: number;
+    enemyWaves?: number;
+    capturesCompleted?: number;
+    stock?: Record<string, number>;
+  },
+): Snapshot {
   return {
     tick: toTick(tick),
     observer: toFactionId(observer),
     channels: {
-      [AssaultChannel.id]: {
-        ended: 1,
+      [MatchSummaryChannel.id]: {
+        ended: true,
         winner,
-        tick,
-        eliminated: [winner === 1 ? 2 : 1],
+        tick: toTick(tick),
+        factions: [
+          {
+            faction: toFactionId(1),
+            unitsAlive: overrides?.unitsAlive ?? 5,
+            structuresAlive: overrides?.structuresAlive ?? 4,
+            wavesLaunched: 0,
+            capturesCompleted: overrides?.capturesCompleted ?? 0,
+            constructionsCompleted: 1,
+            roadSegmentsCompleted: 0,
+            lowestCoreHpBp: 10000,
+            stock: overrides?.stock ?? { material: 1200 },
+            lossesByTag: {},
+          },
+          {
+            faction: toFactionId(2),
+            unitsAlive: 0,
+            structuresAlive: 0,
+            wavesLaunched: overrides?.enemyWaves ?? 6,
+            capturesCompleted: 0,
+            constructionsCompleted: 0,
+            roadSegmentsCompleted: 0,
+            lowestCoreHpBp: 0,
+            stock: {},
+            lossesByTag: {},
+          },
+        ],
       },
     },
     events: [],
@@ -71,61 +106,94 @@ function endedSnapshot(observer: number, winner: number, tick = 2400): Snapshot 
 }
 
 describe('EndScreen', () => {
-  beforeEach(() => {
-    useRuntimeStore.getState().reset();
-  });
-
-  afterEach(() => {
-    useRuntimeStore.getState().reset();
-  });
-
-  it('shows enemy waves.f2 on victory (winner: 1, observer: 1) when waves.f1 is 0', () => {
+  it('shows MatchSummaryChannel stats on victory without stats.probes lag', () => {
     const worker = fakeWorker();
     const client = createSimClient(worker);
-    worker.emit({ kind: 'snapshot', snapshot: endedSnapshot(1, 1) });
-    useRuntimeStore.getState().setStats({
-      tick: toTick(2400),
-      speedIndex: 0,
-      paused: false,
-      tickRate: 20,
-      entityCount: 42,
-      systems: [],
-      probes: {
-        'frontline_td:assault.units.f1': 5,
-        'frontline_td:assault.structures.f1': 4,
-        'frontline_td:assault.waves.f1': 0,
-        'frontline_td:assault.waves.f2': 6,
-        'frontline_td:assault.stock.f1.material': 1200,
-      },
+    client.start({} as MatchSetup);
+    worker.emit({
+      kind: 'snapshot',
+      sessionId: 1,
+      snapshot: endedSnapshot(1, 1, 2400, { capturesCompleted: 2 }),
     });
 
     const html = renderToStaticMarkup(<EndScreen client={client} onRestart={() => undefined} />);
     expect(html).toContain('end.victory');
+    expect(html).toContain('end.units:5');
+    expect(html).toContain('end.structures:4');
     expect(html).toContain('end.waves:6');
+    expect(html).toContain('end.captures:2');
+    expect(html).toContain('end.stock.material:1200');
     expect(html).not.toContain('end.waves:0');
+    expect(html).not.toContain('data-testid="end-settlement-summary"');
   });
 
-  it('shows enemy waves.f2 on defeat (winner: 2, observer: 1)', () => {
+  it('shows defeat and hides empty settlement strip when rewardCredits is 0 and no flags', () => {
     const worker = fakeWorker();
     const client = createSimClient(worker);
-    worker.emit({ kind: 'snapshot', snapshot: endedSnapshot(1, 2) });
-    useRuntimeStore.getState().setStats({
-      tick: toTick(2400),
-      speedIndex: 0,
-      paused: false,
-      tickRate: 20,
-      entityCount: 18,
-      systems: [],
-      probes: {
-        'frontline_td:assault.units.f1': 0,
-        'frontline_td:assault.structures.f1': 0,
-        'frontline_td:assault.waves.f1': 0,
-        'frontline_td:assault.waves.f2': 6,
-      },
+    client.start({} as MatchSetup);
+    worker.emit({
+      kind: 'snapshot',
+      sessionId: 1,
+      snapshot: endedSnapshot(1, 2, 2400, { unitsAlive: 0, structuresAlive: 0, stock: {} }),
     });
 
-    const html = renderToStaticMarkup(<EndScreen client={client} onRestart={() => undefined} />);
+    const html = renderToStaticMarkup(
+      <EndScreen
+        client={client}
+        onRestart={() => undefined}
+        settlementSummary={{ rewardCredits: 0, offerGenerated: false, campaignCompleted: false }}
+      />,
+    );
     expect(html).toContain('end.defeat');
     expect(html).toContain('end.waves:6');
+    expect(html).not.toContain('end.return_to_hub');
+    expect(html).not.toContain('data-testid="end-settlement-summary"');
+  });
+
+  it('renders forced Return to Claim Directive CTA and hides Play Again when offer is pending', () => {
+    const worker = fakeWorker();
+    const client = createSimClient(worker);
+    client.start({} as MatchSetup);
+    worker.emit({
+      kind: 'snapshot',
+      sessionId: 1,
+      snapshot: endedSnapshot(1, 1, 1200, { enemyWaves: 3 }),
+    });
+
+    const offerHtml = renderToStaticMarkup(
+      <EndScreen
+        client={client}
+        onRestart={() => undefined}
+        onExitToHub={() => undefined}
+        settlementSummary={{ rewardCredits: 100, offerGenerated: true, campaignCompleted: false }}
+      />,
+    );
+    expect(offerHtml).toContain('data-testid="end-settlement-summary"');
+    expect(offerHtml).toContain('end.settlement_credits:100');
+    expect(offerHtml).toContain('end.settlement_offer');
+    expect(offerHtml).toContain('end.return_to_claim_offer');
+    expect(offerHtml).not.toContain('end.restart');
+
+    const pendingHtml = renderToStaticMarkup(
+      <EndScreen
+        client={client}
+        onRestart={() => undefined}
+        onExitToHub={() => undefined}
+        hasPendingOffer
+      />,
+    );
+    expect(pendingHtml).toContain('end.return_to_claim_offer');
+    expect(pendingHtml).not.toContain('end.restart');
+
+    const normalHubHtml = renderToStaticMarkup(
+      <EndScreen
+        client={client}
+        onRestart={() => undefined}
+        onExitToHub={() => undefined}
+        settlementSummary={{ rewardCredits: 50, offerGenerated: false, campaignCompleted: false }}
+      />,
+    );
+    expect(normalHubHtml).toContain('end.return_to_hub');
+    expect(normalHubHtml).toContain('end.restart');
   });
 });

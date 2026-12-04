@@ -4,8 +4,8 @@
 import { FactionModifiersChannel, FactionUnlocksChannel } from '../core/index';
 import type { EntityHandle, FactionId, Snapshot } from '../core/index';
 import type { QueuedController, SimConfig, SimModule, Simulation } from '../kernel/index';
-import { parseMatchSetup } from '../protocol/index';
-import type { MainToWorker, MatchSetup, WorkerToMain } from '../protocol/index';
+import { MatchSummaryChannel, parseMatchSetup } from '../protocol/index';
+import type { MainToWorker, MatchSetup, MatchSummary, WorkerToMain } from '../protocol/index';
 import { createSimHost } from './sim-host';
 import type { SimHost } from './sim-host';
 
@@ -57,9 +57,14 @@ export function createWorkerHandler(options: WorkerHandlerOptions): {
   let firstSnapshotPosted = false;
   let lastPostedModEpoch: number | null = null;
   let lastPostedUnlockEpoch: number | null = null;
+  let activeSessionId = 0;
 
-  function postError(message: string): void {
-    post({ kind: 'error', message });
+  function postError(message: string, launchFailed = false): void {
+    post(
+      launchFailed
+        ? { kind: 'error', sessionId: activeSessionId, message, launchFailed: true }
+        : { kind: 'error', sessionId: activeSessionId, message },
+    );
   }
 
   function postSnapshot(): void {
@@ -97,6 +102,9 @@ export function createWorkerHandler(options: WorkerHandlerOptions): {
     // layer copies above.
     const channels: Snapshot['channels'] = {};
     for (const [key, value] of Object.entries(snapshot.channels)) {
+      if (key === MatchSummaryChannel.id && !(value as MatchSummary).ended) {
+        continue;
+      }
       if (key === FactionModifiersChannel.id) {
         const epoch = (value as { epoch: number }).epoch;
         if (!isFirst && epoch === lastPostedModEpoch) {
@@ -115,6 +123,7 @@ export function createWorkerHandler(options: WorkerHandlerOptions): {
     post(
       {
         kind: 'snapshot',
+        sessionId: activeSessionId,
         snapshot: { ...snapshot, layers, channels, events },
         inspection: host.inspect(inspectHandle),
       },
@@ -151,35 +160,47 @@ export function createWorkerHandler(options: WorkerHandlerOptions): {
     return (view as ArrayBufferView & { slice(): ArrayBufferView }).slice();
   }
 
+  function resetSession(): void {
+    host = null;
+    inspectHandle = null;
+    started = false;
+    crashed = false;
+    lastStatsPost = 0;
+    firstSnapshotPosted = false;
+    lastPostedModEpoch = null;
+    lastPostedUnlockEpoch = null;
+  }
+
   function launch(setup: unknown): void {
     const parsed = parseMatchSetup(setup);
     if (!parsed.ok) {
-      postError(`invalid match setup: ${parsed.errors.join('; ')}`);
+      postError(`invalid match setup: ${parsed.errors.join('; ')}`, true);
       return;
     }
     try {
       const resolved = resolve(parsed.setup);
       if ('error' in resolved) {
-        postError(resolved.error);
+        postError(resolved.error, true);
         return;
       }
-      started = true;
-      crashed = false;
-      lastStatsPost = 0;
-      firstSnapshotPosted = false;
-      lastPostedModEpoch = null;
-      lastPostedUnlockEpoch = null;
       host = createSimHost({
         sim: resolved.sim,
         localQueue: resolved.localQueue,
         observer: resolved.observer,
         ...(resolved.ended !== undefined ? { ended: resolved.ended } : {}),
       });
+      started = true;
+      crashed = false;
+      lastStatsPost = 0;
+      firstSnapshotPosted = false;
+      lastPostedModEpoch = null;
+      lastPostedUnlockEpoch = null;
     } catch (error) {
       // Content/setup failures (bad map id, missing content) must reach
       // the main thread as an error message, not an uncaught throw.
       host = null;
-      postError(error instanceof Error ? error.message : String(error));
+      started = false;
+      postError(error instanceof Error ? error.message : String(error), true);
     }
   }
 
@@ -196,18 +217,27 @@ export function createWorkerHandler(options: WorkerHandlerOptions): {
             postError('received a second start message');
             return;
           }
+          activeSessionId = message.sessionId;
           launch(message.setup);
           return;
         case 'restart':
           // Replace the sim wholesale (M4 play-again): the old host is
           // dropped and the next snapshot re-sends every layer.
-          host = null;
-          inspectHandle = null;
+          resetSession();
+          activeSessionId = message.sessionId;
           launch(message.setup);
           return;
+        case 'stop':
+          if (message.sessionId >= activeSessionId) {
+            activeSessionId = message.sessionId;
+            resetSession();
+          }
+          return;
         case 'command':
-          if (host === null) {
-            postError('command before start');
+          if (host === null || crashed) {
+            if (host === null) {
+              postError('command before start');
+            }
             return;
           }
           try {
@@ -217,35 +247,45 @@ export function createWorkerHandler(options: WorkerHandlerOptions): {
           }
           return;
         case 'set_speed':
-          if (host === null) {
-            postError('set_speed before start');
+          if (host === null || crashed) {
+            if (host === null) {
+              postError('set_speed before start');
+            }
             return;
           }
           try {
             host.setSpeedIndex(message.index);
             const nowMs = now();
             lastStatsPost = nowMs;
-            post({ kind: 'stats', stats: host.stats(nowMs) });
+            post({ kind: 'stats', sessionId: activeSessionId, stats: host.stats(nowMs) });
           } catch (error) {
             postError(error instanceof Error ? error.message : String(error));
           }
           return;
         case 'toggle_pause':
-          if (host === null) {
-            postError('toggle_pause before start');
+          if (host === null || crashed) {
+            if (host === null) {
+              postError('toggle_pause before start');
+            }
             return;
           }
-          host.togglePause();
-          {
+          try {
+            host.togglePause();
             const nowMs = now();
             lastStatsPost = nowMs;
-            post({ kind: 'stats', stats: host.stats(nowMs) });
+            post({ kind: 'stats', sessionId: activeSessionId, stats: host.stats(nowMs) });
+          } catch (error) {
+            postError(error instanceof Error ? error.message : String(error));
           }
           return;
         case 'inspect':
           inspectHandle = message.handle;
           if (host !== null && !crashed && firstSnapshotPosted) {
-            post({ kind: 'inspection', inspection: host.inspect(inspectHandle) });
+            post({
+              kind: 'inspection',
+              sessionId: activeSessionId,
+              inspection: host.inspect(inspectHandle),
+            });
           }
           return;
         default:
@@ -270,7 +310,7 @@ export function createWorkerHandler(options: WorkerHandlerOptions): {
       const nowMs = now();
       if (nowMs - lastStatsPost >= STATS_INTERVAL_MS) {
         lastStatsPost = nowMs;
-        post({ kind: 'stats', stats: host.stats(nowMs) });
+        post({ kind: 'stats', sessionId: activeSessionId, stats: host.stats(nowMs) });
       }
     },
   };

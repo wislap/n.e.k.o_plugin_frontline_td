@@ -6,10 +6,11 @@ import type { EntityHandle, Inspection, Snapshot, Tick } from '../core/index';
 export const SPEED_STEPS = [0, 1, 2, 3] as const;
 
 export type MainToWorker =
-  | { kind: 'start'; setup: unknown }
+  | { kind: 'start'; setup: unknown; sessionId: number }
   // Tear down the current sim and resolve a fresh setup in place — the
   // play-again path (M4) so the page never reloads.
-  | { kind: 'restart'; setup: unknown }
+  | { kind: 'restart'; setup: unknown; sessionId: number }
+  | { kind: 'stop'; sessionId: number }
   | { kind: 'command'; command: { type: string; payload: unknown } }
   | { kind: 'set_speed'; index: number }
   | { kind: 'toggle_pause' }
@@ -35,7 +36,7 @@ export interface RuntimeStats {
 }
 
 export type WorkerToMain =
-  | { kind: 'snapshot'; snapshot: Snapshot; inspection?: Inspection | null }
-  | { kind: 'inspection'; inspection: Inspection | null }
-  | { kind: 'stats'; stats: RuntimeStats }
-  | { kind: 'error'; message: string };
+  | { kind: 'snapshot'; sessionId: number; snapshot: Snapshot; inspection?: Inspection | null }
+  | { kind: 'inspection'; sessionId: number; inspection: Inspection | null }
+  | { kind: 'stats'; sessionId: number; stats: RuntimeStats }
+  | { kind: 'error'; sessionId: number; message: string; launchFailed?: boolean };

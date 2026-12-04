@@ -78,6 +78,7 @@ describe('installRejectedToastDrain', () => {
   it('resets its event cursor on client.restart() even when new events arrive within the 100 ms coalescer window', () => {
     const worker = fakeWorker();
     const client = createSimClient(worker);
+    client.start({} as MatchSetup);
     const rejected: string[] = [];
     const cleanup = installRejectedToastDrain(client, (reason) => {
       rejected.push(reason);
@@ -86,6 +87,7 @@ describe('installRejectedToastDrain', () => {
     // t=0: 5 rejected events advance cursor to 5.
     worker.emit({
       kind: 'snapshot',
+      sessionId: 1,
       snapshot: snapWithRejected(1, ['pre_0', 'pre_1', 'pre_2', 'pre_3', 'pre_4']),
     });
     expect(rejected).toEqual(['pre_0', 'pre_1', 'pre_2', 'pre_3', 'pre_4']);
@@ -99,6 +101,7 @@ describe('installRejectedToastDrain', () => {
     vi.advanceTimersByTime(20);
     worker.emit({
       kind: 'snapshot',
+      sessionId: 2,
       snapshot: snapWithRejected(1, ['post_0', 'post_1', 'post_2', 'post_3', 'post_4', 'post_5']),
     });
 
@@ -112,6 +115,7 @@ describe('installRejectedToastDrain', () => {
     vi.advanceTimersByTime(100);
     worker.emit({
       kind: 'snapshot',
+      sessionId: 2,
       snapshot: snapWithRejected(2, ['after_cleanup']),
     });
     vi.advanceTimersByTime(100);

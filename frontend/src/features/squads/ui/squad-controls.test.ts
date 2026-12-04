@@ -84,6 +84,8 @@ describe('submitMoveOrder', () => {
     const client: SimClient = {
       start: vi.fn(),
       restart: vi.fn(),
+      stop: vi.fn(),
+      isRunning: () => true,
       submit: (cmd) => {
         submitted.push(cmd);
       },

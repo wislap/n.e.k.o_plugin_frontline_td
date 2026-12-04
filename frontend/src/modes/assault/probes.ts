@@ -17,18 +17,23 @@ export function createAssaultProbesModule(
   logistics: LogisticsModule,
   factions: readonly FactionId[],
 ): SimModule {
-  // Waves launched per faction, counted from SquadsLaunched so the
-  // probe reflects serialized sim state (controllers are not in world).
-  const waves = new Map<number, number>();
-  for (const f of factions) {
-    waves.set(f, 0);
-  }
   return {
     id: 'frontline_td:assault.probes',
     install(builder) {
+      // Waves launched per faction, counted from SquadsLaunched so the
+      // probe reflects serialized sim state (controllers are not in world).
+      const waves = new Map<number, number>();
+      for (const f of factions) {
+        waves.set(f, 0);
+      }
+
       builder.state('frontline_td:assault.probes', {
         save: () => Object.fromEntries([...waves.entries()].sort((a, b) => a[0] - b[0])),
         load(data) {
+          waves.clear();
+          for (const f of factions) {
+            waves.set(f, 0);
+          }
           const raw = data as Record<string, number>;
           for (const [k, v] of Object.entries(raw)) {
             waves.set(Number(k), v);

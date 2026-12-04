@@ -37,6 +37,8 @@ function makeFakeClient(initial: Snapshot | null = null): {
         fn();
       }
     },
+    stop: vi.fn(),
+    isRunning: () => true,
     submit: vi.fn(),
     setSpeedIndex: vi.fn(),
     togglePause: vi.fn(),

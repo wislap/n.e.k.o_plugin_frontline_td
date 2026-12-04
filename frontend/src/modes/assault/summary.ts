@@ -1,0 +1,233 @@
+// Assault match summary module (mode-owned, symmetric): collects per-faction
+// objective counters and SubjectTags losses, publishing MatchSummaryChannel
+// only once the match ends so mid-match ticks never leak enemy fog telemetry.
+import { localName } from '../../content/index';
+import type { ContentDb } from '../../content/index';
+import { floorDiv, MILLI, toTick } from '../../core/index';
+import type { ContentId, EntityHandle, EntityId, FactionId } from '../../core/index';
+import { CaptureCompleted } from '../../features/capture/protocol';
+import { CombatDied } from '../../features/combat/protocol';
+import { healthFraction } from '../../features/combat/sim/index';
+import { ConstructionCompleted, RoadSegmentCompleted } from '../../features/construction/protocol';
+import { Core, Structure } from '../../features/construction/sim/index';
+import type { LogisticsModule } from '../../features/logistics/sim/index';
+import { SquadsLaunched } from '../../features/squads/protocol';
+import { UnitKind } from '../../features/units/sim/index';
+import { Faction, InWorld, SubjectTags } from '../../kernel/index';
+import type { SimModule, SystemContext } from '../../kernel/index';
+import { MatchSummaryChannel } from '../../protocol/index';
+import type { FactionMatchSummary, MatchSummary } from '../../protocol/index';
+import type { VictoryOutcome } from './victory';
+
+interface FactionCounters {
+  wavesLaunched: number;
+  capturesCompleted: number;
+  constructionsCompleted: number;
+  roadSegmentsCompleted: number;
+  lossesByTag: Map<ContentId, number>;
+}
+
+interface SerializedFactionCounters {
+  wavesLaunched: number;
+  capturesCompleted: number;
+  constructionsCompleted: number;
+  roadSegmentsCompleted: number;
+  lossesByTag: Record<string, number>;
+}
+
+const UNENDED_SUMMARY: MatchSummary = {
+  ended: false,
+  winner: -1,
+  tick: toTick(0),
+  factions: [],
+};
+
+function emptyCounters(): FactionCounters {
+  return {
+    wavesLaunched: 0,
+    capturesCompleted: 0,
+    constructionsCompleted: 0,
+    roadSegmentsCompleted: 0,
+    lossesByTag: new Map(),
+  };
+}
+
+function toSortedRecord(counts: ReadonlyMap<ContentId, number>): Record<ContentId, number> {
+  const out: Record<ContentId, number> = {};
+  const keys = [...counts.keys()].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  for (const key of keys) {
+    const value = counts.get(key);
+    if (value !== undefined && value > 0) {
+      out[key] = value;
+    }
+  }
+  return out;
+}
+
+export function createAssaultSummaryModule(
+  db: ContentDb,
+  logistics: LogisticsModule,
+  factions: readonly FactionId[],
+  readOutcome: (ctx: SystemContext) => VictoryOutcome = () => ({
+    ended: false,
+    winner: -1,
+    tick: 0,
+  }),
+): SimModule {
+  return {
+    id: 'frontline_td:assault.summary',
+    install(builder) {
+      const counters = new Map<number, FactionCounters>();
+      for (const f of factions) {
+        counters.set(f, emptyCounters());
+      }
+
+      function ensureCounter(faction: number): FactionCounters {
+        let entry = counters.get(faction);
+        if (entry === undefined) {
+          entry = emptyCounters();
+          counters.set(faction, entry);
+        }
+        return entry;
+      }
+
+      builder.state('frontline_td:assault.summary', {
+        save: () => ({
+          factions: Object.fromEntries(
+            [...counters.entries()]
+              .sort((a, b) => a[0] - b[0])
+              .map(([f, c]) => [
+                String(f),
+                {
+                  wavesLaunched: c.wavesLaunched,
+                  capturesCompleted: c.capturesCompleted,
+                  constructionsCompleted: c.constructionsCompleted,
+                  roadSegmentsCompleted: c.roadSegmentsCompleted,
+                  lossesByTag: toSortedRecord(c.lossesByTag),
+                },
+              ]),
+          ),
+        }),
+        load(data) {
+          const raw = data as {
+            factions?: Record<string, SerializedFactionCounters>;
+          };
+          counters.clear();
+          for (const f of factions) {
+            counters.set(f, emptyCounters());
+          }
+          for (const [k, entry] of Object.entries(raw.factions ?? {})) {
+            const lossesByTag = new Map<ContentId, number>();
+            for (const [tag, count] of Object.entries(entry.lossesByTag)) {
+              lossesByTag.set(tag as ContentId, count);
+            }
+            counters.set(Number(k), {
+              wavesLaunched: entry.wavesLaunched,
+              capturesCompleted: entry.capturesCompleted,
+              constructionsCompleted: entry.constructionsCompleted,
+              roadSegmentsCompleted: entry.roadSegmentsCompleted,
+              lossesByTag,
+            });
+          }
+        },
+      });
+
+      // Collects same-tick events from orders/resolve/construction and next-tick
+      // CaptureCompleted (capture also runs in capture_fog, so same-tick reads are
+      // deferred across the phase boundary); runs before tick-end applyStructural
+      // so dead entities still retain their SubjectTags for loss attribution.
+      builder.system({
+        id: 'frontline_td:assault.summary.collect',
+        phase: 'capture_fog',
+        reads: [
+          SquadsLaunched,
+          CombatDied,
+          ConstructionCompleted,
+          RoadSegmentCompleted,
+          CaptureCompleted,
+        ],
+        run(ctx) {
+          for (const e of ctx.read(SquadsLaunched)) {
+            ensureCounter(e.faction).wavesLaunched += 1;
+          }
+          for (const e of ctx.read(CaptureCompleted)) {
+            ensureCounter(e.faction).capturesCompleted += 1;
+          }
+          for (const e of ctx.read(ConstructionCompleted)) {
+            ensureCounter(e.issuer).constructionsCompleted += 1;
+          }
+          for (const e of ctx.read(RoadSegmentCompleted)) {
+            ensureCounter(e.issuer).roadSegmentsCompleted += 1;
+          }
+          for (const e of ctx.read(CombatDied)) {
+            const id = ctx.resolve(e.handle as EntityHandle);
+            if (id === null || !ctx.has(SubjectTags, id)) {
+              continue;
+            }
+            const losses = ensureCounter(e.faction).lossesByTag;
+            for (const tag of ctx.tagsOf(id)) {
+              const key = tag as ContentId;
+              losses.set(key, (losses.get(key) ?? 0) + 1);
+            }
+          }
+        },
+      });
+
+      builder.snapshotChannel(MatchSummaryChannel, (ctx) => {
+        const outcome = readOutcome(ctx);
+        if (!outcome.ended) {
+          return UNENDED_SUMMARY;
+        }
+
+        const facRead = ctx.read(Faction);
+        const unitsAlive = new Map<number, number>();
+        for (const id of ctx.query([UnitKind, Faction, InWorld])) {
+          const f = facRead.id[id as EntityId] ?? 0;
+          unitsAlive.set(f, (unitsAlive.get(f) ?? 0) + 1);
+        }
+        const structuresAlive = new Map<number, number>();
+        for (const id of ctx.query([Structure, Faction, InWorld])) {
+          const f = facRead.id[id as EntityId] ?? 0;
+          structuresAlive.set(f, (structuresAlive.get(f) ?? 0) + 1);
+        }
+        const lowestCore = new Map<number, number>();
+        for (const id of ctx.query([Structure, Core, Faction, InWorld])) {
+          const f = facRead.id[id as EntityId] ?? 0;
+          const bp = healthFraction(ctx, id);
+          const prev = lowestCore.get(f);
+          if (prev === undefined || bp < prev) {
+            lowestCore.set(f, bp);
+          }
+        }
+
+        const factionSummaries: FactionMatchSummary[] = factions.map((f) => {
+          const c = counters.get(f) ?? emptyCounters();
+          const stock: Record<string, number> = {};
+          const rawStock = logistics.stockOf(f);
+          for (const cargo of db.cargos.list) {
+            stock[localName(cargo.id)] = floorDiv(rawStock[cargo.index] ?? 0, MILLI);
+          }
+          return {
+            faction: f,
+            unitsAlive: unitsAlive.get(f) ?? 0,
+            structuresAlive: structuresAlive.get(f) ?? 0,
+            wavesLaunched: c.wavesLaunched,
+            capturesCompleted: c.capturesCompleted,
+            constructionsCompleted: c.constructionsCompleted,
+            roadSegmentsCompleted: c.roadSegmentsCompleted,
+            lowestCoreHpBp: lowestCore.get(f) ?? -1,
+            stock,
+            lossesByTag: toSortedRecord(c.lossesByTag),
+          };
+        });
+
+        return {
+          ended: true,
+          winner: outcome.winner,
+          tick: toTick(outcome.tick),
+          factions: factionSummaries,
+        };
+      });
+    },
+  };
+}

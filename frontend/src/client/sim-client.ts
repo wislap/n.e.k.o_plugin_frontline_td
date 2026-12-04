@@ -29,6 +29,8 @@ export interface SimClient {
   start(setup: MatchSetup): void;
   // Discards buffered snapshots and restarts the worker sim (play-again).
   restart(setup: MatchSetup): void;
+  stop(): void;
+  isRunning(): boolean;
   submit(command: { type: string; payload: unknown }): void;
   setSpeedIndex(index: number): void;
   togglePause(): void;
@@ -73,6 +75,19 @@ export function createSimClient(workerOrFactory: WorkerLike | (() => WorkerLike)
   const listeners = new Set<() => void>();
   let activeWorker: WorkerLike;
   let hardFailed = false;
+  let running = false;
+  let activeSessionId = 0;
+
+  const clearBufferedState = (): void => {
+    previous = null;
+    latest = null;
+    receivedAt = 0;
+    intervalMs = 0;
+    pinnedTick = null;
+    latestInspection = null;
+    eventSeq = 0;
+    eventLog.length = 0;
+  };
 
   const notify = (): void => {
     for (const fn of [...listeners]) {
@@ -107,10 +122,10 @@ export function createSimClient(workerOrFactory: WorkerLike | (() => WorkerLike)
     };
 
     worker.addEventListener('message', (event) => {
-      if (worker !== activeWorker) {
+      const message = event.data;
+      if (worker !== activeWorker || !running || message.sessionId !== activeSessionId) {
         return;
       }
-      const message = event.data;
       if (message.kind === 'snapshot') {
         if (getCapture() !== null) {
           if (pinnedTick !== null) {
@@ -162,6 +177,9 @@ export function createSimClient(workerOrFactory: WorkerLike | (() => WorkerLike)
         useRuntimeStore.getState().setStats(stats);
         return;
       }
+      if (message.launchFailed === true) {
+        running = false;
+      }
       report(message.message);
     });
   };
@@ -170,32 +188,59 @@ export function createSimClient(workerOrFactory: WorkerLike | (() => WorkerLike)
 
   return {
     start(setup: MatchSetup): void {
-      activeWorker.postMessage({ kind: 'start', setup });
+      activeSessionId += 1;
+      clearBufferedState();
+      useRuntimeStore.getState().reset();
+      running = true;
+      if (hardFailed) {
+        hardFailed = false;
+        if (typeof workerOrFactory === 'function') {
+          activeWorker.terminate?.();
+          attachWorker(workerOrFactory());
+        }
+      }
+      activeWorker.postMessage({ kind: 'start', setup, sessionId: activeSessionId });
     },
     restart(setup: MatchSetup): void {
-      previous = null;
-      latest = null;
-      receivedAt = 0;
-      intervalMs = 0;
-      pinnedTick = null;
-      latestInspection = null;
-      eventSeq = 0;
-      eventLog.length = 0;
-      if (hardFailed && typeof workerOrFactory === 'function') {
-        activeWorker.terminate?.();
+      activeSessionId += 1;
+      clearBufferedState();
+      useRuntimeStore.getState().reset();
+      running = true;
+      if (hardFailed) {
         hardFailed = false;
-        useRuntimeStore.getState().reset();
-        attachWorker(workerOrFactory());
-        activeWorker.postMessage({ kind: 'start', setup });
+        if (typeof workerOrFactory === 'function') {
+          activeWorker.terminate?.();
+          attachWorker(workerOrFactory());
+          activeWorker.postMessage({ kind: 'start', setup, sessionId: activeSessionId });
+        } else {
+          activeWorker.postMessage({ kind: 'restart', setup, sessionId: activeSessionId });
+        }
       } else {
-        activeWorker.postMessage({ kind: 'restart', setup });
+        activeWorker.postMessage({ kind: 'restart', setup, sessionId: activeSessionId });
       }
       notify();
     },
+    stop(): void {
+      activeSessionId += 1;
+      running = false;
+      clearBufferedState();
+      useRuntimeStore.getState().reset();
+      activeWorker.postMessage({ kind: 'stop', sessionId: activeSessionId });
+      notify();
+    },
+    isRunning(): boolean {
+      return running;
+    },
     submit(command: { type: string; payload: unknown }): void {
+      if (!running) {
+        return;
+      }
       activeWorker.postMessage({ kind: 'command', command });
     },
     setSpeedIndex(index: number): void {
+      if (!running) {
+        return;
+      }
       const stats = useRuntimeStore.getState().stats;
       if (stats !== null && pinnedTick === null) {
         useRuntimeStore.getState().setStats({
@@ -207,6 +252,9 @@ export function createSimClient(workerOrFactory: WorkerLike | (() => WorkerLike)
       activeWorker.postMessage({ kind: 'set_speed', index });
     },
     togglePause(): void {
+      if (!running) {
+        return;
+      }
       const stats = useRuntimeStore.getState().stats;
       if (stats !== null && pinnedTick === null) {
         const paused = !stats.paused;
@@ -222,6 +270,9 @@ export function createSimClient(workerOrFactory: WorkerLike | (() => WorkerLike)
       return { previous, latest, receivedAt, intervalMs };
     },
     inspect(handle: EntityHandle | null): void {
+      if (!running) {
+        return;
+      }
       activeWorker.postMessage({ kind: 'inspect', handle });
     },
     inspection(): Inspection | null {

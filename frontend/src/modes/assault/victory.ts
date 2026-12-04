@@ -8,7 +8,7 @@ import type { EntityId } from '../../core/index';
 import { TICKS_PER_SECOND } from '../../core/index';
 import { Core, Structure } from '../../features/construction/sim/index';
 import { Faction, InWorld } from '../../kernel/index';
-import type { SimModule } from '../../kernel/index';
+import type { SimModule, SystemContext } from '../../kernel/index';
 import {
   AssaultChannel,
   AssaultEliminated,
@@ -25,17 +25,35 @@ export interface VictoryOptions {
   timeLimitTicks?: number;
 }
 
+export interface VictoryOutcome {
+  readonly ended: boolean;
+  readonly winner: number;
+  readonly tick: number;
+}
+
 interface VictoryEnv {
   eliminated: Set<number>;
   ended: { winner: number; tick: number } | null;
 }
 
+const outcomeByCtx = new WeakMap<SystemContext, () => VictoryOutcome>();
+
+export function readVictoryOutcome(ctx: SystemContext): VictoryOutcome {
+  return outcomeByCtx.get(ctx)?.() ?? { ended: false, winner: -1, tick: 0 };
+}
+
 export function createVictoryModule(options: VictoryOptions = {}): SimModule {
   const limit = options.timeLimitTicks ?? DEFAULT_LIMIT_TICKS;
-  const env: VictoryEnv = { eliminated: new Set(), ended: null };
   return {
     id: 'frontline_td:assault.victory',
     install(builder) {
+      const env: VictoryEnv = { eliminated: new Set(), ended: null };
+      const readEnv = (): VictoryOutcome => ({
+        ended: env.ended !== null,
+        winner: env.ended?.winner ?? -1,
+        tick: env.ended?.tick ?? 0,
+      });
+
       builder.bindStat(DirectorWaveCap, () => false);
       builder.bindStat(DirectorBreather, () => false);
       builder.state('frontline_td:assault.victory', {
@@ -53,12 +71,15 @@ export function createVictoryModule(options: VictoryOptions = {}): SimModule {
         },
       });
 
-      builder.snapshotChannel(AssaultChannel, () => ({
-        ended: env.ended === null ? 0 : 1,
-        winner: env.ended?.winner ?? -1,
-        tick: env.ended?.tick ?? 0,
-        eliminated: [...env.eliminated].sort((a, b) => a - b),
-      }));
+      builder.snapshotChannel(AssaultChannel, (ctx) => {
+        outcomeByCtx.set(ctx, readEnv);
+        return {
+          ended: env.ended === null ? 0 : 1,
+          winner: env.ended?.winner ?? -1,
+          tick: env.ended?.tick ?? 0,
+          eliminated: [...env.eliminated].sort((a, b) => a - b),
+        };
+      });
 
       builder.system({
         id: 'frontline_td:assault.victory.check',
@@ -66,6 +87,7 @@ export function createVictoryModule(options: VictoryOptions = {}): SimModule {
         everyTicks: CHECK_PERIOD,
         emits: [AssaultEliminated, AssaultEnded],
         run(ctx) {
+          outcomeByCtx.set(ctx, readEnv);
           if (env.ended !== null) {
             return;
           }

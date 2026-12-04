@@ -34,6 +34,8 @@ function makeClient(initialTick: number): {
         fn();
       }
     },
+    stop: () => undefined,
+    isRunning: () => true,
     submit: () => undefined,
     setSpeedIndex: () => undefined,
     togglePause: () => undefined,

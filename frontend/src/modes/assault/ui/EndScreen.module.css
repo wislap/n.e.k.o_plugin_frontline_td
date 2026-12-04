@@ -109,12 +109,40 @@
   font-variant-numeric: tabular-nums;
 }
 
+.settlementStrip {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--space-2);
+  padding: 6px 10px;
+  border-radius: var(--radius-panel);
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-inset);
+  font-size: var(--text-sm);
+}
+
+.settlementTag {
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-weight: 600;
+}
+
+.settlementAccent {
+  color: var(--mode-accent);
+  font-weight: 600;
+}
+
 .actions {
   display: flex;
   justify-content: center;
+  gap: var(--space-2);
   padding-top: var(--space-1);
 }
 
+.hubBtn {
+  min-width: 136px;
+}
+
 .restartBtn {
-  min-width: 160px;
+  min-width: 140px;
 }

@@ -1,65 +1,84 @@
-// Assault match end overlay (M4): once the mode's channel reports
-// `ended`, shows the observer-relative outcome, match duration, and
-// probe stats in a frosted obsidian debrief card; play-again restarts
-// the sim through the app (no reload). Uses useSnapshotValue.
+// Assault match end overlay (M4): once MatchSummaryChannel reports `ended`,
+// shows the observer-relative outcome, match duration, and faction summary
+// counters in a frosted obsidian debrief card; Decision 4c-A routes pending
+// directive offers directly to the Command Hub. Uses useSnapshotValue.
 import { useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import { formatClock, matchOutcome } from '../../../client/match-info';
-import { useRuntimeStore } from '../../../client/runtime-store';
 import type { SimClient, SnapshotPair } from '../../../client/sim-client';
 import { useSnapshotValue } from '../../../client/use-snapshot';
-import { ActionButton, TacticalPanel, cx } from '../../../ui/kit/index';
-import { AssaultChannel, type AssaultState } from '../protocol';
-import styles from './EndScreen.module.css';
 import { readChannel } from '../../../core/index';
-
-const PROBE_PREFIX = 'frontline_td:assault.';
+import { MatchSummaryChannel, type MatchSummary } from '../../../protocol/index';
+import type { EndSettlementSummary } from '../../../ui/hub/types';
+import { ActionButton, TacticalPanel, cx } from '../../../ui/kit/index';
+import styles from './EndScreen.module.css';
 
 interface EndSlice {
-  state: AssaultState | null;
-  observer: number;
+  readonly summary: MatchSummary | null;
+  readonly observer: number;
 }
 
 function sameEndSlice(a: EndSlice, b: EndSlice): boolean {
   return (
     a.observer === b.observer &&
-    a.state?.ended === b.state?.ended &&
-    a.state?.winner === b.state?.winner &&
-    a.state?.tick === b.state?.tick
+    a.summary?.ended === b.summary?.ended &&
+    a.summary?.winner === b.summary?.winner &&
+    a.summary?.tick === b.summary?.tick &&
+    a.summary?.factions.length === b.summary?.factions.length
   );
 }
 
-export function EndScreen({ client, onRestart }: { client: SimClient; onRestart: () => void }) {
+export function EndScreen({
+  client,
+  onRestart,
+  onExitToHub,
+  settlementSummary,
+  hasPendingOffer,
+}: {
+  client: SimClient;
+  onRestart: () => void;
+  onExitToHub?: (() => void) | undefined;
+  settlementSummary?: EndSettlementSummary | null | undefined;
+  hasPendingOffer?: boolean | undefined;
+}) {
   const { t } = useTranslation();
 
   const selectEnd = useCallback((pair: SnapshotPair): EndSlice => {
     const latest = pair.latest;
-    const state = readChannel(latest, AssaultChannel);
-    if (state === null || state.ended === 0) {
-      return { state: null, observer: -1 };
+    const summary = readChannel(latest, MatchSummaryChannel);
+    if (summary === null || !summary.ended) {
+      return { summary: null, observer: -1 };
     }
-    return { state, observer: latest?.observer ?? -1 };
+    return { summary, observer: latest?.observer ?? -1 };
   }, []);
 
   const end = useSnapshotValue(client, selectEnd, sameEndSlice, 250);
-  const stats = useRuntimeStore((s) => s.stats);
-  const outcome = matchOutcome(end.state, end.observer);
+  const outcome = matchOutcome(
+    end.summary !== null ? { ended: end.summary.ended ? 1 : 0, winner: end.summary.winner } : null,
+    end.observer,
+  );
 
-  if (end.state === null || outcome === null) {
+  if (end.summary === null || outcome === null) {
     return null;
   }
 
-  const probes = stats?.probes ?? {};
-  const probe = (name: string): number | undefined => probes[`${PROBE_PREFIX}${name}`];
-  const own = `f${end.observer}`;
-  const ownWavesKey = `${PROBE_PREFIX}waves.${own}`;
-  const enemyWaves = Object.entries(probes)
-    .filter(([k]) => k.startsWith(`${PROBE_PREFIX}waves.`) && k !== ownWavesKey)
-    .reduce((sum, [, v]) => sum + v, 0);
-  const stockKeys = Object.keys(probes)
-    .filter((k) => k.startsWith(`${PROBE_PREFIX}stock.${own}.`))
-    .sort();
+  const playerSummary = end.summary.factions.find((f) => f.faction === end.observer) ?? null;
+  const enemyWaves = end.summary.factions
+    .filter((f) => f.faction !== end.observer)
+    .reduce((sum, f) => sum + f.wavesLaunched, 0);
+  const stockEntries = Object.entries(playerSummary?.stock ?? {}).sort(([a], [b]) =>
+    a < b ? -1 : a > b ? 1 : 0,
+  );
 
+  const showSettlement =
+    settlementSummary !== undefined &&
+    settlementSummary !== null &&
+    (settlementSummary.rewardCredits > 0 ||
+      settlementSummary.offerGenerated ||
+      settlementSummary.campaignCompleted);
+  const mustClaimOffer =
+    onExitToHub !== undefined &&
+    (settlementSummary?.offerGenerated === true || hasPendingOffer === true);
   const panelTone = outcome === 'defeat' ? 'danger' : outcome === 'draw' ? 'warn' : 'mode';
 
   return (
@@ -72,41 +91,80 @@ export function EndScreen({ client, onRestart }: { client: SimClient; onRestart:
         <div className={styles['hero']}>
           <div className={styles['outcomeTitle']}>{t(`end.${outcome}`)}</div>
           <div className={styles['duration']}>
-            {t('end.duration', { time: formatClock(end.state.tick) })}
+            {t('end.duration', { time: formatClock(end.summary.tick) })}
           </div>
         </div>
 
         <div className={styles['statsGrid']}>
           <div className={styles['statCell']}>
-            {t('end.units', { count: probe(`units.${own}`) ?? 0 })}
+            {t('end.units', { count: playerSummary?.unitsAlive ?? 0 })}
           </div>
           <div className={styles['statCell']}>
-            {t('end.structures', { count: probe(`structures.${own}`) ?? 0 })}
+            {t('end.structures', { count: playerSummary?.structuresAlive ?? 0 })}
           </div>
           <div className={styles['statCell']}>{t('end.waves', { count: enemyWaves })}</div>
-          {stockKeys.map((k) => {
-            const cargoName = k.split('.').pop() ?? '';
-            const count = probes[k] ?? 0;
-            return (
-              <div key={k} className={styles['statCell']}>
-                {t(`end.stock.${cargoName}`, {
-                  count,
-                  defaultValue: `${cargoName}: ${count}`,
-                })}
-              </div>
-            );
-          })}
+          {(playerSummary?.capturesCompleted ?? 0) > 0 && (
+            <div className={styles['statCell']}>
+              {t('end.captures', { count: playerSummary?.capturesCompleted ?? 0 })}
+            </div>
+          )}
+          {(playerSummary?.constructionsCompleted ?? 0) > 0 && (
+            <div className={styles['statCell']}>
+              {t('end.constructions', { count: playerSummary?.constructionsCompleted ?? 0 })}
+            </div>
+          )}
+          {(playerSummary?.roadSegmentsCompleted ?? 0) > 0 && (
+            <div className={styles['statCell']}>
+              {t('end.roads', { count: playerSummary?.roadSegmentsCompleted ?? 0 })}
+            </div>
+          )}
+          {stockEntries.map(([cargoName, count]) => (
+            <div key={cargoName} className={styles['statCell']}>
+              {t(`end.stock.${cargoName}`, {
+                count,
+                defaultValue: `${cargoName}: ${count}`,
+              })}
+            </div>
+          ))}
         </div>
 
+        {showSettlement && (
+          <div className={styles['settlementStrip']} data-testid="end-settlement-summary">
+            {settlementSummary.rewardCredits > 0 && (
+              <span className={styles['settlementTag']}>
+                {t('end.settlement_credits', { credits: settlementSummary.rewardCredits })}
+              </span>
+            )}
+            {settlementSummary.offerGenerated && (
+              <span className={styles['settlementAccent']}>{t('end.settlement_offer')}</span>
+            )}
+            {settlementSummary.campaignCompleted && (
+              <span className={styles['settlementAccent']}>{t('end.settlement_project_done')}</span>
+            )}
+          </div>
+        )}
+
         <div className={styles['actions']}>
-          <ActionButton
-            variant="primary"
-            size="md"
-            onClick={onRestart}
-            className={styles['restartBtn']}
-          >
-            {t('end.restart')}
-          </ActionButton>
+          {onExitToHub !== undefined && (
+            <ActionButton
+              variant={mustClaimOffer ? 'primary' : 'default'}
+              size="md"
+              onClick={onExitToHub}
+              className={styles['hubBtn']}
+            >
+              {t(mustClaimOffer ? 'end.return_to_claim_offer' : 'end.return_to_hub')}
+            </ActionButton>
+          )}
+          {!mustClaimOffer && (
+            <ActionButton
+              variant="primary"
+              size="md"
+              onClick={onRestart}
+              className={styles['restartBtn']}
+            >
+              {t('end.restart')}
+            </ActionButton>
+          )}
         </div>
       </TacticalPanel>
     </div>
