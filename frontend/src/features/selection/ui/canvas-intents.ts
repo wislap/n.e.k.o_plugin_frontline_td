@@ -7,6 +7,7 @@ import { readChannel } from '../../../core/index';
 import { cursorState } from '../../../client/cursor';
 import { useInspectorStore } from '../../../client/inspector-store';
 import { useInteractionStore } from '../../../client/interaction-store';
+import { useRuntimeStore } from '../../../client/runtime-store';
 import { useSelectionStore } from '../../../client/selection-store';
 import {
   defineCanvasIntentHandler,
@@ -16,7 +17,7 @@ import { interpolateChannelEntities } from '../../../client/interpolate';
 import { pickGround, type Ray } from '../../../client/picking';
 import { HEIGHT_STEP } from '../../../client/world';
 import { StructuresChannel } from '../../construction/protocol';
-import { pickDemolishableByRay } from '../../construction/ui/index';
+import { pickDemolishableByRay, usePausePlanStore } from '../../construction/ui/index';
 import { LogisticsNetworkChannel, type LogisticsNetwork } from '../../logistics/protocol';
 import { nearestLink, useRoadToolStore } from '../../logistics/ui/index';
 import { DenseUnitsChannel } from '../../units/protocol';
@@ -36,6 +37,8 @@ const cursorMove = defineCanvasIntentHandler({
     cursorState.setGround(ground);
     const latest = env.client.snapshots().latest;
     const observer = latest?.observer ?? -1;
+    const paused = useRuntimeStore.getState().stats?.paused === true;
+    const pausedPlacements = paused ? usePausePlanStore.getState().placements : undefined;
     const units = interpolateChannelEntities(DenseUnitsChannel, env.client.snapshots(), nowMs);
     const picked = pickSubjectByRay(
       env.db,
@@ -48,6 +51,7 @@ const cursorMove = defineCanvasIntentHandler({
       observer,
       units,
       CLICK_RADIUS_CELLS,
+      pausedPlacements,
     );
     useInspectorStore.getState().setHovered(picked.subject);
 
@@ -91,6 +95,8 @@ const selectClick = defineCanvasIntentHandler({
     const inspector = useInspectorStore.getState();
     const latest = env.client.snapshots().latest;
     const observer = latest?.observer ?? -1;
+    const paused = useRuntimeStore.getState().stats?.paused === true;
+    const pausedPlacements = paused ? usePausePlanStore.getState().placements : undefined;
     const units = interpolateChannelEntities(DenseUnitsChannel, env.client.snapshots(), nowMs);
     const picked = pickSubjectByRay(
       env.db,
@@ -103,6 +109,7 @@ const selectClick = defineCanvasIntentHandler({
       observer,
       units,
       CLICK_RADIUS_CELLS,
+      pausedPlacements,
     );
     if (picked.subject === null) {
       if (!intent.additive) {

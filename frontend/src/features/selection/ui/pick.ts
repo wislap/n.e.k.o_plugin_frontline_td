@@ -11,7 +11,11 @@ import {
   STATE_RUIN,
   StructuresChannel,
 } from '../../construction/protocol';
-import { findOwnStructureAt } from '../../construction/ui/index';
+import {
+  findOwnStructureAt,
+  findPausedPlacementAt,
+  type PausedPlacement,
+} from '../../construction/ui/index';
 import { VisionMemoryChannel } from '../../vision/protocol';
 import type { HoverSubject, PinnableSubject } from '../../../client/inspector-store';
 
@@ -142,6 +146,7 @@ export function pickSubjectAt(
   x: number,
   y: number,
   radius = 0.6,
+  pausedPlacements?: readonly PausedPlacement[],
 ): PickResult {
   if (!(x >= 0 && y >= 0 && x < mapDims.width && y < mapDims.height)) {
     return { ownHandle: null, subject: null };
@@ -194,6 +199,14 @@ export function pickSubjectAt(
         }
         return { ownHandle: null, subject: { kind: 'hostile_structure', handle } };
       }
+    }
+  }
+
+  // (2b) Paused placement draft footprint containing (x, y).
+  if (pausedPlacements !== undefined) {
+    const draft = findPausedPlacementAt(pausedPlacements, x, y);
+    if (draft !== null) {
+      return { ownHandle: null, subject: { kind: 'paused_placement', draftId: draft.id } };
     }
   }
 

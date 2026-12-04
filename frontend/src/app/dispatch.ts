@@ -17,6 +17,7 @@ import {
   deactivateSelectedBlueprints,
   handleDemolishPress,
   rebuildAllBlueprints,
+  selectBuildDigitSlot,
   submitOrQueueCancel,
   usePausePlanStore,
 } from '../features/construction/ui/index';
@@ -157,7 +158,7 @@ export function createIntentRouter(deps: {
         return;
       }
       case 'build.category_digit':
-        // Intentionally reserved for build category slots in a later batch.
+        selectBuildDigitSlot(db, client.snapshots().latest, intent.slot);
         return;
       case 'dev.toggle_panel':
         useUiStore.getState().toggleDebugPanel();

@@ -26,7 +26,7 @@ import {
   StructuresChannel,
   UpgradeLinksCommand,
 } from '../features/construction/protocol';
-import { usePausePlanStore } from '../features/construction/ui/index';
+import { useBuildMenuStore, usePausePlanStore } from '../features/construction/ui/index';
 import { LogisticsNetworkChannel } from '../features/logistics/protocol';
 import { useRoadToolStore } from '../features/logistics/ui/index';
 import { SquadsChannel, SquadsCreate } from '../features/squads/protocol';
@@ -41,6 +41,8 @@ function fakeClient(
     submitted,
     start: vi.fn(),
     restart: vi.fn(),
+    stop: vi.fn(),
+    isRunning: () => true,
     submit: (command) => {
       submitted.push(command);
     },
@@ -233,9 +235,23 @@ describe('intent router', () => {
     expect(useSelectionStore.getState().selected.size).toBe(0);
     expect(useInspectorStore.getState().pinned).toBeNull();
 
-    // build.category_digit is a reserved no-op in F1.
+    // build.category_digit quick-selects slot 1 in build mode, toggles off on second press, and tracks active category.
+    useBuildMenuStore.getState().setCategory('all');
     router.dispatch({ kind: 'build.category_digit', slot: 1 });
     expect(useSelectionStore.getState().selected.size).toBe(0);
+    expect(useInteractionStore.getState().tool).toEqual({
+      kind: 'place',
+      structureKindId: 'frontline_td:station',
+    });
+    router.dispatch({ kind: 'build.category_digit', slot: 1 });
+    expect(useInteractionStore.getState().tool).toEqual({ kind: 'none' });
+    useBuildMenuStore.getState().setCategory('military');
+    router.dispatch({ kind: 'build.category_digit', slot: 1 });
+    expect(useInteractionStore.getState().tool).toEqual({
+      kind: 'place',
+      structureKindId: 'frontline_td:turret',
+    });
+    useBuildMenuStore.getState().reset();
 
     // Back to command mode: bare digit selects members and pins multi_own.
     router.dispatch({ kind: 'mode.select', mode: 'command' });

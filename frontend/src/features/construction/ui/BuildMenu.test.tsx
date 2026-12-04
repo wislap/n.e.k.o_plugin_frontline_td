@@ -51,6 +51,8 @@ vi.mock('react-i18next', () => ({
 }));
 
 const { useInteractionStore } = await import('../../../client/interaction-store');
+const { useBuildMenuStore } = await import('./build-menu-store');
+const { BuildPreviewPanel } = await import('./BuildPreviewPanel');
 const {
   BuildMenuView,
   createBuildMenuPanel,
@@ -494,5 +496,45 @@ describe('BuildMenu markup', () => {
     });
     expect(sameBuildMenuSnapshot(sliceA, sliceSame)).toBe(true);
     expect(sameBuildMenuSnapshot(sliceA, sliceRestarted)).toBe(false);
+  });
+
+  it('sorts buildables logically by category + cost, renders 1-9 slot badges, and renders BuildPreviewPanel on hover/selection', () => {
+    useInteractionStore.getState().setMode('build');
+    const html = renderToStaticMarkup(
+      <BuildMenuView
+        db={db}
+        category="all"
+        onCategoryChange={() => undefined}
+        tool={{ kind: 'none' }}
+        thumbs={null}
+        dispatch={() => undefined}
+      />,
+    );
+    const stationIdx = html.indexOf('structure.station');
+    const minerIdx = html.indexOf('structure.miner');
+    const ammoIdx = html.indexOf('structure.ammo_factory');
+    const turretIdx = html.indexOf('structure.turret');
+    expect(stationIdx).toBeGreaterThan(-1);
+    expect(minerIdx).toBeGreaterThan(stationIdx);
+    expect(ammoIdx).toBeGreaterThan(minerIdx);
+    expect(turretIdx).toBeGreaterThan(ammoIdx);
+    expect(html).toContain('>1<');
+    expect(html).toContain('>7<');
+
+    // Empty outside hover/select, shows selected when placing, and prioritizes hovered card over active tool.
+    expect(renderToStaticMarkup(<BuildPreviewPanel ctx={ctx} />)).toBe('');
+
+    useInteractionStore.getState().enterPlace('frontline_td:station');
+    const selectedPreview = renderToStaticMarkup(<BuildPreviewPanel ctx={ctx} />);
+    expect(selectedPreview).toContain('structure.station');
+    expect(selectedPreview).toContain('build.preview.node_label');
+
+    useBuildMenuStore.getState().setHoveredKindId('frontline_td:turret');
+    const hoveredPreview = renderToStaticMarkup(<BuildPreviewPanel ctx={ctx} />);
+    expect(hoveredPreview).toContain('structure.turret');
+    expect(hoveredPreview).toContain('build.preview.weapon_label');
+    expect(hoveredPreview).not.toContain('structure.station');
+
+    useBuildMenuStore.getState().reset();
   });
 });

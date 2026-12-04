@@ -24,6 +24,7 @@ const ALL_KINDS = [
   'salvage',
   'road_segment',
   'memory',
+  'paused_placement',
   'multi_own',
   'cell',
 ] as const satisfies readonly SubjectKind[];
