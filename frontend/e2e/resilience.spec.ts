@@ -174,7 +174,7 @@ test('host display SDK stub enables fullscreen button and toggles state cleanly'
         return Promise.resolve({ status: 'applied', state });
       },
       getState() {
-        return state;
+        return Promise.resolve(state);
       },
       onStateChange(listener: (s: typeof state) => void) {
         listeners.add(listener);
@@ -191,9 +191,11 @@ test('host display SDK stub enables fullscreen button and toggles state cleanly'
   const fsBtn = middleRight.getByRole('button', { name: /全屏|Fullscreen/ });
   await expect(fsBtn).toBeEnabled();
   await fsBtn.click();
-  await expect(fsBtn).toHaveClass(/btnActive/);
+  await expect(fsBtn).toHaveAttribute('aria-pressed', 'true');
+  await expect(fsBtn.locator('[class*="btnActive"]')).toHaveCount(1);
   await fsBtn.click();
-  await expect(fsBtn).not.toHaveClass(/btnActive/);
+  await expect(fsBtn).toHaveAttribute('aria-pressed', 'false');
+  await expect(fsBtn.locator('[class*="btnActive"]')).toHaveCount(0);
 
   expect(failures).toEqual([]);
 });

@@ -25,8 +25,8 @@ const PLUGIN_ROOT = path.resolve(import.meta.dirname, '..', '..');
 const WHITELIST: RegExp[] = [
   /^(AGENTS|CLAUDE|README|CONTRIBUTING)\.md$/,
   /^docs\/design\/(architecture|game_design)\.md$/,
-  /^docs\/adr\//,
-  /^docs\/generated\//,
+  /^docs\/adr\/[^/]+\.md$/,
+  /^docs\/generated\/(adr-index|contracts|exports)\.md$/,
   // Why not whitelist READMEs under src/meta/ or src/modes/*/: intentional ADR 0001 / ADR 0064
   // doc-footprint boundary; expand only via an explicit ADR if those directories later need
   // structured READMEs.
@@ -46,6 +46,7 @@ const PUBLIC_SECTION_RE = /## 公开接口\r?\n([\s\S]*?)(?=\r?\n## |$)/;
 const EXPORTS_LINK_RE = /\[[^\]]*\]\([^)]*exports\.md(?:#[^)]*)?\)/;
 const BARE_DESIGN_REF_RE =
   /\bADR\s*\d{4}\b|(?:ADR\s*(?:\d{4}|LINKED)|LINKED)(?:\s*[、/,，&和与]\s*(?:\d{4}|LINKED))*\s*[、/,，&和与]\s*(\d{4})\b|\bdocs\/[^\s)]+|architecture\.md|game_design\.md/;
+const ADR_CITATION_CHAIN_RE = /\bADR\s*(\d{4}(?:\s*[、/,，&和与]\s*(?:ADR\s*)?\d{4})*)\b/g;
 
 const FEATURE_README_MAX_LINES = 80;
 const FEATURE_README_MAX_COLS = 200;
@@ -126,11 +127,12 @@ export function checkDesignSection(readmeText: string): string | null {
 // code blocks without linking NNNN- in ## 对应设计, or omits exports.md in
 // ## 公开接口.
 export function checkFeatureReadmeRefs(readmeText: string): string | null {
-  const publicSection = PUBLIC_SECTION_RE.exec(readmeText)?.[1] ?? '';
+  const unfenced = stripFencedCode(readmeText);
+  const publicSection = PUBLIC_SECTION_RE.exec(unfenced)?.[1] ?? '';
   if (!EXPORTS_LINK_RE.test(stripCode(publicSection))) {
     return '## 公开接口 must contain a Markdown link to exports.md';
   }
-  const designSection = DESIGN_SECTION_RE.exec(readmeText)?.[1] ?? '';
+  const designSection = DESIGN_SECTION_RE.exec(unfenced)?.[1] ?? '';
   const linkedAdrs = new Set<string>();
   for (const match of stripCode(designSection).matchAll(LINK_RE)) {
     const url = match[1] ?? '';
@@ -141,10 +143,13 @@ export function checkFeatureReadmeRefs(readmeText: string): string | null {
     }
   }
   const missing = new Set<string>();
-  for (const match of stripCode(readmeText).matchAll(/\bADR\s*(\d{4})\b/g)) {
-    const num = match[1];
-    if (num !== undefined && !linkedAdrs.has(num)) {
-      missing.add(num);
+  for (const match of stripCode(readmeText).matchAll(ADR_CITATION_CHAIN_RE)) {
+    const chain = match[1] ?? '';
+    for (const numMatch of chain.matchAll(/\d{4}/g)) {
+      const num = numMatch[0];
+      if (!linkedAdrs.has(num)) {
+        missing.add(num);
+      }
     }
   }
   if (missing.size > 0) {
@@ -180,7 +185,7 @@ export function checkFeatureReadmeSize(readmeText: string): string | null {
 // Returns an error string when the README's `##` headings differ from
 // FEATURE_README_HEADINGS (missing, extra, or out of order).
 export function checkFeatureReadme(readmeText: string): string | null {
-  const headings = readmeText.match(H2_RE) ?? [];
+  const headings = stripFencedCode(readmeText).match(H2_RE) ?? [];
   const expected = FEATURE_README_HEADINGS.join(' → ');
   if (headings.length !== FEATURE_README_HEADINGS.length) {
     return `expected ${FEATURE_README_HEADINGS.length} sections (${expected}), found ${headings.length}`;

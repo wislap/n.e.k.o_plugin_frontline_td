@@ -5,6 +5,7 @@ dependencies = []
 
 [tool.neko.build]
 exclude_dirs = [
+  ".plans",
   "docs",
   "frontend",
   "tests",
@@ -15,4 +16,5 @@ exclude_files = [
   "AGENTS.md",
   "CLAUDE.md",
   "CONTRIBUTING.md",
+  "ruff.toml",
 ]

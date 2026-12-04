@@ -1,3 +1,3 @@
 import { protocolF2 } from '../../features/f2/protocol';
-import { uiPublic } from '../../features/f2/ui/index';
-export const ok = uiPublic + protocolF2;
+import { simPublic } from '../../features/f2/sim/index';
+export const ok = simPublic + protocolF2;

@@ -997,3 +997,145 @@ test('build menu 1-9 hotkeys, bottomLeft BuildPreviewPanel, and bottomRight paus
   );
   expect(failures).toEqual([]);
 });
+
+test('1280x720 colRight keeps StockPanel warnings, RightRail buttons, and pinned InspectorPanel non-overlapping', async ({
+  page,
+}) => {
+  const failures = collectFailures(page);
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await bootAndWaitForTick(page);
+
+  const topCenter = page.locator('[data-hud-slot="topCenter"]');
+  const topRight = page.locator('[data-hud-slot="topRight"]');
+  const bottomCenter = page.locator('[data-hud-slot="bottomCenter"]');
+  const bottomRight = page.locator('[data-hud-slot="bottomRight"]');
+
+  await page.keyboard.press('F2');
+  await expect(page.locator('[data-mode="build"]')).toBeVisible();
+  await bottomCenter.getByRole('button', { name: /炮塔/ }).click();
+  await topCenter.getByRole('tab', { name: '×3' }).click();
+
+  await page.keyboard.down('Shift');
+  for (const fx of [0.35, 0.41, 0.47, 0.53, 0.59, 0.65]) {
+    for (const fy of [0.32, 0.38]) {
+      await page.mouse.click(1280 * fx, 720 * fy);
+    }
+  }
+  await page.keyboard.up('Shift');
+  await page.keyboard.press('Escape');
+
+  await page.mouse.move(1280 * 0.31, 720 * 0.28);
+  await page.mouse.down();
+  await page.mouse.move(1280 * 0.69, 720 * 0.42, { steps: 6 });
+  await page.mouse.up();
+  await page.keyboard.press('KeyG');
+
+  await expect
+    .poll(async () => await topRight.locator('[class*="warnItem"]').count(), { timeout: 10_000 })
+    .toBeGreaterThan(0);
+
+  // Pin Main Base InspectorPanel in bottomRight while StockPanel warnings are live.
+  await page.mouse.move(1280 * 0.35, 720 * 0.44);
+  await page.mouse.down();
+  await page.mouse.move(1280 * 0.65, 720 * 0.72, { steps: 8 });
+  await page.mouse.up();
+  await expect(bottomRight).toContainText('主基地');
+
+  await assertHudBoundsAndNonOverlap(page, '1280x720 colRight warnings + pinned inspector');
+
+  const colRight = await page.evaluate(() => {
+    const tr = document.querySelector('[data-hud-slot="topRight"] > *')?.getBoundingClientRect();
+    const mr = document.querySelector('[data-hud-slot="middleRight"]')?.getBoundingClientRect();
+    const br = document.querySelector('[data-hud-slot="bottomRight"] > *')?.getBoundingClientRect();
+    const railBtns = Array.from(
+      document.querySelectorAll<HTMLElement>('[data-hud-slot="middleRight"] button'),
+    ).map((btn) => {
+      const r = btn.getBoundingClientRect();
+      return { top: r.top, bottom: r.bottom, left: r.left, right: r.right };
+    });
+    return {
+      tr: tr ? { top: tr.top, bottom: tr.bottom } : null,
+      mr: mr ? { top: mr.top, bottom: mr.bottom } : null,
+      br: br ? { top: br.top, bottom: br.bottom } : null,
+      railBtns,
+    };
+  });
+
+  expect(colRight.tr).not.toBeNull();
+  expect(colRight.mr).not.toBeNull();
+  expect(colRight.br).not.toBeNull();
+  expect(colRight.railBtns.length).toBeGreaterThan(0);
+  if (colRight.tr !== null && colRight.mr !== null && colRight.br !== null) {
+    expect(colRight.tr.bottom).toBeLessThanOrEqual(colRight.mr.top + 1);
+    expect(colRight.mr.bottom).toBeLessThanOrEqual(colRight.br.top + 1);
+    for (const btn of colRight.railBtns) {
+      expect(btn.top).toBeGreaterThanOrEqual(colRight.tr.bottom - 1);
+      expect(btn.bottom).toBeLessThanOrEqual(colRight.br.top + 1);
+    }
+  }
+
+  expect(failures).toEqual([]);
+});
+
+test('BuildMenu Digit 7 scrolls off-screen active card into .grid viewport', async ({ page }) => {
+  const failures = collectFailures(page);
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await bootAndWaitForTick(page);
+
+  await page.keyboard.press('F2');
+  await expect(page.locator('[data-mode="build"]')).toBeVisible();
+
+  const grid = page.locator('[data-hud-slot="bottomCenter"] [class*="grid_"]');
+  await expect(grid).toBeVisible();
+
+  // Verify the 7th card starts outside the .grid visible viewport at scrollLeft = 0.
+  const before = await grid.evaluate((el) => {
+    el.scrollLeft = 0;
+    const gridRect = el.getBoundingClientRect();
+    const cards = Array.from(el.querySelectorAll<HTMLButtonElement>('button'));
+    const seventh = cards[6];
+    const r = seventh?.getBoundingClientRect() ?? null;
+    return {
+      cardCount: cards.length,
+      scrollWidth: el.scrollWidth,
+      clientWidth: el.clientWidth,
+      gridRight: gridRect.right,
+      seventhRight: r?.right ?? null,
+    };
+  });
+  expect(before.cardCount).toBeGreaterThanOrEqual(7);
+  expect(before.scrollWidth).toBeGreaterThan(before.clientWidth);
+  expect(before.seventhRight).not.toBeNull();
+  if (before.seventhRight !== null) {
+    expect(before.seventhRight).toBeGreaterThan(before.gridRight);
+  }
+
+  // Press Digit7 -> 7th card becomes active and scrolls fully inside .grid viewport.
+  await page.keyboard.press('Digit7');
+  await waitForLayoutSettle(page);
+
+  const after = await grid.evaluate((el) => {
+    const gridRect = el.getBoundingClientRect();
+    const cards = Array.from(el.querySelectorAll<HTMLButtonElement>('button'));
+    const seventh = cards[6];
+    const r = seventh?.getBoundingClientRect() ?? null;
+    return {
+      pressed: seventh?.getAttribute('aria-pressed') ?? null,
+      scrollLeft: el.scrollLeft,
+      gridLeft: gridRect.left,
+      gridRight: gridRect.right,
+      cardLeft: r?.left ?? null,
+      cardRight: r?.right ?? null,
+    };
+  });
+  expect(after.pressed).toBe('true');
+  expect(after.scrollLeft).toBeGreaterThan(0);
+  expect(after.cardLeft).not.toBeNull();
+  expect(after.cardRight).not.toBeNull();
+  if (after.cardLeft !== null && after.cardRight !== null) {
+    expect(after.cardLeft).toBeGreaterThanOrEqual(after.gridLeft - 1);
+    expect(after.cardRight).toBeLessThanOrEqual(after.gridRight + 1);
+  }
+
+  expect(failures).toEqual([]);
+});
