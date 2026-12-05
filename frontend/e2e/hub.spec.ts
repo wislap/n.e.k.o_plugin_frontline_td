@@ -677,6 +677,18 @@ test.describe('en-US Hub layout', () => {
     await page.keyboard.press('Escape');
     await expect(academyModal).toHaveCount(0);
 
+    await page.getByTestId('hub-contracts-btn').click();
+    const contractsModal = page.getByTestId('hub-contracts-modal');
+    await expect(contractsModal).toBeVisible();
+    await expect(
+      contractsModal.getByTestId('contract-card-frontline_td:project_star_belt'),
+    ).toBeVisible();
+    await expect(
+      contractsModal.getByTestId('contract-card-frontline_td:project_sector_citadel'),
+    ).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(contractsModal).toHaveCount(0);
+
     expect(failures).toEqual([]);
   });
 });

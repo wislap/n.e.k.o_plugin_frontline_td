@@ -629,7 +629,30 @@
       "canyon_02": {
         "title": "双道裂谷 · 02",
         "desc": "南北裂谷贯通的险峻走廊，敌军自北东两翼压进，需抢占中枢据点。"
+      },
+      "citadel_03": {
+        "title": "堡垒高脊 · 03",
+        "desc": "中央三阶高地要塞与深水护城壕交错，外围散布两处可夺回的中立遗迹，空中虫群可直越水障包抄。"
+      },
+      "archipelago_04": {
+        "title": "碎屿群岛 · 04",
+        "desc": "五座深海孤岛由窄堤桥与浅水涉渡相连，陆路补给线易遭突袭，高机动空军在海面纵横。"
       }
+    },
+    "contracts": {
+      "button": "合同大厅",
+      "title": "星际拓荒 · 合同委派板",
+      "subtitle": "浏览单星区速攻试炼与跨星区长期工程，查看各扇区链路、奖励与核心 KPI 考核。",
+      "close": "关闭合同大厅",
+      "active_badge": "当前执行",
+      "sectors_label": "包含扇区",
+      "rewards_label": "基础全额收益",
+      "kpis_label": "核心 KPI 考核（按达标额外发奖）",
+      "kpi_reward": "+{{credits}} 信用 / +{{research}} 科研 / +{{practice}} 实践",
+      "accept_btn": "接取该合同",
+      "switch_btn": "转签此合同",
+      "confirm_switch": "当前工程尚未竣工，转签合同将清空本轮临时指令进度（永久教条、科研与实践解锁保留）。",
+      "confirm_switch_btn": "确认转签"
     },
     "project": {
       "progress": "已攻克 {{conquered}}/{{total}}",
@@ -657,6 +680,14 @@
       "sector_skywall": {
         "title": "苍穹壁垒防空试炼",
         "desc": "单星区特种合同：抵御高机动空中虫群与重甲冲击，确保供电与补给零失误。"
+      },
+      "sector_citadel": {
+        "title": "高脊堡垒夺还行动",
+        "desc": "单星区高阶合同：争夺中央二级高地要塞并收复两翼遗迹。"
+      },
+      "star_belt": {
+        "title": "星环星带联合拓荒工程",
+        "desc": "三扇区跨星图战役：从双道裂谷出发，依次推进至堡垒高脊与碎屿群岛，打通外星带主力航道。"
       }
     },
     "kpi": {
@@ -692,6 +723,30 @@
         "convoy_guard": {
           "title": "护航守备指标",
           "desc": "物流链路被拦截周期不超过 2 次。"
+        }
+      },
+      "citadel": {
+        "ruin_sweep": {
+          "title": "高脊遗迹清扫",
+          "desc": "至少占领 2 处遗迹或敌方据点。"
+        },
+        "power_hold": {
+          "title": "前哨持续供电",
+          "desc": "断电停火累计不超过 150 实体 Tick。"
+        }
+      },
+      "star_belt": {
+        "ruin_network": {
+          "title": "跨海前哨网格",
+          "desc": "每战局至少占领 2 处遗迹或据点。"
+        },
+        "grid_lock": {
+          "title": "主网稳态考核",
+          "desc": "断电停火累计不超过 150 实体 Tick。"
+        },
+        "supply_shield": {
+          "title": "堤桥防断链",
+          "desc": "物流链路被拦截周期不超过 3 次。"
         }
       }
     },
@@ -833,6 +888,14 @@
       "bonus_canyon_to_proto": {
         "title": "裂谷弹药支援",
         "desc": "毗邻双道裂谷 · 02 已攻克：开局额外提供 40 弹药，车辆运力 +15%。"
+      },
+      "bonus_canyon_to_citadel": {
+        "title": "高脊先遣补给站",
+        "desc": "毗邻双道裂谷 · 02 已攻克：在堡垒高地西南角预部署补给站，开局 +80 材料，建筑视野 +1。"
+      },
+      "bonus_citadel_to_archipelago": {
+        "title": "群岛火力校准",
+        "desc": "毗邻堡垒高脊 · 03 已攻克：在主岛前沿预部署补给站，开局 +60 弹药，建筑射程 +15%。"
       }
     },
     "save": {

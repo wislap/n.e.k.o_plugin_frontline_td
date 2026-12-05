@@ -99,7 +99,8 @@
 |---|---|---|---|---|---|---|
 | [0015](../adr/0015-map-format-versioning.md) | 地图格式契约与版本号 | 已采纳 | 部分（内容包无 formatVersion，回放格式未做；进攻轴线与初始节点/据点放在模式开局而非地图契约） | wislap | M0 架构基线 | 2026-11-14 |
 | [0022](../adr/0022-match-setup-content-ids-packs.md) | 对局启动参数、内容 ID 与内容包 | 已采纳；部分被 0067 取代（`MatchSetup.factions[].carryIn` 扩展 `modifiers` 并打通开局 `unlocks` 与修饰注入）、部分被 0071 取代（`MatchSetup.factions[].carryIn` 解锁与修饰符由 `src/meta/compiler.ts` 根据玩家档案、教条、战役指令与边境加成动态装配） | 部分（别名表、包补丁与多包加载未做；单一 ContentId 未分品类品牌类型；i18n 未按包分命名空间；存档保存 u16 内容索引） | wislap | M1 前置 | 2026-11-15 |
-| [0076](../adr/0076-foundry-academy-dual-currency-and-contract-kpis.md) | 工程研发所、指挥学院双货币体系与星球合同 KPI 系统 | 已采纳 | 已实现 | wislap | Milestone C 局外双货币成长与合同 KPI | 2026-12-04 |
+| [0076](../adr/0076-foundry-academy-dual-currency-and-contract-kpis.md) | 工程研发所、指挥学院双货币体系与星球合同 KPI 系统 | 已采纳；部分被 0077 取代（在双货币合同框架上扩充多扇区战役序列与独立合同大厅筛选界面） | 已实现 | wislap | Milestone C 局外双货币成长与合同 KPI | 2026-12-04 |
+| [0077](../adr/0077-star-belt-planet-maps-neutral-ruins-and-contracts-board.md) | 星环星带新星球双战区、中立遗迹部署与合同大厅浮窗 | 已采纳 | 已实现 | wislap | Milestone D 新星球战区、中立遗迹与合同大厅 | 2026-12-04 |
 
 ### UI
 | 编号 | 标题 | 状态 | 实现 | 决策者 | 批次 | 日期 |
@@ -259,3 +260,6 @@
 
 ### Milestone C 局外双货币成长与合同 KPI（2026-12-04）
 - [0076 工程研发所、指挥学院双货币体系与星球合同 KPI 系统](../adr/0076-foundry-academy-dual-currency-and-contract-kpis.md)
+
+### Milestone D 新星球战区、中立遗迹与合同大厅（2026-12-04）
+- [0077 星环星带新星球双战区、中立遗迹部署与合同大厅浮窗](../adr/0077-star-belt-planet-maps-neutral-ruins-and-contracts-board.md)

@@ -19,7 +19,7 @@ import {
 import { ENGAGE_COLOR, MOVE_COLOR, PREVIEW_COLOR, selectionKey } from './command-order-route';
 
 const db = loadContent();
-const map = db.maps.list[0];
+const map = db.maps.byId('frontline_td:canyon_02') ?? db.maps.list[0];
 if (map === undefined) {
   throw new Error('required map content missing');
 }

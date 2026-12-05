@@ -6,6 +6,7 @@ import { formatClock } from '../../client/match-info';
 import { useOverlayStore, type HubOverlayId, type OverlayEntry } from '../../client/overlay-store';
 import { ActionButton, cx } from '../kit/index';
 import { AcademyModal } from './AcademyModal';
+import { ContractsModal } from './ContractsModal';
 import { DirectiveOfferModal } from './DirectiveOfferModal';
 import { FoundryModal } from './FoundryModal';
 import styles from './HubScreen.module.css';
@@ -99,6 +100,7 @@ export function HubScreen(props: HubScreenProps) {
   const mailOpen = stack.some((e) => e.id === 'hub-mail');
   const foundryOpen = stack.some((e) => e.id === 'hub-foundry');
   const academyOpen = stack.some((e) => e.id === 'hub-academy');
+  const contractsOpen = stack.some((e) => e.id === 'hub-contracts');
 
   const tr = (key: string): string => t(key, { defaultValue: key });
   const isReadOnly =
@@ -130,6 +132,9 @@ export function HubScreen(props: HubScreenProps) {
   const openAcademy = (): void => {
     useOverlayStore.getState().openHubOverlay('hub-academy', { dismissible: true });
   };
+  const openContracts = (): void => {
+    useOverlayStore.getState().openHubOverlay('hub-contracts', { dismissible: true });
+  };
   const closeSaveManager = (): void => {
     useOverlayStore.getState().closeHubOverlay('hub-save-manager');
   };
@@ -141,6 +146,9 @@ export function HubScreen(props: HubScreenProps) {
   };
   const closeAcademy = (): void => {
     useOverlayStore.getState().closeHubOverlay('hub-academy');
+  };
+  const closeContracts = (): void => {
+    useOverlayStore.getState().closeHubOverlay('hub-contracts');
   };
   const proj = props.activeProject;
   const recoveryMessage =
@@ -301,6 +309,14 @@ export function HubScreen(props: HubScreenProps) {
                     <button
                       type="button"
                       className={styles['facilityBtn']}
+                      data-testid="hub-contracts-btn"
+                      onClick={openContracts}
+                    >
+                      {t('hub.contracts.button')}
+                    </button>
+                    <button
+                      type="button"
+                      className={styles['facilityBtn']}
                       data-testid="hub-foundry-btn"
                       onClick={openFoundry}
                     >
@@ -358,6 +374,14 @@ export function HubScreen(props: HubScreenProps) {
                         <button
                           type="button"
                           className={styles['facilityBtn']}
+                          data-testid="hub-contracts-btn"
+                          onClick={openContracts}
+                        >
+                          {t('hub.contracts.button')}
+                        </button>
+                        <button
+                          type="button"
+                          className={styles['facilityBtn']}
                           data-testid="hub-foundry-btn"
                           onClick={openFoundry}
                         >
@@ -374,34 +398,6 @@ export function HubScreen(props: HubScreenProps) {
                       </div>
                     </>
                   )}
-                </div>
-              )}
-              {(proj === null || proj.completed) && props.availableProjects.length > 1 && (
-                <div className={styles['contractPicker']} data-testid="hub-contract-picker">
-                  {props.availableProjects.map((option) => (
-                    <button
-                      key={option.id}
-                      type="button"
-                      disabled={isReadOnly}
-                      data-testid={`hub-contract-${option.id}`}
-                      className={cx(
-                        styles['contractChipBtn'],
-                        option.active && styles['contractChipActive'],
-                      )}
-                      onClick={() => {
-                        if (props.onStartProjectById !== undefined) {
-                          props.onStartProjectById(option.id);
-                        } else {
-                          props.onStartProject();
-                        }
-                      }}
-                    >
-                      <span>{tr(option.titleKey)}</span>
-                      <span className={styles['badge']}>
-                        {t(`hub.project.tier.${option.tier}`)}
-                      </span>
-                    </button>
-                  ))}
                 </div>
               )}
             </div>
@@ -575,6 +571,22 @@ export function HubScreen(props: HubScreenProps) {
           onEquipDoctrine={props.onEquipDoctrine}
           onClose={closeAcademy}
           {...resolveOverlayLayer(stack, 'hub-academy')}
+        />
+      )}
+      {contractsOpen && (
+        <ContractsModal
+          contracts={props.availableProjects}
+          activeProject={proj}
+          readOnly={isReadOnly}
+          onSelectProject={(projectId) => {
+            if (props.onStartProjectById !== undefined) {
+              props.onStartProjectById(projectId);
+            } else {
+              props.onStartProject();
+            }
+          }}
+          onClose={closeContracts}
+          {...resolveOverlayLayer(stack, 'hub-contracts')}
         />
       )}
     </>

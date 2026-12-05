@@ -159,6 +159,7 @@ export function AppRoot({
       overlay.closeHubOverlay('hub-mail');
       overlay.closeHubOverlay('hub-foundry');
       overlay.closeHubOverlay('hub-academy');
+      overlay.closeHubOverlay('hub-contracts');
       const pendingOffer = slot.profile.activeCampaign?.pendingOffer;
       if (pendingOffer !== null && pendingOffer !== undefined) {
         overlay.closeHubOverlay('hub-save-manager');
@@ -423,14 +424,17 @@ export function AppRoot({
 
   const handleStartProjectById = useCallback(
     (projectId: ContentId): void => {
-      updateProfile((prev) =>
-        startProjectCampaign(
-          prev,
-          metaCatalog,
-          projectId,
-          new Date().toISOString(),
-          Date.now() >>> 0,
-        ),
+      const hasPrev = hubRef.current.profile.activeCampaign !== null;
+      updateProfile(
+        (prev) =>
+          startProjectCampaign(
+            prev,
+            metaCatalog,
+            projectId,
+            new Date().toISOString(),
+            Date.now() >>> 0,
+          ),
+        hasPrev ? { preWriteBackupReason: 'campaign_end' } : undefined,
       );
     },
     [metaCatalog, updateProfile],

@@ -629,7 +629,30 @@
       "canyon_02": {
         "title": "Twin Canyon · 02",
         "desc": "Dual-channel gorge under pressure from northern and eastern flanks. Contest the central outpost."
+      },
+      "citadel_03": {
+        "title": "Citadel Ridge · 03",
+        "desc": "Three-tier elevation citadel flanked by deep-water moats and two reclaimable neutral ruins."
+      },
+      "archipelago_04": {
+        "title": "Shattered Archipelago · 04",
+        "desc": "Five ocean islands linked by narrow causeways and shallow fords; expect heavy air and raider flanking."
       }
+    },
+    "contracts": {
+      "button": "Contracts Board",
+      "title": "Interstellar Contracts Board",
+      "subtitle": "Browse single-sector trials and multi-sector expeditions, including sector chains, rewards, and KPI audits.",
+      "close": "Close Contracts Board",
+      "active_badge": "Active",
+      "sectors_label": "Sectors",
+      "rewards_label": "Base Rewards",
+      "kpis_label": "Core KPI Audits (Bonus on Completion)",
+      "kpi_reward": "+{{credits}}C / +{{research}}R / +{{practice}}P",
+      "accept_btn": "Accept Contract",
+      "switch_btn": "Switch Contract",
+      "confirm_switch": "An active contract is still in progress. Switching clears temporary directives while keeping permanent unlocks.",
+      "confirm_switch_btn": "Confirm Switch"
     },
     "project": {
       "progress": "{{conquered}}/{{total}} Conquered",
@@ -657,6 +680,14 @@
       "sector_skywall": {
         "title": "Skywall Air Defense Trial",
         "desc": "Single-sector contract: hold Twin Canyon against aerial swarms and heavy assaults."
+      },
+      "sector_citadel": {
+        "title": "Citadel Ridge Reclamation",
+        "desc": "Single-sector elevated contract: seize the two-tier central fortress and reclaim flanking ruins."
+      },
+      "star_belt": {
+        "title": "Star Belt Expedition",
+        "desc": "Three-sector frontier campaign advancing from Twin Canyon through Citadel Ridge to Shattered Archipelago."
       }
     },
     "kpi": {
@@ -692,6 +723,30 @@
         "convoy_guard": {
           "title": "Convoy Guard",
           "desc": "Keep intercepted logistics cycles at or below 2."
+        }
+      },
+      "citadel": {
+        "ruin_sweep": {
+          "title": "Citadel Ruin Sweep",
+          "desc": "Capture at least 2 ruins or hostile outposts."
+        },
+        "power_hold": {
+          "title": "Sustained Power Hold",
+          "desc": "Keep power-out entity ticks at or below 150."
+        }
+      },
+      "star_belt": {
+        "ruin_network": {
+          "title": "Cross-Sea Relay Network",
+          "desc": "Capture at least 2 ruins or outposts per sector."
+        },
+        "grid_lock": {
+          "title": "Main Grid Stability",
+          "desc": "Keep power-out entity ticks at or below 150."
+        },
+        "supply_shield": {
+          "title": "Causeway Supply Shield",
+          "desc": "Keep intercepted logistics cycles at or below 3."
         }
       }
     },
@@ -833,6 +888,14 @@
       "bonus_canyon_to_proto": {
         "title": "Canyon Ammo Corridor",
         "desc": "Adjacent Twin Canyon · 02 conquered: +40 starting Ammo and vehicle load +15%."
+      },
+      "bonus_canyon_to_citadel": {
+        "title": "Citadel Forward Supply Depot",
+        "desc": "Adjacent Twin Canyon · 02 conquered: pre-deploys a Supply Depot at the citadel plateau plus +80 Material and +1 structure vision."
+      },
+      "bonus_citadel_to_archipelago": {
+        "title": "Archipelago Range Calibration",
+        "desc": "Adjacent Citadel Ridge · 03 conquered: pre-deploys a Supply Depot on the home island plus +60 Ammo and +15% structure weapon range."
       }
     },
     "save": {

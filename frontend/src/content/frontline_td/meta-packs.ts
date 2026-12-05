@@ -22,7 +22,12 @@ import type {
   DoctrineGroupDef,
   ModifierPackDef,
 } from '../meta-schema';
-import { academyDoctrines, extraContracts, foundryNodes } from './foundry-and-contracts';
+import {
+  academyDoctrines,
+  extraBorderBonuses,
+  extraContracts,
+  foundryNodes,
+} from './foundry-and-contracts';
 
 export { foundryNodes };
 
@@ -355,6 +360,7 @@ export const modifierPacks: readonly ModifierPackDef[] = [
     ],
   },
   ...academyDoctrines,
+  ...extraBorderBonuses,
 ];
 
 export const projects: readonly CampaignProjectDef[] = [

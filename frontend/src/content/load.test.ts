@@ -435,9 +435,11 @@ describe('canyon_02 map and footprints', () => {
     }
   }
 
-  it('registers both maps in canonical alphabetical order', () => {
+  it('registers all four maps in canonical alphabetical order', () => {
     expect(db.maps.list.map((m) => m.id)).toEqual([
+      'frontline_td:archipelago_04',
       'frontline_td:canyon_02',
+      'frontline_td:citadel_03',
       'frontline_td:proto_01',
     ]);
     expect(map.width).toBe(96);
@@ -789,5 +791,87 @@ describe('ADR 0074 content schemas (weapons, armor, domain, factionGrant)', () =
     expect(db.structures.byId('frontline_td:drone_hangar')?.producer?.unitOutput).toHaveLength(1);
     expect(db.structures.byId('frontline_td:heavy_bay')?.producer?.unitOutput).toHaveLength(1);
     expect(db.structures.byId('frontline_td:spire_hive')?.core).toBe(true);
+  });
+
+  it('validates citadel_03 2-tier ridge, archipelago_04 sea bridges, and neutral ruin footprints', () => {
+    const db = loadContent();
+    const groundCls = db.movementClasses.byId('frontline_td:ground')?.index ?? 1;
+    const citadel = db.maps.byId('frontline_td:citadel_03');
+    const archipelago = db.maps.byId('frontline_td:archipelago_04');
+    expect(citadel).toBeDefined();
+    expect(archipelago).toBeDefined();
+    if (citadel === undefined || archipelago === undefined) return;
+
+    const assertReachable = (m: typeof citadel, pointNames: readonly string[]): void => {
+      const start = m.points['player_start'] ?? { x: 0, y: 0 };
+      const passable = (x: number, y: number): boolean => {
+        if (x < 0 || y < 0 || x >= m.width || y >= m.height) return false;
+        const surf = db.surfaces.byIndex(m.grid.surfaces[y * m.width + x] ?? 0);
+        return surf !== undefined && (surf.costs[groundCls] ?? -1) >= 0;
+      };
+      const canStep = (x0: number, y0: number, x1: number, y1: number): boolean => {
+        if (!passable(x1, y1)) return false;
+        const h0 = m.grid.heights[y0 * m.width + x0] ?? 0;
+        const h1 = m.grid.heights[y1 * m.width + x1] ?? 0;
+        const dh = h1 - h0;
+        if (dh > 1 || dh < -1) return false;
+        if (dh === 1 && m.grid.ramps[y0 * m.width + x0] !== 1) return false;
+        if (dh === -1 && m.grid.ramps[y1 * m.width + x1] !== 1) return false;
+        if (x0 !== x1 && y0 !== y1 && (!passable(x1, y0) || !passable(x0, y1))) return false;
+        return true;
+      };
+      const seen = new Set<number>([start.y * m.width + start.x]);
+      const queue = [start];
+      while (queue.length > 0) {
+        const cur = queue.pop();
+        if (cur === undefined) break;
+        for (let dy = -1; dy <= 1; dy++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            if (dx === 0 && dy === 0) continue;
+            const nx = cur.x + dx;
+            const ny = cur.y + dy;
+            const key = ny * m.width + nx;
+            if (!seen.has(key) && canStep(cur.x, cur.y, nx, ny)) {
+              seen.add(key);
+              queue.push({ x: nx, y: ny });
+            }
+          }
+        }
+      }
+      for (const name of pointNames) {
+        const pt = m.points[name];
+        expect(pt, `${m.id} point ${name}`).toBeDefined();
+        if (pt !== undefined) {
+          expect(seen.has(pt.y * m.width + pt.x), `${m.id} ${name} reachable`).toBe(true);
+        }
+      }
+    };
+
+    const summit = citadel.points['outpost_citadel'];
+    expect(summit).toBeDefined();
+    if (summit !== undefined) {
+      expect(citadel.grid.heights[summit.y * citadel.width + summit.x]).toBe(2);
+    }
+    assertReachable(citadel, [
+      'border_citadel_radar',
+      'enemy_north',
+      'enemy_east',
+      'enemy_rally',
+      'outpost_citadel',
+      'outpost_north_pass',
+      'ruin_west_overlook',
+      'ruin_south_depot',
+    ]);
+    assertReachable(archipelago, [
+      'border_archipelago_supply',
+      'enemy_north',
+      'enemy_east',
+      'enemy_rally',
+      'outpost_north_reef',
+      'outpost_center_atoll',
+      'outpost_east_port',
+      'ruin_north_atoll',
+      'ruin_south_atoll',
+    ]);
   });
 });

@@ -6,7 +6,12 @@ import type { SettingsTabId } from '../input/intents';
 
 type SystemOverlayId = 'pause' | 'settings' | 'end-screen';
 export type HubOverlayId =
-  'hub-save-manager' | 'hub-mail' | 'hub-directive-offer' | 'hub-foundry' | 'hub-academy';
+  | 'hub-save-manager'
+  | 'hub-mail'
+  | 'hub-directive-offer'
+  | 'hub-foundry'
+  | 'hub-academy'
+  | 'hub-contracts';
 
 const OVERLAY_BASE_Z_INDEX = 1000;
 const OVERLAY_Z_STEP = 10;

@@ -183,7 +183,7 @@ describe('hub-view-model & AppRoot', () => {
     expect(vm.researchPoints).toBe(0);
     expect(vm.practicePoints).toBe(0);
     expect(vm.foundryNodes).toHaveLength(6);
-    expect(vm.availableProjects).toHaveLength(3);
+    expect(vm.availableProjects).toHaveLength(5);
 
     expect(vm.unreadMailCount).toBe(1);
     expect(vm.mails[0]?.mailId).toBe(STARTER_MAIL_ID);

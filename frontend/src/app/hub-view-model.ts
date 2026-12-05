@@ -324,7 +324,25 @@ function buildAvailableProjects(
     descKey: p.descKey,
     tier: p.tier ?? (p.sectors.length <= 1 ? 'single_sector' : 'multi_sector'),
     sectorCount: p.sectors.length,
+    sectorTitleKeys: p.sectors.flatMap((sec) => {
+      const sc = metaCatalog.scenarios.byId(sec.scenarioId);
+      return sc !== undefined ? [sc.titleKey] : [];
+    }),
     kpiCount: p.kpis?.length ?? 0,
+    kpis: (p.kpis ?? []).map((kpi) => ({
+      id: kpi.id,
+      titleKey: kpi.titleKey,
+      descKey: kpi.descKey,
+      rewardCredits: kpi.rewardCredits,
+      rewardResearch: kpi.rewardResearch,
+      rewardPractice: kpi.rewardPractice,
+    })),
+    sectorRewardCredits: p.sectorRewardCredits,
+    sectorRewardResearch: p.sectorRewardResearch ?? 0,
+    sectorRewardPractice: p.sectorRewardPractice ?? 0,
+    completionRewardCredits: p.completionRewardCredits,
+    completionRewardResearch: p.completionRewardResearch ?? 0,
+    completionRewardPractice: p.completionRewardPractice ?? 0,
     active: activeProjectId === p.id,
   }));
 }

@@ -91,7 +91,7 @@ M2、M3 是团队后续开发时 AI 和人都会模仿的参考实现，逐行�
 - 不是平面：有空中层、城墙、高地，将来可能有海域、悬崖等。高地射程/视野修正及空地空间域目标过滤已在 [ADR 0074](../adr/0074-combat-elevation-domain-grants-and-kpi-telemetry.md) 实现，数据驱动空中移动层已在 [ADR 0075](../adr/0075-air-movement-layer-visuals-and-tactical-content-pack.md) 实现，两栖/海域移动类待后续接入（见 [ADR 0010](../adr/0010-terrain-model-sector-flowfields.md)、[ADR 0011](../adr/0011-projectile-effect-composition.md)）。
 
 ### 3.5 内容与地图
-- 当前内置 2 张战区地图（`proto_01`、`canyon_02`）；将来一关一张地图，地图来源多样（手工、生成、外部工具导入等）。
+- 当前内置 4 张战区地图（`proto_01`、`canyon_02`、`citadel_03`、`archipelago_04`，其中后两张启用了二级高地、深水护城壕/群岛跨海与可占领中立遗迹，见 [ADR 0077](../adr/0077-star-belt-planet-maps-neutral-ruins-and-contracts-board.md)）；将来一关一张地图，地图来源多样（手工、生成、外部工具导入等）。
 - 弹道类型多样（例如光束、延迟但必定命中、范围炮击），不能写死为枚举。
 - 建造有进度、消耗资源。
 
@@ -467,7 +467,7 @@ TS strict、ESLint、Prettier、Vitest、dependency-cruiser、knip、Playwright�
 | 复现包：构建 ID + 对局启动参数 + 命令日志 + 周期性状态哈希，Worker 崩溃时自动导出；与 PVP 不同步检测共用 | 以后 |
 | 热循环禁止分配对象（约定或 lint） | 依据评估框架的性能数据决定 |
 | 许可证：维持 MIT 还是改用 copyleft（设计清单 A7 未定，见 [ADR 0033](../adr/0033-design-checklist-referenced-items.md)） | 先维持 MIT（MIT 代码可并入将来的 GPL 版本，反向则需全体贡献者同意）；接受外部贡献前定下 |
-| 中立据点（开局无归属、可被双方夺取；玩家可建据点） | 模拟与开局配置已支持 `neutralRuins`（[ADR 0069](../adr/0069-construction-lifecycle-pause-plan-rebuild-and-capture.md)），当前战区地图（`proto_01` / `canyon_02`）尚未摆放中立据点；玩家可建据点仍暂缓 |
+| 中立据点（开局无归属、可被双方夺取；玩家可建据点） | `citadel_03` 与 `archipelago_04` 已各自部署 2 处可争夺 `neutralRuins`（[ADR 0077](../adr/0077-star-belt-planet-maps-neutral-ruins-and-contracts-board.md)），`proto_01` / `canyon_02` 保持原貌；玩家可建据点仍暂缓 |
 | 机器人攻占据点 | 以后；对拍机器人尚不占点，平衡数据主要量机器人短板（ADR 0038） |
 | 嵌套编组（小队套小队） | 以后；M4 小队是单层（ADR 0034） |
 | 平衡：开局 rush 过快（24 机器人约 1 分钟破 hive，eval 数据见 ADR 0037） | M4 用户决定不调数值；M5 数据（ADR 0038）显示据点驻军已让该缺口消失，整体数值仍有意未调 |

@@ -13,6 +13,7 @@ import { BuildCost } from '../../features/construction/protocol';
 import { CargoCapacity, LogisticsLoad, SupplyUpkeep } from '../../features/logistics/protocol';
 import { MoveSpeed } from '../../features/movement/protocol';
 import { ProductionSpeed } from '../../features/production/protocol';
+import { VisionRange } from '../../features/vision/protocol';
 import type { CampaignProjectDef, FoundryNodeDef, ModifierPackDef } from '../meta-schema';
 
 export const foundryNodes: readonly FoundryNodeDef[] = [
@@ -313,6 +314,181 @@ export const extraContracts: readonly CampaignProjectDef[] = [
         rewardCredits: 45,
         rewardResearch: 15,
         rewardPractice: 20,
+      },
+    ],
+  },
+  {
+    id: contentId('frontline_td:project_sector_citadel'),
+    titleKey: 'hub.project.sector_citadel.title',
+    descKey: 'hub.project.sector_citadel.desc',
+    tier: 'single_sector',
+    sectors: [
+      {
+        scenarioId: contentId('frontline_td:sector_citadel_03'),
+        isStart: true,
+        neighbors: [],
+      },
+    ],
+    directivePool: [...SHARED_DIRECTIVE_POOL],
+    mails: SHARED_MAILS,
+    sectorRewardCredits: 150,
+    sectorRewardResearch: 35,
+    sectorRewardPractice: 30,
+    completionRewardCredits: 160,
+    completionRewardResearch: 40,
+    completionRewardPractice: 35,
+    kpis: [
+      {
+        id: contentId('frontline_td:kpi.citadel.ruin_sweep'),
+        titleKey: 'hub.kpi.citadel.ruin_sweep.title',
+        descKey: 'hub.kpi.citadel.ruin_sweep.desc',
+        metric: 'min_captures',
+        threshold: 2,
+        rewardCredits: 50,
+        rewardResearch: 20,
+        rewardPractice: 20,
+      },
+      {
+        id: contentId('frontline_td:kpi.citadel.power_hold'),
+        titleKey: 'hub.kpi.citadel.power_hold.title',
+        descKey: 'hub.kpi.citadel.power_hold.desc',
+        metric: 'max_power_out_ticks',
+        threshold: 150,
+        rewardCredits: 50,
+        rewardResearch: 20,
+        rewardPractice: 15,
+      },
+    ],
+  },
+  {
+    id: contentId('frontline_td:project_star_belt'),
+    titleKey: 'hub.project.star_belt.title',
+    descKey: 'hub.project.star_belt.desc',
+    tier: 'multi_sector',
+    sectors: [
+      {
+        scenarioId: contentId('frontline_td:sector_canyon_02'),
+        isStart: true,
+        neighbors: [
+          {
+            targetScenarioId: contentId('frontline_td:sector_citadel_03'),
+            borderBonusPackId: contentId('frontline_td:bonus_canyon_to_citadel'),
+          },
+        ],
+      },
+      {
+        scenarioId: contentId('frontline_td:sector_citadel_03'),
+        isStart: false,
+        neighbors: [
+          {
+            targetScenarioId: contentId('frontline_td:sector_archipelago_04'),
+            borderBonusPackId: contentId('frontline_td:bonus_citadel_to_archipelago'),
+          },
+        ],
+      },
+      {
+        scenarioId: contentId('frontline_td:sector_archipelago_04'),
+        isStart: false,
+        neighbors: [],
+      },
+    ],
+    directivePool: [...SHARED_DIRECTIVE_POOL],
+    mails: SHARED_MAILS,
+    sectorRewardCredits: 160,
+    sectorRewardResearch: 35,
+    sectorRewardPractice: 30,
+    completionRewardCredits: 400,
+    completionRewardResearch: 80,
+    completionRewardPractice: 70,
+    kpis: [
+      {
+        id: contentId('frontline_td:kpi.star_belt.ruin_network'),
+        titleKey: 'hub.kpi.star_belt.ruin_network.title',
+        descKey: 'hub.kpi.star_belt.ruin_network.desc',
+        metric: 'min_captures',
+        threshold: 2,
+        rewardCredits: 60,
+        rewardResearch: 20,
+        rewardPractice: 20,
+      },
+      {
+        id: contentId('frontline_td:kpi.star_belt.grid_lock'),
+        titleKey: 'hub.kpi.star_belt.grid_lock.title',
+        descKey: 'hub.kpi.star_belt.grid_lock.desc',
+        metric: 'max_power_out_ticks',
+        threshold: 150,
+        rewardCredits: 60,
+        rewardResearch: 20,
+        rewardPractice: 20,
+      },
+      {
+        id: contentId('frontline_td:kpi.star_belt.supply_shield'),
+        titleKey: 'hub.kpi.star_belt.supply_shield.title',
+        descKey: 'hub.kpi.star_belt.supply_shield.desc',
+        metric: 'max_intercepted_cycles',
+        threshold: 3,
+        rewardCredits: 60,
+        rewardResearch: 25,
+        rewardPractice: 20,
+      },
+    ],
+  },
+];
+
+export const extraBorderBonuses: readonly ModifierPackDef[] = [
+  {
+    id: contentId('frontline_td:bonus_canyon_to_citadel'),
+    kind: 'border_bonus',
+    titleKey: 'hub.pack.bonus_canyon_to_citadel.title',
+    descKey: 'hub.pack.bonus_canyon_to_citadel.desc',
+    effects: [
+      {
+        kind: 'anchor_structure',
+        target: 'player',
+        point: 'border_citadel_radar',
+        structure: contentId('frontline_td:supply_depot'),
+      },
+      {
+        kind: 'stock_delta',
+        target: 'player',
+        cargo: contentId('frontline_td:material'),
+        delta: 80,
+      },
+      {
+        kind: 'modifier',
+        target: 'player',
+        stat: contentId(VisionRange.id),
+        op: 'add',
+        value: 1,
+        tags: [contentId('frontline_td:kind.structure')],
+      },
+    ],
+  },
+  {
+    id: contentId('frontline_td:bonus_citadel_to_archipelago'),
+    kind: 'border_bonus',
+    titleKey: 'hub.pack.bonus_citadel_to_archipelago.title',
+    descKey: 'hub.pack.bonus_citadel_to_archipelago.desc',
+    effects: [
+      {
+        kind: 'anchor_structure',
+        target: 'player',
+        point: 'border_archipelago_supply',
+        structure: contentId('frontline_td:supply_depot'),
+      },
+      {
+        kind: 'stock_delta',
+        target: 'player',
+        cargo: contentId('frontline_td:ammo'),
+        delta: 60,
+      },
+      {
+        kind: 'modifier',
+        target: 'player',
+        stat: contentId(WeaponRange.id),
+        op: 'rate_bp',
+        value: 1500,
+        tags: [contentId('frontline_td:kind.structure')],
       },
     ],
   },

@@ -65,7 +65,9 @@ describe('ContentDb / MetaCatalog split & basePackManifest', () => {
     const meta = loadMetaCatalog(simDb);
 
     expect(meta.scenarios.list.map((x) => x.id)).toEqual([
+      'frontline_td:sector_archipelago_04',
       'frontline_td:sector_canyon_02',
+      'frontline_td:sector_citadel_03',
       'frontline_td:sector_proto_01',
     ]);
     expect(meta.doctrineGroups.list.map((x) => x.id)).toEqual([
@@ -75,8 +77,10 @@ describe('ContentDb / MetaCatalog split & basePackManifest', () => {
     ]);
     expect(meta.projects.list.map((x) => x.id)).toEqual([
       'frontline_td:project_red_ridge',
+      'frontline_td:project_sector_citadel',
       'frontline_td:project_sector_recon',
       'frontline_td:project_sector_skywall',
+      'frontline_td:project_star_belt',
     ]);
     expect(meta.foundryNodes.list).toHaveLength(6);
     expect(meta.mails.list.map((x) => x.id)).toEqual([
@@ -89,12 +93,18 @@ describe('ContentDb / MetaCatalog split & basePackManifest', () => {
 
     const packIds = meta.modifierPacks.list.map((x) => x.id);
     expect([...packIds].sort()).toEqual(packIds);
-    expect(packIds).toHaveLength(16);
+    expect(packIds).toHaveLength(18);
 
     const project = meta.projects.byId('frontline_td:project_red_ridge');
     expect(project?.sectors.every((s) => s.isStart)).toBe(true);
     expect(project?.sectors).toHaveLength(2);
     expect(project?.mails.sectorDraw).toBe('frontline_td:mail_sector_draw');
+
+    const starBelt = meta.projects.byId('frontline_td:project_star_belt');
+    expect(starBelt?.sectors).toHaveLength(3);
+    expect(starBelt?.tier).toBe('multi_sector');
+    expect(meta.scenarios.byId('frontline_td:sector_citadel_03')?.neutralRuins).toHaveLength(2);
+    expect(meta.scenarios.byId('frontline_td:sector_archipelago_04')?.neutralRuins).toHaveLength(2);
   });
 
   it('allows multi-pack prefixes in MetaCatalog registries', () => {

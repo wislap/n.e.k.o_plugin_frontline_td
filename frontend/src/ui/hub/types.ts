@@ -49,7 +49,15 @@ export interface HubProjectOptionView {
   readonly descKey: string;
   readonly tier: 'single_sector' | 'multi_sector';
   readonly sectorCount: number;
+  readonly sectorTitleKeys: readonly string[];
   readonly kpiCount: number;
+  readonly kpis: readonly HubKpiView[];
+  readonly sectorRewardCredits: number;
+  readonly sectorRewardResearch: number;
+  readonly sectorRewardPractice: number;
+  readonly completionRewardCredits: number;
+  readonly completionRewardResearch: number;
+  readonly completionRewardPractice: number;
   readonly active: boolean;
 }
 

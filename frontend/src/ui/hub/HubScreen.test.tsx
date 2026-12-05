@@ -183,7 +183,15 @@ function buildTestProps(): HubScreenProps & {
       descKey: p.descKey,
       tier: p.tier ?? 'multi_sector',
       sectorCount: p.sectors.length,
+      sectorTitleKeys: [],
       kpiCount: p.kpis?.length ?? 0,
+      kpis: [],
+      sectorRewardCredits: p.sectorRewardCredits,
+      sectorRewardResearch: p.sectorRewardResearch ?? 0,
+      sectorRewardPractice: p.sectorRewardPractice ?? 0,
+      completionRewardCredits: p.completionRewardCredits,
+      completionRewardResearch: p.completionRewardResearch ?? 0,
+      completionRewardPractice: p.completionRewardPractice ?? 0,
       active: p.id === project.id,
     })),
     credits: 100,
@@ -499,5 +507,10 @@ describe('HubScreen & Hub modals markup', () => {
     expect(academyHtml).toContain(
       'data-testid="academy-doctrine-frontline_td:doctrine_sky_shield"',
     );
+    useOverlayStore.getState().reset();
+    useOverlayStore.getState().openHubOverlay('hub-contracts', { dismissible: true });
+    const contractsHtml = renderToStaticMarkup(<HubScreen {...props} />);
+    expect(contractsHtml).toContain('data-testid="hub-contracts-modal"');
+    expect(contractsHtml).toContain('data-testid="contract-card-frontline_td:project_star_belt"');
   });
 });
