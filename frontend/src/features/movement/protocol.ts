@@ -2,7 +2,16 @@
 // handler and the client (render/input may import this file but never
 // sim/). The intent carries the same payload as the command and is
 // resolved by the movement module at the start of the movement phase.
-import { defineCommand, defineEvent, defineIntent, defineStat, s } from '../../core/index';
+import {
+  defineCommand,
+  defineEvent,
+  defineIntent,
+  defineSnapshotChannel,
+  defineStat,
+  s,
+} from '../../core/index';
+
+export const MAX_UNIT_WAYPOINTS = 8;
 
 // Unit movement speed stat in integer milli-cells/s (tanh diminishing returns on rate_bp, [0, 20_000]; ADR 0067).
 export const MoveSpeed = defineStat('frontline_td:movement.speed', {
@@ -19,7 +28,25 @@ export const MoveCommand = defineCommand(
     units: s.array(s.handle(), { maxLength: 1024 }),
     x: s.int({ min: 0 }),
     y: s.int({ min: 0 }),
+    append: s.optional(s.bool()),
   }),
+);
+
+// Per-observer active loose-unit move targets and queued waypoints (ADR 0073).
+export interface UnitMoveOrderView {
+  handle: number;
+  goalId?: number;
+  targetX: number;
+  targetY: number;
+  waypoints: readonly { x: number; y: number }[];
+}
+
+export interface MoveOrdersSnapshot {
+  orders: UnitMoveOrderView[];
+}
+
+export const MoveOrdersChannel = defineSnapshotChannel<MoveOrdersSnapshot>(
+  'frontline_td:movement.orders',
 );
 
 // Sim-internal order channel (ADR 0008): squads/AI emit these; the

@@ -45,6 +45,34 @@ const LEASH_EXTRA = 4;
 const RESUPPLY_LEAVE_BP = 3000;
 const RESUPPLY_RETURN_BP = 8000;
 const RETARGET_PERIOD = 40;
+// Lookahead handoff distance for intermediate waypoints so multi-leg routes
+// round corners without stopping to reform at each intermediate node (ADR 0073).
+const WAYPOINT_PASS_DIST = 3;
+
+function advanceToNextWaypoint(squad: Squad): boolean {
+  const next = squad.waypoints?.shift();
+  if (next === undefined) {
+    return false;
+  }
+  if (squad.waypoints !== undefined && squad.waypoints.length === 0) {
+    delete squad.waypoints;
+  }
+  squad.order = {
+    kind: next.kind,
+    x: next.x,
+    y: next.y,
+    radius: next.kind === 'guard' ? next.radius : 0,
+    ...(next.facing !== undefined ? { facing: next.facing } : {}),
+  };
+  squad.phase = 'moving';
+  delete squad.lastGoal;
+  delete squad.heading;
+  delete squad.slots;
+  delete squad.slotBaseline;
+  delete squad.retarget;
+  delete squad.blocked;
+  return true;
+}
 
 function centroid(ctx: SystemContext, ids: readonly number[]): { x: number; y: number } {
   const pos = ctx.read(Position);
@@ -170,10 +198,14 @@ export function updateSquad(
     const moveCls = activeIds[0] !== undefined ? (mover.cls[activeIds[0]] ?? 0) : undefined;
     const cell = nearestCovered(ctx, deps, squad.faction as FactionId, c.x, c.y, moveCls);
     if (cell !== null) {
+      squad.resupplyTarget = { x: cell.x, y: cell.y };
       ensureSquadSlotsAndEmitMove(ctx, deps, squad, activeInfos, c, cell.x, cell.y);
+    } else {
+      delete squad.resupplyTarget;
     }
     return;
   }
+  delete squad.resupplyTarget;
 
   // Gather: sit at the gather point until launchTick (handled above —
   // a just-launched squad falls through to the advance path).
@@ -192,8 +224,6 @@ export function updateSquad(
     return;
   }
 
-  const goalX = order.x;
-  const goalY = order.y;
   const engageRadius = order.kind === 'guard' ? order.radius : ENGAGE_RADIUS;
   const ax = order.kind === 'guard' ? order.x : c.x;
   const ay = order.kind === 'guard' ? order.y : c.y;
@@ -320,11 +350,26 @@ export function updateSquad(
 
   let movedHandles = new Set<number>();
 
+  // Waypoint lookahead promotion: when approaching an intermediate waypoint
+  // with follow-up legs queued, hand off smoothly before hitting ARRIVE_DIST.
+  if (
+    (squad.order.kind === 'advance' || squad.order.kind === 'guard') &&
+    (squad.waypoints?.length ?? 0) > 0 &&
+    distance(0, 0, squad.order.x - c.x, squad.order.y - c.y) <= WAYPOINT_PASS_DIST
+  ) {
+    advanceToNextWaypoint(squad);
+  }
+
+  const curOrder = squad.order;
+  const curGoalX = curOrder.x;
+  const curGoalY = curOrder.y;
+
   // No hostile: advance arrives → guard; guard returns to point.
-  if (order.kind === 'advance') {
-    if (distance(0, 0, order.x - c.x, order.y - c.y) <= ARRIVE_DIST) {
-      squad.order = { kind: 'guard', x: order.x, y: order.y, radius: 6 };
+  if (curOrder.kind === 'advance') {
+    if (distance(0, 0, curOrder.x - c.x, curOrder.y - c.y) <= ARRIVE_DIST) {
+      squad.order = { kind: 'guard', x: curOrder.x, y: curOrder.y, radius: 6 };
       squad.phase = 'holding';
+      delete squad.blocked;
       releaseGuideIfActive(ctx, squad);
       return;
     }
@@ -338,8 +383,8 @@ export function updateSquad(
       deps.pathing,
       cls,
       probeTier,
-      goalX,
-      goalY,
+      curGoalX,
+      curGoalY,
       activeInfos,
       c,
     );
@@ -348,17 +393,18 @@ export function updateSquad(
       // no-ops when the squad already holds it.
       squad.phase = 'moving';
       delete squad.retarget;
+      delete squad.blocked;
       movedHandles = ensureSquadSlotsAndEmitMove(
         ctx,
         deps,
         squad,
         activeInfos,
         c,
-        goalX,
-        goalY,
+        curGoalX,
+        curGoalY,
         wasEngaging,
       );
-      emitTransitGuide(ctx, deps, squad, activeInfos, c, goalX, goalY);
+      emitTransitGuide(ctx, deps, squad, activeInfos, c, curGoalX, curGoalY);
     } else if (squad.retarget === undefined || ctx.tick - squad.retarget >= RETARGET_PERIOD) {
       // Blocked route: retarget to the nearest reachable hostile
       // structure, at most once per RETARGET_PERIOD. The squad keeps
@@ -378,10 +424,12 @@ export function updateSquad(
       }
       if (next === null) {
         squad.phase = 'holding';
+        squad.blocked = true;
         delete squad.lastGoal;
         releaseGuideIfActive(ctx, squad);
       } else {
         squad.phase = 'moving';
+        delete squad.blocked;
         movedHandles = ensureSquadSlotsAndEmitMove(
           ctx,
           deps,
@@ -395,12 +443,15 @@ export function updateSquad(
         emitTransitGuide(ctx, deps, squad, activeInfos, c, next.x, next.y);
       }
     }
-  } else if (order.kind === 'guard') {
+  } else if (curOrder.kind === 'guard') {
+    delete squad.blocked;
     const far = activeIds.some(
-      (id) => distance(0, 0, (pos.x[id] ?? 0) - order.x, (pos.y[id] ?? 0) - order.y) > order.radius,
+      (id) =>
+        distance(0, 0, (pos.x[id] ?? 0) - curOrder.x, (pos.y[id] ?? 0) - curOrder.y) >
+        curOrder.radius,
     );
     if (far || squad.phase === 'returning' || wasEngaging) {
-      if (distance(0, 0, order.x - c.x, order.y - c.y) > ARRIVE_DIST) {
+      if (distance(0, 0, curOrder.x - c.x, curOrder.y - c.y) > ARRIVE_DIST) {
         squad.phase = 'moving';
         movedHandles = ensureSquadSlotsAndEmitMove(
           ctx,
@@ -408,11 +459,11 @@ export function updateSquad(
           squad,
           activeInfos,
           c,
-          order.x,
-          order.y,
+          curOrder.x,
+          curOrder.y,
           wasEngaging,
         );
-        emitTransitGuide(ctx, deps, squad, activeInfos, c, order.x, order.y);
+        emitTransitGuide(ctx, deps, squad, activeInfos, c, curOrder.x, curOrder.y);
       } else {
         squad.phase = 'holding';
         releaseGuideIfActive(ctx, squad);
@@ -426,11 +477,11 @@ export function updateSquad(
   // Strays (>10 cells from the centroid, e.g. reinforcements) get
   // a move to their persistent squad slot. Idle squads and blocked
   // advances with no resolved lastGoal have no recall target, so skip.
-  if (order.kind === 'idle') {
+  if (curOrder.kind === 'idle') {
     releaseGuideIfActive(ctx, squad);
     return;
   }
-  const goalTarget = order.kind === 'guard' ? { x: order.x, y: order.y } : squad.lastGoal;
+  const goalTarget = curOrder.kind === 'guard' ? { x: curOrder.x, y: curOrder.y } : squad.lastGoal;
   if (goalTarget === undefined) {
     return;
   }

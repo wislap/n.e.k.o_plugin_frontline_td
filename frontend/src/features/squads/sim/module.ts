@@ -53,12 +53,26 @@ export function createSquadsModule(deps: SquadsDeps): SimModule {
               continue;
             }
           }
+          const orderFacing = squad.faction === observer ? squad.order.facing : undefined;
           const view: SquadView = {
             id: squad.id,
             faction: squad.faction,
             ...(squad.tag !== undefined ? { tag: squad.tag } : {}),
             strength: squad.strength,
-            order: { ...squad.order },
+            order: {
+              kind: squad.order.kind,
+              x: squad.order.x,
+              y: squad.order.y,
+              radius: squad.order.radius,
+              ...(squad.order.launchTick !== undefined
+                ? { launchTick: squad.order.launchTick }
+                : {}),
+              ...(squad.order.targetX !== undefined ? { targetX: squad.order.targetX } : {}),
+              ...(squad.order.targetY !== undefined ? { targetY: squad.order.targetY } : {}),
+              ...(orderFacing !== undefined
+                ? { facing: { hx: orderFacing.hx, hy: orderFacing.hy } }
+                : {}),
+            },
             phase: squad.phase,
             memberCount: ids.length,
             centroid: { x: cx / n, y: cy / n },
@@ -69,6 +83,30 @@ export function createSquadsModule(deps: SquadsDeps): SimModule {
             const bp = meanEnergyBp(ctx, ids, deps.energyCargo);
             if (bp !== null) {
               view.meanEnergyBp = bp;
+            }
+            if (squad.waypoints !== undefined && squad.waypoints.length > 0) {
+              view.waypoints = squad.waypoints.map((w) => ({
+                kind: w.kind,
+                x: w.x,
+                y: w.y,
+                ...(w.kind === 'guard' ? { radius: w.radius } : {}),
+                ...(w.facing !== undefined ? { facing: { hx: w.facing.hx, hy: w.facing.hy } } : {}),
+              }));
+            }
+            if (squad.slots !== undefined && squad.slots.length > 0) {
+              view.slots = squad.slots.map((s) => ({ handle: s.handle, x: s.destX, y: s.destY }));
+            }
+            if (squad.heading !== undefined) {
+              view.heading = { ...squad.heading };
+            }
+            if (squad.cruiseSpeed !== undefined) {
+              view.cruiseSpeed = squad.cruiseSpeed;
+            }
+            if (squad.resupplyTarget !== undefined) {
+              view.resupplyTarget = { ...squad.resupplyTarget };
+            }
+            if (squad.blocked === true) {
+              view.blocked = true;
             }
           }
           squads.push(view);

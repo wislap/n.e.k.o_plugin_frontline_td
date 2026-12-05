@@ -2,7 +2,7 @@
 // engage and leash, resupply, reinforcement, gather launch, retarget,
 // and the per-squad stagger.
 import { describe, expect, it } from 'vitest';
-import { distance, handleId, toFactionId } from '../../../core/index';
+import { COMMAND_REJECTED, distance, handleId, toFactionId } from '../../../core/index';
 import type { EntityHandle } from '../../../core/index';
 import { loadContent } from '../../../content/index';
 import { Faction, InWorld, restoreSimulation } from '../../../kernel/index';
@@ -1128,5 +1128,168 @@ describe('squads AI', () => {
     });
     run(wAssign, 3);
     expect(readGuides(wAssign).every((a) => a === 0)).toBe(true);
+  });
+
+  it('queues follow-up waypoints via append, advances smoothly, enforces cap, and round-trips save', () => {
+    const w = world({ entities: robots(2, 2, 10) });
+    createAll(w);
+    // Idle squad receiving append:true behaves as immediate fresh order.
+    w.issue('frontline_td:squads.order', { squad: 1, kind: 'advance', x: 10, y: 10, append: true });
+    w.issue('frontline_td:squads.order', { squad: 1, kind: 'advance', x: 20, y: 10, append: true });
+    w.issue('frontline_td:squads.order', {
+      squad: 1,
+      kind: 'guard',
+      x: 20,
+      y: 4,
+      radius: 4,
+      append: true,
+    });
+    run(w, 2);
+
+    const sq0 = squad(w);
+    expect(sq0?.order.x).toBe(10);
+    expect(sq0?.waypoints).toHaveLength(2);
+    expect(sq0?.slots).toHaveLength(2);
+    expect(sq0?.heading).toBeDefined();
+    expect(sq0?.cruiseSpeed).toBeGreaterThan(0);
+
+    // Save/restore mid-queue keeps remaining waypoints and completes the full route.
+    const saved = w.sim.serialize();
+    const wCopy = world({ entities: robots(2, 2, 10) });
+    const restored = restoreSimulation(wCopy.config, wCopy.modules, saved);
+    for (let t = 0; t < 700; t++) {
+      restored.step();
+    }
+    const rView = (
+      restored.snapshot(toFactionId(1)).channels['frontline_td:squads.squads'] as {
+        squads: {
+          id: number;
+          order: { kind: string; x: number; y: number; radius: number };
+          phase: string;
+          centroid: { x: number; y: number };
+          waypoints?: unknown[];
+        }[];
+      }
+    ).squads.find((s) => s.id === 1);
+    expect(rView?.order.kind).toBe('guard');
+    expect(rView?.order.x).toBe(20);
+    expect(rView?.order.y).toBe(4);
+    expect(rView?.order.radius).toBe(4);
+    expect(rView?.waypoints).toBeUndefined();
+    expect(distance(rView?.centroid.x ?? 0, rView?.centroid.y ?? 0, 20, 4)).toBeLessThan(2.5);
+
+    // Enforces MAX_SQUAD_WAYPOINTS cap (1 active + 7 queued = 8).
+    w.issue('frontline_td:squads.order', { squad: 1, kind: 'advance', x: 28, y: 10 });
+    run(w, 2);
+    let sawReject = false;
+    for (let k = 0; k < 8; k++) {
+      w.issue('frontline_td:squads.order', {
+        squad: 1,
+        kind: 'advance',
+        x: 20 + (k % 5),
+        y: 6,
+        append: true,
+      });
+      run(w, 2);
+      const snap = w.sim.snapshot(toFactionId(1));
+      if (
+        snap.events.some(
+          (e) =>
+            e.type === COMMAND_REJECTED.type &&
+            (e.payload as { reason?: string }).reason === 'waypoint_limit',
+        )
+      ) {
+        sawReject = true;
+      }
+    }
+    expect(squad(w)?.waypoints?.length).toBeLessThanOrEqual(7);
+    expect(sawReject).toBe(true);
+
+    w.issue('frontline_td:squads.order', { squad: 1, kind: 'advance', x: 6, y: 10 });
+    run(w, 2);
+    expect(squad(w)?.waypoints).toBeUndefined();
+    expect(squad(w)?.order.x).toBe(6);
+  });
+
+  it('preserves queued waypoints across hostile engagement and battery resupply', () => {
+    const drained = (c: unknown, init: Record<string, number>) =>
+      c === CargoStore && (init['cap0'] ?? 0) > 0
+        ? { ...init, amt0: Math.floor((init['cap0'] ?? 0) / 4), since0: 1 }
+        : init;
+    const w = world({
+      entities: [
+        { parts: structureInit(BASE, 2, 10) },
+        ...[0, 1].map((i) => ({
+          parts: robotInit(ROBOT, 6 + i, 10, drained),
+          faction: 1,
+        })),
+        { parts: robotInit(ROBOT, 17, 10), faction: 2 },
+      ],
+      factions: [1, 2],
+    });
+    w.issue('frontline_td:squads.create', {
+      units: [Number(w.handles[1]), Number(w.handles[2])],
+    });
+    w.issue('frontline_td:squads.order', { squad: 1, kind: 'advance', x: 16, y: 10 });
+    w.issue('frontline_td:squads.order', {
+      squad: 1,
+      kind: 'advance',
+      x: 24,
+      y: 10,
+      append: true,
+    });
+    let sawResupplyTarget = false;
+    let sawEngaging = false;
+    for (let t = 0; t < 3500; t++) {
+      w.sim.step();
+      const sq = squad(w);
+      if (sq?.phase === 'resupplying' && sq.resupplyTarget !== undefined) {
+        sawResupplyTarget = true;
+      }
+      if (sq?.phase === 'engaging') {
+        sawEngaging = true;
+      }
+      if (sq && sq.phase === 'holding' && sq.order.x === 24 && (sq.waypoints?.length ?? 0) === 0) {
+        break;
+      }
+    }
+    expect(sawResupplyTarget).toBe(true);
+    expect(sawEngaging).toBe(true);
+    expect(squad(w)?.order.x).toBe(24);
+  });
+
+  it('applies explicit order facing sparsely and preserves it through waypoint promotion', () => {
+    const w = world({ entities: robots(2, 4, 8) });
+    createAll(w);
+    w.issue('frontline_td:squads.order', {
+      squad: 1,
+      kind: 'advance',
+      x: 10,
+      y: 8,
+      hx: 0,
+      hy: 3,
+    });
+    w.issue('frontline_td:squads.order', {
+      squad: 1,
+      kind: 'guard',
+      x: 16,
+      y: 8,
+      radius: 4,
+      hx: -2,
+      hy: 0,
+      append: true,
+    });
+    run(w, 2);
+    const sq0 = squad(w);
+    expect(sq0?.order.facing?.hx ?? 1).toBeCloseTo(0, 4);
+    expect(sq0?.order.facing?.hy ?? 0).toBeCloseTo(1, 4);
+    expect(sq0?.heading?.hy ?? 0).toBeCloseTo(1, 4);
+    expect(sq0?.waypoints?.[0]?.facing?.hx ?? 0).toBeCloseTo(-1, 4);
+
+    run(w, 160);
+    const sq1 = squad(w);
+    expect(sq1?.order.kind).toBe('guard');
+    expect(sq1?.order.facing?.hx ?? 0).toBeCloseTo(-1, 4);
+    expect(sq1?.heading?.hx ?? 0).toBeCloseTo(-1, 4);
   });
 });

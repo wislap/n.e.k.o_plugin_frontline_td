@@ -13,7 +13,7 @@ import {
 } from '../../terrain/rules/index';
 import type { TerrainApi } from '../../terrain/sim/index';
 import { FormationGuide, MoveTarget, Mover, Position, RouteFollow } from './components';
-import { clearFormationGuide, releaseHeldGoal } from './intents';
+import { clearFormationGuide, releaseHeldGoal, resolveAndApplyMoveGroups } from './intents';
 import { lineWalkable } from './line';
 import {
   boundedLocalRejoin,
@@ -23,12 +23,14 @@ import {
   type RouteFollowView,
 } from './route-chain';
 import type { makeSeparate } from './separate';
+import type { MoveWaypointQueue } from './waypoint-queue';
 
 type SeparateApi = ReturnType<typeof makeSeparate>;
 
 // Arrival hysteresis thresholds (ADR 0053): moving units enter hold inside
 // ARRIVAL_ENTER_DIST and only steer back when pushed beyond HOLD_DEADBAND_DIST.
 const ARRIVAL_ENTER_DIST = 0.18;
+const LOOSE_WAYPOINT_PASS_DIST = 1.8;
 const HOLD_DEADBAND_DIST = 0.36;
 // Smooth arrival slowdown distance next to the slot point.
 const SLOWDOWN_DIST = 0.85;
@@ -387,6 +389,7 @@ export function makeSteer(
   terrain: TerrainApi,
   pathing: PathingApi,
   routes: RouteChainStore,
+  waypointQueue: MoveWaypointQueue,
   separate: SeparateApi,
   writers: SteerWriters,
 ): (ctx: SystemContext) => void {
@@ -460,6 +463,7 @@ export function makeSteer(
     const vel = frame.vel;
     const velX = vel.x;
     const velY = vel.y;
+    let advancedByTarget: Map<number, { x: number; y: number; ids: number[] }> | null = null;
     for (let i = 0; i < ids.length; i++) {
       const id = ids[i] as number;
       const active = tgtActive[id] as number;
@@ -486,6 +490,27 @@ export function makeSteer(
         continue;
       }
       // active === 1 (moving)
+      let advancedWaypoint = false;
+      if (unit.dist <= LOOSE_WAYPOINT_PASS_DIST) {
+        const handle = ctx.handleOf(id as EntityId);
+        if (handle !== null && waypointQueue.has(Number(handle))) {
+          const next = waypointQueue.shift(Number(handle));
+          if (next !== undefined) {
+            advancedWaypoint = true;
+            advancedByTarget ??= new Map();
+            const key = next.y * terrain.width + next.x;
+            let bucket = advancedByTarget.get(key);
+            if (bucket === undefined) {
+              bucket = { x: next.x, y: next.y, ids: [] };
+              advancedByTarget.set(key, bucket);
+            }
+            bucket.ids.push(id);
+          }
+        }
+      }
+      if (advancedWaypoint) {
+        continue;
+      }
       if (unit.dist <= ARRIVAL_ENTER_DIST) {
         holdUnit(frame, unit);
         continue;
@@ -527,6 +552,25 @@ export function makeSteer(
         velY[id] = unit.dvy;
       } else {
         blendVelocity(frame, unit);
+      }
+    }
+    if (advancedByTarget !== null) {
+      const tgtW = writers.tgt();
+      const guideW = writers.guide();
+      const routeW = writers.route();
+      for (const bucket of advancedByTarget.values()) {
+        resolveAndApplyMoveGroups(
+          ctx,
+          terrain,
+          pathing,
+          routes,
+          tgtW,
+          guideW,
+          routeW,
+          bucket.ids,
+          bucket.x,
+          bucket.y,
+        );
       }
     }
   };

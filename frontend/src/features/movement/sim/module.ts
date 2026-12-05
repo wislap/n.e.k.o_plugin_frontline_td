@@ -1,8 +1,9 @@
 // Movement module assembly (design §7.3): steer along the pathing flow
 // field, uniform-grid separation, then integrate with passability checks.
 // The spatial hash is movement-internal until combat needs it (M3).
-import type { EntityHandle, Serializable } from '../../../core/index';
+import type { EntityHandle, EntityId, Serializable } from '../../../core/index';
 import { CombatDied } from '../../combat/protocol';
+import { Faction } from '../../../kernel/index';
 import type { SimModule, SpawnInit } from '../../../kernel/index';
 import type { PathingApi } from '../../pathing/sim/index';
 import type { TerrainApi } from '../../terrain/sim/index';
@@ -17,7 +18,13 @@ import {
 } from './route-chain';
 import { makeSeparate } from './separate';
 import { makeSteer } from './steer';
-import { MoveSpeed } from '../protocol';
+import {
+  MoveOrdersChannel,
+  MoveSpeed,
+  type MoveOrdersSnapshot,
+  type UnitMoveOrderView,
+} from '../protocol';
+import { MoveWaypointQueue } from './waypoint-queue';
 
 export { MoveSpeed };
 
@@ -61,9 +68,10 @@ export function createMovementModule(terrain: TerrainApi, pathing: PathingApi): 
       const guideW = builder.claimWriter(FormationGuide);
       const routeW = builder.claimWriter(RouteFollow);
       const routes = createRouteChainStore();
+      const waypointQueue = new MoveWaypointQueue();
       routeRefs.push(new WeakRef(routes));
       const separate = makeSeparate(terrain, () => velW);
-      const steer = makeSteer(terrain, pathing, routes, separate, {
+      const steer = makeSteer(terrain, pathing, routes, waypointQueue, separate, {
         vel: () => velW,
         tgt: () => tgtW,
         guide: () => guideW,
@@ -75,15 +83,38 @@ export function createMovementModule(terrain: TerrainApi, pathing: PathingApi): 
       builder.bindStat(MoveSpeed, (ctx, id) => ctx.has(Mover, id));
 
       builder.state('frontline_td:movement.routes', {
-        save: () => ({ routes: routes.save(), blocked: separate.saveBlocked() }),
+        save: () => {
+          const out: { routes: Serializable; blocked: number[]; waypoints?: Serializable } = {
+            routes: routes.save(),
+            blocked: separate.saveBlocked(),
+          };
+          if (waypointQueue.size > 0) {
+            out.waypoints = waypointQueue.save();
+          }
+          return out;
+        },
         load: (data) => {
-          const d = data as unknown as { routes?: Serializable; blocked?: number[] };
+          const d = data as unknown as {
+            routes?: Serializable;
+            blocked?: number[];
+            waypoints?: Serializable;
+          };
           routes.load(d.routes ?? data);
           separate.loadBlocked(d.blocked ?? []);
+          waypointQueue.load(d.waypoints);
         },
       });
 
-      installMovementIntents(builder, terrain, pathing, routes, tgtW, guideW, routeW);
+      installMovementIntents(
+        builder,
+        terrain,
+        pathing,
+        routes,
+        waypointQueue,
+        tgtW,
+        guideW,
+        routeW,
+      );
 
       builder.system({ id: 'frontline_td:movement.steer', phase: 'movement', run: steer });
       builder.system({
@@ -107,6 +138,7 @@ export function createMovementModule(terrain: TerrainApi, pathing: PathingApi): 
           const guideOut = ctx.write(guideW);
           const routeOut = ctx.write(routeW) as RouteFollowView;
           for (const p of ctx.read(CombatDied)) {
+            waypointQueue.clear(p.handle);
             const id = ctx.resolve(p.handle as EntityHandle);
             if (id === null || !ctx.has(Mover, id)) {
               continue;
@@ -119,6 +151,36 @@ export function createMovementModule(terrain: TerrainApi, pathing: PathingApi): 
             out.stall[id] = 0;
           }
         },
+      });
+
+      builder.snapshotChannel(MoveOrdersChannel, (ctx, observer) => {
+        const fac = ctx.read(Faction);
+        const tgt = ctx.read(MoveTarget);
+        const orders: UnitMoveOrderView[] = [];
+        for (const id of ctx.query([Mover, MoveTarget, Faction])) {
+          if ((fac.id[id] ?? -1) !== observer) {
+            continue;
+          }
+          const h = ctx.handleOf(id as EntityId);
+          if (h === null) {
+            continue;
+          }
+          const handle = Number(h);
+          const queued = waypointQueue.get(handle);
+          const isMoving = (tgt.active[id] ?? 0) === 1;
+          if (!isMoving && (queued === undefined || queued.length === 0)) {
+            continue;
+          }
+          const goalId = isMoving ? (tgt.goal[id] ?? -1) : -1;
+          orders.push({
+            handle,
+            ...(goalId >= 0 ? { goalId } : {}),
+            targetX: tgt.x[id] ?? 0,
+            targetY: tgt.y[id] ?? 0,
+            waypoints: queued !== undefined ? queued.map((w) => ({ x: w.x, y: w.y })) : [],
+          });
+        }
+        return { orders } satisfies MoveOrdersSnapshot;
       });
     },
   };

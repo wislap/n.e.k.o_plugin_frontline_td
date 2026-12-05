@@ -33,6 +33,8 @@ export const SquadsSetStrength = defineCommand(
   s.object({ squad: s.int({ min: 0 }), strength: s.int({ min: 1, max: 64 }) }),
 );
 
+export const MAX_SQUAD_WAYPOINTS = 8;
+
 const SQUAD_ORDER_KINDS = ['guard', 'advance'] as const;
 export const SquadsOrder = defineCommand(
   'frontline_td:squads.order',
@@ -42,8 +44,19 @@ export const SquadsOrder = defineCommand(
     x: s.number(),
     y: s.number(),
     radius: s.optional(s.int({ min: 1, max: 16 })),
+    append: s.optional(s.bool()),
+    hx: s.optional(s.number()),
+    hy: s.optional(s.number()),
   }),
 );
+
+interface SquadWaypointView {
+  kind: 'advance' | 'guard';
+  x: number;
+  y: number;
+  radius?: number;
+  facing?: { hx: number; hy: number };
+}
 
 export const SquadsGather = defineCommand(
   'frontline_td:squads.gather',
@@ -74,6 +87,7 @@ interface SquadOrderView {
   launchTick?: number;
   targetX?: number;
   targetY?: number;
+  facing?: { hx: number; hy: number };
 }
 
 // Full view of an own squad; hostiles only expose the public fields.
@@ -93,6 +107,13 @@ export interface SquadView {
   meanEnergyBp?: number;
   // Stored gather→target polyline (≤512 cells, cell centres).
   route?: number[];
+  // Own-faction tactical telemetry & queued waypoints (ADR 0073).
+  waypoints?: readonly SquadWaypointView[];
+  slots?: readonly { handle: number; x: number; y: number }[];
+  heading?: { hx: number; hy: number };
+  cruiseSpeed?: number;
+  resupplyTarget?: { x: number; y: number };
+  blocked?: boolean;
 }
 
 export interface SquadsSnapshot {

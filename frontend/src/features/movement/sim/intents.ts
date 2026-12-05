@@ -17,6 +17,7 @@ import {
 } from '../../terrain/rules/index';
 import {
   FormationGuideIntent,
+  MAX_UNIT_WAYPOINTS,
   MoveCommand,
   MoveIntent,
   MoveOrdered,
@@ -38,6 +39,7 @@ import {
   resolveTierTarget,
   resolveUnifiedIntentGroups,
 } from './target-resolve';
+import type { MoveWaypointQueue } from './waypoint-queue';
 
 const HEAVY_TIER = CLEARANCE_HEAVY;
 
@@ -205,11 +207,69 @@ function applyMoveGroup(
   }
 }
 
+// Shared validate-and-apply helper used by both MoveCommand and queued
+// waypoint leg handoffs in steer.ts. Returns false when any group is invalid.
+export function resolveAndApplyMoveGroups(
+  ctx: SystemContext,
+  terrain: TerrainApi,
+  pathing: PathingApi,
+  routes: RouteChainStore,
+  tgtW: TgtWriter,
+  guideW: GuideWriter,
+  routeW: RouteFollowWriter,
+  ids: readonly number[],
+  targetX: number,
+  targetY: number,
+): boolean {
+  if (ids.length === 0 || !terrain.inBounds(targetX, targetY)) {
+    return false;
+  }
+  const mover = ctx.read(Mover);
+  const pos = ctx.read(Position);
+  const groups = groupByClassAndTier(ids, mover);
+  const resolved: { group: MoveGroup; targetCell: { x: number; y: number } }[] = [];
+  for (const group of groups) {
+    const targetCell = resolveTierTarget(
+      terrain,
+      pathing,
+      pos,
+      group.cls,
+      group.tier,
+      group.ids,
+      targetX,
+      targetY,
+      COMMAND_SNAP_RING,
+    );
+    if (targetCell === null) {
+      return false;
+    }
+    resolved.push({ group, targetCell });
+  }
+  for (const { group, targetCell } of resolved) {
+    applyMoveGroup(
+      ctx,
+      terrain,
+      pathing,
+      routes,
+      tgtW,
+      guideW,
+      routeW,
+      group.ids,
+      group.cls,
+      group.tier,
+      targetCell.x,
+      targetCell.y,
+    );
+  }
+  return true;
+}
+
 export function installMovementIntents(
   builder: SimBuilder,
   terrain: TerrainApi,
   pathing: PathingApi,
   routes: RouteChainStore,
+  waypointQueue: MoveWaypointQueue,
   tgtW: TgtWriter,
   guideW: GuideWriter,
   routeW: RouteFollowWriter,
@@ -249,6 +309,12 @@ export function installMovementIntents(
         if (ids.length === 0 || !terrain.inBounds(p.x, p.y)) {
           continue;
         }
+        for (const id of ids) {
+          const handle = ctx.handleOf(id as EntityId);
+          if (handle !== null) {
+            waypointQueue.clear(Number(handle));
+          }
+        }
         // Unified mixed-tier routing for MoveIntent: keep heavy + heavy-reachable
         // standard units on one shared heavy goal & corridor chain to prevent
         // 1-cell shortcut splitting.
@@ -277,6 +343,7 @@ export function installMovementIntents(
         const guideOut = ctx.write(guideW) as GuideView;
         const routeOut = ctx.write(routeW) as RouteFollowView;
         for (const h of p.units) {
+          waypointQueue.clear(h);
           const id = ctx.resolve(h as EntityHandle);
           if (id === null || !ctx.has(Mover, id)) {
             continue;
@@ -332,8 +399,55 @@ export function installMovementIntents(
         ctx.reject('no_units');
         return;
       }
-      const groups = groupByClassAndTier(ids, mover);
+      if (payload.append === true) {
+        const target = ctx.read(MoveTarget);
+        const idleIds: number[] = [];
+        const movingIds: number[] = [];
+        for (const id of ids) {
+          const handle = Number(ctx.handleOf(id as EntityId) ?? 0);
+          if ((target.active[id] ?? 0) === 1 || waypointQueue.has(handle)) {
+            movingIds.push(id);
+          } else {
+            idleIds.push(id);
+          }
+        }
+        const canAppendAnyMoving = movingIds.some((id) => {
+          const handle = Number(ctx.handleOf(id as EntityId) ?? 0);
+          return (waypointQueue.get(handle)?.length ?? 0) < MAX_UNIT_WAYPOINTS - 1;
+        });
+        if (idleIds.length === 0 && movingIds.length > 0 && !canAppendAnyMoving) {
+          ctx.reject('waypoint_limit');
+          return;
+        }
+        if (idleIds.length > 0) {
+          const ok = resolveAndApplyMoveGroups(
+            ctx,
+            terrain,
+            pathing,
+            routes,
+            tgtW,
+            guideW,
+            routeW,
+            idleIds,
+            payload.x,
+            payload.y,
+          );
+          if (!ok) {
+            ctx.reject('invalid_target');
+            return;
+          }
+        }
+        for (const id of movingIds) {
+          const handle = Number(ctx.handleOf(id as EntityId) ?? 0);
+          if (handle !== 0) {
+            waypointQueue.append(handle, payload.x, payload.y);
+          }
+        }
+        ctx.emit(MoveOrdered, { units: ids.map((id) => Number(ctx.handleOf(id as EntityId))) });
+        return;
+      }
       const pos = ctx.read(Position);
+      const groups = groupByClassAndTier(ids, mover);
       const resolved: { group: MoveGroup; targetCell: { x: number; y: number } }[] = [];
       for (const group of groups) {
         const targetCell = resolveTierTarget(
@@ -352,6 +466,12 @@ export function installMovementIntents(
           return;
         }
         resolved.push({ group, targetCell });
+      }
+      for (const id of ids) {
+        const handle = ctx.handleOf(id as EntityId);
+        if (handle !== null) {
+          waypointQueue.clear(Number(handle));
+        }
       }
       for (const { group, targetCell } of resolved) {
         applyMoveGroup(

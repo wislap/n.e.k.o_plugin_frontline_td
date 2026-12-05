@@ -7,6 +7,11 @@ import type { Serializable } from '../../../core/index';
 type OrderKind = 'idle' | 'guard' | 'advance' | 'gather';
 type SquadPhase = 'moving' | 'holding' | 'engaging' | 'returning' | 'resupplying';
 
+interface SquadHeading {
+  hx: number;
+  hy: number;
+}
+
 interface SquadOrder {
   kind: OrderKind;
   x: number;
@@ -17,6 +22,15 @@ interface SquadOrder {
   launchTick?: number;
   targetX?: number;
   targetY?: number;
+  facing?: SquadHeading;
+}
+
+interface SquadWaypoint {
+  kind: 'advance' | 'guard';
+  x: number;
+  y: number;
+  radius: number;
+  facing?: SquadHeading;
 }
 
 export interface SquadSlot {
@@ -25,11 +39,6 @@ export interface SquadSlot {
   right: number;
   destX: number;
   destY: number;
-}
-
-interface SquadHeading {
-  hx: number;
-  hy: number;
 }
 
 export interface Squad {
@@ -59,6 +68,14 @@ export interface Squad {
   guideActive?: boolean;
   // Set on new SquadsOrder / SquadsGather so updateSquad runs on the next tick (ADR 0057).
   immediate?: boolean;
+  // Queued follow-up waypoints appended via Shift+Right-click (ADR 0073).
+  waypoints?: SquadWaypoint[];
+  // Current geodesic cruise speed (cells/tick) while transit guide is active.
+  cruiseSpeed?: number;
+  // Active resupply target cell while phase === 'resupplying'.
+  resupplyTarget?: { x: number; y: number };
+  // True when current advance target is unreachable with no fallback.
+  blocked?: boolean;
 }
 
 export interface SquadsEnv {
@@ -88,6 +105,7 @@ interface SavedSquad {
   heading?: Serializable;
   guideActive?: boolean;
   immediate?: boolean;
+  waypoints?: Serializable;
 }
 
 export function saveSquads(env: SquadsEnv): Serializable {
@@ -132,6 +150,15 @@ export function saveSquads(env: SquadsEnv): Serializable {
       if (sq.immediate !== undefined) {
         out.immediate = sq.immediate;
       }
+      if (sq.waypoints !== undefined && sq.waypoints.length > 0) {
+        out.waypoints = sq.waypoints.map((w) => ({
+          kind: w.kind,
+          x: w.x,
+          y: w.y,
+          radius: w.radius,
+          ...(w.facing !== undefined ? { facing: { hx: w.facing.hx, hy: w.facing.hy } } : {}),
+        }));
+      }
       return out;
     }),
   };
@@ -143,6 +170,8 @@ export function loadSquads(env: SquadsEnv, data: Serializable): void {
   env.squads = new Map(
     saved.squads.map((sq) => {
       const lastGoal = sq.lastGoal as unknown as { x: number; y: number } | undefined;
+      const savedOrder = sq.order as unknown as SquadOrder;
+      const orderFacing = savedOrder.facing;
       return [
         sq.id,
         {
@@ -150,7 +179,12 @@ export function loadSquads(env: SquadsEnv, data: Serializable): void {
           faction: sq.faction,
           members: [...sq.members],
           strength: sq.strength,
-          order: { ...(sq.order as unknown as SquadOrder) },
+          order: {
+            ...savedOrder,
+            ...(orderFacing !== undefined
+              ? { facing: { hx: orderFacing.hx, hy: orderFacing.hy } }
+              : {}),
+          },
           phase: sq.phase as SquadPhase,
           ...(lastGoal !== undefined ? { lastGoal: { x: lastGoal.x, y: lastGoal.y } } : {}),
           ...(sq.tag !== undefined ? { tag: sq.tag } : {}),
@@ -166,6 +200,16 @@ export function loadSquads(env: SquadsEnv, data: Serializable): void {
             : {}),
           ...(sq.guideActive !== undefined ? { guideActive: sq.guideActive } : {}),
           ...(sq.immediate !== undefined ? { immediate: sq.immediate } : {}),
+          ...(sq.waypoints !== undefined
+            ? {
+                waypoints: (sq.waypoints as unknown as SquadWaypoint[]).map((w) => ({
+                  ...w,
+                  ...(w.facing !== undefined
+                    ? { facing: { hx: w.facing.hx, hy: w.facing.hy } }
+                    : {}),
+                })),
+              }
+            : {}),
         },
       ];
     }),

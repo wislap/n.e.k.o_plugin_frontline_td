@@ -1,0 +1,276 @@
+import { describe, expect, it } from 'vitest';
+import type { ContentDb, ResolvedMap } from '../../../content/index';
+import type { Snapshot, Tick } from '../../../core/index';
+import { toFactionId } from '../../../core/index';
+import {
+  STATE_BLUEPRINT,
+  STATE_OPERATIONAL,
+  STATE_RUIN,
+  STATE_WAITING,
+  StructuresChannel,
+  type ConstructionStructures,
+} from '../../construction/protocol';
+import { CLEARANCE_HEAVY, CLEARANCE_STANDARD } from '../../terrain/rules/index';
+import { TERRAIN_BLOCKED_LAYER_ID } from '../../terrain/protocol';
+import { VISION_STATE_LAYER_ID } from '../../vision/protocol';
+import { predictCorridorRoute } from './client-route';
+import { buildKnownBlockerGrid, knownPassable, projectKnownFormationSlots } from './known-grid';
+
+function makeDb(w: number, h: number, structureW = 1, structureH = 1): ContentDb {
+  const surfaces = [
+    { index: 0, id: 'grass', name: 'Grass', speedBp: 10000, deposit: -1, costs: [10] },
+    { index: 1, id: 'cliff', name: 'Cliff', speedBp: 10000, deposit: -1, costs: [-1] },
+  ];
+  const structures = [
+    {
+      index: 0,
+      id: 'wall',
+      name: 'Wall',
+      footprint: { w: structureW, h: structureH },
+      blocksMovement: true,
+      visual: { height: 1, color: '#888' },
+      tags: [],
+    },
+  ];
+  return {
+    surfaces: { list: surfaces, byIndex: (i: number) => surfaces[i], byId: () => surfaces[0] },
+    structures: {
+      list: structures,
+      byIndex: (i: number) => structures[i],
+      byId: () => structures[0],
+    },
+  } as unknown as ContentDb;
+}
+
+function makeMap(width: number, height: number): ResolvedMap {
+  return {
+    id: 'test:map',
+    width,
+    height,
+    grid: {
+      width,
+      height,
+      heights: new Uint8Array(width * height),
+      surfaces: new Uint16Array(width * height),
+      ramps: new Uint8Array(width * height),
+    },
+  } as unknown as ResolvedMap;
+}
+
+function makeSnapshot(
+  width: number,
+  height: number,
+  observer: number,
+  structures: { x: number; y: number; state: number; faction: number }[],
+  fogLayer: Uint8Array | null,
+  hiddenBlockedLayer?: Uint8Array,
+): Snapshot {
+  const n = structures.length;
+  const structChan: ConstructionStructures = {
+    handles: new Float64Array(n),
+    kind: new Uint16Array(n),
+    x: new Uint16Array(n),
+    y: new Uint16Array(n),
+    faction: new Uint16Array(n),
+    state: new Uint8Array(n),
+    progressBp: new Uint16Array(n),
+    hpBp: new Uint16Array(n),
+    paidCostBp: new Uint32Array(n),
+  };
+  for (let i = 0; i < n; i++) {
+    const s = structures[i];
+    if (s === undefined) continue;
+    structChan.handles[i] = i + 1;
+    structChan.kind[i] = 0;
+    structChan.x[i] = s.x;
+    structChan.y[i] = s.y;
+    structChan.faction[i] = s.faction;
+    structChan.state[i] = s.state;
+  }
+  const layers: Record<string, Uint8Array> = {};
+  if (fogLayer !== null) {
+    layers[`${VISION_STATE_LAYER_ID}#${observer}`] = fogLayer;
+  }
+  if (hiddenBlockedLayer !== undefined) {
+    layers[TERRAIN_BLOCKED_LAYER_ID] = hiddenBlockedLayer;
+  }
+  return {
+    tick: 1 as Tick,
+    observer: toFactionId(observer),
+    layers,
+    changedLayers: [],
+    channels: { [StructuresChannel.id]: structChan },
+    events: [],
+  };
+}
+
+describe('pathing/rules client-route', () => {
+  it('routes around visible structures and ruins while ignoring blueprints and waiting reservations', () => {
+    const w = 12;
+    const h = 9;
+    const db = makeDb(w, h);
+    const map = makeMap(w, h);
+    const structs = [];
+    for (let y = 1; y <= 6; y++) {
+      structs.push({ x: 6, y, state: STATE_OPERATIONAL, faction: 1 });
+    }
+    structs.push({ x: 6, y: 7, state: STATE_RUIN, faction: 0 });
+    // Blueprints and waiting reservations along row 0/8 do not block movement.
+    structs.push({ x: 6, y: 0, state: STATE_BLUEPRINT, faction: 1 });
+    structs.push({ x: 6, y: 8, state: STATE_WAITING, faction: 1 });
+    const snap = makeSnapshot(w, h, 1, structs, null);
+    const grid = buildKnownBlockerGrid(db, map, snap, 1);
+
+    expect(knownPassable(grid, 6, 0, 0, CLEARANCE_STANDARD)).toBe(true);
+    expect(knownPassable(grid, 6, 8, 0, CLEARANCE_STANDARD)).toBe(true);
+    expect(knownPassable(grid, 6, 7, 0, CLEARANCE_STANDARD)).toBe(false);
+    expect(knownPassable(grid, 6, 4, 0, CLEARANCE_STANDARD)).toBe(false);
+
+    const route = predictCorridorRoute({
+      grid,
+      startX: 1.5,
+      startY: 4.5,
+      goalX: 10.5,
+      goalY: 4.5,
+      cls: 0,
+      preferredTier: CLEARANCE_STANDARD,
+    });
+    expect(route.reachable).toBe(true);
+    expect(route.samples.length).toBeGreaterThan(2);
+    // Never intersects the operational wall column (x=6, y=1..7).
+    for (const s of route.samples) {
+      const cx = Math.floor(s.x);
+      const cy = Math.floor(s.y);
+      if (cx === 6) {
+        expect(cy === 0 || cy === 8).toBe(true);
+      }
+    }
+  });
+
+  it('never reads TERRAIN_BLOCKED_LAYER_ID and never detours around unexplored fog obstacles', () => {
+    const w = 14;
+    const h = 7;
+    const db = makeDb(w, h);
+    const map = makeMap(w, h);
+    const fog = new Uint8Array(w * h).fill(2);
+    // Mark middle column x=7 as completely unexplored fog (0), while putting a
+    // secret full-height wall inside TERRAIN_BLOCKED_LAYER_ID.
+    const hiddenBlocked = new Uint8Array(w * h);
+    for (let y = 0; y < h; y++) {
+      fog[y * w + 7] = 0;
+      hiddenBlocked[y * w + 7] = 1;
+    }
+    const snap = makeSnapshot(w, h, 1, [], fog, hiddenBlocked);
+    const grid = buildKnownBlockerGrid(db, map, snap, 1);
+
+    const route = predictCorridorRoute({
+      grid,
+      startX: 1.5,
+      startY: 3.5,
+      goalX: 12.5,
+      goalY: 3.5,
+      cls: 0,
+      preferredTier: CLEARANCE_STANDARD,
+    });
+    expect(route.reachable).toBe(true);
+    expect(route.samples.some((s) => s.inFog)).toBe(true);
+    // Direct path straight across row 3.5 without revealing the hidden fog wall.
+    for (const s of route.samples) {
+      expect(Math.abs(s.y - 3.5)).toBeLessThan(0.5);
+    }
+  });
+
+  it('pinches corridor width through narrow choke points and detects heavy fallback / unreachable', () => {
+    const w = 15;
+    const h = 9;
+    const db = makeDb(w, h);
+    const map = makeMap(w, h);
+    // Leave only a 1-cell gap at (7, 4).
+    const structs = [];
+    for (let y = 0; y < h; y++) {
+      if (y !== 4) {
+        structs.push({ x: 7, y, state: STATE_OPERATIONAL, faction: 1 });
+      }
+    }
+    const snap = makeSnapshot(w, h, 1, structs, null);
+    const grid = buildKnownBlockerGrid(db, map, snap, 1);
+
+    const route = predictCorridorRoute({
+      grid,
+      startX: 2.5,
+      startY: 4.5,
+      goalX: 12.5,
+      goalY: 4.5,
+      cls: 0,
+      preferredTier: CLEARANCE_HEAVY,
+      targetHalfW: 2.5,
+    });
+    // 1-cell gap forces Heavy -> Standard fallback.
+    expect(route.reachable).toBe(true);
+    expect(route.usedTier).toBe(CLEARANCE_STANDARD);
+    const minWidth = Math.min(...route.samples.map((s) => s.leftW + s.rightW));
+    const maxWidth = Math.max(...route.samples.map((s) => s.leftW + s.rightW));
+    expect(minWidth).toBeLessThan(maxWidth);
+
+    // Completely sealed wall returns reachable: false.
+    const sealed = buildKnownBlockerGrid(
+      db,
+      map,
+      makeSnapshot(
+        w,
+        h,
+        1,
+        [...structs, { x: 7, y: 4, state: STATE_OPERATIONAL, faction: 1 }],
+        null,
+      ),
+      1,
+    );
+    const blockedRoute = predictCorridorRoute({
+      grid: sealed,
+      startX: 2.5,
+      startY: 4.5,
+      goalX: 12.5,
+      goalY: 4.5,
+      cls: 0,
+      preferredTier: CLEARANCE_STANDARD,
+    });
+    expect(blockedRoute.reachable).toBe(false);
+  });
+
+  it('projects non-overlapping formation ghost footprints onto passable cells', () => {
+    const w = 10;
+    const h = 10;
+    const db = makeDb(w, h);
+    const map = makeMap(w, h);
+    const snap = makeSnapshot(
+      w,
+      h,
+      1,
+      [{ x: 5, y: 5, state: STATE_OPERATIONAL, faction: 1 }],
+      null,
+    );
+    const grid = buildKnownBlockerGrid(db, map, snap, 1);
+    const members = [
+      { handle: 1, radius: 0.35, range: 2, cls: 0, tier: CLEARANCE_STANDARD },
+      { handle: 2, radius: 0.35, range: 5, cls: 0, tier: CLEARANCE_STANDARD },
+    ] as const;
+    const offsets = new Map([
+      [1, { fwd: 0, right: 0 }],
+      [2, { fwd: -1, right: 0 }],
+    ]);
+    const slots = projectKnownFormationSlots(grid, 5.5, 5.5, 1, 0, members, offsets);
+    expect(slots).toHaveLength(2);
+    for (const s of slots) {
+      const cx = Math.floor(s.x);
+      const cy = Math.floor(s.y);
+      expect(cx === 5 && cy === 5).toBe(false);
+    }
+    const s0 = slots[0];
+    const s1 = slots[1];
+    expect(s0).toBeDefined();
+    expect(s1).toBeDefined();
+    if (s0 !== undefined && s1 !== undefined) {
+      expect(s0.x === s1.x && s0.y === s1.y).toBe(false);
+    }
+  });
+});
