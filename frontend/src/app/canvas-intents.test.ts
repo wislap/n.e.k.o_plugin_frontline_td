@@ -16,6 +16,8 @@ const FEATURE_CANVAS_KINDS = [
   'build.place',
   'demolish.click',
   'command.move_to',
+  'command.move_drag_update',
+  'command.move_drag_cancel',
 ] as const;
 
 describe('canvas intent registry', () => {

@@ -300,9 +300,13 @@ describe('pointer modes and secondary tools', () => {
     const cmd = makePointer(() => ({ mode: 'command', tool: 'none' }));
     cmd.press(2, 10, 20);
     cmd.press(2, 30, 40, { ctrlKey: true });
+    cmd.press(2, 50, 60, { shiftKey: true });
+    cmd.press(2, 70, 80, { ctrlKey: true, shiftKey: true });
     expect(cmd.intents).toEqual([
-      { kind: 'command.move_to', x: 10, y: 20, guard: false },
-      { kind: 'command.move_to', x: 30, y: 40, guard: true },
+      { kind: 'command.move_to', x: 10, y: 20, guard: false, append: false },
+      { kind: 'command.move_to', x: 30, y: 40, guard: true, append: false },
+      { kind: 'command.move_to', x: 50, y: 60, guard: false, append: true },
+      { kind: 'command.move_to', x: 70, y: 80, guard: true, append: true },
     ]);
 
     const build = makePointer(() => ({ mode: 'build', tool: 'none' }));
@@ -473,6 +477,71 @@ describe('camera orbit and grab-pan gestures', () => {
       { kind: 'camera.pan_px', prevX: 200, prevY: 150, x: 215, y: 165 },
       { kind: 'camera.pan_start', x: 10, y: 20 },
       { kind: 'camera.pan_px', prevX: 10, prevY: 20, x: 18, y: 25 },
+    ]);
+  });
+
+  it('right-drag beyond threshold emits command.move_drag_update and commits command.move_to at anchor with facing; blur cancels', () => {
+    const { target, intents } = makePointer(() => ({ mode: 'command', tool: 'none' }));
+
+    target.fire('pointerdown', {
+      button: 2,
+      clientX: 100,
+      clientY: 100,
+      shiftKey: false,
+      preventDefault() {},
+    });
+    target.fire('pointermove', { clientX: 130, clientY: 112, shiftKey: true, ctrlKey: true });
+    target.fire('pointerup', {
+      button: 2,
+      clientX: 130,
+      clientY: 112,
+      shiftKey: true,
+      ctrlKey: true,
+      preventDefault() {},
+    });
+
+    expect(intents).toEqual([
+      {
+        kind: 'command.move_drag_update',
+        anchorX: 100,
+        anchorY: 100,
+        curX: 130,
+        curY: 112,
+        guard: true,
+        append: true,
+      },
+      {
+        kind: 'command.move_to',
+        x: 100,
+        y: 100,
+        facingX: 130,
+        facingY: 112,
+        guard: true,
+        append: true,
+      },
+    ]);
+
+    intents.length = 0;
+    target.fire('pointerdown', {
+      button: 2,
+      clientX: 200,
+      clientY: 200,
+      shiftKey: false,
+      preventDefault() {},
+    });
+    target.fire('pointermove', { clientX: 240, clientY: 200, shiftKey: false });
+    target.fire('pointercancel', {});
+    expect(intents).toEqual([
+      {
+        kind: 'command.move_drag_update',
+        anchorX: 200,
+        anchorY: 200,
+        curX: 240,
+        curY: 200,
+        guard: false,
+        append: false,
+      },
+      { kind: 'command.move_drag_cancel' },
     ]);
   });
 });

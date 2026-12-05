@@ -2,11 +2,15 @@
 // command routing, and double-press detection. Digit→squad bindings live
 // only in the squads channel tags (`player:<digit>`), so they rebuild
 // themselves after any load or restart — no separate persistence.
+import i18n from 'i18next';
 import { readChannel } from '../../../core/index';
 import type { Snapshot } from '../../../core/index';
-import { MoveCommand } from '../../movement/protocol';
-import { SquadsChannel, SquadsOrder, type SquadView } from '../protocol';
+import { useRuntimeStore } from '../../../client/runtime-store';
 import type { SimClient } from '../../../client/sim-client';
+import { useToastStore } from '../../../ui/toast-store';
+import { MoveCommand } from '../../movement/protocol';
+import { MAX_SQUAD_WAYPOINTS, SquadsChannel, SquadsOrder, type SquadView } from '../protocol';
+import { usePauseCommandStore } from './pause-command-plan';
 
 const PLAYER_SQUAD_PREFIX = 'player:';
 const DOUBLE_PRESS_MS = 400;
@@ -73,6 +77,8 @@ export function submitMoveOrder(
   x: number,
   y: number,
   guard: boolean,
+  append: boolean = false,
+  facing?: { readonly hx: number; readonly hy: number },
 ): void {
   if (selected.length === 0) {
     return;
@@ -81,16 +87,51 @@ export function submitMoveOrder(
   const cellY = Math.floor(y);
   const squads = readChannel(snapshot, SquadsChannel)?.squads ?? [];
   const routing = routeMoveSelection(selected, squads, snapshot?.observer ?? -1);
+  if (useRuntimeStore.getState().stats?.paused === true) {
+    const res = usePauseCommandStore.getState().queueOrders({
+      snapshot,
+      squads: routing.squads,
+      plainUnits: routing.plain,
+      x: cellX,
+      y: cellY,
+      guard,
+      append,
+      ...(facing !== undefined ? { facing } : {}),
+      tick: Number(snapshot?.tick ?? 0),
+    });
+    if (res.capped) {
+      useToastStore
+        .getState()
+        .push(
+          'info',
+          i18n.t('squad.waypoint_limit', { max: MAX_SQUAD_WAYPOINTS }),
+          'squad-waypoint-limit',
+        );
+    }
+    return;
+  }
   for (const squad of routing.squads) {
     client.submit({
       type: SquadsOrder.type,
-      payload: { squad, kind: guard ? 'guard' : 'advance', x: cellX, y: cellY },
+      payload: {
+        squad,
+        kind: guard ? 'guard' : 'advance',
+        x: cellX,
+        y: cellY,
+        ...(facing !== undefined ? { hx: facing.hx, hy: facing.hy } : {}),
+        ...(append ? { append: true } : {}),
+      },
     });
   }
   if (routing.plain.length > 0) {
     client.submit({
       type: MoveCommand.type,
-      payload: { units: routing.plain, x: cellX, y: cellY },
+      payload: {
+        units: routing.plain,
+        x: cellX,
+        y: cellY,
+        ...(append ? { append: true } : {}),
+      },
     });
   }
 }

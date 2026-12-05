@@ -12,9 +12,28 @@ export interface ScreenCursor {
   y: number;
 }
 
+export interface FacingDragState {
+  active: boolean;
+  anchorX: number;
+  anchorY: number;
+  hx: number;
+  hy: number;
+  guard: boolean;
+  append: boolean;
+}
+
 const groundPoint: GroundCursor = { x: 0, y: 0, valid: false };
 let screenPoint: Readonly<ScreenCursor> = { x: 0, y: 0 };
 let shiftHeld = false;
+let facingDragState: FacingDragState = {
+  active: false,
+  anchorX: 0,
+  anchorY: 0,
+  hx: 1,
+  hy: 0,
+  guard: false,
+  append: false,
+};
 const groundListeners = new Set<() => void>();
 const screenListeners = new Set<() => void>();
 
@@ -43,6 +62,40 @@ export const cursorState = {
   },
   shift(): boolean {
     return shiftHeld;
+  },
+  facingDrag(): Readonly<FacingDragState> {
+    return facingDragState;
+  },
+  setFacingDrag(next: Omit<FacingDragState, 'active'> | null): void {
+    if (next === null) {
+      if (!facingDragState.active) {
+        return;
+      }
+      facingDragState = {
+        active: false,
+        anchorX: 0,
+        anchorY: 0,
+        hx: 1,
+        hy: 0,
+        guard: false,
+        append: false,
+      };
+      notifyGround();
+      return;
+    }
+    if (
+      facingDragState.active &&
+      facingDragState.anchorX === next.anchorX &&
+      facingDragState.anchorY === next.anchorY &&
+      facingDragState.hx === next.hx &&
+      facingDragState.hy === next.hy &&
+      facingDragState.guard === next.guard &&
+      facingDragState.append === next.append
+    ) {
+      return;
+    }
+    facingDragState = { active: true, ...next };
+    notifyGround();
   },
   setShift(held: boolean): void {
     if (shiftHeld === held) {
@@ -99,12 +152,25 @@ export const cursorState = {
   },
   reset(): void {
     const groundChanged =
-      groundPoint.valid || groundPoint.x !== 0 || groundPoint.y !== 0 || shiftHeld;
+      groundPoint.valid ||
+      groundPoint.x !== 0 ||
+      groundPoint.y !== 0 ||
+      shiftHeld ||
+      facingDragState.active;
     const screenChanged = screenPoint.x !== 0 || screenPoint.y !== 0;
     groundPoint.x = 0;
     groundPoint.y = 0;
     groundPoint.valid = false;
     shiftHeld = false;
+    facingDragState = {
+      active: false,
+      anchorX: 0,
+      anchorY: 0,
+      hx: 1,
+      hy: 0,
+      guard: false,
+      append: false,
+    };
     if (screenChanged) {
       screenPoint = { x: 0, y: 0 };
       notifyScreen();

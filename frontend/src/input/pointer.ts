@@ -5,6 +5,7 @@
 import type { Intent, PrimaryMode, SecondaryTool } from './intents';
 
 export const DRAG_THRESHOLD_PX = 4;
+const FACING_DRAG_THRESHOLD_PX = 14;
 
 export function dragExceeded(
   dx: number,
@@ -89,6 +90,7 @@ export function installPointer(
   let lastX = 0;
   let lastY = 0;
   let boxing = false;
+  let facingDragging = false;
   let panning = false;
   let orbiting = false;
   let leftWhileDown = false;
@@ -128,12 +130,17 @@ export function installPointer(
   };
 
   const resetDrag = (): void => {
+    const wasFacingDrag = facingDragging;
     downButton = -1;
     boxing = false;
+    facingDragging = false;
     panning = false;
     orbiting = false;
     releaseCapture();
     onBox(null);
+    if (wasFacingDrag) {
+      dispatch({ kind: 'command.move_drag_cancel' });
+    }
     if (leftWhileDown) {
       leftWhileDown = false;
       dispatch({ kind: 'cursor.leave' });
@@ -226,6 +233,22 @@ export function installPointer(
     ) {
       boxing = true;
       onBox(normalizeBox(downX, downY, pos.x, pos.y));
+    } else if (
+      downButton === 2 &&
+      downContext.tool === 'none' &&
+      downContext.mode === 'command' &&
+      (facingDragging || dragExceeded(pos.x - downX, pos.y - downY, FACING_DRAG_THRESHOLD_PX))
+    ) {
+      facingDragging = true;
+      dispatch({
+        kind: 'command.move_drag_update',
+        anchorX: downX,
+        anchorY: downY,
+        curX: pos.x,
+        curY: pos.y,
+        guard: event.ctrlKey === true || event.metaKey === true,
+        append: event.shiftKey,
+      });
     }
   };
 
@@ -274,11 +297,15 @@ export function installPointer(
         dispatch({ kind: 'select.click', x: pos.x, y: pos.y, additive });
       }
     } else if (downButton === 2 && mode === 'command') {
+      const dragCommit = facingDragging;
+      facingDragging = false;
       dispatch({
         kind: 'command.move_to',
-        x: pos.x,
-        y: pos.y,
+        x: dragCommit ? downX : pos.x,
+        y: dragCommit ? downY : pos.y,
+        ...(dragCommit ? { facingX: pos.x, facingY: pos.y } : {}),
         guard: event.ctrlKey === true || event.metaKey === true,
+        append: additive,
       });
     }
     resetDrag();

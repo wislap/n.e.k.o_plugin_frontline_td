@@ -5,6 +5,7 @@
 // order just before unpausing.
 import { create } from 'zustand';
 import { useInspectorStore } from '../../../client/inspector-store';
+import { nextPauseUndoSeq } from '../../../client/pause-undo';
 import { registerSessionReset } from '../../../client/session';
 import type { SimClient } from '../../../client/sim-client';
 import type { ContentDb, ResolvedMap } from '../../../content/index';
@@ -44,14 +45,16 @@ export interface PausedPlacement {
 }
 
 type PauseActionEntry =
-  | { readonly kind: 'add_placement'; readonly id: number }
+  | { readonly seq: number; readonly kind: 'add_placement'; readonly id: number }
   | {
+      readonly seq: number;
       readonly kind: 'toggle_placement_mode';
       readonly id: number;
       readonly prevBlueprint: boolean;
       readonly prevActivate: boolean;
     }
   | {
+      readonly seq: number;
       readonly kind: 'patch_handles';
       readonly prevCancels: readonly number[];
       readonly prevActivates: readonly number[];
@@ -75,6 +78,7 @@ export interface PausePlanStore {
   queueCancels(handles: readonly number[]): number;
   queueActivates(handles: readonly number[]): number;
   queueDeactivates(handles: readonly number[]): number;
+  lastHistorySeq(): number;
   undo(): boolean;
   hasUnflushed(): boolean;
   flush(client: SimClient): void;
@@ -87,9 +91,23 @@ const COMMAND_BATCH_LIMIT = 256;
 
 function pushHistory(
   history: readonly PauseActionEntry[],
-  entry: PauseActionEntry,
+  entry:
+    | { readonly kind: 'add_placement'; readonly id: number }
+    | {
+        readonly kind: 'toggle_placement_mode';
+        readonly id: number;
+        readonly prevBlueprint: boolean;
+        readonly prevActivate: boolean;
+      }
+    | {
+        readonly kind: 'patch_handles';
+        readonly prevCancels: readonly number[];
+        readonly prevActivates: readonly number[];
+        readonly prevDeactivates: readonly number[];
+      },
 ): readonly PauseActionEntry[] {
-  const next = [...history, entry];
+  const stamped: PauseActionEntry = { ...entry, seq: nextPauseUndoSeq() };
+  const next = [...history, stamped];
   return next.length > MAX_HISTORY ? next.slice(next.length - MAX_HISTORY) : next;
 }
 
@@ -496,6 +514,11 @@ export const usePausePlanStore = create<PausePlanStore>((set, get) => ({
       };
     });
     return addedCount;
+  },
+
+  lastHistorySeq() {
+    const h = get().history;
+    return h[h.length - 1]?.seq ?? 0;
   },
 
   undo() {

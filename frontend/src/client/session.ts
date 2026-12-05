@@ -8,6 +8,7 @@ import { cursorState } from './cursor';
 import { useInspectorStore } from './inspector-store';
 import { useInteractionStore } from './interaction-store';
 import { useOverlayStore } from './overlay-store';
+import { resetPauseUndoSeq } from './pause-undo';
 import { useRuntimeStore } from './runtime-store';
 import { useSelectionStore } from './selection-store';
 import { useUiStore } from './ui-store';
@@ -28,6 +29,7 @@ export function resetClientState(): void {
   useCameraStore.getState().reset();
   useRuntimeStore.getState().reset();
   cursorState.reset();
+  resetPauseUndoSeq();
   for (const fn of resetCallbacks) {
     fn();
   }

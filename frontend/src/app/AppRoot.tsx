@@ -10,6 +10,7 @@ import { localName, type ContentDb, type ResolvedMap } from '../content/index';
 import type { MetaCatalog } from '../content/meta';
 import type { ContentId } from '../core/index';
 import { usePausePlanStore } from '../features/construction/ui/index';
+import { usePauseCommandStore } from '../features/squads/ui/index';
 import type { BackupReason, SaveSlotInfo, SaveStorage, StorageBackendKind } from '../host/storage';
 import type { PanTracker } from '../input/pan';
 import {
@@ -105,13 +106,15 @@ export function AppRoot({
   const [settlementSummary, setSettlementSummary] = useState<EndSettlementSummary | null>(null);
   const [hub, setHub] = useState<HubSlotState>(initialHub);
   const [selectedScenarioId, setSelectedScenarioId] = useState<ContentId | null>(null);
-  const pauseDraftCount = usePausePlanStore(
+  const buildDraftCount = usePausePlanStore(
     (s) =>
       s.placements.filter((p) => !p.flushed).length +
       s.activates.length +
       s.deactivates.length +
       s.cancels.length,
   );
+  const commandDraftCount = usePauseCommandStore((s) => s.pendingCount());
+  const pauseDraftCount = buildDraftCount + commandDraftCount;
 
   const hubRef = useRef(hub);
   const activeScenarioIdRef = useRef(activeScenarioId);

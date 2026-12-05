@@ -58,4 +58,22 @@ export type Intent =
   | { kind: 'cursor.leave' }
   | { kind: 'select.click'; x: number; y: number; additive: boolean }
   | { kind: 'select.box'; x0: number; y0: number; x1: number; y1: number; additive: boolean }
-  | { kind: 'command.move_to'; x: number; y: number; guard: boolean };
+  | {
+      kind: 'command.move_to';
+      x: number;
+      y: number;
+      facingX?: number;
+      facingY?: number;
+      guard: boolean;
+      append: boolean;
+    }
+  | {
+      kind: 'command.move_drag_update';
+      anchorX: number;
+      anchorY: number;
+      curX: number;
+      curY: number;
+      guard: boolean;
+      append: boolean;
+    }
+  | { kind: 'command.move_drag_cancel' };

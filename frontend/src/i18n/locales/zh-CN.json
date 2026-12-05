@@ -122,6 +122,8 @@
       "grab_pan": "Shift+中键",
       "right_click": "右键",
       "ctrl_right_click": "Ctrl+右键",
+      "shift_right_click": "Shift+右键",
+      "ctrl_shift_right_click": "Ctrl+Shift+右键",
       "shift_click": "Shift+点击",
       "wasd_arrows": "WASD / 方向键"
     },
@@ -144,6 +146,8 @@
       "squad_create": "将当前选中单位编为小队",
       "move": "移动指令",
       "guard": "驻守指令",
+      "waypoint_append": "追加移动路径点",
+      "waypoint_guard": "追加驻守路径点",
       "build_category": "快捷选择建造栏第 1–9 项",
       "place_blueprint": "放置蓝图（保持放置工具）",
       "activate": "开工已选蓝图",
@@ -532,6 +536,9 @@
     "create_btn": "+ 小队",
     "empty_hint": "选中己方单位后按 {{keys}} 或点击 + 小队编队",
     "center_hint": "双击居中视角",
+    "waypoint_limit": "路径点队列已满（最多 {{max}} 个）",
+    "eta_sec": "{{seconds}}秒",
+    "eta_delta_sec": "+{{seconds}}秒",
     "phase": {
       "moving": "移动中",
       "holding": "驻留中",

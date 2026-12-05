@@ -1,8 +1,10 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { toFactionId, toTick, type Snapshot } from '../../../core/index';
+import { useRuntimeStore } from '../../../client/runtime-store';
 import { MoveCommand } from '../../movement/protocol';
 import { SquadsChannel, SquadsOrder, type SquadView } from '../protocol';
 import type { SimClient } from '../../../client/sim-client';
+import { usePauseCommandStore } from './pause-command-plan';
 import {
   digitForTag,
   digitPress,
@@ -139,10 +141,40 @@ describe('submitMoveOrder', () => {
     ]);
   });
 
+  beforeEach(() => {
+    useRuntimeStore.getState().reset();
+    usePauseCommandStore.getState().reset();
+  });
+
   it('does nothing when selection is empty', () => {
     const { client, submitted } = fakeClient();
     submitMoveOrder(client, null, [], 4, 5, false);
     expect(submitted).toEqual([]);
+  });
+
+  it('forwards append:true live and buffers into usePauseCommandStore while paused', () => {
+    const { client, submitted } = fakeClient();
+    submitMoveOrder(client, null, [5, 6], 10, 12, true, true);
+    expect(submitted).toEqual([
+      {
+        type: MoveCommand.type,
+        payload: { units: [5, 6], x: 10, y: 12, append: true },
+      },
+    ]);
+
+    submitted.length = 0;
+    useRuntimeStore.getState().setStats({
+      tick: toTick(5),
+      paused: true,
+      speedIndex: 0,
+      tickRate: 0,
+      entityCount: 2,
+      systems: [],
+      probes: {},
+    });
+    submitMoveOrder(client, null, [5, 6], 18, 22, false, true);
+    expect(submitted).toEqual([]);
+    expect(usePauseCommandStore.getState().pendingCount()).toBe(1);
   });
 });
 
