@@ -169,13 +169,38 @@ function buildTestProps(): HubScreenProps & {
       projectId: project.id,
       titleKey: project.titleKey,
       descKey: project.descKey,
+      tier: 'multi_sector',
       conqueredCount: 0,
       totalSectors: project.sectors.length,
       completed: false,
       sectorRewardCredits: project.sectorRewardCredits,
       completionRewardCredits: project.completionRewardCredits,
+      kpis: [],
     },
+    availableProjects: meta.projects.list.map((p) => ({
+      id: p.id,
+      titleKey: p.titleKey,
+      descKey: p.descKey,
+      tier: p.tier ?? 'multi_sector',
+      sectorCount: p.sectors.length,
+      kpiCount: p.kpis?.length ?? 0,
+      active: p.id === project.id,
+    })),
     credits: 100,
+    researchPoints: 50,
+    practicePoints: 45,
+    foundryNodes: meta.foundryNodes.list.map((n) => ({
+      id: n.id,
+      unlockId: n.unlockId,
+      branch: n.branch,
+      titleKey: n.titleKey,
+      descKey: n.descKey,
+      costResearch: n.costResearch,
+      status: n.prerequisites.length === 0 ? 'available' : 'locked_prereq',
+      prerequisiteTitleKeys: [],
+      grantsStructureKey: null,
+      grantsUnitKey: null,
+    })),
     sectors,
     selectedScenarioId: sectors[0]?.scenarioId ?? null,
     activeDirectives: [
@@ -194,6 +219,8 @@ function buildTestProps(): HubScreenProps & {
     onSelectSector: vi.fn(),
     onDeploy: vi.fn(),
     onEquipDoctrine: vi.fn(),
+    onUnlockDoctrine: vi.fn(),
+    onUnlockFoundryNode: vi.fn(),
     onChooseDirective: vi.fn(),
     onAbandonProject: vi.fn(),
     onStartProject: vi.fn(),
@@ -440,11 +467,37 @@ describe('HubScreen & Hub modals markup', () => {
     for (const project of meta.projects.list) {
       expect(keySet.has(project.titleKey), project.titleKey).toBe(true);
       expect(keySet.has(project.descKey), project.descKey).toBe(true);
+      for (const kpi of project.kpis ?? []) {
+        expect(keySet.has(kpi.titleKey), kpi.titleKey).toBe(true);
+        expect(keySet.has(kpi.descKey), kpi.descKey).toBe(true);
+      }
+    }
+    for (const node of meta.foundryNodes.list) {
+      expect(keySet.has(node.titleKey), node.titleKey).toBe(true);
+      expect(keySet.has(node.descKey), node.descKey).toBe(true);
     }
     for (const mail of meta.mails.list) {
       expect(keySet.has(mail.subjectKey), mail.subjectKey).toBe(true);
       expect(keySet.has(mail.bodyKey), mail.bodyKey).toBe(true);
       expect(keySet.has(mail.senderKey), mail.senderKey).toBe(true);
     }
+  });
+
+  it('renders Engineering Foundry and Command Academy modals via overlay stack', () => {
+    const props = buildTestProps();
+    useOverlayStore.getState().openHubOverlay('hub-foundry', { dismissible: true });
+    const foundryHtml = renderToStaticMarkup(<HubScreen {...props} />);
+    expect(foundryHtml).toContain('data-testid="hub-foundry-modal"');
+    expect(foundryHtml).toContain('data-testid="foundry-research-balance"');
+    expect(foundryHtml).toContain('data-testid="foundry-node-frontline_td:foundry.aa_battery"');
+
+    useOverlayStore.getState().reset();
+    useOverlayStore.getState().openHubOverlay('hub-academy', { dismissible: true });
+    const academyHtml = renderToStaticMarkup(<HubScreen {...props} />);
+    expect(academyHtml).toContain('data-testid="hub-academy-modal"');
+    expect(academyHtml).toContain('data-testid="academy-practice-balance"');
+    expect(academyHtml).toContain(
+      'data-testid="academy-doctrine-frontline_td:doctrine_sky_shield"',
+    );
   });
 });

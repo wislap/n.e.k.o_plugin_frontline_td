@@ -82,9 +82,42 @@ export interface ModifierPackDef {
   readonly id: ContentId;
   readonly kind: ModifierPackKind;
   readonly exclusiveGroup?: ContentId;
+  readonly unlockCostPractice?: number;
   readonly titleKey: string;
   readonly descKey: string;
   readonly effects: readonly PackEffect[];
+}
+
+export type ContractKpiMetric =
+  | 'max_duration_ticks'
+  | 'max_power_out_ticks'
+  | 'max_intercepted_cycles'
+  | 'min_peak_units'
+  | 'min_captures';
+
+export interface ContractKpiDef {
+  readonly id: ContentId;
+  readonly titleKey: string;
+  readonly descKey: string;
+  readonly metric: ContractKpiMetric;
+  readonly threshold: number;
+  readonly rewardCredits: number;
+  readonly rewardResearch: number;
+  readonly rewardPractice: number;
+}
+
+type FoundryBranch = 'air_defense' | 'fire_support' | 'heavy_recon';
+
+export interface FoundryNodeDef {
+  readonly id: ContentId;
+  readonly unlockId: ContentId;
+  readonly branch: FoundryBranch;
+  readonly titleKey: string;
+  readonly descKey: string;
+  readonly costResearch: number;
+  readonly prerequisites: readonly ContentId[];
+  readonly grantsStructureId?: ContentId;
+  readonly grantsUnitId?: ContentId;
 }
 
 interface ProjectSectorEdge {
@@ -110,11 +143,18 @@ export interface CampaignProjectDef {
   readonly id: ContentId;
   readonly titleKey: string;
   readonly descKey: string;
+  readonly tier?: 'single_sector' | 'multi_sector';
+  readonly isDefault?: boolean;
   readonly sectors: readonly ProjectSectorNode[];
   readonly directivePool: readonly ContentId[]; // ModifierPackDef ids of kind 'directive'
   readonly mails: CampaignProjectMails;
   readonly completionRewardCredits: number;
   readonly sectorRewardCredits: number;
+  readonly sectorRewardResearch?: number;
+  readonly sectorRewardPractice?: number;
+  readonly completionRewardResearch?: number;
+  readonly completionRewardPractice?: number;
+  readonly kpis?: readonly ContractKpiDef[];
 }
 
 export interface AuditMailDef {
@@ -128,12 +168,22 @@ export interface MetaCatalog {
   scenarios: Registry<ScenarioDef>;
   doctrineGroups: Registry<DoctrineGroupDef>;
   modifierPacks: Registry<ModifierPackDef>;
+  foundryNodes: Registry<FoundryNodeDef>;
   projects: Registry<CampaignProjectDef>;
   mails: Registry<AuditMailDef>;
 }
 
 const NON_EMPTY_KEY_RE = /\S/;
 const MODIFIER_PACK_KINDS = ['doctrine', 'directive', 'border_bonus'] as const;
+const KPI_METRICS = [
+  'max_duration_ticks',
+  'max_power_out_ticks',
+  'max_intercepted_cycles',
+  'min_peak_units',
+  'min_captures',
+] as const;
+const FOUNDRY_BRANCHES = ['air_defense', 'fire_support', 'heavy_recon'] as const;
+const PROJECT_TIERS = ['single_sector', 'multi_sector'] as const;
 
 const scenarioUnitPlacementSchema = s.object({
   unit: s.contentId(),
@@ -211,11 +261,20 @@ const modifierPackHeaderSchema = s.object({
   id: s.contentId(),
   kind: s.enumOf(MODIFIER_PACK_KINDS),
   exclusiveGroup: s.optional(s.contentId()),
+  unlockCostPractice: s.optional(s.int({ min: 0, max: 1_000_000 })),
   titleKey: s.string({ maxLength: 128, pattern: NON_EMPTY_KEY_RE }),
   descKey: s.string({ maxLength: 128, pattern: NON_EMPTY_KEY_RE }),
 });
 
-const PACK_KEYS = new Set(['id', 'kind', 'exclusiveGroup', 'titleKey', 'descKey', 'effects']);
+const PACK_KEYS = new Set([
+  'id',
+  'kind',
+  'exclusiveGroup',
+  'unlockCostPractice',
+  'titleKey',
+  'descKey',
+  'effects',
+]);
 
 function validatePackEffect(value: unknown, index: number): MetaValidationResult<PackEffect> {
   const path = `$.effects[${index}]`;
@@ -282,7 +341,7 @@ export function validateModifierPack(value: unknown): MetaValidationResult<Modif
     }
   }
   const headerCandidate: Record<string, unknown> = {};
-  for (const key of ['id', 'kind', 'exclusiveGroup', 'titleKey', 'descKey']) {
+  for (const key of ['id', 'kind', 'exclusiveGroup', 'unlockCostPractice', 'titleKey', 'descKey']) {
     if (key in record && record[key] !== undefined) {
       headerCandidate[key] = record[key];
     }
@@ -316,6 +375,9 @@ export function validateModifierPack(value: unknown): MetaValidationResult<Modif
       id: header.id,
       kind: header.kind,
       ...(header.exclusiveGroup !== undefined ? { exclusiveGroup: header.exclusiveGroup } : {}),
+      ...(header.unlockCostPractice !== undefined
+        ? { unlockCostPractice: header.unlockCostPractice }
+        : {}),
       titleKey: header.titleKey,
       descKey: header.descKey,
       effects,
@@ -342,15 +404,45 @@ const campaignProjectMailsSchema = s.object({
   projectComplete: s.contentId(),
 });
 
+const contractKpiSchema = s.object({
+  id: s.contentId(),
+  titleKey: s.string({ maxLength: 128, pattern: NON_EMPTY_KEY_RE }),
+  descKey: s.string({ maxLength: 128, pattern: NON_EMPTY_KEY_RE }),
+  metric: s.enumOf(KPI_METRICS),
+  threshold: s.int({ min: 0, max: 10_000_000 }),
+  rewardCredits: s.int({ min: 0, max: 1_000_000 }),
+  rewardResearch: s.int({ min: 0, max: 1_000_000 }),
+  rewardPractice: s.int({ min: 0, max: 1_000_000 }),
+});
+
+export const foundryNodeSchema = s.object({
+  id: s.contentId(),
+  unlockId: s.contentId(),
+  branch: s.enumOf(FOUNDRY_BRANCHES),
+  titleKey: s.string({ maxLength: 128, pattern: NON_EMPTY_KEY_RE }),
+  descKey: s.string({ maxLength: 128, pattern: NON_EMPTY_KEY_RE }),
+  costResearch: s.int({ min: 1, max: 1_000_000 }),
+  prerequisites: s.array(s.contentId(), { maxLength: 16 }),
+  grantsStructureId: s.optional(s.contentId()),
+  grantsUnitId: s.optional(s.contentId()),
+});
+
 export const campaignProjectSchema = s.object({
   id: s.contentId(),
   titleKey: s.string({ maxLength: 128, pattern: NON_EMPTY_KEY_RE }),
   descKey: s.string({ maxLength: 128, pattern: NON_EMPTY_KEY_RE }),
+  tier: s.optional(s.enumOf(PROJECT_TIERS)),
+  isDefault: s.optional(s.bool()),
   sectors: s.array(projectSectorNodeSchema, { maxLength: 64 }),
   directivePool: s.array(s.contentId(), { maxLength: 64 }),
   mails: campaignProjectMailsSchema,
   completionRewardCredits: s.int({ min: 0, max: 1_000_000 }),
   sectorRewardCredits: s.int({ min: 0, max: 1_000_000 }),
+  sectorRewardResearch: s.optional(s.int({ min: 0, max: 1_000_000 })),
+  sectorRewardPractice: s.optional(s.int({ min: 0, max: 1_000_000 })),
+  completionRewardResearch: s.optional(s.int({ min: 0, max: 1_000_000 })),
+  completionRewardPractice: s.optional(s.int({ min: 0, max: 1_000_000 })),
+  kpis: s.optional(s.array(contractKpiSchema, { maxLength: 16 })),
 });
 
 export const auditMailSchema = s.object({

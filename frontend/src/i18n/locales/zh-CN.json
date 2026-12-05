@@ -591,12 +591,19 @@
     "return_to_hub": "返回指挥中心",
     "return_to_claim_offer": "返回大厅领取红头文件",
     "settlement_credits": "+{{credits}} 信用点",
+    "settlement_research": "+{{count}} 科研点",
+    "settlement_practice": "+{{count}} 实践点",
     "settlement_offer": "已生成新指令",
-    "settlement_project_done": "工程已完成"
+    "settlement_project_done": "工程已完成",
+    "kpi_heading": "核心 KPI 考核",
+    "kpi_met": "已达标",
+    "kpi_missed": "未达标"
   },
   "hub": {
     "kicker": "前线指挥中心",
     "credits": "信用点 {{count}}",
+    "research_points": "科研 {{count}}",
+    "practice_points": "实践 {{count}}",
     "deploy_btn": "部署出击",
     "difficulty": {
       "standard": "标准",
@@ -626,18 +633,123 @@
     },
     "project": {
       "progress": "已攻克 {{conquered}}/{{total}}",
+      "kpi_count": "{{count}} 项 KPI",
       "completed": "工程已竣工",
       "abandon": "中止当前工程",
       "new_project": "开启新工程",
       "abandon_confirm": "确定中止当前战役工程并清空临时指令进度吗？永久教条与战绩将保留。",
       "abandon_confirm_btn": "确认中止",
       "empty_title": "暂无进行中的工程",
-      "empty": "启动红脊走廊开拓工程，逐一攻克连通扇区。",
+      "empty": "请选择单星区或跨星区拓荒合同并启动部署。",
       "start_btn": "启动开拓工程",
+      "tier": {
+        "single_sector": "单星区",
+        "multi_sector": "跨星区"
+      },
       "red_ridge": {
         "title": "红脊走廊开拓工程",
         "desc": "沿红脊裂谷打通前哨至峡谷的补给通道，攻克全部扇区即可完成工程。"
+      },
+      "sector_recon": {
+        "title": "前哨侦察与资源审计",
+        "desc": "单星区速攻合同：建立前哨防线并占领中立遗迹以评估星区开发价值。"
+      },
+      "sector_skywall": {
+        "title": "苍穹壁垒防空试炼",
+        "desc": "单星区特种合同：抵御高机动空中虫群与重甲冲击，确保供电与补给零失误。"
       }
+    },
+    "kpi": {
+      "red_ridge": {
+        "zero_blackout": {
+          "title": "电网韧性考核",
+          "desc": "全战局累计断电停火实体时刻不超过 200。"
+        },
+        "supply_integrity": {
+          "title": "补给线畅通考核",
+          "desc": "物流链路被拦截周期不超过 3 次。"
+        },
+        "rapid_clearance": {
+          "title": "快速清剿考核",
+          "desc": "在 18000 Tick 内完成扇区战役。"
+        }
+      },
+      "recon": {
+        "ruin_survey": {
+          "title": "遗迹勘探指标",
+          "desc": "至少占领 1 处中立遗迹。"
+        },
+        "force_projection": {
+          "title": "前线投送指标",
+          "desc": "峰值在场单位数达到 20 个。"
+        }
+      },
+      "skywall": {
+        "grid_stability": {
+          "title": "高稳供电指标",
+          "desc": "断电停火累计不超过 100 实体 Tick。"
+        },
+        "convoy_guard": {
+          "title": "护航守备指标",
+          "desc": "物流链路被拦截周期不超过 2 次。"
+        }
+      }
+    },
+    "foundry": {
+      "button": "工程研发所",
+      "title": "工程研发所 · 技术树",
+      "subtitle": "消耗科研点永久解锁高阶建筑蓝图与战术单位线。",
+      "close": "关闭研发所",
+      "status_unlocked": "已解锁",
+      "cost_research": "{{count}} 科研",
+      "prereq": "前置：{{items}}",
+      "unlock_btn": "研发解锁",
+      "unlock_locked_prereq": "需先完成前置研发",
+      "unlock_insufficient": "科研点不足",
+      "branch": {
+        "air_defense": "防空与制空",
+        "fire_support": "控场与重炮",
+        "heavy_recon": "侦察与重装"
+      },
+      "node": {
+        "aa_battery": {
+          "title": "防空导弹阵地",
+          "desc": "解锁防空阵地，高效截击蜂群无人机单位。"
+        },
+        "drone_hangar": {
+          "title": "截击无人机机库",
+          "desc": "解锁无人机机库与空中截击无人机产线。"
+        },
+        "cryo_tower": {
+          "title": "低温抑制阵地",
+          "desc": "解锁低温抑制塔，对海陆目标施加减速力场。"
+        },
+        "mortar_battery": {
+          "title": "曲射迫击炮群",
+          "desc": "解锁迫击炮阵地，以抛射破片弹幕压制集群地面敌军。"
+        },
+        "tactical_radar": {
+          "title": "全频战术雷达网",
+          "desc": "解锁战术雷达站，扩张视野并强化阵营射程。"
+        },
+        "heavy_bay": {
+          "title": "重型机甲整备坞",
+          "desc": "解锁重装整备坞与高护甲先锋机甲产线。"
+        }
+      }
+    },
+    "academy": {
+      "button": "指挥学院",
+      "title": "指挥学院 · 战术学说库",
+      "subtitle": "消耗实践点解锁高阶学说；已解锁学说可按组别零沉没成本自由切换。",
+      "close": "关闭指挥学院",
+      "equipped": "已装配",
+      "unlocked": "已解锁",
+      "cost_practice": "{{count}} 实践",
+      "equip_btn": "装配学说",
+      "unequip_btn": "卸下学说",
+      "unlock_btn": "研究解锁",
+      "unlock_insufficient": "实践点不足"
     },
     "directives": {
       "title": "现役董事会指令",
@@ -648,7 +760,8 @@
     },
     "doctrine_group": {
       "logistics": "后勤体系",
-      "combat": "作战体系"
+      "combat": "作战体系",
+      "aerospace": "制空与无人体系"
     },
     "offer": {
       "kicker": "扇区胜利简报",
@@ -672,6 +785,22 @@
       "doctrine_mobile_assault": {
         "title": "机动突击",
         "desc": "单位移速 +18%，单位射速 +15%，占领速度 +20%。"
+      },
+      "doctrine_zero_loss_grid": {
+        "title": "零损电网协定",
+        "desc": "补给消耗 -15%，货仓容量 +20%，车辆运力 +15%。"
+      },
+      "doctrine_armor_pierce": {
+        "title": "穿甲重火协定",
+        "desc": "攻击伤害 +20%，射程提升 +15%，射击消耗 +10%。"
+      },
+      "doctrine_sky_shield": {
+        "title": "空域天盾防线",
+        "desc": "建筑武器射程 +25%，射速 +15%，建造成本 +5%。"
+      },
+      "doctrine_drone_swarm": {
+        "title": "蜂群战术链路",
+        "desc": "空中单位移速 +20%，产线生产速度 +20%，空中承伤 +10%。"
       },
       "directive_emergency_material": {
         "title": "紧急材料空投",

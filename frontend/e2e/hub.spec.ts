@@ -649,4 +649,34 @@ test.describe('en-US Hub layout', () => {
 
     expect(failures).toEqual([]);
   });
+
+  test('Engineering Foundry and Command Academy modals open and dismiss via Escape', async ({
+    page,
+  }) => {
+    const failures = collectFailures(page);
+    await page.goto('/');
+    await expect(page.getByTestId('hub-screen')).toBeVisible();
+
+    await page.getByTestId('hub-foundry-btn').click();
+    const foundryModal = page.getByTestId('hub-foundry-modal');
+    await expect(foundryModal).toBeVisible();
+    await expect(foundryModal.getByTestId('foundry-research-balance')).toBeVisible();
+    await expect(
+      foundryModal.getByTestId('foundry-node-frontline_td:foundry.aa_battery'),
+    ).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(foundryModal).toHaveCount(0);
+
+    await page.getByTestId('hub-academy-btn').click();
+    const academyModal = page.getByTestId('hub-academy-modal');
+    await expect(academyModal).toBeVisible();
+    await expect(academyModal.getByTestId('academy-practice-balance')).toBeVisible();
+    await expect(
+      academyModal.getByTestId('academy-doctrine-frontline_td:doctrine_sky_shield'),
+    ).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(academyModal).toHaveCount(0);
+
+    expect(failures).toEqual([]);
+  });
 });

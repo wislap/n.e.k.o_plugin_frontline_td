@@ -40,7 +40,7 @@
 | [0045](../adr/0045-second-review-conventions.md) | 第二轮评审整改约定 | 已采纳；部分被 0065 取代（`combat` 空间分桶由跨 tick 复用升级为同 tick 阶段保鲜惰性重建与 `combat_intent` 刷新并统一 `findNearestHostile`；补充 Worker 崩溃后可恢复路径）、部分被 0069 取代（暂停规划期拦截 `Ctrl+Z` 撤销本地建造草稿，放宽原仅放行小队数字键的修饰键约定）、部分被 0070 取代（三槽位改键允许将游戏动作重绑至 `Ctrl`/`Alt` 组合键并拦截浏览器默认行为，放宽原修饰键一律归浏览器的约定） | 已实现 | wislap | 治理 | 2026-11-20 |
 | [0047](../adr/0047-component-ownership-manifest.md) | 组件归属声明与契约清单 | 已采纳；部分被 0067 取代（内核契约组件清单新增 `SubjectTags`，由内核定义归属、实体 spawn 时附带并禁止功能模块 `claimWriter` 改写） | 已实现 | wislap | 治理 | 2026-11-20 |
 | [0067](../adr/0067-global-stat-curves-modifier-and-unlock-domains.md) | 全局数值管线、非线性响应曲线、开放标签与阵营修饰/解锁域 | 已采纳；部分被 0069 取代（主动暂停期建造/激活/休眠/取消操作改在客户端 `usePausePlanStore` 缓冲并于恢复运行时按序刷至 `tick + 2`，不再直接入 Worker 命令队列） | 已实现 | wislap | 玩法深化 | 2026-11-29 |
-| [0071](../adr/0071-meta-foundation-hub-lifecycle-and-local-saves.md) | 局外指挥中心底座、应用双态生命周期与本地分槽存档 | 已采纳；部分被 0074 取代（`MatchSummaryChannel` 扩充无雾泄 KPI 遥测字段：`powerOutEntityTicks`、`interceptedCycles`、`peakUnitsAlive`、`capturesByTag`） | 已实现 | wislap | 局外指挥中心与存档底座 | 2026-12-03 |
+| [0071](../adr/0071-meta-foundation-hub-lifecycle-and-local-saves.md) | 局外指挥中心底座、应用双态生命周期与本地分槽存档 | 已采纳；部分被 0074 取代（`MatchSummaryChannel` 扩充无雾泄 KPI 遥测字段：`powerOutEntityTicks`、`interceptedCycles`、`peakUnitsAlive`、`capturesByTag`）、部分被 0076 取代（在既定 v1 档案与指挥中心架构上扩充 `research`/`practice` 双货币解锁、单/多星区合同及 KPI 结算） | 已实现 | wislap | 局外指挥中心与存档底座 | 2026-12-03 |
 
 ### 模拟
 | 编号 | 标题 | 状态 | 实现 | 决策者 | 批次 | 日期 |
@@ -99,6 +99,7 @@
 |---|---|---|---|---|---|---|
 | [0015](../adr/0015-map-format-versioning.md) | 地图格式契约与版本号 | 已采纳 | 部分（内容包无 formatVersion，回放格式未做；进攻轴线与初始节点/据点放在模式开局而非地图契约） | wislap | M0 架构基线 | 2026-11-14 |
 | [0022](../adr/0022-match-setup-content-ids-packs.md) | 对局启动参数、内容 ID 与内容包 | 已采纳；部分被 0067 取代（`MatchSetup.factions[].carryIn` 扩展 `modifiers` 并打通开局 `unlocks` 与修饰注入）、部分被 0071 取代（`MatchSetup.factions[].carryIn` 解锁与修饰符由 `src/meta/compiler.ts` 根据玩家档案、教条、战役指令与边境加成动态装配） | 部分（别名表、包补丁与多包加载未做；单一 ContentId 未分品类品牌类型；i18n 未按包分命名空间；存档保存 u16 内容索引） | wislap | M1 前置 | 2026-11-15 |
+| [0076](../adr/0076-foundry-academy-dual-currency-and-contract-kpis.md) | 工程研发所、指挥学院双货币体系与星球合同 KPI 系统 | 已采纳 | 已实现 | wislap | Milestone C 局外双货币成长与合同 KPI | 2026-12-04 |
 
 ### UI
 | 编号 | 标题 | 状态 | 实现 | 决策者 | 批次 | 日期 |
@@ -255,3 +256,6 @@
 
 ### Milestone B 空中移动层与局内战术扩充（2026-12-04）
 - [0075 数据驱动空中移动层、空军与多投送弹道渲染及基础战术内容扩充](../adr/0075-air-movement-layer-visuals-and-tactical-content-pack.md)
+
+### Milestone C 局外双货币成长与合同 KPI（2026-12-04）
+- [0076 工程研发所、指挥学院双货币体系与星球合同 KPI 系统](../adr/0076-foundry-academy-dual-currency-and-contract-kpis.md)

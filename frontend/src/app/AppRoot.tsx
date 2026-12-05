@@ -19,6 +19,8 @@ import {
   composeMatchSetup,
   equipDoctrine,
   markMailRead,
+  unlockAcademyDoctrine,
+  unlockFoundryNode,
   type PlayerProfileV1,
 } from '../meta/index';
 import { defaultSetup } from '../modes/assault/index';
@@ -38,6 +40,7 @@ import {
   isMatchEndedSnapshot,
   projectSaveSlots,
   startDefaultCampaign,
+  startProjectCampaign,
   type HubSlotState,
   type LoadedSaveSlot,
   type MatchInputBridge,
@@ -154,6 +157,8 @@ export function AppRoot({
     (slot: LoadedSaveSlot, saves: readonly SaveSlotInfo[]): void => {
       const overlay = useOverlayStore.getState();
       overlay.closeHubOverlay('hub-mail');
+      overlay.closeHubOverlay('hub-foundry');
+      overlay.closeHubOverlay('hub-academy');
       const pendingOffer = slot.profile.activeCampaign?.pendingOffer;
       if (pendingOffer !== null && pendingOffer !== undefined) {
         overlay.closeHubOverlay('hub-save-manager');
@@ -363,6 +368,17 @@ export function AppRoot({
       );
       setSettlementSummary({
         rewardCredits: settled.rewardCredits,
+        rewardResearch: settled.rewardResearch,
+        rewardPractice: settled.rewardPractice,
+        kpiResults: settled.kpiResults.map((kpi) => ({
+          kpiId: kpi.kpiId,
+          titleKey: kpi.titleKey,
+          descKey: kpi.descKey,
+          met: kpi.met,
+          rewardCredits: kpi.rewardCredits,
+          rewardResearch: kpi.rewardResearch,
+          rewardPractice: kpi.rewardPractice,
+        })),
         offerGenerated: settled.offerGenerated,
         campaignCompleted: settled.campaignCompleted,
       });
@@ -404,6 +420,21 @@ export function AppRoot({
       startDefaultCampaign(prev, metaCatalog, new Date().toISOString(), Date.now() >>> 0),
     );
   }, [metaCatalog, updateProfile]);
+
+  const handleStartProjectById = useCallback(
+    (projectId: ContentId): void => {
+      updateProfile((prev) =>
+        startProjectCampaign(
+          prev,
+          metaCatalog,
+          projectId,
+          new Date().toISOString(),
+          Date.now() >>> 0,
+        ),
+      );
+    },
+    [metaCatalog, updateProfile],
+  );
 
   const resolvedIsInputBlocked = useCallback(
     () => (isInputBlocked !== undefined ? isInputBlocked() : isGameInputBlocked(bridge, client)),
@@ -464,6 +495,12 @@ export function AppRoot({
             onEquipDoctrine={(id) => {
               updateProfile((prev) => equipDoctrine(prev, metaCatalog, id, { toggle: true }));
             }}
+            onUnlockDoctrine={(id) => {
+              updateProfile((prev) => unlockAcademyDoctrine(prev, metaCatalog, id));
+            }}
+            onUnlockFoundryNode={(nodeId) => {
+              updateProfile((prev) => unlockFoundryNode(prev, metaCatalog, nodeId));
+            }}
             onChooseDirective={(id) => {
               updateProfile((prev) => chooseDirective(prev, metaCatalog, id));
             }}
@@ -474,6 +511,7 @@ export function AppRoot({
             }}
             onStartProject={handleStartProject}
             onStartNewProject={handleStartProject}
+            onStartProjectById={handleStartProjectById}
             onMarkMailRead={(instanceId) => {
               updateProfile((prev) => markMailRead(prev, instanceId));
             }}

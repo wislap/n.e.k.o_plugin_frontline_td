@@ -5,7 +5,9 @@ import { useTranslation } from 'react-i18next';
 import { formatClock } from '../../client/match-info';
 import { useOverlayStore, type HubOverlayId, type OverlayEntry } from '../../client/overlay-store';
 import { ActionButton, cx } from '../kit/index';
+import { AcademyModal } from './AcademyModal';
 import { DirectiveOfferModal } from './DirectiveOfferModal';
+import { FoundryModal } from './FoundryModal';
 import styles from './HubScreen.module.css';
 import { MailDrawer } from './MailDrawer';
 import { MapThumbnail } from './MapThumbnail';
@@ -95,6 +97,8 @@ export function HubScreen(props: HubScreenProps) {
   const anyOverlayOpen = stack.length > 0 || props.pendingOffer !== null;
   const saveOpen = stack.some((e) => e.id === 'hub-save-manager');
   const mailOpen = stack.some((e) => e.id === 'hub-mail');
+  const foundryOpen = stack.some((e) => e.id === 'hub-foundry');
+  const academyOpen = stack.some((e) => e.id === 'hub-academy');
 
   const tr = (key: string): string => t(key, { defaultValue: key });
   const isReadOnly =
@@ -120,11 +124,23 @@ export function HubScreen(props: HubScreenProps) {
   const openMailDrawer = (): void => {
     useOverlayStore.getState().openHubOverlay('hub-mail', { dismissible: true });
   };
+  const openFoundry = (): void => {
+    useOverlayStore.getState().openHubOverlay('hub-foundry', { dismissible: true });
+  };
+  const openAcademy = (): void => {
+    useOverlayStore.getState().openHubOverlay('hub-academy', { dismissible: true });
+  };
   const closeSaveManager = (): void => {
     useOverlayStore.getState().closeHubOverlay('hub-save-manager');
   };
   const closeMailDrawer = (): void => {
     useOverlayStore.getState().closeHubOverlay('hub-mail');
+  };
+  const closeFoundry = (): void => {
+    useOverlayStore.getState().closeHubOverlay('hub-foundry');
+  };
+  const closeAcademy = (): void => {
+    useOverlayStore.getState().closeHubOverlay('hub-academy');
   };
   const proj = props.activeProject;
   const recoveryMessage =
@@ -247,6 +263,23 @@ export function HubScreen(props: HubScreenProps) {
                   <span className={cx(styles['statPill'], styles['creditsPill'])}>
                     {t('hub.credits', { count: props.credits })}
                   </span>
+                  <span
+                    className={cx(styles['statPill'], styles['researchPill'])}
+                    data-testid="hub-research-balance"
+                  >
+                    {t('hub.research_points', { count: props.researchPoints })}
+                  </span>
+                  <span
+                    className={cx(styles['statPill'], styles['practicePill'])}
+                    data-testid="hub-practice-balance"
+                  >
+                    {t('hub.practice_points', { count: props.practicePoints })}
+                  </span>
+                  {proj !== null && proj.kpis.length > 0 && (
+                    <span className={styles['statPill']} data-testid="hub-project-kpi-badge">
+                      {t('hub.project.kpi_count', { count: proj.kpis.length })}
+                    </span>
+                  )}
                   {proj?.completed === true && (
                     <span className={cx(styles['statPill'], styles['completedPill'])}>
                       {t('hub.project.completed')}
@@ -264,6 +297,24 @@ export function HubScreen(props: HubScreenProps) {
                   >
                     {t('hub.project.start_btn')}
                   </ActionButton>
+                  <div className={styles['facilityRow']}>
+                    <button
+                      type="button"
+                      className={styles['facilityBtn']}
+                      data-testid="hub-foundry-btn"
+                      onClick={openFoundry}
+                    >
+                      {t('hub.foundry.button')}
+                    </button>
+                    <button
+                      type="button"
+                      className={styles['facilityBtn']}
+                      data-testid="hub-academy-btn"
+                      onClick={openAcademy}
+                    >
+                      {t('hub.academy.button')}
+                    </button>
+                  </div>
                 </div>
               ) : (
                 <div className={styles['projectActions']}>
@@ -288,21 +339,69 @@ export function HubScreen(props: HubScreenProps) {
                       </div>
                     </div>
                   ) : (
-                    <ActionButton
-                      variant={proj.completed ? 'primary' : 'default'}
-                      size="sm"
+                    <>
+                      <ActionButton
+                        variant={proj.completed ? 'primary' : 'default'}
+                        size="sm"
+                        disabled={isReadOnly}
+                        onClick={() => {
+                          if (proj.completed) {
+                            props.onStartNewProject();
+                          } else {
+                            setConfirmAbandonSaveId(activeSaveKey);
+                          }
+                        }}
+                      >
+                        {t(proj.completed ? 'hub.project.new_project' : 'hub.project.abandon')}
+                      </ActionButton>
+                      <div className={styles['facilityRow']}>
+                        <button
+                          type="button"
+                          className={styles['facilityBtn']}
+                          data-testid="hub-foundry-btn"
+                          onClick={openFoundry}
+                        >
+                          {t('hub.foundry.button')}
+                        </button>
+                        <button
+                          type="button"
+                          className={styles['facilityBtn']}
+                          data-testid="hub-academy-btn"
+                          onClick={openAcademy}
+                        >
+                          {t('hub.academy.button')}
+                        </button>
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
+              {(proj === null || proj.completed) && props.availableProjects.length > 1 && (
+                <div className={styles['contractPicker']} data-testid="hub-contract-picker">
+                  {props.availableProjects.map((option) => (
+                    <button
+                      key={option.id}
+                      type="button"
                       disabled={isReadOnly}
+                      data-testid={`hub-contract-${option.id}`}
+                      className={cx(
+                        styles['contractChipBtn'],
+                        option.active && styles['contractChipActive'],
+                      )}
                       onClick={() => {
-                        if (proj.completed) {
-                          props.onStartNewProject();
+                        if (props.onStartProjectById !== undefined) {
+                          props.onStartProjectById(option.id);
                         } else {
-                          setConfirmAbandonSaveId(activeSaveKey);
+                          props.onStartProject();
                         }
                       }}
                     >
-                      {t(proj.completed ? 'hub.project.new_project' : 'hub.project.abandon')}
-                    </ActionButton>
-                  )}
+                      <span>{tr(option.titleKey)}</span>
+                      <span className={styles['badge']}>
+                        {t(`hub.project.tier.${option.tier}`)}
+                      </span>
+                    </button>
+                  ))}
                 </div>
               )}
             </div>
@@ -380,34 +479,38 @@ export function HubScreen(props: HubScreenProps) {
 
             <div className={styles['card']}>
               <h3 className={styles['sectionHeading']}>{t('hub.doctrines.title')}</h3>
-              {props.doctrineGroups.map((group) => (
-                <div key={group.groupId} className={styles['doctrineGroup']}>
-                  <span className={styles['groupLabel']}>{tr(group.titleKey)}</span>
-                  <div className={styles['doctrineRow']}>
-                    {group.options.map((opt) => {
-                      const equipped = opt.id === group.equippedId;
-                      return (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          aria-pressed={equipped}
-                          disabled={isReadOnly}
-                          className={cx(
-                            styles['doctrineBtn'],
-                            equipped && styles['doctrineBtnActive'],
-                          )}
-                          onClick={() => {
-                            props.onEquipDoctrine(opt.id);
-                          }}
-                        >
-                          <span className={styles['doctrineTitle']}>{tr(opt.titleKey)}</span>
-                          <span className={styles['doctrineDesc']}>{tr(opt.descKey)}</span>
-                        </button>
-                      );
-                    })}
+              {props.doctrineGroups.map((group) => {
+                const unlockedOptions = group.options.filter((opt) => opt.unlocked !== false);
+                if (unlockedOptions.length === 0) return null;
+                return (
+                  <div key={group.groupId} className={styles['doctrineGroup']}>
+                    <span className={styles['groupLabel']}>{tr(group.titleKey)}</span>
+                    <div className={styles['doctrineRow']}>
+                      {unlockedOptions.map((opt) => {
+                        const equipped = opt.id === group.equippedId;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            aria-pressed={equipped}
+                            disabled={isReadOnly}
+                            className={cx(
+                              styles['doctrineBtn'],
+                              equipped && styles['doctrineBtnActive'],
+                            )}
+                            onClick={() => {
+                              props.onEquipDoctrine(opt.id);
+                            }}
+                          >
+                            <span className={styles['doctrineTitle']}>{tr(opt.titleKey)}</span>
+                            <span className={styles['doctrineDesc']}>{tr(opt.descKey)}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
 
             <div className={styles['deployBar']}>
@@ -451,6 +554,27 @@ export function HubScreen(props: HubScreenProps) {
           onMarkMailRead={props.onMarkMailRead}
           onClose={closeMailDrawer}
           {...resolveOverlayLayer(stack, 'hub-mail')}
+        />
+      )}
+      {foundryOpen && (
+        <FoundryModal
+          nodes={props.foundryNodes}
+          researchPoints={props.researchPoints}
+          readOnly={isReadOnly}
+          onUnlockNode={props.onUnlockFoundryNode}
+          onClose={closeFoundry}
+          {...resolveOverlayLayer(stack, 'hub-foundry')}
+        />
+      )}
+      {academyOpen && (
+        <AcademyModal
+          doctrineGroups={props.doctrineGroups}
+          practicePoints={props.practicePoints}
+          readOnly={isReadOnly}
+          onUnlockDoctrine={props.onUnlockDoctrine}
+          onEquipDoctrine={props.onEquipDoctrine}
+          onClose={closeAcademy}
+          {...resolveOverlayLayer(stack, 'hub-academy')}
         />
       )}
     </>

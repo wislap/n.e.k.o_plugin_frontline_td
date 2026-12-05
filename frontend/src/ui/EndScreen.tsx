@@ -109,6 +109,9 @@ export function EndScreen({
     settlementSummary !== undefined &&
     settlementSummary !== null &&
     (settlementSummary.rewardCredits > 0 ||
+      (settlementSummary.rewardResearch ?? 0) > 0 ||
+      (settlementSummary.rewardPractice ?? 0) > 0 ||
+      (settlementSummary.kpiResults?.length ?? 0) > 0 ||
       settlementSummary.offerGenerated ||
       settlementSummary.campaignCompleted);
   const mustClaimOffer =
@@ -179,12 +182,41 @@ export function EndScreen({
                 {t('end.settlement_credits', { credits: settlementSummary.rewardCredits })}
               </span>
             )}
+            {(settlementSummary.rewardResearch ?? 0) > 0 && (
+              <span className={styles['settlementTag']} data-testid="end-settlement-research">
+                {t('end.settlement_research', { count: settlementSummary.rewardResearch ?? 0 })}
+              </span>
+            )}
+            {(settlementSummary.rewardPractice ?? 0) > 0 && (
+              <span className={styles['settlementTag']} data-testid="end-settlement-practice">
+                {t('end.settlement_practice', { count: settlementSummary.rewardPractice ?? 0 })}
+              </span>
+            )}
             {settlementSummary.offerGenerated && (
               <span className={styles['settlementAccent']}>{t('end.settlement_offer')}</span>
             )}
             {settlementSummary.campaignCompleted && (
               <span className={styles['settlementAccent']}>{t('end.settlement_project_done')}</span>
             )}
+          </div>
+        )}
+
+        {(settlementSummary?.kpiResults?.length ?? 0) > 0 && (
+          <div className={styles['kpiList']} data-testid="end-kpi-list">
+            <div className={styles['kpiHeading']}>{t('end.kpi_heading')}</div>
+            {settlementSummary?.kpiResults?.map((kpi) => (
+              <div
+                key={kpi.kpiId}
+                className={cx(styles['kpiRow'], kpi.met ? styles['kpiMet'] : styles['kpiMissed'])}
+              >
+                <span className={styles['kpiTitle']}>
+                  {t(kpi.titleKey, { defaultValue: kpi.titleKey })}
+                </span>
+                <span className={styles['kpiStatus']}>
+                  {kpi.met ? t('end.kpi_met') : t('end.kpi_missed')}
+                </span>
+              </div>
+            ))}
           </div>
         )}
 

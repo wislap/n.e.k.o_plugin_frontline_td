@@ -20,12 +20,17 @@ export interface ResolvedDoctrineGroup {
 export function validateEquippedDoctrines(
   equipped: readonly string[],
   metaCatalog: MetaCatalog,
+  unlockedMetaIds?: readonly ContentId[],
 ): ContentId[] {
   const byGroup = new Map<ContentId, ContentId>();
+  const unlockedSet = unlockedMetaIds !== undefined ? new Set<ContentId>(unlockedMetaIds) : null;
 
   for (const doctrineId of equipped) {
     const pack = metaCatalog.modifierPacks.byId(doctrineId);
     if (pack === undefined || pack.kind !== 'doctrine') {
+      continue;
+    }
+    if (unlockedSet !== null && (pack.unlockCostPractice ?? 0) > 0 && !unlockedSet.has(pack.id)) {
       continue;
     }
     const groupKey = pack.exclusiveGroup ?? pack.id;
@@ -40,8 +45,9 @@ export function validateEquippedDoctrines(
 export function resolveDoctrineGroups(
   metaCatalog: MetaCatalog,
   equippedDoctrines: readonly ContentId[],
+  unlockedMetaIds?: readonly ContentId[],
 ): ResolvedDoctrineGroup[] {
-  const cleanEquipped = validateEquippedDoctrines(equippedDoctrines, metaCatalog);
+  const cleanEquipped = validateEquippedDoctrines(equippedDoctrines, metaCatalog, unlockedMetaIds);
   const equippedByGroup = new Map<ContentId, ContentId>();
   for (const doctrineId of cleanEquipped) {
     const pack = metaCatalog.modifierPacks.byId(doctrineId);

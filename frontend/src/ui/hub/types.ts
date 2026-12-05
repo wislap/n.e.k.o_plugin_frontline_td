@@ -14,6 +14,53 @@ export interface HubPackView {
   readonly titleKey: string;
   readonly descKey: string;
   readonly exclusiveGroup?: ContentId | undefined;
+  readonly unlockCostPractice?: number | undefined;
+  readonly unlocked?: boolean | undefined;
+}
+
+export type FoundryBranch = 'air_defense' | 'fire_support' | 'heavy_recon';
+type FoundryNodeStatus = 'unlocked' | 'available' | 'insufficient_research' | 'locked_prereq';
+
+export interface HubFoundryNodeView {
+  readonly id: ContentId;
+  readonly unlockId: ContentId;
+  readonly branch: FoundryBranch;
+  readonly titleKey: string;
+  readonly descKey: string;
+  readonly costResearch: number;
+  readonly status: FoundryNodeStatus;
+  readonly prerequisiteTitleKeys: readonly string[];
+  readonly grantsStructureKey: string | null;
+  readonly grantsUnitKey: string | null;
+}
+
+interface HubKpiView {
+  readonly id: ContentId;
+  readonly titleKey: string;
+  readonly descKey: string;
+  readonly rewardCredits: number;
+  readonly rewardResearch: number;
+  readonly rewardPractice: number;
+}
+
+export interface HubProjectOptionView {
+  readonly id: ContentId;
+  readonly titleKey: string;
+  readonly descKey: string;
+  readonly tier: 'single_sector' | 'multi_sector';
+  readonly sectorCount: number;
+  readonly kpiCount: number;
+  readonly active: boolean;
+}
+
+interface EndKpiResultView {
+  readonly kpiId: ContentId;
+  readonly titleKey: string;
+  readonly descKey: string;
+  readonly met: boolean;
+  readonly rewardCredits: number;
+  readonly rewardResearch: number;
+  readonly rewardPractice: number;
 }
 
 export interface HubDoctrineGroupView {
@@ -48,11 +95,13 @@ export interface HubProjectView {
   readonly projectId: ContentId;
   readonly titleKey: string;
   readonly descKey: string;
+  readonly tier: 'single_sector' | 'multi_sector';
   readonly conqueredCount: number;
   readonly totalSectors: number;
   readonly completed: boolean;
   readonly sectorRewardCredits: number;
   readonly completionRewardCredits: number;
+  readonly kpis: readonly HubKpiView[];
 }
 
 export interface HubDirectiveOfferView {
@@ -78,6 +127,9 @@ export interface HubIncompatibleSaveWarning {
 
 export interface EndSettlementSummary {
   readonly rewardCredits: number;
+  readonly rewardResearch?: number | undefined;
+  readonly rewardPractice?: number | undefined;
+  readonly kpiResults?: readonly EndKpiResultView[] | undefined;
   readonly offerGenerated: boolean;
   readonly campaignCompleted: boolean;
 }
@@ -94,7 +146,11 @@ export interface HubScreenProps {
   readonly storageError?: string | null | undefined;
 
   readonly activeProject: HubProjectView | null;
+  readonly availableProjects: readonly HubProjectOptionView[];
   readonly credits: number;
+  readonly researchPoints: number;
+  readonly practicePoints: number;
+  readonly foundryNodes: readonly HubFoundryNodeView[];
   readonly sectors: readonly HubSectorView[];
   readonly selectedScenarioId: ContentId | null;
   readonly activeDirectives: readonly HubPackView[];
@@ -106,10 +162,13 @@ export interface HubScreenProps {
   readonly onSelectSector: (scenarioId: ContentId) => void;
   readonly onDeploy: (scenarioId: ContentId) => void;
   readonly onEquipDoctrine: (doctrineId: ContentId) => void;
+  readonly onUnlockDoctrine: (doctrineId: ContentId) => void;
+  readonly onUnlockFoundryNode: (nodeId: ContentId) => void;
   readonly onChooseDirective: (directiveId: ContentId) => void;
   readonly onAbandonProject: () => void;
   readonly onStartProject: () => void;
   readonly onStartNewProject: () => void;
+  readonly onStartProjectById?: ((projectId: ContentId) => void) | undefined;
   readonly onMarkMailRead: (instanceId: string) => void;
   readonly onOpenSettings: () => void;
 

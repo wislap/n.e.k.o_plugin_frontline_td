@@ -156,7 +156,7 @@ M2、M3 是团队后续开发时 AI 和人都会模仿的参考实现，逐行�
 | 死代码检查 | knip |
 | 重复代码检查 | 暂不引入（jscpd 以后按需） |
 | i18n | `i18next`（27.0.1，MIT）+ `react-i18next`（17.1.13，MIT）；键类型由 zh-CN 推导；eslint-plugin-i18next 禁止 JSX 字面量；中英键完整性由测试保证 |
-| 局外进度 / 存档 | 局外指挥中心（`src/meta/` + `ui/hub/`）与异步 `SaveStorage` 本地分槽存档+滚动备份（`frontline_td.v2.*`），未来宿主目录/zip 持久化仅替换存储适配器（[ADR 0071](../adr/0071-meta-foundation-hub-lifecycle-and-local-saves.md)） |
+| 局外进度 / 存档 | 局外指挥中心（`src/meta/` + `ui/hub/`）与异步 `SaveStorage` 本地分槽存档+滚动备份（`frontline_td.v2.*`），并在既有 `v1` 档案之上扩充研发所（`research`）/ 指挥学院（`practice`）双货币解锁与单双星区合同 KPI 结算；未来宿主目录/zip 持久化仅替换存储适配器（[ADR 0071](../adr/0071-meta-foundation-hub-lifecycle-and-local-saves.md)、[ADR 0076](../adr/0076-foundry-academy-dual-currency-and-contract-kpis.md)） |
 | 许可证 | MIT |
 
 实际锁定版本（按 M0 / 7 天规则选定，见 `frontend/package.json`）：Node 本机 24.19.0；bitecs 0.4.0；@react-three/fiber 9.8.2（peer：react `>=19 <19.4`）；@react-three/postprocessing 3.2.2；postprocessing 6.39.6；n8ao 2.0.2；three 0.187.0；react 19.3.1；zustand 5.1.0；i18next 27.0.1；react-i18next 17.1.13；vite 8.3.6；typescript 6.0.3（不采用 7.0.2）；vitest 5.1.0。

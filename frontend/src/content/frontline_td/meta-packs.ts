@@ -22,6 +22,9 @@ import type {
   DoctrineGroupDef,
   ModifierPackDef,
 } from '../meta-schema';
+import { academyDoctrines, extraContracts, foundryNodes } from './foundry-and-contracts';
+
+export { foundryNodes };
 
 export const doctrineGroups: readonly DoctrineGroupDef[] = [
   {
@@ -31,6 +34,10 @@ export const doctrineGroups: readonly DoctrineGroupDef[] = [
   {
     id: contentId('frontline_td:group.combat'),
     titleKey: 'hub.doctrine_group.combat',
+  },
+  {
+    id: contentId('frontline_td:group.aerospace'),
+    titleKey: 'hub.doctrine_group.aerospace',
   },
 ];
 
@@ -347,6 +354,7 @@ export const modifierPacks: readonly ModifierPackDef[] = [
       },
     ],
   },
+  ...academyDoctrines,
 ];
 
 export const projects: readonly CampaignProjectDef[] = [
@@ -354,6 +362,8 @@ export const projects: readonly CampaignProjectDef[] = [
     id: contentId('frontline_td:project_red_ridge'),
     titleKey: 'hub.project.red_ridge.title',
     descKey: 'hub.project.red_ridge.desc',
+    tier: 'multi_sector',
+    isDefault: true,
     sectors: [
       {
         scenarioId: contentId('frontline_td:sector_proto_01'),
@@ -391,9 +401,46 @@ export const projects: readonly CampaignProjectDef[] = [
       sectorDraw: contentId('frontline_td:mail_sector_draw'),
       projectComplete: contentId('frontline_td:mail_project_complete'),
     },
-    sectorRewardCredits: 100,
+    sectorRewardCredits: 120,
+    sectorRewardResearch: 25,
+    sectorRewardPractice: 20,
     completionRewardCredits: 250,
+    completionRewardResearch: 50,
+    completionRewardPractice: 40,
+    kpis: [
+      {
+        id: contentId('frontline_td:kpi.red_ridge.zero_blackout'),
+        titleKey: 'hub.kpi.red_ridge.zero_blackout.title',
+        descKey: 'hub.kpi.red_ridge.zero_blackout.desc',
+        metric: 'max_power_out_ticks',
+        threshold: 200,
+        rewardCredits: 40,
+        rewardResearch: 15,
+        rewardPractice: 15,
+      },
+      {
+        id: contentId('frontline_td:kpi.red_ridge.supply_integrity'),
+        titleKey: 'hub.kpi.red_ridge.supply_integrity.title',
+        descKey: 'hub.kpi.red_ridge.supply_integrity.desc',
+        metric: 'max_intercepted_cycles',
+        threshold: 3,
+        rewardCredits: 40,
+        rewardResearch: 15,
+        rewardPractice: 15,
+      },
+      {
+        id: contentId('frontline_td:kpi.red_ridge.rapid_clearance'),
+        titleKey: 'hub.kpi.red_ridge.rapid_clearance.title',
+        descKey: 'hub.kpi.red_ridge.rapid_clearance.desc',
+        metric: 'max_duration_ticks',
+        threshold: 18000,
+        rewardCredits: 50,
+        rewardResearch: 20,
+        rewardPractice: 20,
+      },
+    ],
   },
+  ...extraContracts,
 ];
 
 export const mails: readonly AuditMailDef[] = [

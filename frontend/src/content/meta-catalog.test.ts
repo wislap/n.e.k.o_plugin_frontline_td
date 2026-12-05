@@ -69,10 +69,16 @@ describe('ContentDb / MetaCatalog split & basePackManifest', () => {
       'frontline_td:sector_proto_01',
     ]);
     expect(meta.doctrineGroups.list.map((x) => x.id)).toEqual([
+      'frontline_td:group.aerospace',
       'frontline_td:group.combat',
       'frontline_td:group.logistics',
     ]);
-    expect(meta.projects.list.map((x) => x.id)).toEqual(['frontline_td:project_red_ridge']);
+    expect(meta.projects.list.map((x) => x.id)).toEqual([
+      'frontline_td:project_red_ridge',
+      'frontline_td:project_sector_recon',
+      'frontline_td:project_sector_skywall',
+    ]);
+    expect(meta.foundryNodes.list).toHaveLength(6);
     expect(meta.mails.list.map((x) => x.id)).toEqual([
       'frontline_td:mail_onboarding',
       'frontline_td:mail_project_complete',
@@ -83,7 +89,7 @@ describe('ContentDb / MetaCatalog split & basePackManifest', () => {
 
     const packIds = meta.modifierPacks.list.map((x) => x.id);
     expect([...packIds].sort()).toEqual(packIds);
-    expect(packIds).toHaveLength(12);
+    expect(packIds).toHaveLength(16);
 
     const project = meta.projects.byId('frontline_td:project_red_ridge');
     expect(project?.sectors.every((s) => s.isStart)).toBe(true);
@@ -637,6 +643,69 @@ describe('loadMetaCatalog cross-reference validation', () => {
         }),
       ),
     ).toThrow(/unknown mail/);
+
+    expect(() =>
+      loadMetaCatalog(
+        simDb,
+        metaWith({
+          foundryNodes: [
+            {
+              id: contentId('frontline_td:foundry.bad_a'),
+              unlockId: contentId('frontline_td:unlock.aa_battery'),
+              branch: 'air_defense',
+              titleKey: 't.a',
+              descKey: 'd.a',
+              costResearch: 10,
+              prerequisites: [contentId('frontline_td:foundry.bad_b')],
+            },
+            {
+              id: contentId('frontline_td:foundry.bad_b'),
+              unlockId: contentId('frontline_td:unlock.drone_hangar'),
+              branch: 'air_defense',
+              titleKey: 't.b',
+              descKey: 'd.b',
+              costResearch: 10,
+              prerequisites: [contentId('frontline_td:foundry.bad_a')],
+            },
+          ],
+        }),
+      ),
+    ).toThrow(/prerequisite cycle/);
+
+    expect(() =>
+      loadMetaCatalog(
+        simDb,
+        metaWith({
+          projects: [
+            {
+              ...baseProj,
+              kpis: [
+                {
+                  id: contentId('frontline_td:kpi.dup'),
+                  titleKey: 't',
+                  descKey: 'd',
+                  metric: 'min_captures',
+                  threshold: 1,
+                  rewardCredits: 10,
+                  rewardResearch: 5,
+                  rewardPractice: 5,
+                },
+                {
+                  id: contentId('frontline_td:kpi.dup'),
+                  titleKey: 't2',
+                  descKey: 'd2',
+                  metric: 'min_peak_units',
+                  threshold: 5,
+                  rewardCredits: 10,
+                  rewardResearch: 5,
+                  rewardPractice: 5,
+                },
+              ],
+            },
+          ],
+        }),
+      ),
+    ).toThrow(/duplicate kpi/);
   });
 });
 

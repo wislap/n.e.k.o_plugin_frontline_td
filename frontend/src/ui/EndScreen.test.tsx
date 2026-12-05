@@ -240,5 +240,47 @@ describe('EndScreen', () => {
     );
     expect(normalHubHtml).toContain('end.return_to_hub');
     expect(normalHubHtml).toContain('end.restart');
+
+    const kpiHtml = renderToStaticMarkup(
+      <EndScreen
+        client={client}
+        onRestart={() => undefined}
+        onExitToHub={() => undefined}
+        settlementSummary={{
+          rewardCredits: 250,
+          rewardResearch: 75,
+          rewardPractice: 70,
+          offerGenerated: false,
+          campaignCompleted: true,
+          kpiResults: [
+            {
+              kpiId: 'frontline_td:kpi.red_ridge.zero_blackout' as never,
+              titleKey: 'hub.kpi.red_ridge.zero_blackout.title',
+              descKey: 'hub.kpi.red_ridge.zero_blackout.desc',
+              met: true,
+              rewardCredits: 40,
+              rewardResearch: 15,
+              rewardPractice: 15,
+            },
+            {
+              kpiId: 'frontline_td:kpi.red_ridge.rapid_clearance' as never,
+              titleKey: 'hub.kpi.red_ridge.rapid_clearance.title',
+              descKey: 'hub.kpi.red_ridge.rapid_clearance.desc',
+              met: false,
+              rewardCredits: 0,
+              rewardResearch: 0,
+              rewardPractice: 0,
+            },
+          ],
+        }}
+      />,
+    );
+    expect(kpiHtml).toContain('data-testid="end-settlement-research"');
+    expect(kpiHtml).toContain('end.settlement_research:75');
+    expect(kpiHtml).toContain('data-testid="end-settlement-practice"');
+    expect(kpiHtml).toContain('end.settlement_practice:70');
+    expect(kpiHtml).toContain('data-testid="end-kpi-list"');
+    expect(kpiHtml).toContain('end.kpi_met');
+    expect(kpiHtml).toContain('end.kpi_missed');
   });
 });

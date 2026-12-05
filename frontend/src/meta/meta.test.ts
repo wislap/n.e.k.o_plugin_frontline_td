@@ -20,15 +20,21 @@ import {
   CREDITS_CURRENCY_KEY,
   drawDirectiveChoices,
   equipDoctrine,
+  evaluateContractKpis,
   markMailRead,
   MAX_MAIL_INBOX,
   MAX_SECTOR_HISTORY,
+  PRACTICE_CURRENCY_KEY,
+  RESEARCH_CURRENCY_KEY,
   resolveAvailableSectors,
   resolveBorderBonusesForSector,
   resolveDoctrineGroups,
+  resolveFoundryNodes,
   sanitizeProfile,
   settleMatch,
   startCampaign,
+  unlockAcademyDoctrine,
+  unlockFoundryNode,
   validateEquippedDoctrines,
 } from './index';
 import type {
@@ -36,12 +42,14 @@ import type {
   AvailableSectorsResult,
   DefaultProfileOptions,
   DirectiveOfferV1,
+  KpiEvaluationResult,
   MailInstanceV1,
   PermanentProfileV1,
   PlayerProfileV1,
   ProfileSaveSummary,
   ProfileStatsV1,
   ResolvedDoctrineGroup,
+  ResolvedFoundryNode,
   SanitizeProfileResult,
   ScenarioRecord,
   SectorOutcomeV1,
@@ -94,7 +102,9 @@ function loadFixtures() {
   const project = meta.projects.list[0];
   const [s0, s1] = meta.scenarios.list;
   const mail = meta.mails.list[0];
-  const doctrines = meta.modifierPacks.list.filter((p) => p.kind === 'doctrine');
+  const doctrines = meta.modifierPacks.list.filter(
+    (p) => p.kind === 'doctrine' && (p.unlockCostPractice ?? 0) <= 0,
+  );
   const directives = meta.modifierPacks.list.filter((p) => p.kind === 'directive');
   const docA = doctrines[0];
   const docB = doctrines.find(
@@ -253,7 +263,12 @@ describe('meta/profile', () => {
     expect(res.sanitizedDroppedIds).toBe(true);
     expect(res.profile.permanent.simUnlocks).toEqual(reqUnlock !== undefined ? [reqUnlock] : []);
     expect(res.profile.permanent.metaUnlocks).toEqual([docA.id, project.id, s0.id].sort());
-    expect(res.profile.permanent.currencies).toEqual({ credits: 0, bonus: 12 });
+    expect(res.profile.permanent.currencies).toEqual({
+      credits: 0,
+      research: 0,
+      practice: 0,
+      bonus: 12,
+    });
     expect(
       Object.prototype.hasOwnProperty.call(res.profile.permanent.currencies, 'constructor'),
     ).toBe(false);
@@ -498,6 +513,11 @@ describe('meta/campaign', () => {
     const { meta, project: baseProject, s0, s1, docA, docB } = loadFixtures();
     const project: CampaignProjectDef = {
       ...baseProject,
+      sectorRewardResearch: 0,
+      sectorRewardPractice: 0,
+      completionRewardResearch: 0,
+      completionRewardPractice: 0,
+      kpis: [],
       sectors: [
         { scenarioId: s0.id, isStart: true, neighbors: [{ targetScenarioId: s1.id }] },
         { scenarioId: s1.id, isStart: false, neighbors: [] },
@@ -597,6 +617,8 @@ describe('meta/campaign', () => {
       scenarioId: s0.id,
       scenarioTitleKey: s0.titleKey,
       credits: project.sectorRewardCredits,
+      research: 0,
+      practice: 0,
     });
 
     const mailCountBeforeReplay = profile.permanent.mailInbox.length;
@@ -632,6 +654,8 @@ describe('meta/campaign', () => {
       scenarioId: s1.id,
       scenarioTitleKey: s1.titleKey,
       credits: project.sectorRewardCredits,
+      research: 0,
+      practice: 0,
     });
     expect(profile.permanent.mailInbox.at(-1)?.mailId).toBe(project.mails.projectComplete);
     expect(profile.permanent.mailInbox.at(-1)?.params).toEqual({
@@ -640,11 +664,189 @@ describe('meta/campaign', () => {
       scenarioId: s1.id,
       scenarioTitleKey: s1.titleKey,
       credits: project.completionRewardCredits,
+      research: 0,
+      practice: 0,
     });
     const rec: ScenarioRecord | undefined = profile.permanent.records[s0.id];
     const hist: SectorOutcomeV1 | undefined = profile.activeCampaign?.sectorHistory.at(-1);
     expect(rec?.bestTicks).toBe(220);
     expect(hist?.scenarioId).toBe(s1.id);
     expect(abandonCampaign(profile).activeCampaign).toBeNull();
+  });
+});
+
+describe('meta/progression (Foundry, Academy, Contract KPIs)', () => {
+  it('sanitizes legacy v1 saves cleanly and strips locked Academy doctrines', () => {
+    const { simDb, meta } = loadFixtures();
+    const res = sanitizeProfile(
+      {
+        schemaVersion: 1,
+        permanent: {
+          currencies: { credits: 75 },
+          equippedDoctrines: [
+            contentId('frontline_td:doctrine_heavy_hub'),
+            contentId('frontline_td:doctrine_sky_shield'),
+          ],
+        },
+        activeCampaign: null,
+      },
+      simDb,
+      meta,
+    );
+
+    expect(res.corrupted).toBeUndefined();
+    expect(res.incompatibleFutureVersion).toBeUndefined();
+    expect(res.sanitizedDroppedIds).toBe(true);
+    expect(res.profile.permanent.currencies).toEqual({
+      [CREDITS_CURRENCY_KEY]: 75,
+      [RESEARCH_CURRENCY_KEY]: 0,
+      [PRACTICE_CURRENCY_KEY]: 0,
+    });
+    expect(res.profile.permanent.equippedDoctrines).toEqual([
+      contentId('frontline_td:doctrine_heavy_hub'),
+    ]);
+  });
+
+  it('enforces Foundry prerequisites/budget and Academy unlock + zero-cost swap', () => {
+    const { simDb, meta, s0 } = loadFixtures();
+    const aaNodeId = contentId('frontline_td:foundry.aa_battery');
+    const hangarNodeId = contentId('frontline_td:foundry.drone_hangar');
+    const skyShieldId = contentId('frontline_td:doctrine_sky_shield');
+    const droneSwarmId = contentId('frontline_td:doctrine_drone_swarm');
+
+    let profile: PlayerProfileV1 = {
+      ...createDefaultProfile(),
+      permanent: {
+        ...createDefaultProfile().permanent,
+        currencies: { credits: 0, research: 120, practice: 90 },
+      },
+    };
+
+    // Locked Academy doctrine cannot be equipped before unlock.
+    expect(equipDoctrine(profile, meta, skyShieldId).permanent.equippedDoctrines).toEqual([]);
+
+    // Prerequisite must be unlocked before child node.
+    expect(unlockFoundryNode(profile, meta, hangarNodeId)).toBe(profile);
+    profile = unlockFoundryNode(profile, meta, aaNodeId);
+    expect(profile.permanent.simUnlocks).toContain(contentId('frontline_td:unlock.aa_battery'));
+    expect(profile.permanent.currencies[RESEARCH_CURRENCY_KEY]).toBe(80);
+
+    profile = unlockFoundryNode(profile, meta, hangarNodeId);
+    expect(profile.permanent.simUnlocks).toEqual([
+      contentId('frontline_td:unlock.aa_battery'),
+      contentId('frontline_td:unlock.drone_hangar'),
+    ]);
+    expect(profile.permanent.currencies[RESEARCH_CURRENCY_KEY]).toBe(5);
+
+    const nodes: ResolvedFoundryNode[] = resolveFoundryNodes(profile, meta);
+    expect(nodes.find((n) => n.node.id === hangarNodeId)?.status).toBe('unlocked');
+    expect(
+      nodes.find((n) => n.node.id === contentId('frontline_td:foundry.cryo_tower'))?.status,
+    ).toBe('insufficient_research');
+
+    profile = unlockAcademyDoctrine(profile, meta, skyShieldId);
+    profile = unlockAcademyDoctrine(profile, meta, droneSwarmId);
+    expect(profile.permanent.currencies[PRACTICE_CURRENCY_KEY]).toBe(5);
+    profile = equipDoctrine(profile, meta, skyShieldId);
+    expect(profile.permanent.equippedDoctrines).toEqual([skyShieldId]);
+    // Zero-cost swap within same exclusive group refunds nothing and preserves unlock.
+    profile = equipDoctrine(profile, meta, droneSwarmId);
+    expect(profile.permanent.equippedDoctrines).toEqual([droneSwarmId]);
+    expect(profile.permanent.currencies[PRACTICE_CURRENCY_KEY]).toBe(5);
+
+    const setup = composeMatchSetup(simDb, meta, s0, profile, { seed: 7 });
+    const playerCarry = setup.factions.find((f) => f.controller === 'local')?.carryIn;
+    expect(playerCarry?.unlocks).toEqual([
+      contentId('frontline_td:unlock.aa_battery'),
+      contentId('frontline_td:unlock.drone_hangar'),
+    ]);
+    expect(playerCarry?.modifiers?.length ?? 0).toBeGreaterThan(0);
+  });
+
+  it('evaluates all 5 contract KPI metrics accurately and prevents replay KPI farming', () => {
+    const { meta } = loadFixtures();
+    const reconProject = meta.projects.byId('frontline_td:project_sector_recon');
+    const redRidge = meta.projects.byId('frontline_td:project_red_ridge');
+    expect(reconProject).toBeDefined();
+    expect(redRidge).toBeDefined();
+    if (!reconProject || !redRidge) return;
+
+    const basePass = makeSummary(1, 1500);
+    const baseFaction0 = basePass.factions[0];
+    const baseFaction1 = basePass.factions[1];
+    expect(baseFaction0).toBeDefined();
+    expect(baseFaction1).toBeDefined();
+    if (!baseFaction0 || !baseFaction1) return;
+
+    const passSummary: MatchSummary = {
+      ...basePass,
+      factions: [
+        {
+          ...baseFaction0,
+          capturesCompleted: 2,
+          peakUnitsAlive: 25,
+          powerOutEntityTicks: 50,
+          interceptedCycles: 1,
+        },
+        baseFaction1,
+      ],
+    };
+
+    const redEval: KpiEvaluationResult[] = evaluateContractKpis(
+      redRidge.kpis ?? [],
+      passSummary,
+      1,
+    );
+    expect(redEval.every((k) => k.met)).toBe(true);
+
+    const failSummary: MatchSummary = {
+      ...passSummary,
+      tick: 25000 as MatchSummary['tick'],
+      factions: [
+        {
+          ...baseFaction0,
+          capturesCompleted: 0,
+          peakUnitsAlive: 10,
+          powerOutEntityTicks: 500,
+          interceptedCycles: 6,
+        },
+        baseFaction1,
+      ],
+    };
+    expect(evaluateContractKpis(redRidge.kpis ?? [], failSummary, 1).every((k) => !k.met)).toBe(
+      true,
+    );
+    expect(evaluateContractKpis(reconProject.kpis ?? [], failSummary, 1).every((k) => !k.met)).toBe(
+      true,
+    );
+
+    let profile = startCampaign(createDefaultProfile(), meta, {
+      projectId: reconProject.id,
+      campaignId: 'recon_1',
+      seed: 11,
+      startedAt: 't0',
+    });
+    const settled = settleMatch(profile, meta, {
+      scenarioId: contentId('frontline_td:sector_proto_01'),
+      summary: passSummary,
+      nowIso: 't1',
+      offerSeed: 12,
+    });
+    profile = settled.profile;
+    expect(settled.campaignCompleted).toBe(true);
+    // Base (80 + 100) + KPIs (30 + 30) = 240 credits; (20 + 25) + (15 + 10) = 70 research; (15 + 20) + (10 + 15) = 60 practice
+    expect(settled.rewardCredits).toBe(240);
+    expect(settled.rewardResearch).toBe(70);
+    expect(settled.rewardPractice).toBe(60);
+
+    const replay = settleMatch(profile, meta, {
+      scenarioId: contentId('frontline_td:sector_proto_01'),
+      summary: passSummary,
+      nowIso: 't2',
+      offerSeed: 13,
+    });
+    expect(replay.rewardCredits).toBe(0);
+    expect(replay.rewardResearch).toBe(0);
+    expect(replay.rewardPractice).toBe(0);
   });
 });

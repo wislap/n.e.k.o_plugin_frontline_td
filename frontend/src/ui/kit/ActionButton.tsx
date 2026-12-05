@@ -14,6 +14,7 @@ export function ActionButton({
   type = 'button',
   className,
   'aria-pressed': ariaPressed,
+  'data-testid': dataTestId,
 }: {
   children: ReactNode;
   onClick?: ((e: MouseEvent<HTMLButtonElement>) => void) | undefined;
@@ -25,6 +26,7 @@ export function ActionButton({
   type?: 'button' | 'submit' | 'reset' | undefined;
   className?: string | undefined;
   'aria-pressed'?: boolean | undefined;
+  'data-testid'?: string | undefined;
 }) {
   const isAccent = variant === 'active' || variant === 'primary';
   return (
@@ -33,6 +35,7 @@ export function ActionButton({
       disabled={disabled}
       title={title}
       aria-pressed={ariaPressed}
+      data-testid={dataTestId}
       onClick={onClick}
       className={cx(styles['button'], styles[variant], styles[size], className)}
     >

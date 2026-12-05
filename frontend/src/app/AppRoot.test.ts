@@ -173,14 +173,17 @@ describe('hub-view-model & AppRoot', () => {
     expect(vm.sectors[1]?.preview.points.some((p) => p.name === 'border_south_supply')).toBe(false);
     expect(vm.selectedScenarioId).toBe(SECTOR_PROTO);
 
-    expect(vm.doctrineGroups).toHaveLength(2);
+    expect(vm.doctrineGroups).toHaveLength(3);
     expect(vm.doctrineGroups.map((g) => g.titleKey)).toEqual([
+      'hub.doctrine_group.aerospace',
       'hub.doctrine_group.combat',
       'hub.doctrine_group.logistics',
     ]);
-    expect(vm.doctrineGroups.every((g) => g.equippedId === null && g.options.length === 2)).toBe(
-      true,
-    );
+    expect(vm.doctrineGroups.every((g) => g.equippedId === null)).toBe(true);
+    expect(vm.researchPoints).toBe(0);
+    expect(vm.practicePoints).toBe(0);
+    expect(vm.foundryNodes).toHaveLength(6);
+    expect(vm.availableProjects).toHaveLength(3);
 
     expect(vm.unreadMailCount).toBe(1);
     expect(vm.mails[0]?.mailId).toBe(STARTER_MAIL_ID);
@@ -203,7 +206,11 @@ describe('hub-view-model & AppRoot', () => {
     if (settled === null) return;
 
     expect(settled.outcome).toBe('victory');
-    expect(settled.rewardCredits).toBe(100);
+    expect(settled.rewardCredits).toBe(250);
+    expect(settled.rewardResearch).toBe(75);
+    expect(settled.rewardPractice).toBe(70);
+    expect(settled.kpiResults).toHaveLength(3);
+    expect(settled.kpiResults.every((k) => k.met)).toBe(true);
     expect(settled.offerGenerated).toBe(true);
 
     let vm = buildHubViewModel(simDb, metaCatalog, settled.profile, null, previewsByMapId);

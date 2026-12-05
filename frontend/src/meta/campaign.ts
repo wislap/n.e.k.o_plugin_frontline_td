@@ -4,12 +4,15 @@ import type { MatchOutcome, MatchSummary } from '../protocol/index';
 import {
   CREDITS_CURRENCY_KEY,
   MAX_SECTOR_HISTORY,
+  PRACTICE_CURRENCY_KEY,
+  RESEARCH_CURRENCY_KEY,
   appendMailInstance,
   normalizeSeed,
   type ActiveCampaignV1,
   type PlayerProfileV1,
   type ScenarioRecord,
 } from './profile';
+import { evaluateContractKpis, isDoctrineUnlocked, type KpiEvaluationResult } from './progression';
 import { drawDirectiveChoices, resolveAvailableSectors, validateEquippedDoctrines } from './rules';
 
 export interface StartCampaignParams {
@@ -31,6 +34,9 @@ export interface SettleMatchResult {
   readonly profile: PlayerProfileV1;
   readonly outcome: MatchOutcome;
   readonly rewardCredits: number;
+  readonly rewardResearch: number;
+  readonly rewardPractice: number;
+  readonly kpiResults: readonly KpiEvaluationResult[];
   readonly offerGenerated: boolean;
   readonly campaignCompleted: boolean;
 }
@@ -79,11 +85,15 @@ export function equipDoctrine(
   options?: { readonly toggle?: boolean },
 ): PlayerProfileV1 {
   const pack = metaCatalog.modifierPacks.byId(doctrineId);
-  if (pack === undefined || pack.kind !== 'doctrine') {
+  if (pack === undefined || pack.kind !== 'doctrine' || !isDoctrineUnlocked(profile, pack)) {
     return profile;
   }
 
-  const clean = validateEquippedDoctrines(profile.permanent.equippedDoctrines, metaCatalog);
+  const clean = validateEquippedDoctrines(
+    profile.permanent.equippedDoctrines,
+    metaCatalog,
+    profile.permanent.metaUnlocks,
+  );
   const alreadyEquipped = clean.includes(pack.id);
   if (alreadyEquipped) {
     if (options?.toggle === false) {
@@ -109,7 +119,11 @@ export function equipDoctrine(
     ...profile,
     permanent: {
       ...profile.permanent,
-      equippedDoctrines: validateEquippedDoctrines([...remaining, pack.id], metaCatalog),
+      equippedDoctrines: validateEquippedDoctrines(
+        [...remaining, pack.id],
+        metaCatalog,
+        profile.permanent.metaUnlocks,
+      ),
     },
   };
 }
@@ -149,6 +163,9 @@ export function settleMatch(
       profile,
       outcome: 'defeat',
       rewardCredits: 0,
+      rewardResearch: 0,
+      rewardPractice: 0,
+      kpiResults: [],
       offerGenerated: false,
       campaignCompleted: false,
     };
@@ -156,6 +173,11 @@ export function settleMatch(
 
   const outcome = resolveMatchOutcome(scenario, ctx.summary);
   const matchTicks = Math.max(0, Math.trunc(ctx.summary.tick));
+  const localFactionId = Number(
+    scenario.factions.find((f) => f.controller === 'local')?.id ??
+      ctx.summary.factions[0]?.faction ??
+      0,
+  );
 
   const prevRecord = profile.permanent.records[ctx.scenarioId];
   const nextRecord: ScenarioRecord = {
@@ -171,6 +193,9 @@ export function settleMatch(
   };
 
   let rewardCredits = 0;
+  let rewardResearch = 0;
+  let rewardPractice = 0;
+  let kpiResults: KpiEvaluationResult[] = [];
   let offerGenerated = false;
   let campaignCompleted = false;
   let nextCampaign: ActiveCampaignV1 | null = profile.activeCampaign;
@@ -208,21 +233,41 @@ export function settleMatch(
       const alreadyConquered = campaign.conqueredSectors.includes(ctx.scenarioId);
 
       let sectorCredits = 0;
+      let sectorResearch = 0;
+      let sectorPractice = 0;
       let completionCredits = 0;
+      let completionResearch = 0;
+      let completionPractice = 0;
+
+      const grantKpis = outcome === 'victory' && isSectorUnlocked && !alreadyConquered;
+      if (project.kpis !== undefined && project.kpis.length > 0) {
+        kpiResults = evaluateContractKpis(project.kpis, ctx.summary, localFactionId, grantKpis);
+      }
 
       if (outcome === 'victory' && isSectorUnlocked) {
         if (!alreadyConquered) {
           nextConquered = [...campaign.conqueredSectors, ctx.scenarioId];
           sectorCredits = Math.max(0, Math.trunc(project.sectorRewardCredits));
+          sectorResearch = Math.max(0, Math.trunc(project.sectorRewardResearch ?? 0));
+          sectorPractice = Math.max(0, Math.trunc(project.sectorRewardPractice ?? 0));
+          for (const kpi of kpiResults) {
+            rewardCredits += kpi.rewardCredits;
+            rewardResearch += kpi.rewardResearch;
+            rewardPractice += kpi.rewardPractice;
+          }
         }
 
         const after = resolveAvailableSectors(project, nextConquered);
         if (!before.completed && after.completed) {
           campaignCompleted = true;
           completionCredits = Math.max(0, Math.trunc(project.completionRewardCredits));
+          completionResearch = Math.max(0, Math.trunc(project.completionRewardResearch ?? 0));
+          completionPractice = Math.max(0, Math.trunc(project.completionRewardPractice ?? 0));
         }
 
         rewardCredits += sectorCredits + completionCredits;
+        rewardResearch += sectorResearch + completionResearch;
+        rewardPractice += sectorPractice + completionPractice;
 
         if (after.completed) {
           nextPendingOffer = null;
@@ -259,6 +304,8 @@ export function settleMatch(
             scenarioId: scenario.id,
             scenarioTitleKey: scenario.titleKey,
             credits: sectorCredits,
+            research: sectorResearch,
+            practice: sectorPractice,
           });
         }
       } else if (outcome === 'draw') {
@@ -280,6 +327,8 @@ export function settleMatch(
           scenarioId: scenario.id,
           scenarioTitleKey: scenario.titleKey,
           credits: completionCredits,
+          research: completionResearch,
+          practice: completionPractice,
         });
       }
     }
@@ -293,6 +342,8 @@ export function settleMatch(
   }
 
   const prevCredits = profile.permanent.currencies[CREDITS_CURRENCY_KEY] ?? 0;
+  const prevResearch = profile.permanent.currencies[RESEARCH_CURRENCY_KEY] ?? 0;
+  const prevPractice = profile.permanent.currencies[PRACTICE_CURRENCY_KEY] ?? 0;
   const nextProfile: PlayerProfileV1 = {
     ...profile,
     permanent: {
@@ -300,6 +351,8 @@ export function settleMatch(
       currencies: {
         ...profile.permanent.currencies,
         [CREDITS_CURRENCY_KEY]: prevCredits + rewardCredits,
+        [RESEARCH_CURRENCY_KEY]: prevResearch + rewardResearch,
+        [PRACTICE_CURRENCY_KEY]: prevPractice + rewardPractice,
       },
       records: {
         ...profile.permanent.records,
@@ -321,6 +374,9 @@ export function settleMatch(
     profile: nextProfile,
     outcome,
     rewardCredits,
+    rewardResearch,
+    rewardPractice,
+    kpiResults,
     offerGenerated,
     campaignCompleted,
   };

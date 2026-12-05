@@ -2,6 +2,8 @@ export {
   CREDITS_CURRENCY_KEY,
   MAX_MAIL_INBOX,
   MAX_SECTOR_HISTORY,
+  PRACTICE_CURRENCY_KEY,
+  RESEARCH_CURRENCY_KEY,
   buildSaveSummary,
   createDefaultProfile,
   sanitizeProfile,
@@ -28,6 +30,15 @@ export {
 } from './rules';
 export type { AvailableSectorsResult, ResolvedDoctrineGroup } from './rules';
 export { composeMatchSetup } from './compiler';
+export {
+  evaluateContractKpis,
+  isDoctrineUnlocked,
+  resolveDefaultProject,
+  resolveFoundryNodes,
+  unlockAcademyDoctrine,
+  unlockFoundryNode,
+} from './progression';
+export type { KpiEvaluationResult, ResolvedFoundryNode } from './progression';
 export {
   abandonCampaign,
   chooseDirective,

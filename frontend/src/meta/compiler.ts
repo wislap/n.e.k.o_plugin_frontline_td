@@ -31,6 +31,7 @@ function collectActiveModifierPacks(
   const validatedDoctrines = validateEquippedDoctrines(
     profile.permanent.equippedDoctrines,
     metaCatalog,
+    profile.permanent.metaUnlocks,
   );
   for (const doctrineId of validatedDoctrines) {
     pushPack(metaCatalog.modifierPacks.byId(doctrineId));

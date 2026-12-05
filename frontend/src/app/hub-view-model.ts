@@ -9,10 +9,15 @@ import { readChannel, type ContentId, type Snapshot } from '../core/index';
 import type { BackupRecord, SaveSlotInfo } from '../host/storage';
 import {
   CREDITS_CURRENCY_KEY,
+  PRACTICE_CURRENCY_KEY,
+  RESEARCH_CURRENCY_KEY,
   createDefaultProfile,
+  isDoctrineUnlocked,
   resolveAvailableSectors,
   resolveBorderBonusesForSector,
+  resolveDefaultProject,
   resolveDoctrineGroups,
+  resolveFoundryNodes,
   sanitizeProfile,
   settleMatch,
   startCampaign,
@@ -23,8 +28,10 @@ import { MatchSummaryChannel, type MatchSetup } from '../protocol/index';
 import type {
   HubDirectiveOfferView,
   HubDoctrineGroupView,
+  HubFoundryNodeView,
   HubIncompatibleSaveWarning,
   HubPackView,
+  HubProjectOptionView,
   HubProjectView,
   HubReadOnlyReason,
   HubSectorView,
@@ -156,7 +163,7 @@ export function buildMapPreviewCache(simDb: ContentDb): ReadonlyMap<ContentId, M
 }
 
 export function createFreshSlotProfile(metaCatalog: MetaCatalog, nowIso: string): PlayerProfileV1 {
-  const initialProject = metaCatalog.projects.list[0];
+  const initialProject = resolveDefaultProject(metaCatalog);
   const onboardingId = initialProject?.mails.onboarding;
   const starterMailId =
     onboardingId !== undefined ? metaCatalog.mails.byId(onboardingId)?.id : undefined;
@@ -167,13 +174,14 @@ export function createFreshSlotProfile(metaCatalog: MetaCatalog, nowIso: string)
   });
 }
 
-export function startDefaultCampaign(
+export function startProjectCampaign(
   profile: PlayerProfileV1,
   metaCatalog: MetaCatalog,
+  projectId: ContentId,
   nowIso: string,
   seed: number,
 ): PlayerProfileV1 {
-  const project = metaCatalog.projects.list[0];
+  const project = metaCatalog.projects.byId(projectId);
   if (project === undefined) return profile;
   const onboardingMailId = metaCatalog.mails.byId(project.mails.onboarding)?.id;
   return startCampaign(profile, metaCatalog, {
@@ -183,6 +191,17 @@ export function startDefaultCampaign(
     startedAt: nowIso,
     ...(onboardingMailId !== undefined ? { onboardingMailId } : {}),
   });
+}
+
+export function startDefaultCampaign(
+  profile: PlayerProfileV1,
+  metaCatalog: MetaCatalog,
+  nowIso: string,
+  seed: number,
+): PlayerProfileV1 {
+  const project = resolveDefaultProject(metaCatalog);
+  if (project === undefined) return profile;
+  return startProjectCampaign(profile, metaCatalog, project.id, nowIso, seed);
 }
 
 export function sanitizeLoadedSlot(
@@ -232,7 +251,7 @@ export function sanitizeLoadedSlot(
   return mk(res.profile, null, undefined, res.sanitizedDroppedIds);
 }
 
-function toHubPackView(pack: ModifierPackDef): HubPackView {
+function toHubPackView(pack: ModifierPackDef, unlocked = true): HubPackView {
   return {
     id: pack.id,
     localName: localName(pack.id),
@@ -240,6 +259,10 @@ function toHubPackView(pack: ModifierPackDef): HubPackView {
     titleKey: pack.titleKey,
     descKey: pack.descKey,
     ...(pack.exclusiveGroup !== undefined ? { exclusiveGroup: pack.exclusiveGroup } : {}),
+    ...(pack.unlockCostPractice !== undefined
+      ? { unlockCostPractice: pack.unlockCostPractice }
+      : {}),
+    unlocked,
   };
 }
 
@@ -254,11 +277,55 @@ function buildDoctrineGroups(
   metaCatalog: MetaCatalog,
   profile: PlayerProfileV1,
 ): HubDoctrineGroupView[] {
-  return resolveDoctrineGroups(metaCatalog, profile.permanent.equippedDoctrines).map((group) => ({
+  return resolveDoctrineGroups(
+    metaCatalog,
+    profile.permanent.equippedDoctrines,
+    profile.permanent.metaUnlocks,
+  ).map((group) => ({
     groupId: group.groupId,
     titleKey: group.titleKey,
     equippedId: group.equippedId,
-    options: group.options.map(toHubPackView),
+    options: group.options.map((opt) => toHubPackView(opt, isDoctrineUnlocked(profile, opt))),
+  }));
+}
+
+function buildFoundryNodeViews(
+  metaCatalog: MetaCatalog,
+  profile: PlayerProfileV1,
+): HubFoundryNodeView[] {
+  return resolveFoundryNodes(profile, metaCatalog).map((entry) => ({
+    id: entry.node.id,
+    unlockId: entry.node.unlockId,
+    branch: entry.node.branch,
+    titleKey: entry.node.titleKey,
+    descKey: entry.node.descKey,
+    costResearch: entry.node.costResearch,
+    status: entry.status,
+    prerequisiteTitleKeys: entry.node.prerequisites.flatMap((pid) => {
+      const pNode = metaCatalog.foundryNodes.byId(pid);
+      return pNode !== undefined ? [pNode.titleKey] : [];
+    }),
+    grantsStructureKey:
+      entry.node.grantsStructureId !== undefined
+        ? `structure.${localName(entry.node.grantsStructureId)}`
+        : null,
+    grantsUnitKey:
+      entry.node.grantsUnitId !== undefined ? `unit.${localName(entry.node.grantsUnitId)}` : null,
+  }));
+}
+
+function buildAvailableProjects(
+  metaCatalog: MetaCatalog,
+  activeProjectId: ContentId | null,
+): HubProjectOptionView[] {
+  return metaCatalog.projects.list.map((p) => ({
+    id: p.id,
+    titleKey: p.titleKey,
+    descKey: p.descKey,
+    tier: p.tier ?? (p.sectors.length <= 1 ? 'single_sector' : 'multi_sector'),
+    sectorCount: p.sectors.length,
+    kpiCount: p.kpis?.length ?? 0,
+    active: activeProjectId === p.id,
   }));
 }
 
@@ -313,11 +380,20 @@ export function buildHubViewModel(
       projectId: project.id,
       titleKey: project.titleKey,
       descKey: project.descKey,
+      tier: project.tier ?? (project.sectors.length <= 1 ? 'single_sector' : 'multi_sector'),
       conqueredCount: available.conquered.length,
       totalSectors: project.sectors.length,
       completed: available.completed,
       sectorRewardCredits: project.sectorRewardCredits,
       completionRewardCredits: project.completionRewardCredits,
+      kpis: (project.kpis ?? []).map((kpi) => ({
+        id: kpi.id,
+        titleKey: kpi.titleKey,
+        descKey: kpi.descKey,
+        rewardCredits: kpi.rewardCredits,
+        rewardResearch: kpi.rewardResearch,
+        rewardPractice: kpi.rewardPractice,
+      })),
     };
     for (const node of project.sectors) {
       const scenario = metaCatalog.scenarios.byId(node.scenarioId);
@@ -351,7 +427,7 @@ export function buildHubViewModel(
         unlocked,
         conquered: conqueredSet.has(scenario.id),
         ...(!unlocked ? { lockedReasonKey: 'hub.sector.locked' } : {}),
-        borderBonuses: borderBonusDefs.map(toHubPackView),
+        borderBonuses: borderBonusDefs.map((p) => toHubPackView(p)),
         ...(record !== undefined
           ? {
               record: { attempts: record.attempts, wins: record.wins, bestTicks: record.bestTicks },
@@ -359,10 +435,12 @@ export function buildHubViewModel(
           : {}),
       });
     }
-    activeDirectives = resolvePackDefs(metaCatalog, campaign.activeDirectives).map(toHubPackView);
+    activeDirectives = resolvePackDefs(metaCatalog, campaign.activeDirectives).map((p) =>
+      toHubPackView(p),
+    );
     if (campaign.pendingOffer !== null) {
-      const choices = resolvePackDefs(metaCatalog, campaign.pendingOffer.choices).map(
-        toHubPackView,
+      const choices = resolvePackDefs(metaCatalog, campaign.pendingOffer.choices).map((p) =>
+        toHubPackView(p),
       );
       if (choices.length > 0) {
         pendingOffer = { scenarioId: campaign.pendingOffer.scenarioId, choices };
@@ -380,7 +458,11 @@ export function buildHubViewModel(
         null);
   return {
     activeProject,
+    availableProjects: buildAvailableProjects(metaCatalog, project?.id ?? null),
     credits: profile.permanent.currencies[CREDITS_CURRENCY_KEY] ?? 0,
+    researchPoints: profile.permanent.currencies[RESEARCH_CURRENCY_KEY] ?? 0,
+    practicePoints: profile.permanent.currencies[PRACTICE_CURRENCY_KEY] ?? 0,
+    foundryNodes: buildFoundryNodeViews(metaCatalog, profile),
     sectors,
     selectedScenarioId: resolvedSelection,
     activeDirectives,

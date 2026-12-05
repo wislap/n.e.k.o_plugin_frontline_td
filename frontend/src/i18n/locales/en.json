@@ -591,12 +591,19 @@
     "return_to_hub": "Return to Hub",
     "return_to_claim_offer": "Return to Claim Directive",
     "settlement_credits": "+{{credits}} Credits",
+    "settlement_research": "+{{count}} Research",
+    "settlement_practice": "+{{count}} Practice",
     "settlement_offer": "Directive Offer Ready",
-    "settlement_project_done": "Project Completed"
+    "settlement_project_done": "Project Completed",
+    "kpi_heading": "Contract KPI Audit",
+    "kpi_met": "Met",
+    "kpi_missed": "Missed"
   },
   "hub": {
     "kicker": "Command Hub",
     "credits": "{{count}} Credits",
+    "research_points": "{{count}} Research",
+    "practice_points": "{{count}} Practice",
     "deploy_btn": "Deploy",
     "difficulty": {
       "standard": "Standard",
@@ -626,18 +633,123 @@
     },
     "project": {
       "progress": "{{conquered}}/{{total}} Conquered",
+      "kpi_count": "{{count}} KPIs",
       "completed": "Project Complete",
       "abandon": "Abandon Project",
       "new_project": "Start New Project",
       "abandon_confirm": "Abandon this fiscal project and clear temporary directives? Permanent doctrines and records remain.",
       "abandon_confirm_btn": "Confirm Abandon",
       "empty_title": "No Active Project",
-      "empty": "Launch the Red Ridge corridor contract to unlock connected sectors.",
+      "empty": "Select a single-sector or multi-sector contract to launch operations.",
       "start_btn": "Start Project",
+      "tier": {
+        "single_sector": "Single",
+        "multi_sector": "Campaign"
+      },
       "red_ridge": {
         "title": "Red Ridge Corridor Project",
         "desc": "Secure the supply corridor from Outpost Ridge to Twin Canyon. Conquer all sectors to complete."
+      },
+      "sector_recon": {
+        "title": "Outpost Recon & Audit",
+        "desc": "Single-sector contract: stabilize the outpost and survey neutral ruins."
+      },
+      "sector_skywall": {
+        "title": "Skywall Air Defense Trial",
+        "desc": "Single-sector contract: hold Twin Canyon against aerial swarms and heavy assaults."
       }
+    },
+    "kpi": {
+      "red_ridge": {
+        "zero_blackout": {
+          "title": "Grid Resilience",
+          "desc": "Keep cumulative power-out entity ticks at or below 200."
+        },
+        "supply_integrity": {
+          "title": "Supply Integrity",
+          "desc": "Keep intercepted logistics cycles at or below 3."
+        },
+        "rapid_clearance": {
+          "title": "Rapid Clearance",
+          "desc": "Complete the battle within 18,000 ticks."
+        }
+      },
+      "recon": {
+        "ruin_survey": {
+          "title": "Ruin Survey",
+          "desc": "Capture at least 1 neutral ruin."
+        },
+        "force_projection": {
+          "title": "Force Projection",
+          "desc": "Reach a peak force of at least 20 units."
+        }
+      },
+      "skywall": {
+        "grid_stability": {
+          "title": "Grid Stability",
+          "desc": "Keep power-out entity ticks at or below 100."
+        },
+        "convoy_guard": {
+          "title": "Convoy Guard",
+          "desc": "Keep intercepted logistics cycles at or below 2."
+        }
+      }
+    },
+    "foundry": {
+      "button": "Engineering Foundry",
+      "title": "Engineering Foundry · Tech Tree",
+      "subtitle": "Spend Research Points to permanently unlock advanced structures and unit lines.",
+      "close": "Close Foundry",
+      "status_unlocked": "Unlocked",
+      "cost_research": "{{count}} Research",
+      "prereq": "Requires: {{items}}",
+      "unlock_btn": "Research & Unlock",
+      "unlock_locked_prereq": "Prerequisite Required",
+      "unlock_insufficient": "Insufficient Research",
+      "branch": {
+        "air_defense": "Air Defense",
+        "fire_support": "Control & Heavy Fire",
+        "heavy_recon": "Recon & Heavy Armor"
+      },
+      "node": {
+        "aa_battery": {
+          "title": "AA Missile Battery",
+          "desc": "Unlocks the AA Battery for dedicated homing anti-air defense."
+        },
+        "drone_hangar": {
+          "title": "Interceptor Drone Hangar",
+          "desc": "Unlocks the Drone Hangar and Interceptor Drone air wing."
+        },
+        "cryo_tower": {
+          "title": "Cryo Suppressor Field",
+          "desc": "Unlocks the Cryo Tower to slow hostile air and ground targets."
+        },
+        "mortar_battery": {
+          "title": "Heavy Mortar Pit",
+          "desc": "Unlocks the Mortar Battery for indirect ballistic AoE bombardment."
+        },
+        "tactical_radar": {
+          "title": "Tactical Radar Network",
+          "desc": "Unlocks the Tactical Radar to expand vision and faction weapon range."
+        },
+        "heavy_bay": {
+          "title": "Vanguard Mech Bay",
+          "desc": "Unlocks the Heavy Bay and armored Vanguard Mech production."
+        }
+      }
+    },
+    "academy": {
+      "button": "Command Academy",
+      "title": "Command Academy · Doctrines",
+      "subtitle": "Spend Practice Points to unlock advanced doctrines; swap freely with zero sunk cost.",
+      "close": "Close Academy",
+      "equipped": "Equipped",
+      "unlocked": "Unlocked",
+      "cost_practice": "{{count}} Practice",
+      "equip_btn": "Equip Doctrine",
+      "unequip_btn": "Unequip",
+      "unlock_btn": "Unlock Doctrine",
+      "unlock_insufficient": "Insufficient Practice"
     },
     "directives": {
       "title": "Active Board Directives",
@@ -648,7 +760,8 @@
     },
     "doctrine_group": {
       "logistics": "Logistics Corps",
-      "combat": "Combat Corps"
+      "combat": "Combat Corps",
+      "aerospace": "Aerospace Corps"
     },
     "offer": {
       "kicker": "Sector Cleared",
@@ -672,6 +785,22 @@
       "doctrine_mobile_assault": {
         "title": "Mobile Assault",
         "desc": "Unit move speed +18%, unit fire rate +15%, capture speed +20%."
+      },
+      "doctrine_zero_loss_grid": {
+        "title": "Zero-Loss Grid",
+        "desc": "Supply upkeep -15%, cargo capacity +20%, vehicle load +15%."
+      },
+      "doctrine_armor_pierce": {
+        "title": "Armor-Piercing Ordnance",
+        "desc": "Attack damage +20%, weapon range +15%, shot cost +10%."
+      },
+      "doctrine_sky_shield": {
+        "title": "Sky Shield Grid",
+        "desc": "Structure weapon range +25%, fire rate +15%, build cost +5%."
+      },
+      "doctrine_drone_swarm": {
+        "title": "Drone Swarm Datalink",
+        "desc": "Air unit speed +20%, production speed +20%, air damage taken +10%."
       },
       "directive_emergency_material": {
         "title": "Emergency Material Drop",

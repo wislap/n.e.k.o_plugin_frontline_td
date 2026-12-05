@@ -262,6 +262,7 @@ export const structures = [
   },
   {
     id: contentId('frontline_td:tactical_radar'),
+    requiresUnlock: contentId('frontline_td:unlock.tactical_radar'),
     vision: 18,
     footprint: { w: 2, h: 2 },
     visual: { height: 1.5, silhouette: 'radar_dish', glyph: 'radar_wave' },
@@ -295,6 +296,7 @@ export const structures = [
   },
   {
     id: contentId('frontline_td:cryo_tower'),
+    requiresUnlock: contentId('frontline_td:unlock.cryo_tower'),
     vision: 9,
     footprint: { w: 1, h: 1 },
     visual: { height: 1.3, silhouette: 'cryo_pylon', glyph: 'cryo_flake' },
@@ -326,6 +328,7 @@ export const structures = [
   },
   {
     id: contentId('frontline_td:aa_battery'),
+    requiresUnlock: contentId('frontline_td:unlock.aa_battery'),
     vision: 12,
     footprint: { w: 2, h: 2 },
     visual: { height: 1.4, silhouette: 'aa_launcher', glyph: 'aa_chevron' },
@@ -363,6 +366,7 @@ export const structures = [
   },
   {
     id: contentId('frontline_td:mortar_battery'),
+    requiresUnlock: contentId('frontline_td:unlock.mortar_battery'),
     vision: 10,
     footprint: { w: 2, h: 2 },
     visual: { height: 1.2, silhouette: 'mortar_pit', glyph: 'mortar_ring' },
@@ -401,6 +405,7 @@ export const structures = [
   },
   {
     id: contentId('frontline_td:drone_hangar'),
+    requiresUnlock: contentId('frontline_td:unlock.drone_hangar'),
     vision: 7,
     footprint: { w: 3, h: 3 },
     visual: { height: 1.3, silhouette: 'drone_pad', glyph: 'drone_wings' },
@@ -432,6 +437,7 @@ export const structures = [
   },
   {
     id: contentId('frontline_td:heavy_bay'),
+    requiresUnlock: contentId('frontline_td:unlock.heavy_bay'),
     vision: 5,
     footprint: { w: 3, h: 3 },
     visual: { height: 1.4, silhouette: 'gantry_bay', glyph: 'gantry_bot' },

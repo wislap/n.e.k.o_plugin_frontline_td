@@ -7,6 +7,8 @@ import { validateEquippedDoctrines } from './rules';
 
 const PROFILE_SCHEMA_VERSION = 1;
 export const CREDITS_CURRENCY_KEY = 'credits';
+export const RESEARCH_CURRENCY_KEY = 'research';
+export const PRACTICE_CURRENCY_KEY = 'practice';
 export const MAX_MAIL_INBOX = 30;
 export const MAX_SECTOR_HISTORY = 16;
 
@@ -141,7 +143,11 @@ export function createDefaultProfile(opts?: DefaultProfileOptions): PlayerProfil
     permanent: {
       simUnlocks: [],
       metaUnlocks: [],
-      currencies: { [CREDITS_CURRENCY_KEY]: 0 },
+      currencies: {
+        [CREDITS_CURRENCY_KEY]: 0,
+        [RESEARCH_CURRENCY_KEY]: 0,
+        [PRACTICE_CURRENCY_KEY]: 0,
+      },
       equippedDoctrines: [],
       records: {},
       mailInbox: opts?.starterMailId ? appendMailInstance([], opts.starterMailId, nowIso) : [],
@@ -208,7 +214,11 @@ function collectValidatedIds(
 }
 
 function sanitizeCurrencies(raw: unknown): Record<string, number> {
-  const out: Record<string, number> = { [CREDITS_CURRENCY_KEY]: 0 };
+  const out: Record<string, number> = {
+    [CREDITS_CURRENCY_KEY]: 0,
+    [RESEARCH_CURRENCY_KEY]: 0,
+    [PRACTICE_CURRENCY_KEY]: 0,
+  };
   if (!isPlainObject(raw)) return out;
   for (const [key, value] of Object.entries(raw)) {
     if (isSafeKey(key)) out[key] = toNonNegInt(value, 0);
@@ -401,9 +411,21 @@ export function sanitizeProfile(
   const tracker: DropTracker = { dropped: false };
   const unlockSets = collectValidUnlockSets(simDb, metaCatalog);
   const matchesWon = toNonNegInt(rawStats['matchesWon'], 0);
+  const metaUnlocks = collectValidatedIds(
+    rawPerm['metaUnlocks'],
+    (id) => unlockSets.meta.has(id),
+    tracker,
+    true,
+  );
+  const metaUnlockSet = new Set<ContentId>(metaUnlocks);
   const doctrineCandidates = collectValidatedIds(
     rawPerm['equippedDoctrines'],
-    (id) => metaCatalog.modifierPacks.byId(id)?.kind === 'doctrine',
+    (id) => {
+      const pack = metaCatalog.modifierPacks.byId(id);
+      if (pack?.kind !== 'doctrine') return false;
+      const unlockCost = pack.unlockCostPractice ?? 0;
+      return unlockCost <= 0 || metaUnlockSet.has(pack.id);
+    },
     tracker,
   );
 
@@ -417,14 +439,9 @@ export function sanitizeProfile(
           tracker,
           true,
         ),
-        metaUnlocks: collectValidatedIds(
-          rawPerm['metaUnlocks'],
-          (id) => unlockSets.meta.has(id),
-          tracker,
-          true,
-        ),
+        metaUnlocks,
         currencies: sanitizeCurrencies(rawPerm['currencies']),
-        equippedDoctrines: validateEquippedDoctrines(doctrineCandidates, metaCatalog),
+        equippedDoctrines: validateEquippedDoctrines(doctrineCandidates, metaCatalog, metaUnlocks),
         records: sanitizeRecords(rawPerm['records'], metaCatalog, tracker),
         mailInbox: sanitizeMailInbox(rawPerm['mailInbox'], metaCatalog, tracker),
         stats: {

@@ -8,7 +8,13 @@ import {
   rectsOverlap,
 } from '../core/index';
 import type { AnySchema, FootprintRect, FootprintTerrainView, Infer } from '../core/index';
-import { doctrineGroups, mails, modifierPacks, projects } from './frontline_td/meta-packs';
+import {
+  doctrineGroups,
+  foundryNodes,
+  mails,
+  modifierPacks,
+  projects,
+} from './frontline_td/meta-packs';
 import { scenarios } from './frontline_td/scenarios';
 import { indexRegistry, makeRegistry } from './load';
 import type { ContentDb, ResolvedMap } from './load';
@@ -16,6 +22,7 @@ import {
   auditMailSchema,
   campaignProjectSchema,
   doctrineGroupSchema,
+  foundryNodeSchema,
   scenarioSchema,
   validateModifierPack,
 } from './meta-schema';
@@ -23,6 +30,7 @@ import type {
   AuditMailDef,
   CampaignProjectDef,
   DoctrineGroupDef,
+  FoundryNodeDef,
   MetaCatalog,
   ModifierPackDef,
   ScenarioDef,
@@ -32,6 +40,7 @@ export interface MetaCatalogSource {
   readonly scenarios: readonly unknown[];
   readonly doctrineGroups: readonly unknown[];
   readonly modifierPacks: readonly unknown[];
+  readonly foundryNodes?: readonly unknown[];
   readonly projects: readonly unknown[];
   readonly mails: readonly unknown[];
 }
@@ -40,6 +49,7 @@ export const META_CATALOG_CONTENT: MetaCatalogSource = {
   scenarios,
   doctrineGroups,
   modifierPacks,
+  foundryNodes,
   projects,
   mails,
 };
@@ -267,8 +277,13 @@ function validateModifierPacks(
           `modifierPacks: doctrine '${pack.id}' unknown exclusiveGroup '${pack.exclusiveGroup}'`,
         );
       }
-    } else if (pack.exclusiveGroup !== undefined) {
-      errors.push(`modifierPacks: ${pack.kind} '${pack.id}' must not declare exclusiveGroup`);
+    } else {
+      if (pack.exclusiveGroup !== undefined) {
+        errors.push(`modifierPacks: ${pack.kind} '${pack.id}' must not declare exclusiveGroup`);
+      }
+      if (pack.unlockCostPractice !== undefined && pack.unlockCostPractice > 0) {
+        errors.push(`modifierPacks: ${pack.kind} '${pack.id}' must not declare unlockCostPractice`);
+      }
     }
 
     for (const effect of pack.effects) {
@@ -392,6 +407,14 @@ function validateProjects(
         errors.push(`projects: '${project.id}' '${directiveId}' must have kind 'directive'`);
     }
 
+    const seenKpis = new Set<string>();
+    for (const kpi of project.kpis ?? []) {
+      if (seenKpis.has(kpi.id)) {
+        errors.push(`projects: '${project.id}' duplicate kpi '${kpi.id}'`);
+      }
+      seenKpis.add(kpi.id);
+    }
+
     const m = project.mails;
     for (const mailId of [
       m.onboarding,
@@ -401,6 +424,78 @@ function validateProjects(
       m.projectComplete,
     ]) {
       if (!mailIds.has(mailId)) errors.push(`projects: '${project.id}' unknown mail '${mailId}'`);
+    }
+  }
+}
+
+function validateFoundryNodes(
+  nodes: readonly FoundryNodeDef[],
+  simDb: ContentDb,
+  errors: string[],
+): void {
+  const validUnlockIds = new Set<string>();
+  for (const st of simDb.structures.list) {
+    if (st.requiresUnlock !== undefined) validUnlockIds.add(st.requiresUnlock);
+  }
+  for (const u of simDb.units.list) {
+    if (u.requiresUnlock !== undefined) validUnlockIds.add(u.requiresUnlock);
+  }
+
+  const nodeById = new Map<string, FoundryNodeDef>(nodes.map((n) => [n.id, n]));
+  const seenUnlockIds = new Set<string>();
+
+  for (const node of nodes) {
+    if (seenUnlockIds.has(node.unlockId)) {
+      errors.push(`foundryNodes: '${node.id}' duplicate unlockId '${node.unlockId}'`);
+    }
+    seenUnlockIds.add(node.unlockId);
+    if (!validUnlockIds.has(node.unlockId)) {
+      errors.push(`foundryNodes: '${node.id}' unlockId '${node.unlockId}' has no requiresUnlock`);
+    }
+    if (node.grantsStructureId !== undefined) {
+      const st = simDb.structures.byId(node.grantsStructureId);
+      if (st === undefined) {
+        errors.push(
+          `foundryNodes: '${node.id}' unknown grantsStructureId '${node.grantsStructureId}'`,
+        );
+      } else if (st.requiresUnlock !== node.unlockId) {
+        errors.push(
+          `foundryNodes: '${node.id}' structure '${node.grantsStructureId}' requiresUnlock mismatch`,
+        );
+      }
+    }
+    if (node.grantsUnitId !== undefined && simDb.units.byId(node.grantsUnitId) === undefined) {
+      errors.push(`foundryNodes: '${node.id}' unknown grantsUnitId '${node.grantsUnitId}'`);
+    }
+    for (const prereqId of node.prerequisites) {
+      if (prereqId === node.id) {
+        errors.push(`foundryNodes: '${node.id}' cannot require itself`);
+      } else if (!nodeById.has(prereqId)) {
+        errors.push(`foundryNodes: '${node.id}' unknown prerequisite '${prereqId}'`);
+      }
+    }
+  }
+
+  // Reject cycles in prerequisite DAG.
+  const state = new Map<string, 0 | 1 | 2>();
+  const hasCycle = (id: string): boolean => {
+    const cur = state.get(id) ?? 0;
+    if (cur === 1) return true;
+    if (cur === 2) return false;
+    state.set(id, 1);
+    const node = nodeById.get(id);
+    if (node !== undefined) {
+      for (const prereqId of node.prerequisites) {
+        if (nodeById.has(prereqId) && hasCycle(prereqId)) return true;
+      }
+    }
+    state.set(id, 2);
+    return false;
+  };
+  for (const node of nodes) {
+    if ((state.get(node.id) ?? 0) === 0 && hasCycle(node.id)) {
+      errors.push(`foundryNodes: prerequisite cycle involving '${node.id}'`);
+      break;
     }
   }
 }
@@ -420,6 +515,11 @@ export function loadMetaCatalog(
     source.doctrineGroups,
   ) as DoctrineGroupDef[];
   const packEntries = indexValidatedModifierPacks(source.modifierPacks, errors);
+  const foundryEntries = idx(
+    'foundryNodes',
+    foundryNodeSchema,
+    source.foundryNodes ?? [],
+  ) as FoundryNodeDef[];
   const projectEntries = idx(
     'projects',
     campaignProjectSchema,
@@ -429,6 +529,7 @@ export function loadMetaCatalog(
 
   validateScenarios(scenarioEntries, simDb, errors);
   validateModifierPacks(packEntries, groupEntries, simDb, errors);
+  validateFoundryNodes(foundryEntries, simDb, errors);
   validateProjects(projectEntries, scenarioEntries, packEntries, mailEntries, errors);
 
   if (errors.length > 0) {
@@ -439,6 +540,7 @@ export function loadMetaCatalog(
     scenarios: makeRegistry(scenarioEntries),
     doctrineGroups: makeRegistry(groupEntries),
     modifierPacks: makeRegistry(packEntries),
+    foundryNodes: makeRegistry(foundryEntries),
     projects: makeRegistry(projectEntries),
     mails: makeRegistry(mailEntries),
   };

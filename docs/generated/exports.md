@@ -37,6 +37,9 @@
 |---|---|---|
 | `CampaignProjectDef` | interface |  |
 | `composeBaseScenarioSetup` | function |  |
+| `ContractKpiDef` | interface |  |
+| `ContractKpiMetric` | type |  |
+| `FoundryNodeDef` | interface |  |
 | `loadMetaCatalog` | function |  |
 | `MetaCatalog` | interface |  |
 | `ModifierPackDef` | interface |  |
@@ -817,18 +820,26 @@
 | `DirectiveOfferV1` | interface |  |
 | `drawDirectiveChoices` | function |  |
 | `equipDoctrine` | function |  |
+| `evaluateContractKpis` | function |  |
+| `isDoctrineUnlocked` | function |  |
+| `KpiEvaluationResult` | interface |  |
 | `MailInstanceV1` | interface |  |
 | `markMailRead` | function |  |
 | `MAX_MAIL_INBOX` | const |  |
 | `MAX_SECTOR_HISTORY` | const |  |
 | `PermanentProfileV1` | interface |  |
 | `PlayerProfileV1` | interface |  |
+| `PRACTICE_CURRENCY_KEY` | const |  |
 | `ProfileSaveSummary` | interface |  |
 | `ProfileStatsV1` | interface |  |
+| `RESEARCH_CURRENCY_KEY` | const |  |
 | `resolveAvailableSectors` | function |  |
 | `resolveBorderBonusesForSector` | function |  |
 | `ResolvedDoctrineGroup` | interface |  |
+| `resolveDefaultProject` | function |  |
+| `ResolvedFoundryNode` | interface |  |
 | `resolveDoctrineGroups` | function |  |
+| `resolveFoundryNodes` | function |  |
 | `sanitizeProfile` | function |  |
 | `SanitizeProfileResult` | interface |  |
 | `ScenarioRecord` | interface |  |
@@ -838,6 +849,8 @@
 | `SettleMatchResult` | interface |  |
 | `startCampaign` | function |  |
 | `StartCampaignParams` | interface |  |
+| `unlockAcademyDoctrine` | function |  |
+| `unlockFoundryNode` | function |  |
 | `validateEquippedDoctrines` | function |  |
 
 ## src/modes/assault/index.ts
@@ -912,8 +925,10 @@
 | `EndSettlementSummary` | interface |  |
 | `HubDirectiveOfferView` | interface |  |
 | `HubDoctrineGroupView` | interface |  |
+| `HubFoundryNodeView` | interface |  |
 | `HubIncompatibleSaveWarning` | interface |  |
 | `HubPackView` | interface |  |
+| `HubProjectOptionView` | interface |  |
 | `HubProjectView` | interface |  |
 | `HubReadOnlyReason` | type |  |
 | `HubScreen` | function |  |
