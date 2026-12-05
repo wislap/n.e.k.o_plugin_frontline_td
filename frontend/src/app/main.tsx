@@ -6,6 +6,7 @@ import '../ui/styles/base.css';
 import { useCameraStore } from '../client/camera-store';
 import { getCapture } from '../client/capture-mode';
 import { cursorState } from '../client/cursor';
+import { useHubStageStore } from '../client/hub-stage-store';
 import { useInteractionStore } from '../client/interaction-store';
 import { useKeybindingStore } from '../client/keybinding-store';
 import { clearTransientInput, installOverlayPauseBridge } from '../client/overlay-pause';
@@ -17,6 +18,7 @@ import { loadContent, type ResolvedMap } from '../content/index';
 import { loadMetaCatalog } from '../content/meta';
 import { createLocalSaveStorage, createNoopSaveStorage } from '../host/storage';
 import { installVisibilityPause } from '../host/visibility';
+import { loadVrmAvatarPref } from '../host/vrm-storage';
 import type { Intent } from '../input/intents';
 import { installKeyboard } from '../input/keyboard';
 import { createPanTracker, installPanTracking } from '../input/pan';
@@ -50,7 +52,7 @@ function renderBootFailure(err: unknown): void {
   target.replaceChildren(box);
 }
 
-function createMatchInputBridge(initialScreen: 'hub' | 'match'): MatchInputBridge {
+function createMatchInputBridge(initialScreen: 'title' | 'hub' | 'match'): MatchInputBridge {
   let screen = initialScreen;
   let webglContextLost = false;
   let onRestart: () => void = () => undefined;
@@ -89,7 +91,8 @@ function createHubAwareKeyboardTarget(
         if (
           type === 'keydown' &&
           bridge.getScreen() !== 'match' &&
-          useOverlayStore.getState().stack.length === 0
+          useOverlayStore.getState().stack.length === 0 &&
+          useHubStageStore.getState().activeStation === null
         ) {
           return;
         }
@@ -139,7 +142,7 @@ async function boot(): Promise<void> {
     () => new Worker(new URL('./sim-worker.ts', import.meta.url), { type: 'module' }),
   );
   const panTracker = createPanTracker(() => useKeybindingStore.getState().resolved.pan);
-  const bridge = createMatchInputBridge(capture !== null ? 'match' : 'hub');
+  const bridge = createMatchInputBridge(capture !== null ? 'match' : 'title');
 
   const isMatchEnded = (): boolean =>
     bridge.getScreen() === 'match' && isMatchEndedSnapshot(client.snapshots().latest);
@@ -204,6 +207,7 @@ async function boot(): Promise<void> {
   const root = createRoot(container);
 
   if (capture !== null) {
+    useHubStageStore.getState().finishDeployDive();
     const setup = defaultSetup(capture.seed);
     const map = resolveMapOrThrow(db, setup.mapId ?? '');
     client.start(setup);
@@ -335,6 +339,9 @@ async function boot(): Promise<void> {
       storageError: null,
     };
   }
+
+  useHubStageStore.getState().returnToTitle();
+  useHubStageStore.getState().setAvatarPref(loadVrmAvatarPref());
 
   // Why Not <StrictMode>: React 19 dev double-mount re-runs useEffect cleanups
   // without re-running useMemo, disposing live Three.js GPU objects (see render/use-gpu-resource.ts).

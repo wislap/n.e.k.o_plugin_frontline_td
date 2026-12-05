@@ -1,11 +1,9 @@
-// Game canvas (M2 C2 + M3 D): an R3F <Canvas> filling the viewport
-// behind the HUD, plus the input bridge that registers the
-// canvas-dependent half of the app intent router (render/input-dispatch.ts).
-// Feature scene layers come in via the `layers` prop (ADR 0062) — the
-// shell owns only lighting, background, camera, selection, input and post.
+// Battle scene content & shared canvas bridges (M2 C2 + M3 D):
+// exports the battle scene group (SceneLighting, ThemeBackground, feature
+// layers, MoveMarker, InputBridge, CameraRig) and shared Canvas probes/bridges
+// (CaptureProbe, PerfProbe, ContextLossBridge) consumed by PersistentStage.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Canvas, useFrame, useThree } from '@react-three/fiber';
-import { useTranslation } from 'react-i18next';
+import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { useBoxStore } from '../client/box-store';
 import { isCaptureMode, renderNowMs } from '../client/capture-mode';
@@ -23,7 +21,6 @@ import type { Snapshot } from '../core/index';
 import type { Intent } from '../input/intents';
 import type { PanTracker } from '../input/pan';
 import { installPointer } from '../input/pointer';
-import styles from './GameCanvas.module.css';
 import { CameraRig } from './camera/CameraRig';
 import { activeSceneCameraRef, effectComposerRef } from './composer-ref';
 import { installGpuInstrumentation, type GpuInstrumentation } from './gpu-instrument';
@@ -32,44 +29,36 @@ import { OVERLAY_Y } from './overlay-elevation';
 import type { SceneContext, SceneLayerDef } from './scene';
 import { createFogUniforms } from './shaders';
 import { makeDispatch } from './input-dispatch';
-import { RenderWatchdogBridge } from './RenderWatchdogBridge';
-import {
-  isSoftwareRenderer,
-  PostEffects,
-  SceneLighting,
-  ThemeBackground,
-  VISUAL,
-} from './theme/index';
+import { SceneLighting, ThemeBackground, VISUAL } from './theme/index';
 
-const BACKGROUND = '#0c0f11';
 const MARKER_COLOR = VISUAL.markers.move;
 
-export interface GameCanvasProps {
-  client: SimClient;
-  db: ContentDb;
-  map: ResolvedMap;
-  layers: readonly SceneLayerDef[];
-  canvasIntents: ReadonlyMap<Intent['kind'], CanvasIntentHandlerDef>;
+export interface BattleSceneProps {
+  readonly client: SimClient;
+  readonly db: ContentDb;
+  readonly map: ResolvedMap;
+  readonly layers: readonly SceneLayerDef[];
+  readonly canvasIntents: ReadonlyMap<Intent['kind'], CanvasIntentHandlerDef>;
   // Terrain height layer reader — supplied by features/terrain (ADR 0062).
-  readHeights: (snapshot: Snapshot | null) => ArrayLike<number> | null;
-  panTracker: PanTracker;
+  readonly readHeights: (snapshot: Snapshot | null) => ArrayLike<number> | null;
+  readonly panTracker: PanTracker;
   // Hostility from the match relations (observer, faction) → bool.
-  isHostile: (observer: number, faction: number) => boolean;
+  readonly isHostile: (observer: number, faction: number) => boolean;
   // External input blocker (overlays, match end, WebGL context loss).
-  isInputBlocked?: (() => boolean) | undefined;
+  readonly isInputBlocked?: (() => boolean) | undefined;
   // Registers the active canvas pointer cancel hook so app-level blockers
   // can immediately release pointer capture and abort in-flight drags.
-  onPointerCancelReady?: ((cancel: (() => void) | null) => void) | undefined;
-  // App-level WebGL context loss/restore lifecycle callbacks.
-  onContextLost?: (() => void) | undefined;
-  onContextRestored?: (() => void) | undefined;
+  readonly onPointerCancelReady?: ((cancel: (() => void) | null) => void) | undefined;
+  // Controls visibility & lighting/camera ownership during deploy-dive / exit-rise.
+  readonly visible: boolean;
+  readonly contextLost: boolean;
 }
 
 // Capture mode (?capture=): counts rendered frames so tooling/shots.ts
 // waits on a fixed frame count — SwiftShader renders only a few fps, so
 // a wall-clock wait catches partially-settled GPU state instead of the
 // converged scene.
-function CaptureProbe() {
+export function CaptureProbe() {
   const frames = useRef(0);
   useFrame(() => {
     frames.current += 1;
@@ -123,7 +112,7 @@ function publishPerfStats(
   }
 }
 
-function PerfProbe() {
+export function PerfProbe() {
   const gl = useThree((s) => s.gl);
   const scene = useThree((s) => s.scene);
   const gpuPerObject = useUiStore((s) => s.gpuPerObject);
@@ -296,7 +285,7 @@ function MoveMarker({ ctx }: { ctx: SceneContext }) {
 // Handles WebGL context loss/restoration on the active R3F canvas:
 // prevents default browser abandonment, pauses a running match on loss,
 // and triggers a clean Canvas remount once the context is restored.
-function ContextLossBridge({
+export function ContextLossBridge({
   client,
   onLost,
   onRestored,
@@ -310,7 +299,7 @@ function ContextLossBridge({
     const el = gl.domElement;
     const handleLost = (event: Event): void => {
       event.preventDefault();
-      if (useRuntimeStore.getState().stats?.paused === false) {
+      if (client.isRunning() && useRuntimeStore.getState().stats?.paused === false) {
         client.setSpeedIndex(0);
       }
       onLost();
@@ -328,7 +317,7 @@ function ContextLossBridge({
   return null;
 }
 
-export function GameCanvas({
+export function BattleSceneContent({
   client,
   db,
   map,
@@ -339,29 +328,15 @@ export function GameCanvas({
   isHostile,
   isInputBlocked,
   onPointerCancelReady,
-  onContextLost,
-  onContextRestored,
-}: GameCanvasProps) {
-  const { t } = useTranslation();
+  visible,
+  contextLost,
+}: BattleSceneProps) {
   const router = useIntentRouter();
-  const [docHidden, setDocHidden] = useState(() =>
-    typeof document !== 'undefined' ? document.hidden : false,
-  );
-  const [contextLost, setContextLost] = useState(false);
-  const contextLostRef = useRef(false);
   const pointerCancelRef = useRef<(() => void) | null>(null);
-  const [canvasKey, setCanvasKey] = useState(0);
-  const [softwareGl, setSoftwareGl] = useState(false);
-
+  const contextLostRef = useRef(contextLost);
   useEffect(() => {
-    const onVisibilityChange = (): void => {
-      setDocHidden(document.hidden);
-    };
-    document.addEventListener('visibilitychange', onVisibilityChange);
-    return () => {
-      document.removeEventListener('visibilitychange', onVisibilityChange);
-    };
-  }, []);
+    contextLostRef.current = contextLost;
+  }, [contextLost]);
 
   useEffect(() => {
     let prevBlocked = useOverlayStore.getState().hasInputBlocker();
@@ -389,19 +364,6 @@ export function GameCanvas({
       isInputBlocked?.() === true
     );
   }, [isInputBlocked]);
-
-  const handleContextLost = useCallback((): void => {
-    contextLostRef.current = true;
-    pointerCancelRef.current?.();
-    setContextLost(true);
-    onContextLost?.();
-  }, [onContextLost]);
-  const handleContextRestored = useCallback((): void => {
-    contextLostRef.current = false;
-    setContextLost(false);
-    setCanvasKey((k) => k + 1);
-    onContextRestored?.();
-  }, [onContextRestored]);
 
   // Wait for the first snapshot (terrain layers + observer) before
   // mounting the scene content.
@@ -440,43 +402,16 @@ export function GameCanvas({
   const heights = readHeights(snapshot) ?? grid.heights;
   const fogUniforms = useMemo(() => createFogUniforms(), []);
   const coverUniforms = useMemo(() => createCoverUniforms(), []);
-  const dprCap = useUiStore((s) => s.renderCost.dprCap);
   const hiddenLayers = useUiStore((s) => s.hiddenSceneLayers);
-  const panelOpen = useUiStore((s) => s.debugPanelOpen);
-  const perfProbe = panelOpen;
   const ctx = useMemo<SceneContext>(
     () => ({ client, db, map, heights, isHostile, fog: fogUniforms, cover: coverUniforms }),
     [client, db, map, heights, isHostile, fogUniforms, coverUniforms],
   );
-  const frameloop = (!isCaptureMode() && docHidden) || contextLost ? 'never' : 'always';
-  const effectiveDpr =
-    dprCap > 0 ? Math.min(window.devicePixelRatio, dprCap) : softwareGl ? 0.5 : undefined;
 
   return (
-    <div className={styles['root']}>
-      {/* Why Not `demand`: Active Pause requires per-frame CameraRig damping,
-          Dolly-Zoom transitions, placement ghosts, and move-marker fade, so
-          frameloop stays 'always' even when paused; it switches to 'never'
-          only when (!isCaptureMode() && docHidden) || contextLost. */}
-      <Canvas
-        key={canvasKey}
-        flat
-        gl={{ antialias: false }}
-        frameloop={frameloop}
-        style={{ background: BACKGROUND }}
-        onCreated={({ gl }) => {
-          setSoftwareGl(!isCaptureMode() && isSoftwareRenderer(gl.getContext()));
-        }}
-        {...(effectiveDpr !== undefined ? { dpr: effectiveDpr } : {})}
-      >
-        <ContextLossBridge
-          client={client}
-          onLost={handleContextLost}
-          onRestored={handleContextRestored}
-        />
-        {!isCaptureMode() && <RenderWatchdogBridge contextLostRef={contextLostRef} />}
-        <SceneLighting ctx={ctx} />
-        {perfProbe && <PerfProbe />}
+    <>
+      {visible && <SceneLighting ctx={ctx} />}
+      <group visible={visible}>
         {ready && <ThemeBackground ctx={ctx} />}
         {ready && (
           <>
@@ -490,29 +425,19 @@ export function GameCanvas({
               </group>
             ))}
             <MoveMarker ctx={ctx} />
-            <InputBridge
-              ctx={ctx}
-              router={router}
-              canvasIntents={canvasIntents}
-              isBlocked={isPointerBlocked}
-              onPointerCancelReady={handlePointerCancelReady}
-            />
+            {visible && (
+              <InputBridge
+                ctx={ctx}
+                router={router}
+                canvasIntents={canvasIntents}
+                isBlocked={isPointerBlocked}
+                onPointerCancelReady={handlePointerCancelReady}
+              />
+            )}
           </>
         )}
-        {(!isCaptureMode() || ready) && <CameraRig ctx={ctx} panTracker={panTracker} />}
-        <PostEffects />
-        {isCaptureMode() && <CaptureProbe />}
-      </Canvas>
-      {contextLost && (
-        <div className={styles['contextOverlay']} role="alert">
-          <div className={styles['contextCard']}>
-            <p className={styles['contextMessage']}>{t('hud.webgl_lost')}</p>
-            <button type="button" className={styles['rebuildBtn']} onClick={handleContextRestored}>
-              {t('hud.webgl_rebuild')}
-            </button>
-          </div>
-        </div>
-      )}
-    </div>
+      </group>
+      {visible && (!isCaptureMode() || ready) && <CameraRig ctx={ctx} panTracker={panTracker} />}
+    </>
   );
 }

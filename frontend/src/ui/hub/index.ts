@@ -1,4 +1,5 @@
-export { HubScreen } from './HubScreen';
+export { HubOverlay } from './HubOverlay';
+export { TitleOverlay } from './TitleOverlay';
 export type {
   EndSettlementSummary,
   HubDirectiveOfferView,

@@ -6,6 +6,7 @@ import type { SimClient } from '../client/sim-client';
 import { localName, type ContentDb, type ResolvedMap } from '../content/index';
 import type { MetaCatalog, ModifierPackDef } from '../content/meta';
 import { readChannel, type ContentId, type Snapshot } from '../core/index';
+import { buildTerrainGeometry } from '../features/terrain/render/geometry';
 import type { BackupRecord, SaveSlotInfo } from '../host/storage';
 import {
   CREDITS_CURRENCY_KEY,
@@ -39,9 +40,9 @@ import type {
 } from '../ui/hub/index';
 
 export interface MatchInputBridge {
-  getScreen(): 'hub' | 'match';
+  getScreen(): 'title' | 'hub' | 'match';
   isWebglContextLost(): boolean;
-  setScreen(screen: 'hub' | 'match'): void;
+  setScreen(screen: 'title' | 'hub' | 'match'): void;
   setWebglContextLost(lost: boolean): void;
   setOnRestart(fn: () => void): void;
   setOnCancelPointer(fn: () => void): void;
@@ -574,4 +575,44 @@ export function applyMatchSettlement(
   const summary = readChannel(snapshot, MatchSummaryChannel);
   if (summary === null || !summary.ended) return null;
   return settleMatch(profile, metaCatalog, { scenarioId, summary, nowIso, offerSeed });
+}
+
+export function buildHubTerrainData(
+  simDb: ContentDb,
+  metaCatalog: MetaCatalog,
+  selectedScenarioId: ContentId | null,
+  fallbackScenarioId: ContentId | null,
+): {
+  readonly width: number;
+  readonly height: number;
+  readonly positions: Float32Array;
+  readonly indices: Uint32Array;
+} | null {
+  const scenarioId = selectedScenarioId ?? fallbackScenarioId;
+  const scenario =
+    (scenarioId !== null ? metaCatalog.scenarios.byId(scenarioId) : undefined) ??
+    metaCatalog.scenarios.list[0];
+  const map = scenario !== undefined ? simDb.maps.byId(scenario.mapId) : undefined;
+  if (map === undefined) return null;
+  const { width, height, heights, ramps } = map.grid;
+  const geo = buildTerrainGeometry(width, height, heights, ramps);
+  return { width, height, positions: geo.positions, indices: geo.indices };
+}
+
+export function countEquippedCorps(groups: readonly HubDoctrineGroupView[]): {
+  readonly aero: number;
+  readonly combat: number;
+  readonly logistics: number;
+} {
+  let aero = 0;
+  let combat = 0;
+  let logistics = 0;
+  for (const group of groups) {
+    if (group.equippedId === null) continue;
+    const name = localName(group.groupId);
+    if (name.includes('aero')) aero += 1;
+    else if (name.includes('combat')) combat += 1;
+    else if (name.includes('logistics')) logistics += 1;
+  }
+  return { aero, combat, logistics };
 }

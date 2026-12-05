@@ -35,11 +35,13 @@ export interface ThemedTerrainParams {
 // Shared mutable uniforms (module-scope, mutated per frame by callers):
 // uInfo2D is the tactical-info dim factor; gridOverlayOpacity drives the
 // blue 1x1 + 8x8 cell grid blended after scene fog; depositHighlight drives
-// the active deposit rim/fill pulse during requiresDeposit placement.
+// the active deposit rim/fill pulse during requiresDeposit placement;
+// materialize sweeps the holographic materialization ring during deploy dive.
 export interface ThemedTerrainUniforms {
   info2d: { value: number };
   gridOverlayOpacity: { value: number };
   depositHighlight: { value: number };
+  materialize: { value: number };
 }
 
 export function createThemedTerrainMaterial(
@@ -51,6 +53,7 @@ export function createThemedTerrainMaterial(
     info2d: { value: 0 },
     gridOverlayOpacity: { value: 0 },
     depositHighlight: { value: 0 },
+    materialize: { value: 1 },
   };
   const haze = params.hazeFade;
   const mat = new THREE.MeshStandardMaterial({
@@ -93,6 +96,7 @@ export function createThemedTerrainMaterial(
     shader.uniforms['uDepositMap'] = { value: params.depositMap ?? null };
     shader.uniforms['uDepositOn'] = { value: params.depositMap === undefined ? 0 : 1 };
     shader.uniforms['uDepositHighlight'] = uniforms.depositHighlight;
+    shader.uniforms['uMaterialize'] = uniforms.materialize;
     shader.uniforms['uOreApronColor'] = { value: new THREE.Color('#7b7966') };
     shader.uniforms['uOreBedColor'] = { value: new THREE.Color('#585548') };
     shader.uniforms['uOreVeinColor'] = { value: new THREE.Color('#b87828') };
@@ -146,6 +150,7 @@ export function createThemedTerrainMaterial(
         uniform sampler2D uDepositMap;
         uniform float uDepositOn;
         uniform float uDepositHighlight;
+        uniform float uMaterialize;
         uniform vec3 uOreApronColor;
         uniform vec3 uOreBedColor;
         uniform vec3 uOreVeinColor;
@@ -358,12 +363,27 @@ export function createThemedTerrainMaterial(
           ) * inBounds * gridFogVis;
           gl_FragColor.rgb = mix(gl_FragColor.rgb, vec3(0.55, 0.78, 0.96), gridAlpha);
         }
+        if (uMaterialize < 0.999) {
+          vec2 matCenter = uMapSize * 0.5;
+          float matDist = length(vTerWorld.xz - matCenter);
+          float matMaxR = length(uMapSize) * 0.72;
+          float matFront = uMaterialize * matMaxR;
+          float matBand = max(2.8, matMaxR * 0.065);
+          float matReveal = 1.0 - smoothstep(matFront - matBand * 0.4, matFront + matBand * 0.2, matDist);
+          float matRingArg = (matDist - matFront) / (matBand * 0.45);
+          float matRing = exp(-(matRingArg * matRingArg));
+          float matGrid = ftdGridLine(vTerWorld.xz);
+          vec3 matPreCol = mix(vec3(0.03, 0.08, 0.13), vec3(0.12, 0.52, 0.70), matGrid * 0.45);
+          float matFade = 1.0 - smoothstep(0.92, 0.999, uMaterialize);
+          gl_FragColor.rgb = mix(matPreCol, gl_FragColor.rgb, mix(1.0, matReveal, matFade));
+          gl_FragColor.rgb += vec3(0.22, 0.85, 1.0) * (matRing * 0.75 * matFade);
+        }
         // Both scene.fog and ftdFogApply run in Linear working space
         // (EffectComposer's offscreen HalfFloatType target makes
         // colorspace_fragment a pass-through before EffectPass encodes sRGB).
         gl_FragColor.rgb = ftdFogApply(gl_FragColor.rgb, vTerWorld.xz, vFtdFogDist);`,
       );
   };
-  mat.customProgramCacheKey = () => 'themed-terrain-fog-cover-surface-v8';
+  mat.customProgramCacheKey = () => 'themed-terrain-fog-cover-surface-v9';
   return { material: mat, uniforms };
 }

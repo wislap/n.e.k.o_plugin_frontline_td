@@ -153,4 +153,28 @@
   --hub-cta-bg: #f4f6f0;
   --hub-cta-ink: #141715;
   --hub-cta-hover: #ffffff;
+
+  /* 3-Tier Editorial Title & Diegetic Command Room HUD */
+  --title-scrim-start: rgba(11, 14, 16, 0.84);
+  --title-scrim-mid: rgba(11, 14, 16, 0.48);
+  --title-scrim-fade: rgba(11, 14, 16, 0.08);
+  --title-kicker: rgba(243, 245, 240, 0.8);
+  --title-ink: #f7f8f4;
+  --title-sub-ink: rgba(230, 233, 226, 0.84);
+  --title-cta-bg: #ffe600;
+  --title-cta-hover: #fff05a;
+  --title-cta-ink: #141715;
+  --title-action-bg: rgba(18, 22, 26, 0.56);
+  --title-action-hover: rgba(30, 36, 42, 0.78);
+  --hub-hud-glass: rgba(16, 20, 24, 0.68);
+  --hub-hud-glass-strong: rgba(16, 20, 24, 0.84);
+  --hub-hud-border: rgba(240, 244, 238, 0.16);
+  --hub-hud-border-strong: rgba(240, 244, 238, 0.34);
+  --hub-deploy-bg: #ffe600;
+  --hub-deploy-hover: #fff05a;
+  --hub-deploy-ink: #141715;
+  --hub-prompt-bg: rgba(14, 18, 22, 0.82);
+  --hub-cyan-accent: #5ce1ff;
+  --hub-cyan-dim: rgba(92, 225, 255, 0.16);
+  --hub-cyan-glow: rgba(92, 225, 255, 0.4);
 }

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { makeIsHostile } from '../client/hostility';
+import { useHubStageStore } from '../client/hub-stage-store';
 import { IntentContext } from '../client/intent';
 import { clearTransientInput, type OverlayPauseBridge } from '../client/overlay-pause';
 import { useOverlayStore } from '../client/overlay-store';
@@ -9,9 +10,15 @@ import type { SimClient } from '../client/sim-client';
 import { localName, type ContentDb, type ResolvedMap } from '../content/index';
 import type { MetaCatalog } from '../content/meta';
 import type { ContentId } from '../core/index';
+import {
+  createSilhouetteGeometries,
+  disposeSilhouetteGeometries,
+} from '../features/construction/render/structure-geometries';
 import { usePausePlanStore } from '../features/construction/ui/index';
 import { usePauseCommandStore } from '../features/squads/ui/index';
+import { readTerrainHeights } from '../features/terrain/render/index';
 import type { BackupReason, SaveSlotInfo, SaveStorage, StorageBackendKind } from '../host/storage';
+import { clearCustomVrm, saveCustomVrm, saveVrmAvatarPref } from '../host/vrm-storage';
 import type { PanTracker } from '../input/pan';
 import {
   abandonCampaign,
@@ -25,17 +32,23 @@ import {
 } from '../meta/index';
 import { defaultSetup } from '../modes/assault/index';
 import type { MatchSetup } from '../protocol/index';
+import type { FoundryShowcaseItem } from '../render/hub/HubCommandRoom';
+import { PersistentStage } from '../render/PersistentStage';
+import { VISUAL } from '../render/theme/index';
 import { ErrorBoundary } from '../ui/ErrorBoundary';
-import { HubScreen, type EndSettlementSummary } from '../ui/hub/index';
+import { HubOverlay, TitleOverlay, type EndSettlementSummary } from '../ui/hub/index';
 import { SystemMenu } from '../ui/system-menu/SystemMenu';
 import { App } from './App';
+import { CANVAS_INTENTS } from './canvas-intents';
 import type { AppIntentRouter } from './dispatch';
 import { createHubSaveController } from './hub-save-controller';
 import {
   applyMatchSettlement,
+  buildHubTerrainData,
   buildHubViewModel,
   buildMapPreviewCache,
   centerOnStart,
+  countEquippedCorps,
   isGameInputBlocked,
   isMatchEndedSnapshot,
   projectSaveSlots,
@@ -45,6 +58,7 @@ import {
   type LoadedSaveSlot,
   type MatchInputBridge,
 } from './hub-view-model';
+import { SCENE_LAYERS } from './scene-layers';
 
 export type InitialHubState = HubSlotState;
 
@@ -92,7 +106,9 @@ export function AppRoot({
   initialMatch,
 }: AppRootProps) {
   const { t } = useTranslation();
-  const [screen, setScreen] = useState<'hub' | 'match'>(initialMatch ? 'match' : 'hub');
+  const stageScreen = useHubStageStore((s) => s.screen);
+  const stageTransition = useHubStageStore((s) => s.transition);
+  const [softwareGl, setSoftwareGl] = useState(false);
   const [matchKey, setMatchKey] = useState(0);
   const [activeScenarioId, setActiveScenarioId] = useState<ContentId | null>(
     initialMatch?.scenarioId ?? null,
@@ -109,6 +125,14 @@ export function AppRoot({
   const [settlementSummary, setSettlementSummary] = useState<EndSettlementSummary | null>(null);
   const [hub, setHub] = useState<HubSlotState>(initialHub);
   const [selectedScenarioId, setSelectedScenarioId] = useState<ContentId | null>(null);
+  const fastTransition = captureMode || softwareGl;
+  const effectiveScreen =
+    initialMatch !== undefined &&
+    activeMatch !== null &&
+    stageScreen === 'title' &&
+    stageTransition.kind === 'idle'
+      ? 'match'
+      : stageScreen;
   const buildDraftCount = usePausePlanStore(
     (s) =>
       s.placements.filter((p) => !p.flushed).length +
@@ -259,7 +283,14 @@ export function AppRoot({
     router.resetLastDigit();
   }, [bridge, clearWebglEscInterceptor, panTracker, pauseBridge, router]);
 
-  const deploySector = useCallback(
+  useEffect(() => {
+    if (initialMatch !== undefined) {
+      useHubStageStore.getState().finishDeployDive();
+      bridge.setScreen('match');
+    }
+  }, [bridge, initialMatch]);
+
+  const launchMatch = useCallback(
     (scenarioId: ContentId): void => {
       if (hubRef.current.readOnlyReason !== null) return;
       const scenario = metaCatalog.scenarios.byId(scenarioId);
@@ -274,7 +305,6 @@ export function AppRoot({
         seed: Date.now() >>> 0,
       });
       const nextKey = matchKeyRef.current + 1;
-      bridge.setScreen('match');
       matchKeyRef.current = nextKey;
       activeScenarioIdRef.current = scenarioId;
       resetMatchTransientState();
@@ -283,12 +313,32 @@ export function AppRoot({
       setActiveMatch({ setup, map, isHostile: makeIsHostile(setup.relations) });
       setMatchKey(nextKey);
       setSettlementSummary(null);
-      setScreen('match');
       if (client.isRunning()) client.restart(setup);
       else client.start(setup);
     },
-    [bridge, client, db, metaCatalog, resetMatchTransientState],
+    [client, db, metaCatalog, resetMatchTransientState],
   );
+
+  const deploySector = useCallback(
+    (scenarioId: ContentId): void => {
+      const transitionKind = useHubStageStore.getState().transition.kind;
+      if (
+        hubRef.current.readOnlyReason !== null ||
+        transitionKind === 'deploy-dive' ||
+        transitionKind === 'exit-rise'
+      ) {
+        return;
+      }
+      launchMatch(scenarioId);
+      useHubStageStore.getState().beginDeployDive(scenarioId, fastTransition);
+    },
+    [fastTransition, launchMatch],
+  );
+
+  const handleDeployDiveComplete = useCallback((): void => {
+    bridge.setScreen('match');
+    useHubStageStore.getState().finishDeployDive();
+  }, [bridge]);
 
   const restartMatch = useCallback((): void => {
     if (captureMode && activeMatch !== null) {
@@ -304,25 +354,36 @@ export function AppRoot({
         isHostile: makeIsHostile(next.relations),
       });
       setMatchKey(nextKey);
+      bridge.setScreen('match');
+      useHubStageStore.getState().finishDeployDive();
       return;
     }
-    if (activeScenarioIdRef.current !== null) deploySector(activeScenarioIdRef.current);
-  }, [activeMatch, captureMode, client, deploySector, resetMatchTransientState]);
+    if (activeScenarioIdRef.current !== null) {
+      launchMatch(activeScenarioIdRef.current);
+      bridge.setScreen('match');
+      useHubStageStore.getState().finishDeployDive();
+    }
+  }, [activeMatch, bridge, captureMode, client, launchMatch, resetMatchTransientState]);
 
   useEffect(() => {
     bridge.setOnRestart(restartMatch);
   }, [bridge, restartMatch]);
 
   const exitToHub = useCallback((): void => {
+    if (useHubStageStore.getState().transition.kind !== 'idle') return;
     bridge.setScreen('hub');
     client.stop();
     resetMatchTransientState();
     activeScenarioIdRef.current = null;
     setActiveScenarioId(null);
-    setScreen('hub');
-    setActiveMatch(null);
     setSettlementSummary(null);
-  }, [bridge, client, resetMatchTransientState]);
+    useHubStageStore.getState().beginExitRise(fastTransition);
+  }, [bridge, client, fastTransition, resetMatchTransientState]);
+
+  const handleExitRiseComplete = useCallback((): void => {
+    setActiveMatch(null);
+    useHubStageStore.getState().finishExitRise();
+  }, []);
 
   useEffect(() => {
     return client.subscribe(() => {
@@ -406,14 +467,63 @@ export function AppRoot({
 
   useEffect(() => {
     const store = useOverlayStore.getState();
-    if (screen === 'hub' && hasPendingOffer) {
+    if (effectiveScreen === 'hub' && stageTransition.kind !== 'deploy-dive' && hasPendingOffer) {
       if (!store.stack.some((e) => e.id === 'hub-directive-offer')) {
         store.openHubOverlay('hub-directive-offer', { dismissible: false });
       }
     } else if (store.stack.some((e) => e.id === 'hub-directive-offer')) {
       store.closeHubOverlay('hub-directive-offer');
     }
-  }, [hasPendingOffer, screen]);
+  }, [effectiveScreen, hasPendingOffer, stageTransition.kind]);
+
+  useEffect(() => {
+    if (
+      effectiveScreen !== 'hub' ||
+      stageTransition.kind === 'deploy-dive' ||
+      stageTransition.kind === 'exit-rise'
+    ) {
+      return;
+    }
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (
+        event.repeat ||
+        event.defaultPrevented ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.altKey ||
+        event.code !== 'KeyE'
+      ) {
+        return;
+      }
+      const target = event.target as { isContentEditable?: boolean; tagName?: string } | null;
+      if (
+        target !== null &&
+        (target.isContentEditable === true ||
+          target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT')
+      ) {
+        return;
+      }
+      if (useOverlayStore.getState().hasInputBlocker() || hasPendingOffer) {
+        return;
+      }
+      const stage = useHubStageStore.getState();
+      if (stage.activeStation === 'war-table') {
+        event.preventDefault();
+        stage.setActiveStation(null);
+        return;
+      }
+      if (stage.activeStation === null && stage.nearbyStation !== null) {
+        event.preventDefault();
+        stage.setActiveStation(stage.nearbyStation);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [effectiveScreen, hasPendingOffer, stageTransition.kind]);
 
   const handleStartProject = useCallback((): void => {
     updateProfile((prev) =>
@@ -444,10 +554,127 @@ export function AppRoot({
     [bridge, client, isInputBlocked],
   );
 
+  const silhouetteGeos = useMemo(() => createSilhouetteGeometries(VISUAL.geometry.bevel), []);
+  useEffect(
+    () => () => {
+      disposeSilhouetteGeometries(silhouetteGeos);
+    },
+    [silhouetteGeos],
+  );
+
+  const terrainData = useMemo(
+    () =>
+      buildHubTerrainData(
+        db,
+        metaCatalog,
+        hubModel.selectedScenarioId,
+        hubModel.sectors[0]?.scenarioId ?? null,
+      ),
+    [db, hubModel.sectors, hubModel.selectedScenarioId, metaCatalog],
+  );
+
+  const foundryShowcase = useMemo((): readonly FoundryShowcaseItem[] => {
+    return hubModel.foundryNodes.map((node) => {
+      const def = metaCatalog.foundryNodes.byId(node.id);
+      const structure =
+        def?.grantsStructureId !== undefined
+          ? db.structures.byId(def.grantsStructureId)
+          : undefined;
+      return {
+        id: node.id,
+        unlocked: node.status === 'unlocked',
+        geometry: silhouetteGeos[structure?.visual.silhouette ?? 'block'],
+      };
+    });
+  }, [db.structures, hubModel.foundryNodes, metaCatalog.foundryNodes, silhouetteGeos]);
+
+  const equippedCorpsCounts = useMemo(
+    () => countEquippedCorps(hubModel.doctrineGroups),
+    [hubModel.doctrineGroups],
+  );
+  const doctrinesEquippedCount =
+    equippedCorpsCounts.aero + equippedCorpsCounts.combat + equippedCorpsCounts.logistics;
+
+  const handleEnterHub = useCallback((): void => {
+    bridge.setScreen('hub');
+    useHubStageStore.getState().enterHub(fastTransition);
+  }, [bridge, fastTransition]);
+
+  const handleBackToTitle = useCallback((): void => {
+    useOverlayStore.getState().closeAll(true);
+    bridge.setScreen('title');
+    useHubStageStore.getState().returnToTitle();
+  }, [bridge]);
+
+  const handleOpenSettings = useCallback((): void => {
+    useOverlayStore.getState().openSettings(undefined, { standalone: true });
+  }, []);
+
+  const applyAvatarPref = useCallback((pref: Parameters<typeof saveVrmAvatarPref>[0]): void => {
+    saveVrmAvatarPref(pref);
+    const stage = useHubStageStore.getState();
+    stage.setAvatarPref(pref);
+    stage.bumpAvatarVersion();
+  }, []);
+
+  const handleSelectBuiltinVrm = useCallback(
+    (builtinId: 'sensei' | 'sister'): void => {
+      applyAvatarPref({ source: 'builtin', builtinId });
+    },
+    [applyAvatarPref],
+  );
+
+  const handleUploadCustomVrm = useCallback(
+    async (file: File): Promise<void> => {
+      const bytes = await file.arrayBuffer();
+      if (!(await saveCustomVrm(file.name, bytes))) {
+        throw new Error(
+          t('hub.wardrobe.error_upload', { defaultValue: 'Failed to store VRM in IndexedDB' }),
+        );
+      }
+      const { builtinId } = useHubStageStore.getState().avatarPref;
+      applyAvatarPref({ source: 'custom', builtinId, customName: file.name });
+    },
+    [applyAvatarPref, t],
+  );
+
+  const handleClearCustomVrm = useCallback(async (): Promise<void> => {
+    await clearCustomVrm();
+    const { builtinId } = useHubStageStore.getState().avatarPref;
+    applyAvatarPref({ source: 'builtin', builtinId });
+  }, [applyAvatarPref]);
+
   const activeSlot = hub.saves.find((s) => s.meta.saveId === hub.activeSaveId);
   const saveDisplayName = activeSlot?.meta.displayName ?? hub.activeSaveId ?? '';
   const isEphemeralBackend = storageBackend === 'ephemeral' || storageBackend === 'noop';
-  const isMatchView = screen === 'match' && activeMatch !== null;
+  const sharedSaveOverlayProps = {
+    activeSaveId: hub.activeSaveId,
+    saveDisplayName,
+    storageBackend,
+    isEphemeralBackend,
+    saves: hub.saves,
+    backupsBySaveId: hub.backupsBySaveId,
+    incompatibleSaveWarning: hub.incompatibleSaveWarning,
+    readOnlyReason: hub.readOnlyReason,
+    storageError: hub.storageError,
+    onOpenSettings: handleOpenSettings,
+    onCreateSave: saveController.createSave,
+    onSwitchSave: saveController.switchSave,
+    onRenameSave: saveController.renameSave,
+    onCreateBackup: saveController.createBackup,
+    onRestoreBackup: saveController.restoreBackup,
+    onDeleteSave: saveController.deleteSave,
+    onRequestBackups: saveController.requestBackups,
+  };
+  const isMatchView =
+    effectiveScreen === 'match' && stageTransition.kind === 'idle' && activeMatch !== null;
+  const stageMatchProps = useMemo(
+    () =>
+      activeMatch !== null
+        ? { matchKey, map: activeMatch.map, isHostile: activeMatch.isHostile }
+        : null,
+    [activeMatch, matchKey],
+  );
 
   const localizedMapName = useMemo(() => {
     if (!isMatchView) return undefined;
@@ -462,37 +689,42 @@ export function AppRoot({
   return (
     <ErrorBoundary onRestart={isMatchView ? restartMatch : undefined}>
       <IntentContext.Provider value={router}>
-        {isMatchView ? (
-          <App
-            key={matchKey}
-            client={client}
-            db={db}
-            map={activeMatch.map}
-            panTracker={panTracker}
-            onRestart={restartMatch}
-            onExitToHub={captureMode ? undefined : exitToHub}
-            settlementSummary={settlementSummary}
-            hasPendingOffer={hasPendingOffer}
-            isHostile={activeMatch.isHostile}
-            isInputBlocked={resolvedIsInputBlocked}
-            onPointerCancelReady={(cancel) => {
-              cancelCanvasPointerRef.current = cancel;
-            }}
-            onContextLost={handleContextLost}
-            onContextRestored={handleContextRestored}
+        <PersistentStage
+          client={client}
+          db={db}
+          layers={SCENE_LAYERS}
+          canvasIntents={CANVAS_INTENTS}
+          readHeights={readTerrainHeights}
+          panTracker={panTracker}
+          isInputBlocked={resolvedIsInputBlocked}
+          onPointerCancelReady={(cancel) => {
+            cancelCanvasPointerRef.current = cancel;
+          }}
+          onContextLost={handleContextLost}
+          onContextRestored={handleContextRestored}
+          onSoftwareRendererDetected={setSoftwareGl}
+          activeMatch={stageMatchProps}
+          terrainData={terrainData}
+          foundryShowcase={foundryShowcase}
+          equippedCorpsCounts={equippedCorpsCounts}
+          doctrinesEquippedCount={doctrinesEquippedCount}
+          unreadMailCount={hubModel.unreadMailCount}
+          onDeployDiveComplete={handleDeployDiveComplete}
+          onExitRiseComplete={handleExitRiseComplete}
+        />
+        {effectiveScreen === 'title' && (
+          <TitleOverlay
+            {...sharedSaveOverlayProps}
+            conqueredCount={hubModel.activeProject?.conqueredCount}
+            totalSectors={hubModel.activeProject?.totalSectors}
+            hasActiveProject={hubModel.activeProject !== null}
+            onEnterHub={handleEnterHub}
           />
-        ) : (
-          <HubScreen
+        )}
+        {effectiveScreen === 'hub' && stageTransition.kind !== 'deploy-dive' && (
+          <HubOverlay
             {...hubModel}
-            activeSaveId={hub.activeSaveId}
-            saveDisplayName={saveDisplayName}
-            storageBackend={storageBackend}
-            isEphemeralBackend={isEphemeralBackend}
-            saves={hub.saves}
-            backupsBySaveId={hub.backupsBySaveId}
-            incompatibleSaveWarning={hub.incompatibleSaveWarning}
-            readOnlyReason={hub.readOnlyReason}
-            storageError={hub.storageError}
+            {...sharedSaveOverlayProps}
             onSelectSector={setSelectedScenarioId}
             onDeploy={deploySector}
             onEquipDoctrine={(id) => {
@@ -518,16 +750,23 @@ export function AppRoot({
             onMarkMailRead={(instanceId) => {
               updateProfile((prev) => markMailRead(prev, instanceId));
             }}
-            onOpenSettings={() => {
-              useOverlayStore.getState().openSettings(undefined, { standalone: true });
-            }}
-            onCreateSave={saveController.createSave}
-            onSwitchSave={saveController.switchSave}
-            onRenameSave={saveController.renameSave}
-            onCreateBackup={saveController.createBackup}
-            onRestoreBackup={saveController.restoreBackup}
-            onDeleteSave={saveController.deleteSave}
-            onRequestBackups={saveController.requestBackups}
+            onBackToTitle={handleBackToTitle}
+            onSelectBuiltinVrm={handleSelectBuiltinVrm}
+            onUploadCustomVrm={handleUploadCustomVrm}
+            onClearCustomVrm={handleClearCustomVrm}
+          />
+        )}
+        {isMatchView && (
+          <App
+            key={matchKey}
+            client={client}
+            db={db}
+            map={activeMatch.map}
+            onRestart={restartMatch}
+            onExitToHub={captureMode ? undefined : exitToHub}
+            settlementSummary={settlementSummary}
+            hasPendingOffer={hasPendingOffer}
+            isHostile={activeMatch.isHostile}
           />
         )}
         <SystemMenu

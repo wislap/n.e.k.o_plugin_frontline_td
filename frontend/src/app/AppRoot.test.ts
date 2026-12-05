@@ -23,6 +23,7 @@ vi.mock('zustand', async () => {
 });
 
 await import('../i18n');
+const { useHubStageStore } = await import('../client/hub-stage-store');
 const { useOverlayStore } = await import('../client/overlay-store');
 const { resetClientState } = await import('../client/session');
 const { loadContent } = await import('../content/index');
@@ -39,8 +40,10 @@ const { allocateNextSaveId, createDefaultSaveSlot, createHubSaveController } =
   await import('./hub-save-controller');
 const {
   applyMatchSettlement,
+  buildHubTerrainData,
   buildHubViewModel,
   buildMapPreviewCache,
+  countEquippedCorps,
   createFreshSlotProfile,
   createSandboxSlotProfile,
   isMatchEndedSnapshot,
@@ -141,6 +144,7 @@ function makeBridge(): MatchInputBridge {
 describe('hub-view-model & AppRoot', () => {
   beforeEach(() => {
     resetClientState();
+    useHubStageStore.getState().reset();
   });
 
   afterEach(() => {
@@ -462,7 +466,7 @@ describe('hub-view-model & AppRoot', () => {
     expect(state.readOnlyReason).toBeNull();
   });
 
-  it('renders HubScreen with sector cards, deploy button, read-only alert, and standalone settings in pure Node SSR', () => {
+  it('renders Level-1 TitleOverlay on cold start with enter CTA, save/settings actions, and read-only recovery alert', () => {
     const client = fakeClient();
     const router = createIntentRouter({ client, db: simDb });
     const bridge = makeBridge();
@@ -492,12 +496,77 @@ describe('hub-view-model & AppRoot', () => {
       }),
     );
 
+    expect(html).toContain('data-testid="title-screen"');
+    expect(html).toContain('data-testid="title-enter-btn"');
+    expect(html).toContain('data-testid="hub-save-btn"');
+    expect(html).toContain('data-testid="hub-settings-btn"');
+    expect(html).toContain('data-testid="hub-readonly-banner"');
+    expect(html).toContain('disabled=""');
+  });
+
+  it('renders HubOverlay with sector cards, deploy button, read-only alert, and standalone settings in pure Node SSR', () => {
+    const client = fakeClient();
+    const router = createIntentRouter({ client, db: simDb });
+    const bridge = makeBridge();
+    const profile = createFreshSlotProfile(metaCatalog, '2026-12-03T10:00:00Z');
+    useHubStageStore.getState().enterHub(true);
+    useHubStageStore.getState().finishTitleToHub();
+    const html = renderToStaticMarkup(
+      createElement(AppRoot, {
+        db: simDb,
+        metaCatalog,
+        client,
+        storage: createNoopSaveStorage(),
+        storageBackend: 'noop',
+        panTracker: createPanTracker(),
+        router,
+        pauseBridge: fakePauseBridge(),
+        bridge,
+        captureMode: false,
+        initialHub: {
+          activeSaveId: 'slot_1',
+          saves: [],
+          backupsBySaveId: {},
+          profile,
+          readOnlyReason: 'future_version',
+          incompatibleSaveWarning: { saveId: 'slot_1', version: 4 },
+          needsPreMigrateBackup: false,
+          storageError: null,
+        },
+      }),
+    );
+
     expect(html).toContain('data-testid="hub-screen"');
     expect(html).toContain('data-testid="hub-sector-proto_01"');
     expect(html).toContain('data-testid="hub-sector-canyon_02"');
     expect(html).toContain('data-testid="hub-deploy-btn"');
+    expect(html).toContain('data-testid="hub-wardrobe-btn"');
+    expect(html).toContain('data-testid="hub-back-title-btn"');
     expect(html).toContain('data-testid="hub-readonly-banner"');
     expect(html).toContain('disabled=""');
+
+    const terrainData = buildHubTerrainData(simDb, metaCatalog, SECTOR_PROTO, null);
+    expect(terrainData).not.toBeNull();
+    expect(terrainData?.positions.length).toBeGreaterThan(0);
+    expect(terrainData?.indices.length).toBeGreaterThan(0);
+
+    const equippedProfile = equipDoctrine(
+      profile,
+      metaCatalog,
+      contentId('frontline_td:doctrine_heavy_hub'),
+    );
+    const equippedVm = buildHubViewModel(
+      simDb,
+      metaCatalog,
+      equippedProfile,
+      null,
+      previewsByMapId,
+    );
+    expect(countEquippedCorps(equippedVm.doctrineGroups)).toEqual({
+      aero: 0,
+      combat: 0,
+      logistics: 1,
+    });
 
     // Opening standalone settings from Hub renders SettingsWorkspace without pause underneath.
     useOverlayStore.getState().openSettings('general', { standalone: true });

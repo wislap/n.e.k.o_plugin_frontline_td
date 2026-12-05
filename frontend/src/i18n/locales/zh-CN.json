@@ -3,6 +3,17 @@
     "title": "星际开荒塔防",
     "status": "原型开发中"
   },
+  "title": {
+    "aria_label": "主标题界面",
+    "display_title": "FRONTLINE TD",
+    "kicker": "前线拓荒指挥部 · 高空轨道舰桥",
+    "subtitle": "晨光拓荒指挥甲板",
+    "enter_btn": "进入指挥室",
+    "active_save": "存档：{{name}}",
+    "progress_chip": "{{conquered}}/{{total}} 扇区",
+    "no_project_chip": "暂无现役合同",
+    "readonly_hint": "当前存档处于只读保护状态，请先在存档管理中恢复或新建存档。"
+  },
   "dev": {
     "title": "运行遥测",
     "tick": "Tick",
@@ -609,6 +620,44 @@
   },
   "hub": {
     "kicker": "前线指挥中心",
+    "back_to_title": "标题",
+    "back_to_title_aria": "返回主标题界面",
+    "interact_prompt": "[E] 交互 · {{station}}",
+    "exit_focus": "返回漫游 (Esc)",
+    "station": {
+      "war_table": "战术沙盘",
+      "contracts": "合同台",
+      "foundry": "研发所",
+      "academy": "指挥学院",
+      "wardrobe": "换装台"
+    },
+    "wardrobe": {
+      "button": "形象换装",
+      "title": "指挥官换装间 · VRM 形象",
+      "subtitle": "在内置指挥官形象之间切换，或导入本地 .vrm 模型文件。",
+      "close": "关闭换装间",
+      "builtin_heading": "内置形象",
+      "sensei_name": "老师 (标准涂装)",
+      "sensei_file": "sensei.vrm",
+      "sister_name": "修女 (外勤联络官)",
+      "sister_file": "sister1.0.vrm",
+      "active_badge": "当前穿戴",
+      "select_btn": "切换形象",
+      "custom_heading": "本地自定义 .vrm",
+      "drop_hint": "将本地 .vrm 文件拖放到此处，或点击选择文件。",
+      "pick_btn": "选择 .vrm 文件",
+      "clear_btn": "清除自定义模型",
+      "custom_active": "已加载：{{name}}",
+      "error_invalid_ext": "请选择有效的 .vrm 格式模型文件。",
+      "error_upload": "加载自定义 .vrm 模型失败。",
+      "status_label": "渲染状态",
+      "status": {
+        "idle": "待机",
+        "loading": "加载中…",
+        "loaded": "VRM 已就绪",
+        "fallback": "程序化替身"
+      }
+    },
     "credits": "信用点 {{count}}",
     "research_points": "科研 {{count}}",
     "practice_points": "实践 {{count}}",
@@ -622,7 +671,10 @@
       "heading": "战区扇区"
     },
     "briefing": {
-      "aria_label": "出击简报与配置"
+      "aria_label": "出击简报与配置",
+      "heading": "战术沙盘简报",
+      "doctrines_label": "现役教条",
+      "directives_label": "临时指令"
     },
     "sector": {
       "conquered": "已攻克",

@@ -928,13 +928,14 @@
 | `HubDoctrineGroupView` | interface |  |
 | `HubFoundryNodeView` | interface |  |
 | `HubIncompatibleSaveWarning` | interface |  |
+| `HubOverlay` | function |  |
 | `HubPackView` | interface |  |
 | `HubProjectOptionView` | interface |  |
 | `HubProjectView` | interface |  |
 | `HubReadOnlyReason` | type |  |
-| `HubScreen` | function |  |
 | `HubSectorView` | interface |  |
 | `MailInstanceView` | interface |  |
+| `TitleOverlay` | function |  |
 
 ## src/ui/hud-panels.ts
 

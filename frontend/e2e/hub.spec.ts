@@ -5,6 +5,7 @@
 // - Standalone Hub Settings (Back / Esc straight to Hub without Pause underneath)
 // - DirectiveOfferModal Tab focus trap & Esc non-dismissibility
 import { expect, test, type Page } from '@playwright/test';
+import { enterHubFromTitle } from './helpers';
 
 const SDK_404 = '/plugin-ui-sdk/display.js';
 
@@ -33,13 +34,43 @@ function collectFailures(page: Page): string[] {
   return failures;
 }
 
-test('800x600 Hub keeps deploy button visible above the fold and TopBar unclipped with 40-char save name', async ({
+test('800x600 Title fits cleanly and Hub keeps deploy button visible above the fold and TopBar unclipped with 40-char save name', async ({
   page,
 }) => {
   const failures = collectFailures(page);
   await page.setViewportSize({ width: 800, height: 600 });
   await page.goto('/');
-  await expect(page.getByTestId('hub-screen')).toBeVisible();
+  await expect(page.getByTestId('title-screen')).toBeVisible();
+
+  const titleMetrics = await page.evaluate(() => {
+    const enterBtn = document.querySelector('[data-testid="title-enter-btn"]');
+    const r = enterBtn?.getBoundingClientRect() ?? null;
+    return {
+      innerW: window.innerWidth,
+      innerH: window.innerHeight,
+      scrollW: document.documentElement.scrollWidth,
+      scrollH: document.documentElement.scrollHeight,
+      enter: r
+        ? {
+            left: r.left,
+            top: r.top,
+            right: r.right,
+            bottom: r.bottom,
+            width: r.width,
+            height: r.height,
+          }
+        : null,
+    };
+  });
+  expect(titleMetrics.scrollW).toBeLessThanOrEqual(titleMetrics.innerW);
+  expect(titleMetrics.scrollH).toBeLessThanOrEqual(titleMetrics.innerH);
+  expect(titleMetrics.enter).not.toBeNull();
+  if (titleMetrics.enter !== null) {
+    expect(titleMetrics.enter.top).toBeGreaterThanOrEqual(0);
+    expect(titleMetrics.enter.bottom).toBeLessThanOrEqual(600);
+  }
+
+  await enterHubFromTitle(page);
 
   const longSaveName = 'Commander-Alpha-Sector-Operations-40Char';
   expect(longSaveName.length).toBe(40);
@@ -109,7 +140,7 @@ test('SaveManagerModal supports create, Enter rename, manual backup, switch, res
 }) => {
   const failures = collectFailures(page);
   await page.goto('/');
-  await expect(page.getByTestId('hub-screen')).toBeVisible();
+  await enterHubFromTitle(page);
 
   await page.getByTestId('hub-save-btn').click();
   const modal = page.getByTestId('hub-save-manager-modal');
@@ -153,7 +184,7 @@ test('SaveManagerModal supports create, Enter rename, manual backup, switch, res
 
   // Reload and verify slot_2 remains active and persisted
   await page.reload();
-  await expect(page.getByTestId('hub-screen')).toBeVisible();
+  await enterHubFromTitle(page);
   await expect(page.getByTestId('hub-save-btn')).toContainText('Bravo Command');
 
   // Delete slot_2, verify fallback to slot_1 persists across reload
@@ -167,6 +198,7 @@ test('SaveManagerModal supports create, Enter rename, manual backup, switch, res
   await expect(page.getByTestId('hub-save-btn')).toContainText('存档 1');
 
   await page.reload();
+  await enterHubFromTitle(page);
   await expect(page.getByTestId('hub-save-btn')).toContainText('存档 1');
 
   expect(failures).toEqual([]);
@@ -177,7 +209,7 @@ test('MailDrawer shows unread badge, marks mail read, and persists across reload
 }) => {
   const failures = collectFailures(page);
   await page.goto('/');
-  await expect(page.getByTestId('hub-screen')).toBeVisible();
+  await enterHubFromTitle(page);
 
   const mailBtn = page.getByTestId('hub-mail-btn');
   await expect(mailBtn).toContainText('1');
@@ -194,6 +226,7 @@ test('MailDrawer shows unread badge, marks mail read, and persists across reload
   await expect(mailBtn).not.toContainText('1');
 
   await page.reload();
+  await enterHubFromTitle(page);
   await expect(page.getByTestId('hub-mail-btn')).not.toContainText('1');
 
   expect(failures).toEqual([]);
@@ -204,7 +237,7 @@ test('Hub standalone Settings returns straight to Hub via Back button and Escape
 }) => {
   const failures = collectFailures(page);
   await page.goto('/');
-  await expect(page.getByTestId('hub-screen')).toBeVisible();
+  await enterHubFromTitle(page);
 
   await page.getByTestId('hub-settings-btn').click();
   const settings = page.locator('[data-system-overlay="settings"]');
@@ -313,6 +346,7 @@ test('DirectiveOfferModal traps Tab focus, ignores Escape, and resolves selectio
   });
 
   await page.goto('/');
+  await enterHubFromTitle(page);
   const offerModal = page.getByTestId('hub-directive-offer-modal');
   await expect(offerModal).toBeVisible();
   await expect(page.getByTestId('hub-screen')).toHaveAttribute('inert', '');
@@ -431,11 +465,11 @@ test('corrupted-.meta save surfaces recovery row with backup list and restores c
   });
 
   await page.goto('/');
-  await expect(page.getByTestId('hub-screen')).toBeVisible();
+  await expect(page.getByTestId('title-screen')).toBeVisible();
   const banner = page.getByTestId('hub-readonly-banner');
   await expect(banner).toBeVisible();
   await expect(banner).toContainText('已损坏');
-  await expect(page.getByTestId('hub-deploy-btn')).toBeDisabled();
+  await expect(page.getByTestId('title-enter-btn')).toBeDisabled();
 
   await page.getByTestId('hub-recovery-save-btn').click();
   const modal = page.getByTestId('hub-save-manager-modal');
@@ -456,17 +490,21 @@ test('corrupted-.meta save surfaces recovery row with backup list and restores c
   await expect(modal).toHaveCount(0);
 
   await expect(page.getByTestId('hub-readonly-banner')).toHaveCount(0);
+  await expect(page.getByTestId('title-enter-btn')).toBeEnabled();
+  await enterHubFromTitle(page);
+
   await expect(page.getByTestId('hub-save-btn')).toContainText('Alpha Recovery');
   await expect(page.getByTestId('hub-deploy-btn')).toBeEnabled();
 
   await page.reload();
+  await enterHubFromTitle(page);
   await expect(page.getByTestId('hub-readonly-banner')).toHaveCount(0);
   await expect(page.getByTestId('hub-save-btn')).toContainText('Alpha Recovery');
 
   expect(failures).toEqual([]);
 });
 
-test('future schemaVersion (99) save shows future_version warning banner and locks Deploy', async ({
+test('future schemaVersion (99) save shows future_version warning banner and locks Title entry', async ({
   page,
 }) => {
   const failures = collectFailures(page);
@@ -513,12 +551,38 @@ test('future schemaVersion (99) save shows future_version warning banner and loc
   });
 
   await page.goto('/');
-  await expect(page.getByTestId('hub-screen')).toBeVisible();
+  await expect(page.getByTestId('title-screen')).toBeVisible();
   const banner = page.getByTestId('hub-readonly-banner');
   await expect(banner).toBeVisible();
   await expect(banner).toContainText('v99');
   await expect(banner).toContainText('更高版本');
-  await expect(page.getByTestId('hub-deploy-btn')).toBeDisabled();
+  await expect(page.getByTestId('title-enter-btn')).toBeDisabled();
+
+  expect(failures).toEqual([]);
+});
+
+test('WardrobeModal switches built-in avatar preference and persists across reload', async ({
+  page,
+}) => {
+  const failures = collectFailures(page);
+  await page.goto('/');
+  await enterHubFromTitle(page);
+
+  await page.getByTestId('hub-wardrobe-btn').click();
+  const wardrobe = page.getByTestId('hub-wardrobe-modal');
+  await expect(wardrobe).toBeVisible();
+  await wardrobe.getByTestId('wardrobe-builtin-sister').click();
+  await expect(wardrobe.getByTestId('wardrobe-builtin-sister')).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
+  await page.keyboard.press('Escape');
+  await expect(wardrobe).toHaveCount(0);
+
+  await page.reload();
+  await enterHubFromTitle(page);
+  await page.getByTestId('hub-wardrobe-btn').click();
+  await expect(page.getByTestId('wardrobe-builtin-sister')).toHaveAttribute('aria-pressed', 'true');
 
   expect(failures).toEqual([]);
 });
@@ -607,6 +671,11 @@ test.describe('en-US Hub layout', () => {
     });
 
     await page.goto('/');
+    await expect(page.getByTestId('title-screen')).toBeVisible();
+    await expect(page.getByTestId('title-screen').getByRole('heading', { level: 1 })).toHaveText(
+      'FRONTLINE TD',
+    );
+    await enterHubFromTitle(page);
     const hub = page.getByTestId('hub-screen');
     await expect(hub).toBeVisible();
     await expect(hub.getByRole('heading', { level: 1 })).toHaveText('Frontline TD');
@@ -655,7 +724,7 @@ test.describe('en-US Hub layout', () => {
   }) => {
     const failures = collectFailures(page);
     await page.goto('/');
-    await expect(page.getByTestId('hub-screen')).toBeVisible();
+    await enterHubFromTitle(page);
 
     await page.getByTestId('hub-foundry-btn').click();
     const foundryModal = page.getByTestId('hub-foundry-modal');

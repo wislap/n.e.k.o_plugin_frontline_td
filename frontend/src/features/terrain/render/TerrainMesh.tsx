@@ -12,6 +12,7 @@ import { useInteractionStore } from '../../../client/interaction-store';
 import { HEIGHT_STEP } from '../../../client/world';
 import type { ContentDb } from '../../../content/index';
 import { cameraTransitionState } from '../../../render/camera-transition';
+import { stageMaterializeState } from '../../../render/PersistentStage';
 import { VISUAL } from '../../../render/theme/index';
 import { TERRAIN_HEIGHT_LAYER_ID, TERRAIN_SURFACE_LAYER_ID } from '../protocol';
 import { readLayer } from '../../../core/index';
@@ -50,6 +51,13 @@ function updateInfoUniform(uniforms: ThemedTerrainUniforms | null, themeInfo: bo
     return;
   }
   uniforms.info2d.value = themeInfo ? cameraTransitionState.info2d : 0;
+}
+
+function updateMaterializeUniform(uniforms: ThemedTerrainUniforms | null): void {
+  if (uniforms === null) {
+    return;
+  }
+  uniforms.materialize.value = stageMaterializeState.value;
 }
 
 function updateDepositHighlightUniform(
@@ -179,6 +187,7 @@ export function TerrainMesh({ ctx }: SceneLayerProps) {
     const uniforms = themed?.uniforms ?? null;
     updateGridOverlayUniform(uniforms);
     updateInfoUniform(uniforms, theme.info2d);
+    updateMaterializeUniform(uniforms);
     updateDepositHighlightUniform(
       uniforms,
       depositTex,

@@ -6,7 +6,7 @@
 // The NEKO display SDK script (/plugin-ui-sdk/display.js) is expected
 // to 404 outside the plugin host — it is the only tolerated failure.
 import { expect, test, type Page } from '@playwright/test';
-import { deployFromHub } from './helpers';
+import { deployFromHub, enterHubFromTitle } from './helpers';
 
 const SDK_404 = '/plugin-ui-sdk/display.js';
 
@@ -65,14 +65,19 @@ async function assertTicksAndPause(page: Page): Promise<void> {
   expect(await readTick()).toBe(pausedAt);
 }
 
-test('app boots into Hub, deploys proto_01, sim ticks, canvas renders, pause stops the tick', async ({
+test('app boots into Title, enters Hub, deploys proto_01, sim ticks, canvas renders, pause stops the tick', async ({
   page,
 }) => {
   const failures = collectFailures(page);
 
   await page.goto('/');
 
-  // Fresh boot starts in Hub with both proto_01 and canyon_02 available as starting sectors.
+  // Cold start opens Level-1 Title Screen with the persistent 3D Command Room behind it.
+  await expect(page.getByTestId('title-screen')).toBeVisible();
+  await expect(page.locator('canvas:not([role="img"])')).toHaveCount(1);
+  await enterHubFromTitle(page);
+
+  // Fresh boot enters Hub with both proto_01 and canyon_02 available as starting sectors.
   await expect(page.getByTestId('hub-screen')).toBeVisible();
   await page.getByTestId('hub-sector-canyon_02').click();
   await expect(page.getByTestId('hub-deploy-btn')).toBeEnabled();
@@ -109,13 +114,14 @@ test('app boots into Hub, deploys proto_01, sim ticks, canvas renders, pause sto
   expect(failures).toEqual([]);
 });
 
-test('Hub -> deploy canyon_02 -> exit via SystemMenu -> deploy proto_01 -> pause works without save seeding', async ({
+test('Title -> Hub -> deploy canyon_02 -> exit via SystemMenu -> deploy proto_01 -> pause works without save seeding', async ({
   page,
 }) => {
   const failures = collectFailures(page);
 
   await page.goto('/');
-  await expect(page.getByTestId('hub-screen')).toBeVisible();
+  await expect(page.getByTestId('title-screen')).toBeVisible();
+  await enterHubFromTitle(page);
 
   await deployFromHub(page, 'canyon_02');
   const tickEl = page.locator('[data-sim-tick]');
@@ -133,7 +139,9 @@ test('Hub -> deploy canyon_02 -> exit via SystemMenu -> deploy proto_01 -> pause
 
   await expect(page.getByTestId('hub-screen')).toBeVisible();
   await expect(page.locator('[data-sim-tick]')).toHaveCount(0);
-  await expect(page.locator('canvas:not([role="img"])')).toHaveCount(0);
+  // Persistent single-<Canvas> stays mounted cleanly across match -> hub exit rise.
+  await expect(page.locator('canvas:not([role="img"])')).toHaveCount(1);
+  await expect(page.locator('canvas:not([role="img"])').first()).toBeVisible();
 
   // Deploy proto_01 from Hub, verify sim ticks and Space pause.
   await deployFromHub(page, 'proto_01');

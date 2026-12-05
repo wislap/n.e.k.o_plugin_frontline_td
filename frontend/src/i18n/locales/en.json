@@ -3,6 +3,17 @@
     "title": "Frontline TD",
     "status": "In development"
   },
+  "title": {
+    "aria_label": "Title screen",
+    "display_title": "FRONTLINE TD",
+    "kicker": "FRONTLINE COMMAND · ORBITAL BRIDGE",
+    "subtitle": "Morning Command Deck",
+    "enter_btn": "Enter Command",
+    "active_save": "Save: {{name}}",
+    "progress_chip": "{{conquered}}/{{total}} Sectors",
+    "no_project_chip": "No Active Contract",
+    "readonly_hint": "Active save is read-only. Recover or create a save to enter command."
+  },
   "dev": {
     "title": "TELEMETRY",
     "tick": "Tick",
@@ -609,6 +620,44 @@
   },
   "hub": {
     "kicker": "Command Hub",
+    "back_to_title": "Title",
+    "back_to_title_aria": "Return to title screen",
+    "interact_prompt": "[E] Interact · {{station}}",
+    "exit_focus": "Free Roam (Esc)",
+    "station": {
+      "war_table": "War Table",
+      "contracts": "Contracts",
+      "foundry": "Foundry",
+      "academy": "Academy",
+      "wardrobe": "Wardrobe"
+    },
+    "wardrobe": {
+      "button": "Wardrobe",
+      "title": "Commander Wardrobe · VRM Avatar",
+      "subtitle": "Switch between built-in command avatars or load a local .vrm model file.",
+      "close": "Close Wardrobe",
+      "builtin_heading": "Built-in Avatars",
+      "sensei_name": "Sensei (Standard Issue)",
+      "sensei_file": "sensei.vrm",
+      "sister_name": "Sister (Field Liaison)",
+      "sister_file": "sister1.0.vrm",
+      "active_badge": "Active",
+      "select_btn": "Equip",
+      "custom_heading": "Custom Local .vrm",
+      "drop_hint": "Drag & drop a .vrm file here, or pick from disk.",
+      "pick_btn": "Choose .vrm File",
+      "clear_btn": "Clear Custom Model",
+      "custom_active": "Loaded: {{name}}",
+      "error_invalid_ext": "Please choose a valid .vrm file.",
+      "error_upload": "Failed to load custom .vrm file.",
+      "status_label": "Avatar Status",
+      "status": {
+        "idle": "Standby",
+        "loading": "Loading…",
+        "loaded": "VRM Active",
+        "fallback": "Procedural Fallback"
+      }
+    },
     "credits": "{{count}} Credits",
     "research_points": "{{count}} Research",
     "practice_points": "{{count}} Practice",
@@ -622,7 +671,10 @@
       "heading": "Theater Sectors"
     },
     "briefing": {
-      "aria_label": "Sector briefing and loadout"
+      "aria_label": "Sector briefing and loadout",
+      "heading": "War Table Briefing",
+      "doctrines_label": "Active Doctrines",
+      "directives_label": "Directives"
     },
     "sector": {
       "conquered": "Conquered",
