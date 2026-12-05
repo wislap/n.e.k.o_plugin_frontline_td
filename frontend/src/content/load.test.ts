@@ -780,7 +780,7 @@ describe('ADR 0074 content schemas (weapons, armor, domain, factionGrant)', () =
     expect(db.units.byId('frontline_td:interceptor_drone')?.domain).toBe('air');
     expect(db.units.byId('frontline_td:wasp')?.domain).toBe('air');
     expect(db.units.byId('frontline_td:vanguard_mech')?.armorMilli).toBe(4000);
-    expect(db.units.byId('frontline_td:beetle')?.armorMilli).toBe(4000);
+    expect(db.units.byId('frontline_td:beetle')?.armorMilli).toBe(2000);
 
     expect(db.structures.byId('frontline_td:aa_battery')?.weapon?.delivery).toBe('homing');
     expect(db.structures.byId('frontline_td:mortar_battery')?.weapon?.delivery).toBe('ballistic');

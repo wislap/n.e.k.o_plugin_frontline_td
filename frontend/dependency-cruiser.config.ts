@@ -407,14 +407,15 @@ const config: IConfiguration = {
       severity: 'error',
       comment:
         'eval/ may only import the public barrels: core/kernel/content/' +
-        "protocol index.ts, features' sim/index.ts / rules/index.ts /" +
+        "protocol/meta index.ts, content/meta.ts, features' sim/index.ts / rules/index.ts /" +
         ' protocol.ts / content.ts, app/resolve-setup.ts (match assembly)' +
-        ' and modes/*/index.ts (mode setups) (ADR 0024).',
+        ' and modes/*/index.ts (mode setups) (ADR 0024, ADR 0078).',
       from: { path: '^eval/' },
       to: {
         path: '^src/',
         pathNot:
-          '^src/(core|kernel|content|protocol)/index[.]ts$|' +
+          '^src/(core|kernel|content|protocol|meta)/index[.]ts$|' +
+          '^src/content/meta[.]ts$|' +
           '^src/features/[^/]+/(sim/index|rules/index|protocol|content)[.]ts$|' +
           '^src/app/resolve-setup[.]ts$|' +
           '^src/modes/[^/]+/index[.]ts$',

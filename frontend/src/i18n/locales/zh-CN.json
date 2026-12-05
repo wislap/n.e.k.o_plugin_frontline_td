@@ -694,11 +694,11 @@
       "red_ridge": {
         "zero_blackout": {
           "title": "电网韧性考核",
-          "desc": "全战局累计断电停火实体时刻不超过 200。"
+          "desc": "全战局累计断电停火实体时刻不超过 500。"
         },
         "supply_integrity": {
           "title": "补给线畅通考核",
-          "desc": "物流链路被拦截周期不超过 3 次。"
+          "desc": "物流链路被拦截周期不超过 12 次。"
         },
         "rapid_clearance": {
           "title": "快速清剿考核",
@@ -712,17 +712,17 @@
         },
         "force_projection": {
           "title": "前线投送指标",
-          "desc": "峰值在场单位数达到 20 个。"
+          "desc": "峰值在场单位数达到 32 个。"
         }
       },
       "skywall": {
         "grid_stability": {
           "title": "高稳供电指标",
-          "desc": "断电停火累计不超过 100 实体 Tick。"
+          "desc": "断电停火累计不超过 300 实体 Tick。"
         },
         "convoy_guard": {
           "title": "护航守备指标",
-          "desc": "物流链路被拦截周期不超过 2 次。"
+          "desc": "物流链路被拦截周期不超过 10 次。"
         }
       },
       "citadel": {
@@ -732,7 +732,7 @@
         },
         "power_hold": {
           "title": "前哨持续供电",
-          "desc": "断电停火累计不超过 150 实体 Tick。"
+          "desc": "断电停火累计不超过 400 实体 Tick。"
         }
       },
       "star_belt": {
@@ -742,11 +742,11 @@
         },
         "grid_lock": {
           "title": "主网稳态考核",
-          "desc": "断电停火累计不超过 150 实体 Tick。"
+          "desc": "断电停火累计不超过 400 实体 Tick。"
         },
         "supply_shield": {
           "title": "堤桥防断链",
-          "desc": "物流链路被拦截周期不超过 3 次。"
+          "desc": "物流链路被拦截周期不超过 12 次。"
         }
       }
     },

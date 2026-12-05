@@ -38,6 +38,7 @@ export interface BotOptions {
   db: ContentDb;
   map: ResolvedMap;
   hostile: ReadonlySet<number>;
+  readonly unlockedIds?: ReadonlySet<string>;
 }
 
 interface UnitRow {
@@ -251,6 +252,18 @@ export function hasStructure(
   return structures(snapshot, db, (f) => f === Number(faction)).some(
     (s) => s.kind === idx && s.state !== STATE_BLUEPRINT,
   );
+}
+
+export function canBuildStructure(
+  db: ContentDb,
+  kindId: string,
+  unlockedIds?: ReadonlySet<string>,
+): boolean {
+  const def = db.structures.byId(kindId);
+  if (def === undefined) {
+    return false;
+  }
+  return def.requiresUnlock === undefined || unlockedIds?.has(def.requiresUnlock) === true;
 }
 
 // Creates a tagged squad from the first `size` unsquadded units.

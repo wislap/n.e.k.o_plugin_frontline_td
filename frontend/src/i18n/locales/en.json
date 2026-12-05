@@ -694,11 +694,11 @@
       "red_ridge": {
         "zero_blackout": {
           "title": "Grid Resilience",
-          "desc": "Keep cumulative power-out entity ticks at or below 200."
+          "desc": "Keep cumulative power-out entity ticks at or below 500."
         },
         "supply_integrity": {
           "title": "Supply Integrity",
-          "desc": "Keep intercepted logistics cycles at or below 3."
+          "desc": "Keep intercepted logistics cycles at or below 12."
         },
         "rapid_clearance": {
           "title": "Rapid Clearance",
@@ -712,17 +712,17 @@
         },
         "force_projection": {
           "title": "Force Projection",
-          "desc": "Reach a peak force of at least 20 units."
+          "desc": "Reach a peak force of at least 32 units."
         }
       },
       "skywall": {
         "grid_stability": {
           "title": "Grid Stability",
-          "desc": "Keep power-out entity ticks at or below 100."
+          "desc": "Keep power-out entity ticks at or below 300."
         },
         "convoy_guard": {
           "title": "Convoy Guard",
-          "desc": "Keep intercepted logistics cycles at or below 2."
+          "desc": "Keep intercepted logistics cycles at or below 10."
         }
       },
       "citadel": {
@@ -732,7 +732,7 @@
         },
         "power_hold": {
           "title": "Sustained Power Hold",
-          "desc": "Keep power-out entity ticks at or below 150."
+          "desc": "Keep power-out entity ticks at or below 400."
         }
       },
       "star_belt": {
@@ -742,11 +742,11 @@
         },
         "grid_lock": {
           "title": "Main Grid Stability",
-          "desc": "Keep power-out entity ticks at or below 150."
+          "desc": "Keep power-out entity ticks at or below 400."
         },
         "supply_shield": {
           "title": "Causeway Supply Shield",
-          "desc": "Keep intercepted logistics cycles at or below 3."
+          "desc": "Keep intercepted logistics cycles at or below 12."
         }
       }
     },

@@ -15,7 +15,7 @@
 | [0024](../adr/0024-evaluation-framework.md) | 评估框架：性能基线与数值平衡 | 已采纳 | 部分（eval 尚无独立数值平衡计算工具） | wislap | M1 前置 | 2026-11-15 |
 | [0032](../adr/0032-host-display-autopause.md) | 宿主显示模式与自动暂停 | 已采纳 | 已实现 | wislap | M3 跨模块参考实现 | 2026-11-17 |
 | [0033](../adr/0033-design-checklist-referenced-items.md) | 《设计决策清单 v2》被引用条目 | 已采纳 | 已实现 | wislap | M3 跨模块参考实现 | 2026-11-17 |
-| [0037](../adr/0037-eval-bots-balance-runner.md) | 策略机器人与对拍 | 已采纳；部分被 0042 取代（确定性测试重命名为 eval/determinism.scenario.test.ts 并共享对局运行） | 已实现 | wislap | M4 MVP 收尾 | 2026-11-17 |
+| [0037](../adr/0037-eval-bots-balance-runner.md) | 策略机器人与对拍 | 已采纳；部分被 0042 取代（确定性测试重命名为 eval/determinism.scenario.test.ts 并共享对局运行）、部分被 0078 取代（将无头平衡运行器从单一 `proto_01` 原型图扩展为四扇区全量覆盖并纳入研发所科技合成机器人） | 已实现 | wislap | M4 MVP 收尾 | 2026-11-17 |
 | [0040](../adr/0040-entity-id-reuse-component-reads.md) | 实体 ID 复用与组件数组读取 | 已采纳 | 已实现 | wislap | M5 | 2026-11-18 |
 | [0041](../adr/0041-governance-and-indexes-v2.md) | 门禁与索引 v2 | 已采纳；部分被 0042 取代（CI 单一顺序 job 描述改为并行 job；整局冒烟重命名为 eval/match-smoke.scenario.test.ts）、部分被 0065 取代（补齐客户端 UI 与纯 Node 测试防线，收口“React 组件测试仍缺”未覆盖项） | 已实现 | wislap | 治理 | 2026-11-18 |
 | [0042](../adr/0042-verification-segmentation-parallel-ci.md) | 验证分段与 CI 并行 | 已采纳；部分被 0063 取代（`verify:static` 新增 `check:styles` 并与 `verify` 一并改为 `run-parallel.ts` 并发执行） | 已实现 | wislap | 治理 | 2026-11-18 |
@@ -101,6 +101,7 @@
 | [0022](../adr/0022-match-setup-content-ids-packs.md) | 对局启动参数、内容 ID 与内容包 | 已采纳；部分被 0067 取代（`MatchSetup.factions[].carryIn` 扩展 `modifiers` 并打通开局 `unlocks` 与修饰注入）、部分被 0071 取代（`MatchSetup.factions[].carryIn` 解锁与修饰符由 `src/meta/compiler.ts` 根据玩家档案、教条、战役指令与边境加成动态装配） | 部分（别名表、包补丁与多包加载未做；单一 ContentId 未分品类品牌类型；i18n 未按包分命名空间；存档保存 u16 内容索引） | wislap | M1 前置 | 2026-11-15 |
 | [0076](../adr/0076-foundry-academy-dual-currency-and-contract-kpis.md) | 工程研发所、指挥学院双货币体系与星球合同 KPI 系统 | 已采纳；部分被 0077 取代（在双货币合同框架上扩充多扇区战役序列与独立合同大厅筛选界面） | 已实现 | wislap | Milestone C 局外双货币成长与合同 KPI | 2026-12-04 |
 | [0077](../adr/0077-star-belt-planet-maps-neutral-ruins-and-contracts-board.md) | 星环星带新星球双战区、中立遗迹部署与合同大厅浮窗 | 已采纳 | 已实现 | wislap | Milestone D 新星球战区、中立遗迹与合同大厅 | 2026-12-04 |
+| [0078](../adr/0078-multi-sector-balance-eval-and-kpi-calibration.md) | 多星区平衡对拍扩展与单位 / KPI 数值校准 | 已采纳 | 已实现 | wislap | Milestone E 多星区平衡对拍与数值校准 | 2026-12-05 |
 
 ### UI
 | 编号 | 标题 | 状态 | 实现 | 决策者 | 批次 | 日期 |
@@ -263,3 +264,6 @@
 
 ### Milestone D 新星球战区、中立遗迹与合同大厅（2026-12-04）
 - [0077 星环星带新星球双战区、中立遗迹部署与合同大厅浮窗](../adr/0077-star-belt-planet-maps-neutral-ruins-and-contracts-board.md)
+
+### Milestone E 多星区平衡对拍与数值校准（2026-12-05）
+- [0078 多星区平衡对拍扩展与单位 / KPI 数值校准](../adr/0078-multi-sector-balance-eval-and-kpi-calibration.md)

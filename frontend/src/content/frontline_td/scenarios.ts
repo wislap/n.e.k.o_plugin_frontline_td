@@ -176,9 +176,9 @@ export const scenarios: readonly ScenarioDef[] = [
         units: [
           { unit: contentId('frontline_td:crawler'), point: 'enemy_north', count: 14 },
           { unit: contentId('frontline_td:spitter'), point: 'enemy_north', count: 5 },
-          { unit: contentId('frontline_td:wasp'), point: 'enemy_north', count: 5 },
-          { unit: contentId('frontline_td:beetle'), point: 'enemy_north', count: 3 },
-          { unit: contentId('frontline_td:raider'), point: 'enemy_east', count: 10 },
+          { unit: contentId('frontline_td:wasp'), point: 'enemy_north', count: 3 },
+          { unit: contentId('frontline_td:beetle'), point: 'enemy_north', count: 2 },
+          { unit: contentId('frontline_td:raider'), point: 'enemy_east', count: 8 },
           { unit: contentId('frontline_td:crawler'), point: 'outpost_center_atoll', count: 4 },
           { unit: contentId('frontline_td:spitter'), point: 'outpost_center_atoll', count: 2 },
           { unit: contentId('frontline_td:crawler'), point: 'outpost_east_port', count: 4 },
