@@ -22,10 +22,18 @@ import { usePausePlanStore } from '../../construction/ui/index';
 import { DenseUnitsChannel } from '../../units/protocol';
 import { usePauseCommandStore } from '../ui/index';
 import {
+  bindHoloMeshBuffer,
+  bindRibbonMeshBuffer,
+  createHoloMeshBuffer,
+  createRibbonMeshBuffer,
+  writeHoloMeshBuffer,
+  writeRibbonMeshBuffer,
+  type HoloMeshBuffer,
+  type RibbonMeshBuffer,
+} from './command-order-buffers';
+import {
   collectCommandOverlay,
   createCommandRouteCache,
-  type CommandHoloFillMesh,
-  type CommandRibbonPolyline,
   type CommandWorldLabel,
 } from './command-order-geometry';
 import { selectionKey } from './command-order-route';
@@ -97,164 +105,6 @@ function drawLabel(
   entry.texture.needsUpdate = true;
 }
 
-function buildRibbonMeshData(
-  ribbons: readonly CommandRibbonPolyline[],
-  heights: ArrayLike<number>,
-  ramps: ArrayLike<number>,
-  mapWidth: number,
-  mapHeight: number,
-  tempColor: THREE.Color,
-): {
-  pos: Float32Array;
-  uv: Float32Array;
-  col: Float32Array;
-  style: Float32Array;
-  idx: Uint32Array;
-} {
-  let vertTotal = 0;
-  let idxTotal = 0;
-  for (const r of ribbons) {
-    if (r.points.length >= 2) {
-      vertTotal += r.points.length * 2;
-      idxTotal += (r.points.length - 1) * 6;
-    }
-  }
-  const pos = new Float32Array(vertTotal * 3);
-  const uv = new Float32Array(vertTotal * 2);
-  const col = new Float32Array(vertTotal * 3);
-  const style = new Float32Array(vertTotal * 3);
-  const idx = new Uint32Array(idxTotal);
-
-  let vCursor = 0;
-  let iCursor = 0;
-  for (const r of ribbons) {
-    if (r.points.length < 2) {
-      continue;
-    }
-    tempColor.set(r.color);
-    const cr = tempColor.r;
-    const cg = tempColor.g;
-    const cb = tempColor.b;
-    const baseVert = vCursor;
-
-    for (let k = 0; k < r.points.length; k++) {
-      const p = r.points[k];
-      if (p === undefined) {
-        continue;
-      }
-      const nx = -p.ty;
-      const ny = p.tx;
-      const lx = p.x - nx * r.halfWidth;
-      const lz = p.y - ny * r.halfWidth;
-      const rx = p.x + nx * r.halfWidth;
-      const rz = p.y + ny * r.halfWidth;
-      const ly = terrainY(heights, mapWidth, mapHeight, lx, lz, ramps) + OVERLAY_Y.commandRibbon;
-      const ry = terrainY(heights, mapWidth, mapHeight, rx, rz, ramps) + OVERLAY_Y.commandRibbon;
-
-      const v0 = vCursor;
-      const v1 = vCursor + 1;
-      pos[v0 * 3] = lx;
-      pos[v0 * 3 + 1] = ly;
-      pos[v0 * 3 + 2] = lz;
-      pos[v1 * 3] = rx;
-      pos[v1 * 3 + 1] = ry;
-      pos[v1 * 3 + 2] = rz;
-
-      uv[v0 * 2] = p.arc;
-      uv[v0 * 2 + 1] = -1;
-      uv[v1 * 2] = p.arc;
-      uv[v1 * 2 + 1] = 1;
-
-      col[v0 * 3] = cr;
-      col[v0 * 3 + 1] = cg;
-      col[v0 * 3 + 2] = cb;
-      col[v1 * 3] = cr;
-      col[v1 * 3 + 1] = cg;
-      col[v1 * 3 + 2] = cb;
-
-      style[v0 * 3] = r.opacity;
-      style[v0 * 3 + 1] = r.flowSpeed;
-      style[v0 * 3 + 2] = r.dashMode;
-      style[v1 * 3] = r.opacity;
-      style[v1 * 3 + 1] = r.flowSpeed;
-      style[v1 * 3 + 2] = r.dashMode;
-
-      if (k > 0) {
-        const p0 = baseVert + (k - 1) * 2;
-        const p1 = p0 + 1;
-        idx[iCursor++] = p0;
-        idx[iCursor++] = p1;
-        idx[iCursor++] = v0;
-        idx[iCursor++] = p1;
-        idx[iCursor++] = v1;
-        idx[iCursor++] = v0;
-      }
-      vCursor += 2;
-    }
-  }
-  return { pos, uv, col, style, idx };
-}
-
-function buildHoloFillMeshData(
-  fills: readonly CommandHoloFillMesh[],
-  heights: ArrayLike<number>,
-  ramps: ArrayLike<number>,
-  mapWidth: number,
-  mapHeight: number,
-  tempColor: THREE.Color,
-): {
-  pos: Float32Array;
-  local: Float32Array;
-  edge: Float32Array;
-  col: Float32Array;
-  op: Float32Array;
-  mode: Float32Array;
-  idx: Uint32Array;
-} {
-  let vertTotal = 0;
-  let idxTotal = 0;
-  for (const f of fills) {
-    vertTotal += f.verts.length;
-    idxTotal += f.indices.length;
-  }
-  const pos = new Float32Array(vertTotal * 3);
-  const local = new Float32Array(vertTotal * 2);
-  const edge = new Float32Array(vertTotal);
-  const col = new Float32Array(vertTotal * 3);
-  const op = new Float32Array(vertTotal);
-  const mode = new Float32Array(vertTotal);
-  const idx = new Uint32Array(idxTotal);
-
-  let vCursor = 0;
-  let iCursor = 0;
-  for (const f of fills) {
-    tempColor.set(f.color);
-    const cr = tempColor.r;
-    const cg = tempColor.g;
-    const cb = tempColor.b;
-    const baseVert = vCursor;
-    for (const v of f.verts) {
-      const y = terrainY(heights, mapWidth, mapHeight, v.x, v.y, ramps) + OVERLAY_Y.commandSwath;
-      pos[vCursor * 3] = v.x;
-      pos[vCursor * 3 + 1] = y;
-      pos[vCursor * 3 + 2] = v.y;
-      local[vCursor * 2] = v.localX;
-      local[vCursor * 2 + 1] = v.localY;
-      edge[vCursor] = v.edge;
-      col[vCursor * 3] = cr;
-      col[vCursor * 3 + 1] = cg;
-      col[vCursor * 3 + 2] = cb;
-      op[vCursor] = f.opacity;
-      mode[vCursor] = f.mode;
-      vCursor += 1;
-    }
-    for (const ii of f.indices) {
-      idx[iCursor++] = baseVert + ii;
-    }
-  }
-  return { pos, local, edge, col, op, mode, idx };
-}
-
 export function CommandOrderLayer({ ctx }: SceneLayerProps) {
   const { client, db, heights } = ctx;
   const { width: mapWidth, height: mapHeight, ramps } = ctx.map.grid;
@@ -284,8 +134,8 @@ export function CommandOrderLayer({ ctx }: SceneLayerProps) {
   const holoMeshRef = useRef<THREE.Mesh>(null);
   const ribbonMeshRef = useRef<THREE.Mesh>(null);
   const pipsRef = useRef<THREE.InstancedMesh>(null);
-  const holoGeoRef = useRef<THREE.BufferGeometry | null>(null);
-  const ribbonGeoRef = useRef<THREE.BufferGeometry | null>(null);
+  const holoBufRef = useRef<HoloMeshBuffer | null>(null);
+  const ribbonBufRef = useRef<RibbonMeshBuffer | null>(null);
   const labelsRef = useRef(new Map<string, LabelEntry>());
   const routeCacheRef = useRef(createCommandRouteCache());
   const writerRef = useRef(new InstanceWriter());
@@ -303,10 +153,10 @@ export function CommandOrderLayer({ ctx }: SceneLayerProps) {
     const group = groupRef.current;
     const labelMap = labelsRef.current;
     return () => {
-      holoGeoRef.current?.dispose();
-      holoGeoRef.current = null;
-      ribbonGeoRef.current?.dispose();
-      ribbonGeoRef.current = null;
+      holoBufRef.current?.geometry.dispose();
+      holoBufRef.current = null;
+      ribbonBufRef.current?.geometry.dispose();
+      ribbonBufRef.current = null;
       for (const entry of labelMap.values()) {
         group?.remove(entry.sprite);
         entry.sprite.material.dispose();
@@ -444,7 +294,10 @@ export function CommandOrderLayer({ ctx }: SceneLayerProps) {
     const tempColor = tempColorRef.current;
 
     // 1. Holographic squad footprint hulls & forward directional feather cones
-    const holoData = buildHoloFillMeshData(
+    holoBufRef.current ??= createHoloMeshBuffer();
+    const holoBuf = holoBufRef.current;
+    const holoIdxCount = writeHoloMeshBuffer(
+      holoBuf,
       out.fills,
       heights,
       ramps,
@@ -452,26 +305,14 @@ export function CommandOrderLayer({ ctx }: SceneLayerProps) {
       mapHeight,
       tempColor,
     );
-    holoGeoRef.current?.dispose();
-    if (holoData.idx.length > 0) {
-      const geo = new THREE.BufferGeometry();
-      geo.setAttribute('position', new THREE.BufferAttribute(holoData.pos, 3));
-      geo.setAttribute('aLocal', new THREE.BufferAttribute(holoData.local, 2));
-      geo.setAttribute('aEdge', new THREE.BufferAttribute(holoData.edge, 1));
-      geo.setAttribute('aColor', new THREE.BufferAttribute(holoData.col, 3));
-      geo.setAttribute('aOpacity', new THREE.BufferAttribute(holoData.op, 1));
-      geo.setAttribute('aMode', new THREE.BufferAttribute(holoData.mode, 1));
-      geo.setIndex(new THREE.BufferAttribute(holoData.idx, 1));
-      holoMesh.geometry = geo;
-      holoGeoRef.current = geo;
-      holoMesh.visible = true;
-    } else {
-      holoGeoRef.current = null;
-      holoMesh.visible = false;
-    }
+    bindHoloMeshBuffer(holoMesh, holoBuf);
+    holoMesh.visible = holoIdxCount > 0;
 
     // 2. Dual-casing velocity-pulse ribbons, choke rails, guard rings & hull borders
-    const ribbonData = buildRibbonMeshData(
+    ribbonBufRef.current ??= createRibbonMeshBuffer();
+    const ribbonBuf = ribbonBufRef.current;
+    const ribbonIdxCount = writeRibbonMeshBuffer(
+      ribbonBuf,
       out.ribbons,
       heights,
       ramps,
@@ -479,21 +320,8 @@ export function CommandOrderLayer({ ctx }: SceneLayerProps) {
       mapHeight,
       tempColor,
     );
-    ribbonGeoRef.current?.dispose();
-    if (ribbonData.idx.length > 0) {
-      const geo = new THREE.BufferGeometry();
-      geo.setAttribute('position', new THREE.BufferAttribute(ribbonData.pos, 3));
-      geo.setAttribute('aUv', new THREE.BufferAttribute(ribbonData.uv, 2));
-      geo.setAttribute('aColor', new THREE.BufferAttribute(ribbonData.col, 3));
-      geo.setAttribute('aStyle', new THREE.BufferAttribute(ribbonData.style, 3));
-      geo.setIndex(new THREE.BufferAttribute(ribbonData.idx, 1));
-      ribbonMesh.geometry = geo;
-      ribbonGeoRef.current = geo;
-      ribbonMesh.visible = true;
-    } else {
-      ribbonGeoRef.current = null;
-      ribbonMesh.visible = false;
-    }
+    bindRibbonMeshBuffer(ribbonMesh, ribbonBuf);
+    ribbonMesh.visible = ribbonIdxCount > 0;
 
     // 3. Instanced micro-echelon density constellation pips
     const aPipStyle = pipsMesh.geometry.getAttribute('aStyle');

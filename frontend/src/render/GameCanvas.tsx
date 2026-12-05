@@ -32,6 +32,7 @@ import { OVERLAY_Y } from './overlay-elevation';
 import type { SceneContext, SceneLayerDef } from './scene';
 import { createFogUniforms } from './shaders';
 import { makeDispatch } from './input-dispatch';
+import { RenderWatchdogBridge } from './RenderWatchdogBridge';
 import {
   isSoftwareRenderer,
   PostEffects,
@@ -473,6 +474,7 @@ export function GameCanvas({
           onLost={handleContextLost}
           onRestored={handleContextRestored}
         />
+        {!isCaptureMode() && <RenderWatchdogBridge contextLostRef={contextLostRef} />}
         <SceneLighting ctx={ctx} />
         {perfProbe && <PerfProbe />}
         {ready && <ThemeBackground ctx={ctx} />}

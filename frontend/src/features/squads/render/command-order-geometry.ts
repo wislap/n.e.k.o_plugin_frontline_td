@@ -67,13 +67,7 @@ import {
   type UnitDenseInfo,
 } from './command-order-route';
 
-export {
-  createCommandRouteCache,
-  type CommandHoloFillMesh,
-  type CommandOverlayOutput,
-  type CommandRibbonPolyline,
-  type CommandWorldLabel,
-};
+export { createCommandRouteCache, type CommandOverlayOutput, type CommandWorldLabel };
 
 const DEFAULT_UNIT_SPEED = 0.125; // cells/tick = 2.5 cells/s
 

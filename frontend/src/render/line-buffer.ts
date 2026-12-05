@@ -67,10 +67,20 @@ export function ensureLineCapacity(buf: LineBuffer, vertices: number): void {
   while (capacity < vertices) {
     capacity *= 2;
   }
+  const prevPositions = buf.positions;
+  const prevColors = buf.colors;
+  const prevLineDistances = buf.lineDistances;
   buf.geometry.dispose();
   buf.positions = new Float32Array(capacity * 3);
+  buf.positions.set(prevPositions);
   buf.colors = buf.colors === null ? null : new Float32Array(capacity * 3);
+  if (buf.colors !== null && prevColors !== null) {
+    buf.colors.set(prevColors);
+  }
   buf.lineDistances = buf.lineDistances === null ? null : new Float32Array(capacity);
+  if (buf.lineDistances !== null && prevLineDistances !== null) {
+    buf.lineDistances.set(prevLineDistances);
+  }
   buf.capacity = capacity;
   installAttributes(buf);
 }

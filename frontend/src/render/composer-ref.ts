@@ -51,6 +51,21 @@ export function syncActiveSceneCamera(camera: THREE.Camera): void {
   }
 }
 
+/**
+ * Forces the attached EffectComposer (and any newly rebuilt passes) to apply the
+ * current active scene camera even when composer and camera references match
+ * the previous sync.
+ */
+export function resyncActiveSceneCamera(): void {
+  const composer = effectComposerRef.current;
+  const camera = activeSceneCameraRef.current;
+  if (composer !== null && camera !== null) {
+    composer.setMainCamera(camera);
+    lastSyncedComposer = composer;
+    lastSyncedCamera = camera;
+  }
+}
+
 export function setEffectComposer(composer: EffectComposer | null | undefined): void {
   const resolved = composer ?? null;
   effectComposerRef.current = resolved;

@@ -5,7 +5,7 @@
 // The look is calibrated without tone mapping: EffectComposer forces
 // gl.toneMapping = NoToneMapping, so any renderer-level tone-mapping
 // setting is dead — keep it that way.
-import { useEffect, useMemo } from 'react';
+import { useEffect, useLayoutEffect, useMemo } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import {
   EffectComposer,
@@ -19,7 +19,7 @@ import type * as THREE from 'three';
 import { isCaptureMode } from '../../client/capture-mode';
 import { useUiStore } from '../../client/ui-store';
 import { cameraTransitionState } from '../camera-transition';
-import { getSceneCameras, setEffectComposer } from '../composer-ref';
+import { getSceneCameras, resyncActiveSceneCamera, setEffectComposer } from '../composer-ref';
 import { isSoftwareRenderer } from './software-gl';
 import { VISUAL } from './visual';
 
@@ -88,6 +88,14 @@ export function PostEffects() {
   }, [software]);
   // Debug-panel render-cost toggles (all on by default).
   const cost = useUiStore((s) => s.renderCost);
+  // EffectComposer's pass-rebuild useLayoutEffect runs before this parent
+  // useLayoutEffect and passes `cameras.persp` to new EffectPasses; resync
+  // immediately so 2D tactical mode never falls back to the perspective camera.
+  useLayoutEffect(() => {
+    if (!software) {
+      resyncActiveSceneCamera();
+    }
+  }, [software, cost.n8ao, cost.bloom, cost.smaa]);
   if (software) {
     return null;
   }

@@ -90,6 +90,24 @@ describe('line-buffer', () => {
     buf.geometry.dispose();
   });
 
+  it('preserves previously written positions, colors, and lineDistances across ensureLineCapacity', () => {
+    const buf = createLineBuffer(2, true, true);
+    buf.positions.set([1, 2, 3, 4, 5, 6]);
+    buf.colors?.set([0.1, 0.2, 0.3, 0.4, 0.5, 0.6]);
+    buf.lineDistances?.set([0, 5]);
+
+    ensureLineCapacity(buf, 4);
+
+    expect(buf.capacity).toBe(4);
+    expect(Array.from(buf.positions.slice(0, 6))).toEqual([1, 2, 3, 4, 5, 6]);
+    expect(Array.from(buf.colors?.slice(0, 6) ?? [])).toEqual([
+      0.10000000149011612, 0.20000000298023224, 0.30000001192092896, 0.4000000059604645, 0.5,
+      0.6000000238418579,
+    ]);
+    expect(Array.from(buf.lineDistances?.slice(0, 2) ?? [])).toEqual([0, 5]);
+    buf.geometry.dispose();
+  });
+
   it('disposes non-matching previous geometry in bindLineBuffer and skips when already bound', () => {
     const buf = createLineBuffer(4, false);
     const lines = new THREE.LineSegments();
