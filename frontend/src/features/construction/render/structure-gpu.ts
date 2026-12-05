@@ -27,6 +27,12 @@ import {
   type SilhouetteGeometries,
 } from './structure-geometries';
 import {
+  demolishDimFactor,
+  demolishFootprintScale,
+  demolishHeightScale,
+  demolishTintMix,
+} from './demolish-visuals';
+import {
   ACTIVE_STRUCTURE_GLYPHS,
   createGlyphMaterials,
   disposeGlyphMaterials,
@@ -43,6 +49,7 @@ const OUTPOST_TINT = 0.8;
 const RUIN_COLOR = '#3a3430';
 const RUIN_HEIGHT = 0.3;
 const AMBER_COLOR = new THREE.Color(VISUAL.markers.warn);
+const DANGER_COLOR = new THREE.Color(VISUAL.markers.danger);
 const GLYPH_OWN_COLOR = '#9be2ff';
 const GLYPH_HOSTILE_COLOR = VISUAL.markers.hostileGlyph;
 const GLYPH_ALLY_COLOR = '#8ce8b8';
@@ -308,6 +315,7 @@ export function hideAllStructureMeshes(
   crates: THREE.InstancedMesh,
   statusMesh: THREE.InstancedMesh | null,
   padMesh: THREE.InstancedMesh | null,
+  extraMeshes?: readonly (THREE.InstancedMesh | null)[],
 ): void {
   for (const s of STRUCTURE_SILHOUETTES) {
     const m = silRefs[s];
@@ -329,6 +337,13 @@ export function hideAllStructureMeshes(
   }
   if (padMesh !== null) {
     padMesh.visible = false;
+  }
+  if (extraMeshes !== undefined) {
+    for (const m of extraMeshes) {
+      if (m !== null) {
+        m.visible = false;
+      }
+    }
   }
 }
 
@@ -453,13 +468,16 @@ export function rebuildStructuresFull(
           ? RUIN_HEIGHT / full
           : state === STATE_SITE
             ? Math.max(0.15, progress)
-            : 1;
+            : state === STATE_DEMOLISHING
+              ? demolishHeightScale(progress)
+              : 1;
+      const xzScale = state === STATE_DEMOLISHING ? demolishFootprintScale(progress) : 0.92;
       const silhouette: StructureSilhouette =
         state === STATE_RUIN ? 'block' : kind.visual.silhouette;
       const silMesh = silRefs[silhouette];
       if (silMesh !== undefined && silMesh !== null) {
         const slot = silCounts[silhouette];
-        writer.set(silMesh, slot, cx, groundY, cy, w * 0.92, full * heightScale, h * 0.92);
+        writer.set(silMesh, slot, cx, groundY, cy, w * xzScale, full * heightScale, h * xzScale);
         let dim = 1;
         if (state === STATE_RUIN) {
           color.set(RUIN_COLOR);
@@ -472,7 +490,8 @@ export function rebuildStructuresFull(
           if (state === STATE_SITE) {
             dim = SITE_DARKEN + progress * (1 - SITE_DARKEN);
           } else if (state === STATE_DEMOLISHING) {
-            dim = DEMOLISH_DARKEN;
+            color.lerp(DANGER_COLOR, demolishTintMix(progress));
+            dim = demolishDimFactor(progress);
           }
           if (dim !== 1) {
             color.multiplyScalar(dim);

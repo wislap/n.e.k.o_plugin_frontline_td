@@ -77,6 +77,8 @@
       "place_hint": "点击建造 · Shift+点击蓝图 · 右键退出",
       "demolish": "拆除工具",
       "demolish_hint": "点击己方建筑或路段 · 右键退出",
+      "demolish_hover_refund": "点击拆除 · 预计回收 {{refunds}}",
+      "demolish_hover_cancel": "点击取消施工",
       "road": "道路工具",
       "road_hint": "点击延伸 · Shift+点击单选 · {{confirm}} 下单",
       "exit": "退出"

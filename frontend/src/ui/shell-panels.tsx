@@ -150,11 +150,12 @@ function GaugePanel() {
 
 // Demolish confirmation (danger) or the active secondary-tool banner
 // (mode): mutually exclusive, matching the pre-registry JSX.
-function ToolBannerPanel() {
+function ToolBannerPanel({ ctx }: HudPanelProps) {
   const { t } = useTranslation();
   const router = useIntentRouter();
   const tool = useInteractionStore((s) => s.tool);
   const demolishConfirm = useInteractionStore((s) => s.demolishConfirm);
+  const demolishHover = useInteractionStore((s) => s.demolishHover);
   const resolvedBindings = useKeybindingStore((s) => s.resolved);
   const escKey = primaryKeyForAction(resolvedBindings, 'global.escape');
   const roadConfirmKeys = formatActionKeys(resolvedBindings, 'logistics.road_confirm');
@@ -176,12 +177,29 @@ function ToolBannerPanel() {
           danger: false,
         };
       }
-      case 'demolish':
+      case 'demolish': {
+        let hint = t('hud.tool.demolish_hint');
+        if (demolishHover !== null) {
+          const refundText = demolishHover.refunds
+            .map((r) => {
+              const cargo = ctx.db.cargos.byIndex(r.cargo);
+              const cname = cargo !== undefined ? localName(cargo.id) : String(r.cargo);
+              const label = t(`cargo.${cname}`, { defaultValue: cname });
+              return `${Math.floor(r.milli / 1000)} ${label}`;
+            })
+            .filter((part) => !part.startsWith('0 '))
+            .join(', ');
+          hint =
+            refundText.length > 0
+              ? t('hud.tool.demolish_hover_refund', { refunds: refundText })
+              : t('hud.tool.demolish_hover_cancel');
+        }
         return {
           title: t('hud.tool.demolish'),
-          hint: t('hud.tool.demolish_hint'),
+          hint,
           danger: true,
         };
+      }
       case 'road':
         return {
           title: t('hud.tool.road'),

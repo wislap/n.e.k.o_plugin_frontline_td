@@ -77,6 +77,8 @@
       "place_hint": "Click build · Shift+Click blueprint · Right-click exit",
       "demolish": "Demolish tool",
       "demolish_hint": "Click own structure or road · Right-click exit",
+      "demolish_hover_refund": "Click to demolish · Salvage {{refunds}}",
+      "demolish_hover_cancel": "Click to cancel blueprint",
       "road": "Road tool",
       "road_hint": "Click extend · Shift+Click toggle · {{confirm}} confirm",
       "exit": "Exit"

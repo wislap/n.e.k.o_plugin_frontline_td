@@ -25,11 +25,17 @@ vi.mock('zustand', async () => {
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
-    t: (key: string, opts?: { reason?: string }) =>
-      opts?.reason !== undefined ? `${key}:${opts.reason}` : key,
+    t: (key: string, opts?: { reason?: string; refunds?: string }) =>
+      opts?.reason !== undefined
+        ? `${key}:${opts.reason}`
+        : opts?.refunds !== undefined
+          ? `${key}:${opts.refunds}`
+          : key,
   }),
 }));
 
+const { useInteractionStore } = await import('../client/interaction-store');
+const { loadContent } = await import('../content/index');
 const { useRuntimeStore } = await import('../client/runtime-store');
 const { useToastStore } = await import('./toast-store');
 const { IconCargo, IconKeycap } = await import('./icons');
@@ -224,5 +230,30 @@ describe('HUD icons (H-UH-08, H-UH-09)', () => {
     const keycapH = renderToStaticMarkup(<IconKeycap label="H" />);
     expect(keycapH).toContain('>H</text>');
     expect(keycapH).not.toContain('>K</text>');
+  });
+});
+
+describe('ToolBannerPanel demolish hover preview', () => {
+  it('renders salvage refund preview when hovering a demolishable structure', () => {
+    const db = loadContent();
+    const material = db.cargos.byId('frontline_td:material');
+    if (material === undefined) throw new Error('material missing');
+    useInteractionStore.getState().enterDemolish();
+    useInteractionStore
+      .getState()
+      .setDemolishHover({ handle: 12, refunds: [{ cargo: material.index, milli: 15_000 }] });
+
+    const bannerDef = SHELL_HUD_PANELS.find((p) => p.id === 'shell.toolBanner');
+    expect(bannerDef).toBeDefined();
+    if (bannerDef === undefined) return;
+    const Banner = bannerDef.Component;
+    const html = renderToStaticMarkup(
+      <IntentContext.Provider value={noopRouter}>
+        <Banner ctx={{ db } as unknown as HudContext} />
+      </IntentContext.Provider>,
+    );
+    expect(html).toContain('hud.tool.demolish_hover_refund:15 cargo.material');
+
+    useInteractionStore.getState().reset();
   });
 });

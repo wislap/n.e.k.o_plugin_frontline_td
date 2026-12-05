@@ -4,6 +4,7 @@
 import { cursorState, type GroundCursor } from '../../../client/cursor';
 import {
   useInteractionStore,
+  type DemolishHoverState,
   type GhostState,
   type SecondaryTool,
 } from '../../../client/interaction-store';
@@ -11,6 +12,7 @@ import type { SimClient } from '../../../client/sim-client';
 import type { ContentDb, ResolvedMap } from '../../../content/index';
 import type { Snapshot } from '../../../core/index';
 import { centeredFootprint, evaluatePlacement } from '../rules/index';
+import { pickDemolishableAt } from './demolish-pick';
 import { freedHandlesForSnapshot, usePausePlanStore } from './pause-plan';
 
 function sameGhost(a: GhostState | null, b: GhostState | null): boolean {
@@ -21,6 +23,27 @@ function sameGhost(a: GhostState | null, b: GhostState | null): boolean {
     return false;
   }
   return a.x === b.x && a.y === b.y && a.code === b.code;
+}
+
+function sameDemolishHover(a: DemolishHoverState | null, b: DemolishHoverState | null): boolean {
+  if (a === b) {
+    return true;
+  }
+  if (a === null || b === null) {
+    return false;
+  }
+  if (a.handle !== b.handle || a.refunds.length !== b.refunds.length) {
+    return false;
+  }
+  for (let i = 0; i < a.refunds.length; i++) {
+    if (
+      a.refunds[i]?.cargo !== b.refunds[i]?.cargo ||
+      a.refunds[i]?.milli !== b.refunds[i]?.milli
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 export function computeGhostState(
@@ -94,6 +117,14 @@ export function subscribeGhostSync({
     );
     if (!sameGhost(interaction.ghost, next)) {
       interaction.setGhost(next);
+    }
+    const ground = cursorState.ground();
+    const nextHover: DemolishHoverState | null =
+      interaction.tool.kind === 'demolish' && latest !== null && ground.valid
+        ? pickDemolishableAt(db, latest, latest.observer, ground.x, ground.y)
+        : null;
+    if (!sameDemolishHover(interaction.demolishHover, nextHover)) {
+      interaction.setDemolishHover(nextHover);
     }
   };
 

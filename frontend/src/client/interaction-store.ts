@@ -21,7 +21,7 @@ export interface GhostState {
   code: string;
 }
 
-interface DemolishHoverState {
+export interface DemolishHoverState {
   handle: number;
   refunds: readonly { cargo: number; milli: number }[];
 }

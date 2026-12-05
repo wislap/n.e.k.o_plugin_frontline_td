@@ -43,10 +43,15 @@ import {
 } from './structure-gpu';
 import { disposeSilhouetteGeometries } from './structure-geometries';
 import { renderNowMs } from '../../../client/capture-mode';
+import { useInteractionStore } from '../../../client/interaction-store';
 import { readChannel } from '../../../core/index';
+import { DemolishBurstTracker, updateDemolishOverlays } from './demolish-visuals';
 
 const ATTACH_MATERIAL = 'material';
 const YAW_EPSILON = 1e-4;
+const DEMOLISH_BAR_BG_COLOR = VISUAL.materials.structureTrim;
+const DEMOLISH_BAR_FILL_COLOR = VISUAL.markers.danger;
+const DEMOLISH_BURST_COLOR = VISUAL.markers.warn;
 
 function setInfo2dUniforms(uniforms: readonly { value: number }[], value: number): void {
   for (const u of uniforms) {
@@ -66,6 +71,11 @@ export function StructuresLayer({ ctx }: SceneLayerProps) {
   const crateRef = useRef<THREE.InstancedMesh>(null);
   const statusRef = useRef<THREE.InstancedMesh>(null);
   const padRef = useRef<THREE.InstancedMesh>(null);
+  const demolishBoxRef = useRef<THREE.InstancedMesh>(null);
+  const demolishBarBgRef = useRef<THREE.InstancedMesh>(null);
+  const demolishBarFillRef = useRef<THREE.InstancedMesh>(null);
+  const demolishBurstRef = useRef<THREE.InstancedMesh>(null);
+  const burstTrackerRef = useRef<DemolishBurstTracker | null>(null);
   // Per-silhouette aDim instanced attributes (body/trim dim factor for the
   // themed material; legacy ignores them).
   const dimAttrsRef = useRef<Partial<Record<StructureSilhouette, THREE.InstancedBufferAttribute>>>(
@@ -141,6 +151,12 @@ export function StructuresLayer({ ctx }: SceneLayerProps) {
         crates,
         statusMesh,
         padMesh,
+        [
+          demolishBoxRef.current,
+          demolishBarBgRef.current,
+          demolishBarFillRef.current,
+          demolishBurstRef.current,
+        ],
       );
       setCapacity((n + cratesN) * 2);
       return;
@@ -232,10 +248,35 @@ export function StructuresLayer({ ctx }: SceneLayerProps) {
       );
     }
 
+    const nowMs = renderNowMs();
     if (waitMesh.visible) {
-      const pulse = 0.38 + 0.3 * (0.5 + 0.5 * Math.sin(renderNowMs() / 180));
+      const pulse = 0.38 + 0.3 * (0.5 + 0.5 * Math.sin(nowMs / 180));
       setWaitingOpacity(waitMesh, pulse);
     }
+
+    burstTrackerRef.current ??= new DemolishBurstTracker();
+    const interaction = useInteractionStore.getState();
+    const hoveredHandle =
+      interaction.tool.kind === 'demolish' ? (interaction.demolishHover?.handle ?? null) : null;
+    updateDemolishOverlays(
+      {
+        boxMesh: demolishBoxRef.current,
+        barBgMesh: demolishBarBgRef.current,
+        barFillMesh: demolishBarFillRef.current,
+        burstMesh: demolishBurstRef.current,
+      },
+      burstTrackerRef.current,
+      channel,
+      heights,
+      mapWidth,
+      mapHeight,
+      db,
+      capacity,
+      glyphYawRot,
+      nowMs,
+      hoveredHandle,
+      writerRef.current,
+    );
   });
 
   return (
@@ -316,6 +357,57 @@ export function StructuresLayer({ ctx }: SceneLayerProps) {
       >
         <boxGeometry args={[1, 1, 1]} />
         <primitive object={pad.material} attach={ATTACH_MATERIAL} />
+      </instancedMesh>
+      <instancedMesh
+        key={`demolish-box-${capacity}`}
+        ref={demolishBoxRef}
+        args={[undefined, undefined, capacity]}
+        visible={false}
+        frustumCulled={false}
+        renderOrder={2}
+      >
+        <boxGeometry args={[1, 1, 1]} />
+        <meshBasicMaterial transparent opacity={0.3} depthWrite={false} toneMapped={false} />
+      </instancedMesh>
+      <instancedMesh
+        key={`demolish-bar-bg-${capacity}`}
+        ref={demolishBarBgRef}
+        args={[undefined, undefined, capacity]}
+        visible={false}
+        frustumCulled={false}
+        renderOrder={3}
+      >
+        <boxGeometry args={[1, 1, 1]} />
+        <meshBasicMaterial color={DEMOLISH_BAR_BG_COLOR} depthWrite={false} />
+      </instancedMesh>
+      <instancedMesh
+        key={`demolish-bar-fill-${capacity}`}
+        ref={demolishBarFillRef}
+        args={[undefined, undefined, capacity]}
+        visible={false}
+        frustumCulled={false}
+        renderOrder={4}
+      >
+        <boxGeometry args={[1, 1, 1]} />
+        <meshBasicMaterial color={DEMOLISH_BAR_FILL_COLOR} toneMapped={false} depthWrite={false} />
+      </instancedMesh>
+      <instancedMesh
+        key={`demolish-burst-${capacity}`}
+        ref={demolishBurstRef}
+        args={[undefined, undefined, capacity]}
+        visible={false}
+        frustumCulled={false}
+        renderOrder={2}
+      >
+        <ringGeometry args={[0.7, 1, 24]} />
+        <meshBasicMaterial
+          color={DEMOLISH_BURST_COLOR}
+          transparent
+          opacity={0.7}
+          depthWrite={false}
+          side={THREE.DoubleSide}
+          toneMapped={false}
+        />
       </instancedMesh>
     </group>
   );
