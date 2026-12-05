@@ -1,8 +1,8 @@
 // Production module: one construction-phase system converts inputs into
 // outputs inside the structure's own CargoStore via logistics intents.
 // Recipes come from the structure kind's resolved producer profile.
-import type { ContentDb } from '../../../content/index';
-import { floorDiv, MILLI, toFactionId } from '../../../core/index';
+import type { ContentDb, ResolvedStructure } from '../../../content/index';
+import { TICKS_PER_SECOND, floorDiv, MILLI, toFactionId } from '../../../core/index';
 import type { EntityId, FactionId } from '../../../core/index';
 import type { SimModule, SystemContext } from '../../../kernel/index';
 import { Faction, InWorld, OPERATIONAL_EXCLUDE, UnderConstruction } from '../../../kernel/index';
@@ -65,6 +65,88 @@ function pickUnlockedUnit(
   return null;
 }
 
+type ProducerRecipe = NonNullable<ResolvedStructure['producer']>;
+
+function effectiveRecipeTicks(recipe: ProducerRecipe, tick: number): number {
+  let timeTicks = recipe.timeTicks;
+  if (recipe.ramp !== undefined) {
+    for (const step of recipe.ramp) {
+      if (step.atTicks <= tick) {
+        timeTicks = step.timeTicks;
+      }
+    }
+  }
+  return timeTicks;
+}
+
+function hasRecipeIoReady(store: CargoRead, id: number, recipe: ProducerRecipe): boolean {
+  return (
+    recipe.inputs.every((input) => storeAmount(store, id, input.cargo) >= input.milli) &&
+    recipe.outputs.every((output) => hasExportRoom(store, id, output.cargo, output.milli))
+  );
+}
+
+// Read-only economic rate summary across all active producers of a faction.
+export function collectActiveProductionRates(
+  db: ContentDb,
+  ctx: SystemContext,
+  faction: number,
+  prodRate: number[],
+  consRate: number[],
+): void {
+  const prodR = ctx.read(Producer);
+  const store = ctx.read(CargoStore);
+  const fac = ctx.read(Faction);
+  const targetFaction = toFactionId(faction);
+  for (const id of ctx.query([Producer, InWorld, CargoStore], OPERATIONAL_EXCLUDE)) {
+    const eid = id as EntityId;
+    if ((fac.id[id] ?? 0) !== faction || ctx.isPendingDespawn(eid)) {
+      continue;
+    }
+    const kind = db.structures.byIndex(prodR.kind[id] ?? 0);
+    const recipe = kind?.producer;
+    if (recipe === undefined) {
+      continue;
+    }
+    const timeTicks = effectiveRecipeTicks(recipe, ctx.tick);
+    if (timeTicks <= 0) {
+      continue;
+    }
+    const stepWork = ctx.stat(ProductionSpeed, eid, MILLI);
+    if (stepWork <= 0) {
+      continue;
+    }
+    const total = timeTicks * MILLI;
+    const progress = prodR.progress[id] ?? 0;
+    const cycle = prodR.cycle[id] ?? 0;
+    const unitReady =
+      recipe.unitOutput === undefined ||
+      recipe.unitOutput.length === 0 ||
+      pickUnlockedUnit(db, ctx, targetFaction, recipe.unitOutput, cycle) !== null;
+    const active =
+      (progress > 0 && progress < total) ||
+      (progress === 0 && unitReady && hasRecipeIoReady(store, id, recipe));
+    if (!active) {
+      continue;
+    }
+    const denom = timeTicks * MILLI;
+    for (const input of recipe.inputs) {
+      const idx = input.cargo;
+      if (idx >= 0 && idx < consRate.length) {
+        consRate[idx] =
+          (consRate[idx] ?? 0) + Math.round((input.milli * stepWork * TICKS_PER_SECOND) / denom);
+      }
+    }
+    for (const output of recipe.outputs) {
+      const idx = output.cargo;
+      if (idx >= 0 && idx < prodRate.length) {
+        prodRate[idx] =
+          (prodRate[idx] ?? 0) + Math.round((output.milli * stepWork * TICKS_PER_SECOND) / denom);
+      }
+    }
+  }
+}
+
 export function createProductionModule(db: ContentDb): SimModule {
   return {
     id: 'frontline_td:production',
@@ -98,16 +180,7 @@ export function createProductionModule(db: ContentDb): SimModule {
             if (recipe === undefined || handle === null || kind === undefined) {
               continue;
             }
-            // Cycle length: ramp step function on match tick (latest
-            // entry with atTicks <= now wins), else recipe.timeTicks.
-            let timeTicks = recipe.timeTicks;
-            if (recipe.ramp !== undefined) {
-              for (const step of recipe.ramp) {
-                if (step.atTicks <= ctx.tick) {
-                  timeTicks = step.timeTicks;
-                }
-              }
-            }
+            const timeTicks = effectiveRecipeTicks(recipe, ctx.tick);
             const total = timeTicks * MILLI;
             const progress = prodR.progress[id] ?? 0;
             const stepWork = ctx.stat(ProductionSpeed, id as EntityId, MILLI);
@@ -127,14 +200,7 @@ export function createProductionModule(db: ContentDb): SimModule {
                   continue;
                 }
               }
-              const ready =
-                recipe.inputs.every(
-                  (input) => storeAmount(store, id, input.cargo) >= input.milli,
-                ) &&
-                recipe.outputs.every((output) =>
-                  hasExportRoom(store, id, output.cargo, output.milli),
-                );
-              if (!ready || stepWork <= 0) {
+              if (!hasRecipeIoReady(store, id, recipe) || stepWork <= 0) {
                 continue;
               }
               if (picked !== null && picked.offset > 0) {
@@ -145,6 +211,7 @@ export function createProductionModule(db: ContentDb): SimModule {
                   handle: Number(handle),
                   cargo: input.cargo,
                   amount: input.milli,
+                  source: 'production',
                 });
               }
               next = Math.min(total, stepWork);
@@ -206,14 +273,7 @@ export function createProductionModule(db: ContentDb): SimModule {
         if (recipe === undefined) {
           return null;
         }
-        let timeTicks = recipe.timeTicks;
-        if (recipe.ramp !== undefined) {
-          for (const step of recipe.ramp) {
-            if (step.atTicks <= ctx.tick) {
-              timeTicks = step.timeTicks;
-            }
-          }
-        }
+        const timeTicks = effectiveRecipeTicks(recipe, ctx.tick);
         const progress = prodR.progress[id] ?? 0;
         const unitOutput = recipe.unitOutput;
         let nextUnit: string | undefined;

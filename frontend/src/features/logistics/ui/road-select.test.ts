@@ -217,6 +217,9 @@ describe('extendRoadSelection', () => {
     const n = edges.length;
     return {
       stock: [],
+      prodRate: [],
+      consRate: [],
+      netRate: [],
       nodes: {
         handles: new Float64Array(nodeHandles),
         x: new Float32Array(nodeHandles.length),

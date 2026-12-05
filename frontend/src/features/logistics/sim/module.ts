@@ -63,6 +63,7 @@ import {
 import { isCellResupplyLive } from './cascade';
 import { buildFactionTopo } from './topology';
 import type { FactionState, LogisticsEnv } from './env';
+import type { BurstFlowLedger, ProducerFlowFn } from './flow-rates';
 import type { CargoFields, ModWriter } from './slots';
 import { sget } from './slots';
 import type { FactionTopo, TopoNode } from './topology';
@@ -86,6 +87,7 @@ export interface LogisticsOptions {
   // Injected weapon presence check (sim-registry wires combat's Weapon;
   // logistics must never import combat directly).
   hasWeapon?: (ctx: SystemContext, id: EntityId) => boolean;
+  producerFlow?: ProducerFlowFn;
   starts?: readonly LogisticsStart[];
 }
 
@@ -172,6 +174,7 @@ export function createLogisticsModule(
   const serviceNodeHandles = new Map<number, number[]>();
   let topoAllDirty = true;
   const topoDirtyFactions = new Set<number>();
+  const burstLedgers = new Map<number, BurstFlowLedger>();
   let needsPostRestoreTopo = false;
 
   let env: LogisticsEnv;
@@ -374,6 +377,7 @@ export function createLogisticsModule(
     },
     install(builder) {
       states.clear();
+      burstLedgers.clear();
       resetDerivedTopos(false);
       needsPostRestoreTopo = false;
       const cargoW: ComponentWriter<CargoFields> = builder.claimWriter(CargoStore);
@@ -429,6 +433,8 @@ export function createLogisticsModule(
         terrain,
         healthBp: options.healthBp ?? (() => 10000),
         hasWeapon: options.hasWeapon ?? (() => false),
+        producerFlow: options.producerFlow ?? (() => undefined),
+        burstLedgers,
         cargoW,
         siteW,
         lowW,
@@ -482,6 +488,7 @@ export function createLogisticsModule(
         },
         load(data) {
           states.clear();
+          burstLedgers.clear();
           const record = data as unknown as Record<string, FactionState>;
           for (const [fid, raw] of Object.entries(record)) {
             states.set(Number(fid), {

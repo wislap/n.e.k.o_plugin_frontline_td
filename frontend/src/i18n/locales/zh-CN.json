@@ -534,6 +534,7 @@
     "per_sec": "/秒",
     "rate": "{{value}}/秒",
     "column_aria": "{{cargo}}：{{amount}}",
+    "column_tooltip": "{{cargo}}：{{amount}}（产出 +{{prod}}{{perSec}}，消耗 -{{cons}}{{perSec}}）",
     "priority_prefix": "优先",
     "priorities": "优先级：{{order}}（点击交换）"
   },

@@ -18,6 +18,7 @@ import { isLiveOperationalNode } from './attach';
 import { candidateAttaches, nodeCanSupplyEnergy } from './cascade';
 import { CARGO_SLOTS, CargoStore, EMPTY_CARGO, LogisticsNode } from './components';
 import type { LogisticsEnv } from './env';
+import { computeEconomicRates } from './flow-rates';
 import { sget } from './slots';
 
 function clampI32Milli(v: number): number {
@@ -114,6 +115,16 @@ export function networkSnapshot(
   env.ensureToposHydrated(ctx);
   const state = env.stateOf(observer);
   const topo = env.topos.get(observer);
+  const { prodRate, consRate, netRate } = computeEconomicRates(
+    {
+      cargoCount: env.db.cargos.list.length,
+      cycleTicks: env.cfg.cycleTicks,
+      producerFlow: env.producerFlow,
+      burstLedgers: env.burstLedgers,
+    },
+    ctx,
+    observer,
+  );
   const priorities = [
     CARGO_CLASSES[0] as string,
     ...state.priorities.map((c) => CARGO_CLASSES[c] ?? 'reserve'),
@@ -138,6 +149,9 @@ export function networkSnapshot(
   if (topo === undefined) {
     return {
       stock: [...state.stock],
+      prodRate,
+      consRate,
+      netRate,
       nodes: {
         handles: new Float64Array(0),
         x: new Float32Array(0),
@@ -201,6 +215,9 @@ export function networkSnapshot(
   links.pathOffsets[linkCount] = off;
   return {
     stock: [...state.stock],
+    prodRate,
+    consRate,
+    netRate,
     nodes,
     links,
     unmet: [...state.unmet],

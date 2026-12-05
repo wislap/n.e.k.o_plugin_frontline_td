@@ -85,6 +85,7 @@ export type StoreTransferPayload = {
   handle: number;
   cargo: number;
   amount: number;
+  source?: 'production' | 'combat';
 };
 export const ConsumeIntent = defineIntent<StoreTransferPayload>('frontline_td:logistics.consume');
 export const DepositIntent = defineIntent<StoreTransferPayload>('frontline_td:logistics.deposit');
@@ -107,6 +108,10 @@ export interface RoadLinkKey {
 export interface LogisticsNetwork {
   // Warehouse stock in milli, by cargo index.
   stock: number[];
+  // Derived economic flow rates in milli per second, by cargo index.
+  prodRate: number[];
+  consRate: number[];
+  netRate: number[];
   nodes: {
     handles: Float64Array;
     x: Float32Array;

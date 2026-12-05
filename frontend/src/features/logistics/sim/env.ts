@@ -5,6 +5,7 @@ import type { ContentDb } from '../../../content/index';
 import type { EntityId } from '../../../core/index';
 import type { ComponentWriter, GridLayerWriter, SystemContext } from '../../../kernel/index';
 import type { TerrainApi } from '../../terrain/sim/index';
+import type { BurstFlowLedger, ProducerFlowFn } from './flow-rates';
 import type { CargoFields, ModWriter } from './slots';
 import type { FactionTopo } from './topology';
 
@@ -46,6 +47,8 @@ export interface LogisticsEnv {
   terrain: TerrainApi;
   healthBp: (ctx: SystemContext, id: EntityId) => number;
   hasWeapon: (ctx: SystemContext, id: EntityId) => boolean;
+  producerFlow: ProducerFlowFn;
+  burstLedgers: Map<number, BurstFlowLedger>;
   cargoW: ComponentWriter<CargoFields>;
   siteW: ComponentWriter<{ kind: 'u16'; converted: 'u8' }>;
   lowW: ModWriter;

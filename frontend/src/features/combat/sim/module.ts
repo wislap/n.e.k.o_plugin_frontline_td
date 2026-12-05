@@ -398,6 +398,7 @@ export function createCombatModule(options: CombatOptions = {}): CombatModule {
                 handle: Number(self),
                 cargo: costCargo,
                 amount: costAmount,
+                source: 'combat',
               });
             }
             dispatchWeaponShot({
@@ -504,6 +505,7 @@ export function createCombatModule(options: CombatOptions = {}): CombatModule {
                   handle: Number(handle),
                   cargo: energyCargo,
                   amount: drain,
+                  source: 'combat',
                 });
               }
             }

@@ -5,7 +5,7 @@
 import type { ContentDb } from '../../../content/index';
 import type { EntityHandle, EntityId } from '../../../core/index';
 import type { SimBuilder, SystemContext, WriteView } from '../../../kernel/index';
-import { UnderConstruction } from '../../../kernel/index';
+import { Faction, UnderConstruction } from '../../../kernel/index';
 import {
   CargoCapacity,
   ConsumeIntent,
@@ -17,6 +17,7 @@ import {
 import { CARGO_SLOTS, CargoStore, EMPTY_CARGO, SiteStore } from './components';
 import { syncEntityEnergyModifiers } from './cycle';
 import type { LogisticsEnv } from './env';
+import { advanceAllBurstLedgers, recordBurstConsumption } from './flow-rates';
 import { sget, sset, type CargoView } from './slots';
 
 function convertCompletedSites(
@@ -135,10 +136,13 @@ export function registerResolve(builder: SimBuilder, env: LogisticsEnv, db: Cont
     phase: 'logistics',
     reads: [ConsumeIntent, DepositIntent],
     run(ctx) {
+      advanceAllBurstLedgers(env.burstLedgers, ctx.tick);
       convertCompletedSites(ctx, env, db);
       syncCargoCapacities(ctx, env);
       env.syncServiceLayer(ctx);
       const store = ctx.write(env.cargoW);
+      const fac = ctx.read(Faction);
+      const cargoCount = db.cargos.list.length;
       const energyTouched = new Set<EntityId>();
       for (const p of ctx.read(ConsumeIntent)) {
         const id = ctx.resolve(p.handle as EntityHandle);
@@ -146,9 +150,21 @@ export function registerResolve(builder: SimBuilder, env: LogisticsEnv, db: Cont
           continue;
         }
         for (let i = 0; i < CARGO_SLOTS; i++) {
-          if (sget(store, 'cargo', i, id) === p.cargo && sget(store, 'amt', i, id) > 0) {
-            const nextAmt = Math.max(0, sget(store, 'amt', i, id) - p.amount);
+          const prevAmt = sget(store, 'amt', i, id);
+          if (sget(store, 'cargo', i, id) === p.cargo && prevAmt > 0) {
+            const nextAmt = Math.max(0, prevAmt - p.amount);
             sset(store, 'amt', i, id, nextAmt);
+            const consumed = prevAmt - nextAmt;
+            if (consumed > 0 && p.source !== 'production' && ctx.has(Faction, id)) {
+              recordBurstConsumption(
+                env.burstLedgers,
+                cargoCount,
+                fac.id[id] ?? 0,
+                ctx.tick,
+                p.cargo,
+                consumed,
+              );
+            }
             const flags = sget(store, 'flags', i, id);
             const cap = sget(store, 'cap', i, id);
             if ((flags & SLOT_EXPORT) === 0 && nextAmt < cap && sget(store, 'since', i, id) === 0) {

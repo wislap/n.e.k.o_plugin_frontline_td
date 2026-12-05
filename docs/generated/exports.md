@@ -505,6 +505,7 @@
 
 | 名称 | 种类 | 说明 |
 |---|---|---|
+| `collectActiveProductionRates` | function | Read-only economic rate summary across all active producers of a faction. |
 | `createProductionModule` | function |  |
 | `structureParts` | function |  |
 

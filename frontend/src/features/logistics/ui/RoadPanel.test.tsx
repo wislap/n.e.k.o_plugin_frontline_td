@@ -57,6 +57,9 @@ const noopRouter: IntentRouter = {
 function makeNetwork(): LogisticsNetwork {
   return {
     stock: [],
+    prodRate: [],
+    consRate: [],
+    netRate: [],
     nodes: {
       handles: Float64Array.from([1, 2]),
       x: Float32Array.from([1, 5]),

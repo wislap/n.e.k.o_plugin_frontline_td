@@ -1,12 +1,10 @@
 // Warehouse stock panel (ADR 0048, topRight): stock per cargo with
-// localized names, rolling net stock rates (/s), unmet demand/export
-// counts by reason with a one-line suggestion, and the construction ⇄
-// production priority toggle. Driven by useSnapshotValue.
-import { useCallback, useState } from 'react';
+// localized names, sim-derived net economic rates (/s) with production /
+// consumption hover breakdown, unmet demand/export counts, and the
+// construction ⇄ production priority toggle. Driven by useSnapshotValue.
 import { useTranslation } from 'react-i18next';
 import type { SnapshotPair } from '../../../client/sim-client';
 import type { HudPanelProps } from '../../../ui/hud-panels';
-import { createStockRateTracker } from '../../../client/stock-rate';
 import { useSnapshotValue } from '../../../client/use-snapshot';
 import { localName } from '../../../content/index';
 import { IconCargo, IconSwap } from '../../../ui/icons';
@@ -27,32 +25,32 @@ const POLL_MS = 500;
 interface StockSlice {
   tick: number;
   network: LogisticsNetwork | null;
-  rates: readonly number[];
 }
 
 function sameStockSlice(a: StockSlice, b: StockSlice): boolean {
   return a.tick === b.tick && a.network === b.network;
 }
 
+function selectStock(pair: SnapshotPair): StockSlice {
+  const latest = pair.latest;
+  const network = readChannel(latest, LogisticsNetworkChannel);
+  if (latest === null || network === null) {
+    return { tick: -1, network: null };
+  }
+  return { tick: latest.tick, network };
+}
+
+function formatRateValue(milliPerSec: number): string {
+  const perSec = Math.abs(milliPerSec) / 1000;
+  const rounded = perSec >= 10 ? Math.round(perSec) : Math.round(perSec * 10) / 10;
+  return rounded >= 10 || Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
+}
+
 export function StockPanel({ ctx }: HudPanelProps) {
   const { client, db } = ctx;
   const { t } = useTranslation();
-  const [tracker] = useState(() => createStockRateTracker());
 
-  const selectStock = useCallback(
-    (pair: SnapshotPair): StockSlice => {
-      const latest = pair.latest;
-      const network = readChannel(latest, LogisticsNetworkChannel);
-      if (latest === null || network === null) {
-        return { tick: -1, network: null, rates: [] };
-      }
-      const rates = tracker.sample(latest.tick, network.stock);
-      return { tick: latest.tick, network, rates };
-    },
-    [tracker],
-  );
-
-  const { network, rates } = useSnapshotValue(client, selectStock, sameStockSlice, POLL_MS);
+  const { network } = useSnapshotValue(client, selectStock, sameStockSlice, POLL_MS);
 
   if (network === null) {
     return null;
@@ -67,6 +65,7 @@ export function StockPanel({ ctx }: HudPanelProps) {
     reason,
     count: (network.unmet[i] ?? 0) + (network.unmetExport[i] ?? 0),
   })).filter((entry) => entry.reason !== 'none' && entry.count > 0);
+  const perSec = t('stock.per_sec');
 
   return (
     <TacticalPanel tone="neutral" variant="frameless" compact className={styles['panel']}>
@@ -77,13 +76,25 @@ export function StockPanel({ ctx }: HudPanelProps) {
           const cargoLabel = t(`cargo.${cargoKey}`, { defaultValue: cargoKey });
           const amount = Math.floor(milli / 1000);
           const colLabel = t('stock.column_aria', { cargo: cargoLabel, amount });
-          const rateMilli = rates[cargo] ?? 0;
+          const rateMilli = network.netRate[cargo] ?? 0;
+          const prodMilli = network.prodRate[cargo] ?? 0;
+          const consMilli = network.consRate[cargo] ?? 0;
+          const colTooltip =
+            prodMilli > 0 || consMilli > 0
+              ? t('stock.column_tooltip', {
+                  cargo: cargoLabel,
+                  amount,
+                  prod: formatRateValue(prodMilli),
+                  cons: formatRateValue(consMilli),
+                  perSec,
+                })
+              : colLabel;
           return (
             <div
               key={id}
               className={styles['row']}
               data-cargo={cargoKey}
-              title={colLabel}
+              title={colTooltip}
               aria-label={colLabel}
             >
               <div className={styles['stockPrimary']}>
@@ -93,8 +104,11 @@ export function StockPanel({ ctx }: HudPanelProps) {
               <div className={styles['rateSlot']}>
                 <RateBadge
                   milliPerSec={rateMilli}
-                  suffix={t('stock.per_sec')}
-                  className={cx(styles['rateBadge'], rateMilli === 0 && styles['rateZero'])}
+                  suffix={perSec}
+                  className={cx(
+                    styles['rateBadge'],
+                    Math.abs(rateMilli) < 50 && styles['rateZero'],
+                  )}
                 />
               </div>
             </div>

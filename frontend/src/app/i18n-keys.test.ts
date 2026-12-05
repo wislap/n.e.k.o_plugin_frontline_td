@@ -58,6 +58,7 @@ const SHARED_HUD_KEYS = [
   'build.time_sec',
   'build.demolish_btn',
   'stock.per_sec',
+  'stock.column_tooltip',
   'road.confirm_btn',
   'road.tool_btn',
   'squad.create_btn',

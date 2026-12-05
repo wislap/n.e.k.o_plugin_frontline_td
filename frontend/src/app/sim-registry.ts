@@ -25,6 +25,7 @@ import {
 import { createMovementModule } from '../features/movement/sim/index';
 import { createPathingModule } from '../features/pathing/sim/index';
 import {
+  collectActiveProductionRates,
   createProductionModule,
   structureParts as productionStructureParts,
 } from '../features/production/sim/index';
@@ -91,6 +92,9 @@ export function createSimModules(
     starts,
     healthBp: healthFraction,
     hasWeapon: (ctx, id) => ctx.has(Weapon, id),
+    producerFlow: (ctx, faction, prod, cons) => {
+      collectActiveProductionRates(db, ctx, faction, prod, cons);
+    },
   });
   terrain.api.onBlockedChange((cells, blocked) => {
     logistics.blockersChanged(cells, blocked);

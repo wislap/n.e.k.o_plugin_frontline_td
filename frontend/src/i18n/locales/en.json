@@ -534,6 +534,7 @@
     "per_sec": "/s",
     "rate": "{{value}}/s",
     "column_aria": "{{cargo}}: {{amount}}",
+    "column_tooltip": "{{cargo}}: {{amount}} (In +{{prod}}{{perSec}}, Out -{{cons}}{{perSec}})",
     "priority_prefix": "Priority",
     "priorities": "Priority: {{order}} (click to swap)"
   },
