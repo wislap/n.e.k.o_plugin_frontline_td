@@ -80,20 +80,41 @@ type RealDisplayFactory = (options: {
   reportError?: (scope: string, error: unknown) => void;
 }) => RealDisplaySdk;
 
+const HOST_DISPLAY_SDK_URL = new URL(
+  '../../../../../../static/plugin-ui-sdk/display.js',
+  import.meta.url,
+);
+
+function getBuiltinFs(): {
+  existsSync: (path: URL) => boolean;
+  readFileSync: (path: URL, encoding: 'utf8') => string;
+} {
+  const getBuiltin = (process as unknown as { getBuiltinModule?: (id: string) => unknown })
+    .getBuiltinModule;
+  if (typeof getBuiltin !== 'function') {
+    throw new Error('process.getBuiltinModule is required in Node >= 24');
+  }
+  return getBuiltin('node:fs') as {
+    existsSync: (path: URL) => boolean;
+    readFileSync: (path: URL, encoding: 'utf8') => string;
+  };
+}
+
+function hasHostDisplaySdk(): boolean {
+  return getBuiltinFs().existsSync(HOST_DISPLAY_SDK_URL);
+}
+
 function loadRealDisplayFactory(): RealDisplayFactory {
   const getBuiltin = (process as unknown as { getBuiltinModule?: (id: string) => unknown })
     .getBuiltinModule;
   if (typeof getBuiltin !== 'function') {
     throw new Error('process.getBuiltinModule is required in Node >= 24');
   }
-  const fsMod = getBuiltin('node:fs') as {
-    readFileSync: (path: URL, encoding: 'utf8') => string;
-  };
+  const fsMod = getBuiltinFs();
   const vmMod = getBuiltin('node:vm') as {
     runInThisContext: (code: string, options?: { filename?: string }) => unknown;
   };
-  const sdkUrl = new URL('../../../../../../static/plugin-ui-sdk/display.js', import.meta.url);
-  const source = fsMod.readFileSync(sdkUrl, 'utf8');
+  const source = fsMod.readFileSync(HOST_DISPLAY_SDK_URL, 'utf8');
   const wrapped = `(function () {\nconst module = { exports: {}, nekoPluginDisplayFactoryOnly: true };\n${source}\nreturn module.exports;\n})()`;
   const factory = vmMod.runInThisContext(wrapped, { filename: 'display.js' });
   if (typeof factory !== 'function') {
@@ -206,118 +227,122 @@ describe('host/display', () => {
     expect(displayState()).toEqual({ mode: 'normal', supportedModes: [] });
   });
 
-  test('contract: works end-to-end with real static/plugin-ui-sdk/display.js factory', async () => {
-    const factory = loadRealDisplayFactory();
-    const origin = 'https://host.example';
-    const messageListeners: ((event: {
-      source: unknown;
-      origin: string;
-      data: unknown;
-    }) => void)[] = [];
-    const postedToParent: unknown[] = [];
+  // Standalone plugin repo checkouts (e.g. GitHub Actions) do not include the outer N.E.K.O host checkout.
+  test.skipIf(!hasHostDisplaySdk())(
+    'contract: works end-to-end with real static/plugin-ui-sdk/display.js factory',
+    async () => {
+      const factory = loadRealDisplayFactory();
+      const origin = 'https://host.example';
+      const messageListeners: ((event: {
+        source: unknown;
+        origin: string;
+        data: unknown;
+      }) => void)[] = [];
+      const postedToParent: unknown[] = [];
 
-    const mockParent = {
-      postMessage: (msg: unknown) => {
-        postedToParent.push(msg);
-      },
-    };
-    const mockWindow: Record<string, unknown> = {
-      parent: mockParent,
-      location: { origin },
-      setTimeout,
-      addEventListener: (
-        type: string,
-        fn: (event: { source: unknown; origin: string; data: unknown }) => void,
-      ) => {
-        if (type === 'message') messageListeners.push(fn);
-      },
-    };
-    (globalThis as { window?: unknown }).window = mockWindow;
-    (globalThis as { document?: unknown }).document = { readyState: 'complete' };
-
-    const realClient = factory({ origin, reportError: () => undefined });
-    mockWindow['NekoPluginDisplay'] = realClient;
-
-    const dispatchFromParent = (data: unknown): void => {
-      for (const listener of messageListeners) {
-        listener({ source: mockParent, origin, data });
-      }
-    };
-
-    const states: DisplayState[] = [];
-    const off = onDisplayStateChange((state) => {
-      states.push(state);
-    });
-
-    // Real display.js getState() returns a Promise — displayState() stays synchronous & safe.
-    expect(displayState()).toEqual({ mode: 'normal', supportedModes: [] });
-    const initPromise = initDisplayState();
-
-    // Simulate real host handshake from static/plugin-ui-sdk/display.js.
-    dispatchFromParent({ type: 'neko-plugin-display-connect', connectionId: 'conn-1' });
-    const readyMsg = postedToParent.find(
-      (m): m is { type: string; documentId: string; connectionId: string } =>
-        typeof m === 'object' &&
-        m !== null &&
-        (m as { type?: unknown }).type === 'neko-plugin-display-ready',
-    );
-    expect(readyMsg).toBeDefined();
-    if (readyMsg === undefined) return;
-
-    dispatchFromParent({
-      type: 'neko-plugin-display-connected',
-      documentId: readyMsg.documentId,
-      connectionId: 'conn-1',
-      state: SUPPORTED_STATE,
-    });
-
-    const getStateReq = postedToParent.find(
-      (m): m is { type: string; requestId: string; method: string } =>
-        typeof m === 'object' &&
-        m !== null &&
-        (m as { method?: unknown }).method === 'display.getState',
-    );
-    expect(getStateReq).toBeDefined();
-    if (getStateReq !== undefined) {
-      dispatchFromParent({
-        type: 'neko-hosted-surface-response',
-        documentId: readyMsg.documentId,
-        connectionId: 'conn-1',
-        requestId: getStateReq.requestId,
-        ok: true,
-        result: SUPPORTED_STATE,
-      });
-    }
-
-    expect(await initPromise).toEqual(SUPPORTED_STATE);
-    expect(displayState()).toEqual(SUPPORTED_STATE);
-    expect(states).toContainEqual(SUPPORTED_STATE);
-
-    // Real requestMode() round-trip through display.js.
-    const reqPromise = requestDisplayMode('fullscreen');
-    const modeReq = postedToParent.find(
-      (m): m is { type: string; requestId: string; method: string } =>
-        typeof m === 'object' &&
-        m !== null &&
-        (m as { method?: unknown }).method === 'display.requestMode',
-    );
-    expect(modeReq).toBeDefined();
-    if (modeReq !== undefined) {
-      dispatchFromParent({
-        type: 'neko-hosted-surface-response',
-        documentId: readyMsg.documentId,
-        connectionId: 'conn-1',
-        requestId: modeReq.requestId,
-        ok: true,
-        result: {
-          status: 'applied',
-          state: { mode: 'fullscreen', supportedModes: ['fullscreen', 'focus'] },
+      const mockParent = {
+        postMessage: (msg: unknown) => {
+          postedToParent.push(msg);
         },
+      };
+      const mockWindow: Record<string, unknown> = {
+        parent: mockParent,
+        location: { origin },
+        setTimeout,
+        addEventListener: (
+          type: string,
+          fn: (event: { source: unknown; origin: string; data: unknown }) => void,
+        ) => {
+          if (type === 'message') messageListeners.push(fn);
+        },
+      };
+      (globalThis as { window?: unknown }).window = mockWindow;
+      (globalThis as { document?: unknown }).document = { readyState: 'complete' };
+
+      const realClient = factory({ origin, reportError: () => undefined });
+      mockWindow['NekoPluginDisplay'] = realClient;
+
+      const dispatchFromParent = (data: unknown): void => {
+        for (const listener of messageListeners) {
+          listener({ source: mockParent, origin, data });
+        }
+      };
+
+      const states: DisplayState[] = [];
+      const off = onDisplayStateChange((state) => {
+        states.push(state);
       });
-    }
-    const modeRes = await reqPromise;
-    expect(modeRes.status).toBe('applied');
-    expect(displayState().mode).toBe('fullscreen');
-    off();
-  });
+
+      // Real display.js getState() returns a Promise — displayState() stays synchronous & safe.
+      expect(displayState()).toEqual({ mode: 'normal', supportedModes: [] });
+      const initPromise = initDisplayState();
+
+      // Simulate real host handshake from static/plugin-ui-sdk/display.js.
+      dispatchFromParent({ type: 'neko-plugin-display-connect', connectionId: 'conn-1' });
+      const readyMsg = postedToParent.find(
+        (m): m is { type: string; documentId: string; connectionId: string } =>
+          typeof m === 'object' &&
+          m !== null &&
+          (m as { type?: unknown }).type === 'neko-plugin-display-ready',
+      );
+      expect(readyMsg).toBeDefined();
+      if (readyMsg === undefined) return;
+
+      dispatchFromParent({
+        type: 'neko-plugin-display-connected',
+        documentId: readyMsg.documentId,
+        connectionId: 'conn-1',
+        state: SUPPORTED_STATE,
+      });
+
+      const getStateReq = postedToParent.find(
+        (m): m is { type: string; requestId: string; method: string } =>
+          typeof m === 'object' &&
+          m !== null &&
+          (m as { method?: unknown }).method === 'display.getState',
+      );
+      expect(getStateReq).toBeDefined();
+      if (getStateReq !== undefined) {
+        dispatchFromParent({
+          type: 'neko-hosted-surface-response',
+          documentId: readyMsg.documentId,
+          connectionId: 'conn-1',
+          requestId: getStateReq.requestId,
+          ok: true,
+          result: SUPPORTED_STATE,
+        });
+      }
+
+      expect(await initPromise).toEqual(SUPPORTED_STATE);
+      expect(displayState()).toEqual(SUPPORTED_STATE);
+      expect(states).toContainEqual(SUPPORTED_STATE);
+
+      // Real requestMode() round-trip through display.js.
+      const reqPromise = requestDisplayMode('fullscreen');
+      const modeReq = postedToParent.find(
+        (m): m is { type: string; requestId: string; method: string } =>
+          typeof m === 'object' &&
+          m !== null &&
+          (m as { method?: unknown }).method === 'display.requestMode',
+      );
+      expect(modeReq).toBeDefined();
+      if (modeReq !== undefined) {
+        dispatchFromParent({
+          type: 'neko-hosted-surface-response',
+          documentId: readyMsg.documentId,
+          connectionId: 'conn-1',
+          requestId: modeReq.requestId,
+          ok: true,
+          result: {
+            status: 'applied',
+            state: { mode: 'fullscreen', supportedModes: ['fullscreen', 'focus'] },
+          },
+        });
+      }
+      const modeRes = await reqPromise;
+      expect(modeRes.status).toBe('applied');
+      expect(displayState().mode).toBe('fullscreen');
+      off();
+    },
+  );
 });
