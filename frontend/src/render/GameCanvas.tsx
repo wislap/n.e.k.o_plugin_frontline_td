@@ -21,15 +21,17 @@ import type { Snapshot } from '../core/index';
 import type { Intent } from '../input/intents';
 import type { PanTracker } from '../input/pan';
 import { installPointer } from '../input/pointer';
+import { prewarmBattleGroupAsync } from './battle-prewarm';
 import { CameraRig } from './camera/CameraRig';
-import { activeSceneCameraRef, effectComposerRef } from './composer-ref';
+import { activeSceneCameraRef, effectComposerRef, getSceneCameras } from './composer-ref';
 import { installGpuInstrumentation, type GpuInstrumentation } from './gpu-instrument';
 import { createCoverUniforms } from './cover-uniforms';
 import { OVERLAY_Y } from './overlay-elevation';
 import type { SceneContext, SceneLayerDef } from './scene';
 import { createFogUniforms } from './shaders';
 import { makeDispatch } from './input-dispatch';
-import { SceneLighting, ThemeBackground, VISUAL } from './theme/index';
+import { markStageBattleCompiled } from './stage-transition-state';
+import { isSoftwareRenderer, SceneLighting, ThemeBackground, VISUAL } from './theme/index';
 
 const MARKER_COLOR = VISUAL.markers.move;
 
@@ -52,6 +54,7 @@ export interface BattleSceneProps {
   // Controls visibility & lighting/camera ownership during deploy-dive / exit-rise.
   readonly visible: boolean;
   readonly contextLost: boolean;
+  readonly matchKey?: number | undefined;
 }
 
 // Capture mode (?capture=): counts rendered frames so tooling/shots.ts
@@ -330,7 +333,12 @@ export function BattleSceneContent({
   onPointerCancelReady,
   visible,
   contextLost,
+  matchKey = 0,
 }: BattleSceneProps) {
+  const gl = useThree((s) => s.gl);
+  const shadowToggle = useUiStore((s) => s.renderCost.shadows);
+  const software = useMemo(() => !isCaptureMode() && isSoftwareRenderer(gl.getContext()), [gl]);
+  const battleGroupRef = useRef<THREE.Group>(null);
   const router = useIntentRouter();
   const pointerCancelRef = useRef<(() => void) | null>(null);
   const contextLostRef = useRef(contextLost);
@@ -408,14 +416,116 @@ export function BattleSceneContent({
     [client, db, map, heights, isHostile, fogUniforms, coverUniforms],
   );
 
+  const [mountedLayerCount, setMountedLayerCount] = useState(() =>
+    visible || isCaptureMode() ? layers.length : 0,
+  );
+  const activeLayerCount =
+    visible || isCaptureMode() ? layers.length : Math.min(layers.length, mountedLayerCount);
+  const visibleLayers = useMemo(
+    () => layers.slice(0, activeLayerCount),
+    [layers, activeLayerCount],
+  );
+
+  // Stagger hidden Battle layer mounts across frames during Deploy Dive so
+  // initial React/geometry construction stays well under a 16ms frame budget.
+  useEffect(() => {
+    if (!ready || visible || isCaptureMode() || mountedLayerCount >= layers.length) {
+      return;
+    }
+    const rafId = requestAnimationFrame(() => {
+      setMountedLayerCount((prev) => {
+        if (prev >= layers.length) return prev;
+        // First two heavy layers (terrain + scatter) mount solo; remaining layers batch 3 per frame.
+        const step = prev < 2 ? 1 : 3;
+        return Math.min(layers.length, prev + step);
+      });
+    });
+    return () => {
+      cancelAnimationFrame(rafId);
+    };
+  }, [ready, visible, mountedLayerCount, layers.length]);
+
+  // Kick off early async compile as soon as TerrainMesh (index 0) mounts so
+  // ANGLE's background shader compiler starts immediately while lighter layers mount.
+  useEffect(() => {
+    if (!ready || visible || isCaptureMode() || activeLayerCount !== 1 || contextLost) {
+      return;
+    }
+    const group = battleGroupRef.current;
+    if (group === null) return;
+    const abort = new AbortController();
+    const { persp } = getSceneCameras(gl);
+    void prewarmBattleGroupAsync(gl, group, persp, {
+      theme: VISUAL,
+      shadows: shadowToggle,
+      software,
+      signal: abort.signal,
+    });
+    return () => {
+      abort.abort();
+    };
+  }, [ready, visible, activeLayerCount, contextLost, gl, shadowToggle, software]);
+
+  // Run final full-battle async prewarm two animation frames after all layers mount
+  // (giving initial useFrame passes like StructuresLayer asset binding time to settle),
+  // then mark this match compiled so StageTransitionDirector clears midpoint cleanly.
+  useEffect(() => {
+    if (!ready || activeLayerCount < layers.length || contextLost) {
+      return;
+    }
+    if (visible || isCaptureMode() || software) {
+      markStageBattleCompiled(matchKey);
+      return;
+    }
+    const group = battleGroupRef.current;
+    if (group === null) {
+      markStageBattleCompiled(matchKey);
+      return;
+    }
+    const abort = new AbortController();
+    let raf1 = 0;
+    let raf2 = 0;
+    raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => {
+        if (abort.signal.aborted) return;
+        const { persp } = getSceneCameras(gl);
+        void prewarmBattleGroupAsync(gl, group, persp, {
+          theme: VISUAL,
+          shadows: shadowToggle,
+          software,
+          signal: abort.signal,
+        }).finally(() => {
+          if (!abort.signal.aborted) {
+            markStageBattleCompiled(matchKey);
+          }
+        });
+      });
+    });
+    return () => {
+      abort.abort();
+      cancelAnimationFrame(raf1);
+      cancelAnimationFrame(raf2);
+    };
+  }, [
+    ready,
+    activeLayerCount,
+    layers.length,
+    visible,
+    contextLost,
+    gl,
+    shadowToggle,
+    software,
+    matchKey,
+  ]);
+
   return (
     <>
       {visible && <SceneLighting ctx={ctx} />}
-      <group visible={visible}>
+      <group ref={battleGroupRef} visible={visible}>
         {ready && <ThemeBackground ctx={ctx} />}
         {ready && (
           <>
-            {layers.map((layer) => (
+            {visibleLayers.map((layer) => (
               <group
                 key={layer.id}
                 visible={!hiddenLayers.has(layer.id)}

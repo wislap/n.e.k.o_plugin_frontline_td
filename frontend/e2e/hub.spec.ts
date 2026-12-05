@@ -761,3 +761,57 @@ test.describe('en-US Hub layout', () => {
     expect(failures).toEqual([]);
   });
 });
+
+test('Level-2 Hub suppresses native contextmenu outside inputs without sticking held WASD keys', async ({
+  page,
+}) => {
+  const failures = collectFailures(page);
+  await page.goto('/');
+  await enterHubFromTitle(page);
+
+  const ctxResult = await page.evaluate(() => {
+    const canvas = document.querySelector('canvas');
+    const deployBtn = document.querySelector('[data-testid="hub-deploy-btn"]');
+    const dispatchCtx = (el: Element | null) => {
+      if (el === null) return false;
+      const ev = new MouseEvent('contextmenu', {
+        bubbles: true,
+        cancelable: true,
+        button: 2,
+        clientX: 400,
+        clientY: 300,
+      });
+      el.dispatchEvent(ev);
+      return ev.defaultPrevented;
+    };
+    return {
+      canvasPrevented: dispatchCtx(canvas),
+      hudPrevented: dispatchCtx(deployBtn),
+    };
+  });
+  expect(ctxResult.canvasPrevented).toBe(true);
+  expect(ctxResult.hudPrevented).toBe(true);
+
+  // Hold W + right-drag camera + release W cleanly with zero console/page errors.
+  await page.keyboard.down('KeyW');
+  await page.mouse.move(400, 300);
+  await page.mouse.down({ button: 'right' });
+  await page.mouse.move(460, 310, { steps: 3 });
+  await page.mouse.up({ button: 'right' });
+  await page.keyboard.up('KeyW');
+
+  // Text inputs inside SaveManagerModal must still allow native right-click context menus.
+  await page.getByTestId('hub-save-btn').click();
+  const saveModal = page.getByTestId('hub-save-manager-modal');
+  await saveModal.getByRole('button', { name: '重命名' }).first().click();
+  const inputPrevented = await page.evaluate(() => {
+    const inp = document.querySelector('[data-testid="hub-save-manager-modal"] input');
+    if (inp === null) return null;
+    const ev = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 });
+    inp.dispatchEvent(ev);
+    return ev.defaultPrevented;
+  });
+  expect(inputPrevented).toBe(false);
+
+  expect(failures).toEqual([]);
+});

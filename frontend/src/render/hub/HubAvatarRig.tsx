@@ -15,7 +15,9 @@ import {
 } from '../../client/hub-stage-store';
 import { useOverlayStore } from '../../client/overlay-store';
 import { loadCustomVrm } from '../../host/vrm-storage';
+import { isTextEntryTarget } from '../../input/pan';
 import { getSceneCameras, syncActiveSceneCamera } from '../composer-ref';
+import { DIVE_MIDPOINT_RATIO, stageDiveState } from '../stage-transition-state';
 import { isSoftwareRenderer } from '../theme/software-gl';
 import { useGpuResource } from '../use-gpu-resource';
 import {
@@ -47,7 +49,6 @@ const CLIP_CROSSFADE_SEC = 0.18;
 const MOVE_ANIM_SPEED_THRESHOLD = 0.25;
 const POINTER_ORBIT_SENSITIVITY = 0.0055;
 const WHEEL_ZOOM_SENSITIVITY = 0.0025;
-const DIVE_MIDPOINT_RATIO = 0.5;
 const EXIT_RISE_START_RATIO = 0.45;
 const DIVE_END_POS: readonly [number, number, number] = [0, 1.48, 0.35];
 const DIVE_END_TARGET: readonly [number, number, number] = [
@@ -82,19 +83,6 @@ function lerp3(
   out: THREE.Vector3,
 ): void {
   out.set(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t);
-}
-
-function isTextEntryTarget(target: EventTarget | null): boolean {
-  if (target === null || typeof target !== 'object') {
-    return false;
-  }
-  const el = target as { isContentEditable?: boolean; tagName?: string };
-  return (
-    el.isContentEditable === true ||
-    el.tagName === 'INPUT' ||
-    el.tagName === 'TEXTAREA' ||
-    el.tagName === 'SELECT'
-  );
 }
 
 function syncHubCameraProjection(persp: THREE.PerspectiveCamera, aspect: number): void {
@@ -174,7 +162,7 @@ function updateHubCameraVectors(
 ): boolean {
   const { screen, transition, activeStation } = stage;
   if (transition.kind === 'deploy-dive') {
-    const rawP = clamp01((perfNowMs - transition.startedAtMs) / Math.max(1, transition.durationMs));
+    const rawP = stageDiveState.progress;
     if (rawP >= DIVE_MIDPOINT_RATIO) {
       return false;
     }
@@ -345,7 +333,28 @@ export function HubAvatarRig() {
         !useOverlayStore.getState().hasInputBlocker()
       );
     };
+    const releaseDragCapture = (): void => {
+      const activeId = dragPointerIdRef.current;
+      dragPointerIdRef.current = null;
+      if (activeId !== null) {
+        try {
+          if (dom.hasPointerCapture(activeId)) {
+            dom.releasePointerCapture(activeId);
+          }
+        } catch {
+          // Ignore synthetic or already-released captures.
+        }
+      }
+    };
+    const clearInput = (): void => {
+      keysHeldRef.current.clear();
+      releaseDragCapture();
+    };
     const onKeyDown = (ev: KeyboardEvent): void => {
+      if (ev.code === 'ContextMenu' || ev.key === 'Meta') {
+        clearInput();
+        return;
+      }
       if (
         isRoamAllowed() &&
         !isTextEntryTarget(ev.target) &&
@@ -360,17 +369,41 @@ export function HubAvatarRig() {
       keysHeldRef.current.delete(ev.code);
     };
     const onBlur = (): void => {
-      keysHeldRef.current.clear();
-      dragPointerIdRef.current = null;
+      clearInput();
+    };
+    const onVisibilityChange = (): void => {
+      if (typeof document !== 'undefined' && document.hidden) {
+        clearInput();
+      }
+    };
+    const onCanvasContextMenu = (ev: MouseEvent): void => {
+      ev.preventDefault();
+    };
+    const onWindowContextMenu = (ev: MouseEvent): void => {
+      if (!ev.defaultPrevented) {
+        clearInput();
+      }
     };
     const onPointerDown = (ev: PointerEvent): void => {
       if (isRoamAllowed() && (ev.button === 0 || ev.button === 2)) {
+        if (ev.button === 2) {
+          ev.preventDefault();
+        }
         dragPointerIdRef.current = ev.pointerId;
         dragLastPosRef.current = { x: ev.clientX, y: ev.clientY };
+        try {
+          dom.setPointerCapture(ev.pointerId);
+        } catch {
+          // Ignore synthetic pointers without active capture support.
+        }
       }
     };
     const onPointerMove = (ev: PointerEvent): void => {
-      if (dragPointerIdRef.current !== ev.pointerId || !isRoamAllowed()) return;
+      if (dragPointerIdRef.current !== ev.pointerId) return;
+      if (!isRoamAllowed() || ev.buttons === 0) {
+        releaseDragCapture();
+        return;
+      }
       const dx = ev.clientX - dragLastPosRef.current.x;
       const dy = ev.clientY - dragLastPosRef.current.y;
       dragLastPosRef.current = { x: ev.clientX, y: ev.clientY };
@@ -381,7 +414,14 @@ export function HubAvatarRig() {
       );
     };
     const onPointerUp = (ev: PointerEvent): void => {
-      if (dragPointerIdRef.current === ev.pointerId) dragPointerIdRef.current = null;
+      if (dragPointerIdRef.current === ev.pointerId) {
+        releaseDragCapture();
+      }
+    };
+    const onLostPointerCapture = (ev: PointerEvent): void => {
+      if (dragPointerIdRef.current === ev.pointerId) {
+        dragPointerIdRef.current = null;
+      }
     };
     const onWheel = (ev: WheelEvent): void => {
       if (isRoamAllowed()) {
@@ -395,7 +435,13 @@ export function HubAvatarRig() {
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
     window.addEventListener('blur', onBlur);
+    window.addEventListener('contextmenu', onWindowContextMenu);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityChange);
+    }
+    dom.addEventListener('contextmenu', onCanvasContextMenu);
     dom.addEventListener('pointerdown', onPointerDown);
+    dom.addEventListener('lostpointercapture', onLostPointerCapture);
     window.addEventListener('pointermove', onPointerMove);
     window.addEventListener('pointerup', onPointerUp);
     window.addEventListener('pointercancel', onPointerUp);
@@ -404,7 +450,13 @@ export function HubAvatarRig() {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
+      window.removeEventListener('contextmenu', onWindowContextMenu);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      }
+      dom.removeEventListener('contextmenu', onCanvasContextMenu);
       dom.removeEventListener('pointerdown', onPointerDown);
+      dom.removeEventListener('lostpointercapture', onLostPointerCapture);
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
       window.removeEventListener('pointercancel', onPointerUp);

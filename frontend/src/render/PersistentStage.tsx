@@ -15,7 +15,7 @@ import { useUiStore } from '../client/ui-store';
 import type { ContentDb, ResolvedMap } from '../content/index';
 import type { Snapshot } from '../core/index';
 import type { Intent } from '../input/intents';
-import type { PanTracker } from '../input/pan';
+import { isTextEntryTarget, type PanTracker } from '../input/pan';
 import { writeCameraTransitionState } from './camera-transition';
 import { BattleSceneContent, CaptureProbe, ContextLossBridge, PerfProbe } from './GameCanvas';
 import styles from './GameCanvas.module.css';
@@ -28,18 +28,23 @@ import {
 } from './hub/HubCommandRoom';
 import { RenderWatchdogBridge } from './RenderWatchdogBridge';
 import type { SceneLayerDef } from './scene';
+import {
+  resetStageDiveState,
+  stageDiveState,
+  stageMaterializeState,
+  stepDeployDiveProgress,
+} from './stage-transition-state';
 import { isSoftwareRenderer, PostEffects } from './theme/index';
 
+export { stageMaterializeState } from './stage-transition-state';
+
 const HUB_SKY_BG_HEX = '#b8d4f0';
-const DIVE_MIDPOINT_RATIO = 0.5;
 const DIVE_FLASH_IN_END = 0.52;
 const DIVE_FLASH_START = 0.45;
 const DIVE_FLASH_END = 0.62;
 const DIVE_MAT_START = 0.55;
 const EXIT_FLASH_END = 0.45;
 const FLASH_PEAK_OPACITY = 0.55;
-
-export const stageMaterializeState = { value: 1 };
 
 interface PersistentStageMatchProps {
   readonly matchKey: number;
@@ -222,11 +227,13 @@ function HubSceneSetup({ active }: { readonly active: boolean }) {
 }
 
 function StageTransitionDirector({
+  activeMatchKey,
   flashRef,
   onDiveMidpoint,
   onDeployDiveComplete,
   onExitRiseComplete,
 }: {
+  readonly activeMatchKey: number;
   readonly flashRef: RefObject<HTMLDivElement | null>;
   readonly onDiveMidpoint: (startedAtMs: number) => void;
   readonly onDeployDiveComplete: () => void;
@@ -235,8 +242,9 @@ function StageTransitionDirector({
   const midpointFiredRef = useRef(false);
   const completionFiredRef = useRef(false);
   const lastKeyRef = useRef('');
+  const progressRef = useRef(0);
 
-  useFrame(() => {
+  useFrame((_, delta) => {
     const { transition } = useHubStageStore.getState();
     const key =
       transition.kind === 'idle' ? 'idle' : `${transition.kind}:${transition.startedAtMs}`;
@@ -244,12 +252,30 @@ function StageTransitionDirector({
       lastKeyRef.current = key;
       midpointFiredRef.current = false;
       completionFiredRef.current = false;
+      progressRef.current = 0;
+      if (transition.kind === 'deploy-dive') {
+        resetStageDiveState(activeMatchKey);
+      }
     }
 
     if (transition.kind === 'deploy-dive') {
       const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
-      const rawP = clamp01((now - transition.startedAtMs) / Math.max(1, transition.durationMs));
-      if (rawP >= DIVE_MIDPOINT_RATIO && !midpointFiredRef.current) {
+      const elapsedWallMs = now - transition.startedAtMs;
+      const fastMode = isCaptureMode() || transition.durationMs <= 250;
+      const battleCompiled =
+        activeMatchKey >= 0 && stageDiveState.compiledMatchKey === activeMatchKey;
+      const step = stepDeployDiveProgress(
+        progressRef.current,
+        delta,
+        transition.durationMs,
+        battleCompiled,
+        elapsedWallMs,
+        fastMode,
+      );
+      progressRef.current = step.progress;
+      stageDiveState.progress = step.progress;
+      const rawP = step.progress;
+      if (step.reachedMidpoint && !midpointFiredRef.current) {
         midpointFiredRef.current = true;
         onDiveMidpoint(transition.startedAtMs);
       }
@@ -270,7 +296,7 @@ function StageTransitionDirector({
         stageMaterializeState.value = easeOutCubic((rawP - DIVE_MAT_START) / (1 - DIVE_MAT_START));
       }
 
-      if (rawP >= 1 && !completionFiredRef.current) {
+      if (step.completed && !completionFiredRef.current) {
         completionFiredRef.current = true;
         stageMaterializeState.value = 1;
         setFlashElementOpacity(flashRef.current, 0);
@@ -348,6 +374,18 @@ export function PersistentStage({
     };
   }, []);
 
+  useEffect(() => {
+    const onContextMenu = (ev: MouseEvent): void => {
+      if (!isTextEntryTarget(ev.target)) {
+        ev.preventDefault();
+      }
+    };
+    window.addEventListener('contextmenu', onContextMenu);
+    return () => {
+      window.removeEventListener('contextmenu', onContextMenu);
+    };
+  }, []);
+
   const handleContextLost = useCallback((): void => {
     contextLostRef.current = true;
     setContextLost(true);
@@ -405,6 +443,7 @@ export function PersistentStage({
         {!isCaptureMode() && <RenderWatchdogBridge contextLostRef={contextLostRef} />}
         <HubSceneSetup active={hubVisible} />
         <StageTransitionDirector
+          activeMatchKey={activeMatch?.matchKey ?? -1}
           flashRef={flashRef}
           onDiveMidpoint={handleDiveMidpoint}
           onDeployDiveComplete={onDeployDiveComplete}
@@ -426,6 +465,7 @@ export function PersistentStage({
         {activeMatch !== null && (
           <BattleSceneContent
             key={activeMatch.matchKey}
+            matchKey={activeMatch.matchKey}
             client={client}
             db={db}
             map={activeMatch.map}

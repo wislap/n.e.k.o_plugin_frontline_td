@@ -6,7 +6,7 @@ import { resolveKeybindings, type PanBindings } from './keymap';
 
 const DEFAULT_PAN_BINDINGS: PanBindings = resolveKeybindings().pan;
 
-function isTextEntryTarget(target: EventTarget | null): boolean {
+export function isTextEntryTarget(target: EventTarget | null): boolean {
   if (target === null || typeof target !== 'object') {
     return false;
   }
@@ -93,12 +93,30 @@ export function installPanTracking(
   const blur = (): void => {
     tracker.reset();
   };
+  const onContextMenu = (event: Event): void => {
+    if (!event.defaultPrevented) {
+      tracker.reset();
+    }
+  };
+  const onVisibilityChange = (): void => {
+    if (typeof document !== 'undefined' && document.hidden) {
+      tracker.reset();
+    }
+  };
   target.addEventListener('keydown', down);
   target.addEventListener('keyup', up);
   target.addEventListener('blur', blur);
+  target.addEventListener('contextmenu', onContextMenu);
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', onVisibilityChange);
+  }
   return () => {
     target.removeEventListener('keydown', down);
     target.removeEventListener('keyup', up);
     target.removeEventListener('blur', blur);
+    target.removeEventListener('contextmenu', onContextMenu);
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    }
   };
 }

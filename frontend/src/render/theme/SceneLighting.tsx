@@ -8,6 +8,7 @@ import { isCaptureMode } from '../../client/capture-mode';
 import { useUiStore } from '../../client/ui-store';
 import { cameraTransitionState } from '../camera-transition';
 import type { SceneLayerProps } from '../scene';
+import { getBattleSkyEnvTexture } from './battle-env';
 import { isSoftwareRenderer } from './software-gl';
 import { TACTICAL_BG } from './ThemeBackground';
 import { VISUAL } from './visual';
@@ -54,67 +55,18 @@ function applyRendererSettings(gl: THREE.WebGLRenderer, enableShadowMap: boolean
   };
 }
 
-// Builds the tiny gradient-sky scene the PMREM generator samples so
-// ambient light/reflections come from the theme's own sky palette.
-function buildSkyEnvScene(theme: RenderVisual): { scene: THREE.Scene; dispose: () => void } {
-  const geo = new THREE.SphereGeometry(50, 32, 16);
-  const mat = new THREE.ShaderMaterial({
-    side: THREE.BackSide,
-    uniforms: {
-      uTop: { value: new THREE.Color(theme.background.top) },
-      uHorizon: { value: new THREE.Color(theme.background.horizon) },
-      uBottom: { value: new THREE.Color(theme.background.bottom) },
-    },
-    vertexShader: `
-      varying vec3 vDir;
-      void main() {
-        vDir = normalize(position);
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-      }
-    `,
-    fragmentShader: `
-      uniform vec3 uTop;
-      uniform vec3 uHorizon;
-      uniform vec3 uBottom;
-      varying vec3 vDir;
-      void main() {
-        float h = vDir.y;
-        vec3 col = h > 0.0
-          ? mix(uHorizon, uTop, pow(min(h * 1.6, 1.0), 0.7))
-          : mix(uHorizon, uBottom, min(-h * 2.5, 1.0));
-        gl_FragColor = vec4(col, 1.0);
-      }
-    `,
-  });
-  const scene = new THREE.Scene();
-  scene.add(new THREE.Mesh(geo, mat));
-  return {
-    scene,
-    dispose: () => {
-      geo.dispose();
-      mat.dispose();
-    },
-  };
-}
-
 function applyPmremEnvironment(
   gl: THREE.WebGLRenderer,
   scene: THREE.Scene,
   theme: RenderVisual,
 ): () => void {
-  const sky = buildSkyEnvScene(theme);
-  const pmrem = new THREE.PMREMGenerator(gl);
-  const rt = pmrem.fromScene(sky.scene, 0.06);
   const prev = scene.environment;
   const prevIntensity = scene.environmentIntensity;
-  scene.environment = rt.texture;
+  scene.environment = getBattleSkyEnvTexture(gl, theme);
   scene.environmentIntensity = 1;
   return () => {
     scene.environment = prev;
     scene.environmentIntensity = prevIntensity;
-    rt.dispose();
-    pmrem.dispose();
-    sky.dispose();
   };
 }
 

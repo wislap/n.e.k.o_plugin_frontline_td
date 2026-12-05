@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createPanTracker } from './pan';
+import { createPanTracker, installPanTracking } from './pan';
 
 describe('pan tracker', () => {
   it('returns a normalized vector from held keys', () => {
@@ -52,5 +52,45 @@ describe('pan tracker', () => {
     t.handleKeyDown('KeyQ');
     t.handleKeyDown('KeyT');
     expect(t.yawDelta()).toBe(-1);
+  });
+
+  it('resets held keys on unprevented contextmenu and keeps them when prevented', () => {
+    const listeners = new Map<string, Set<(ev: Event) => void>>();
+    const mockTarget = {
+      addEventListener(type: string, fn: (ev: Event) => void) {
+        let set = listeners.get(type);
+        if (!set) {
+          set = new Set();
+          listeners.set(type, set);
+        }
+        set.add(fn);
+      },
+      removeEventListener(type: string, fn: (ev: Event) => void) {
+        listeners.get(type)?.delete(fn);
+      },
+    } as unknown as HTMLElement;
+
+    const emit = (type: string, extra: Record<string, unknown>) => {
+      const ev = { type, ...extra } as unknown as Event;
+      for (const fn of listeners.get(type) ?? []) {
+        fn(ev);
+      }
+    };
+
+    const tracker = createPanTracker();
+    const detach = installPanTracking(mockTarget, tracker);
+
+    emit('keydown', { code: 'KeyW', ctrlKey: false, metaKey: false, altKey: false, target: null });
+    expect(tracker.panVector()).toEqual({ x: 0, y: -1 });
+
+    // Prevented contextmenu preserves held WASD movement (orbit drag while walking).
+    emit('contextmenu', { defaultPrevented: true });
+    expect(tracker.panVector()).toEqual({ x: 0, y: -1 });
+
+    // Unprevented native contextmenu clears held keys so WASD never sticks.
+    emit('contextmenu', { defaultPrevented: false });
+    expect(tracker.panVector()).toEqual({ x: 0, y: 0 });
+
+    detach();
   });
 });
