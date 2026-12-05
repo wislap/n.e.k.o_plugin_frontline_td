@@ -46,6 +46,7 @@ function stubLogistics(): LogisticsModule {
     energyBp: () => 0xffff,
     covered: () => false,
     linkPath: () => null,
+    hadInterceptedLink: () => false,
     blockersChanged() {},
   } as unknown as LogisticsModule;
 }

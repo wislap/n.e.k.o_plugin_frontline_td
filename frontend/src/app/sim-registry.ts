@@ -4,7 +4,9 @@
 import type { ContentDb } from '../content/index';
 import type { ResolvedMap } from '../content/index';
 import type { EntityId } from '../core/index';
+import { DOMAIN_GROUND } from '../features/combat/protocol';
 import {
+  Targetable,
   Weapon,
   createCombatModule,
   healthFraction,
@@ -140,8 +142,20 @@ export function createSimModules(
   // 'cleanup', movement.release_dead and construction.free_dead read
   // combat.died and enqueue their structural ops before combat.despawn's
   // mass despawn (despawn order sets the entity free-list and future IDs).
-  const combat = createCombatModule();
-  const capture = createCaptureModule(db, { visible: vision.api.visible });
+  const combat = createCombatModule({
+    heightAt: (x, y) => {
+      const cx = Math.floor(x);
+      const cy = Math.floor(y);
+      return terrain.api.inBounds(cx, cy) ? terrain.api.heightAt(cx, cy) : 0;
+    },
+    energyCargo: requireCargoIndex(db, 'frontline_td:energy'),
+  });
+  const capture = createCaptureModule(db, {
+    visible: vision.api.visible,
+    canCapture: (ctx, id) =>
+      !ctx.has(Targetable, id) ||
+      (ctx.read(Targetable).domain[id] ?? DOMAIN_GROUND) === DOMAIN_GROUND,
+  });
   // Squads read combat's public queries, logistics coverage and pathing;
   // they order units through movement intents only.
   const squads = createSquadsModule({

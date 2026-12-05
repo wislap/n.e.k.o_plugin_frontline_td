@@ -24,11 +24,10 @@ const TICKS = 6000; // 5 minutes
 const SAMPLE_EVERY = 20; // 1 s
 const RESUPPLY_LIMIT = 120 * TPS; // continuous resupplying budget
 
-// Golden hash (updated: Wave 1 deterministic sim fixes — symmetric diagonal
-// stepCost0, normalized approach steering, deferred GoalField eviction, and
-// assault director/logistics fixes): rule/content changes may legitimately
-// change it — update with reason.
-const GOLDEN_HASH = '2f4ca5bad6df933a';
+// Golden hash (updated: ADR 0074 — derived domain.ground tag, high-ground
+// combat range & vision bonuses on proto_01, and KPI summary counter state):
+// rule/content changes may legitimately change it — update with reason.
+const GOLDEN_HASH = '23a170491231b41c';
 
 describe('match smoke (proto_01, balanced bot vs director)', () => {
   it('plays 5 minutes: hash golden, waves launch, sane unit state', () => {

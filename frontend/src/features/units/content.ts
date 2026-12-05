@@ -16,6 +16,10 @@ export const unitSchema = s.object({
   movementClass: s.contentId(),
   // Whole hp; stored as milli hp in i32 (max 2e9 milli).
   hp: s.int({ min: 1, max: 2_000_000 }),
+  // Whole flat armor points; stored as milli armor in i32 (ADR 0074).
+  armor: s.optional(s.int({ min: 0, max: 100_000 })),
+  // Spatial layer ('ground' | 'air'); defaults to 'ground' (ADR 0074).
+  domain: s.optional(s.enumOf(['ground', 'air'] as const)),
   stores: s.optional(s.array(storeProfileSchema, { maxLength: 4 })),
   weapon: s.optional(weaponSchema),
   // Logistics interception strength in basis points applied to hostile

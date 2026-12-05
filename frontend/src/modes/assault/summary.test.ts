@@ -306,7 +306,9 @@ describe('assault summary module', () => {
       constructionsCompleted: 1,
       roadSegmentsCompleted: 2,
       lowestCoreHpBp: 10000,
+      peakUnitsAlive: 2,
       lossesByTag: {},
+      capturesByTag: tagCounts(BASE.tags),
     });
     expect(f1?.stock[localName(MATERIAL.id)]).toBe(120);
     expect(f1?.stock[localName(ENERGY.id)]).toBe(
@@ -640,5 +642,79 @@ describe('assault summary module', () => {
     expect(w.sim.probes()[`frontline_td:assault.waves.f${F2}`]).toBe(2);
     const wRestored = restoreSimulation(w.config, w.modules, w.sim.serialize());
     expect(wRestored.probes()[`frontline_td:assault.waves.f${F2}`]).toBe(2);
+  });
+
+  it('tracks powerOutEntityTicks, interceptedCycles, peakUnitsAlive across save/restore (ADR 0074)', () => {
+    const TURRET = must(DB.structures.byId('frontline_td:turret'), 'turret');
+    const RAIDER = must(DB.units.byId('frontline_td:raider'), 'raider');
+    const STATION = must(DB.structures.byId('frontline_td:station'), 'station');
+
+    // F1 has base at (2,2), station at (10,2), and an unpowered turret (0 energy)
+    // plus 2 initial robots (1 gets killed at tick 5 -> peakUnitsAlive = 2, alive = 1).
+    // F2 raider stands on the link (7, 2) to trigger link interception on cycle ticks (0, 20).
+    const w = buildTestWorld({
+      starts: [
+        {
+          faction: F1,
+          structures: [
+            { kind: BASE.index, x: 2, y: 2 },
+            { kind: STATION.index, x: 10, y: 2 },
+            { kind: TURRET.index, x: 20, y: 12 }, // far out of service coverage -> blacked out
+          ],
+          units: [{ kind: ROBOT.index, x: 3, y: 6, count: 2 }],
+        },
+        {
+          faction: F2,
+          structures: [{ kind: HIVE.index, x: 16, y: 8 }],
+          units: [{ kind: RAIDER.index, x: 7, y: 3, count: 2 }],
+        },
+      ],
+      relations: [{ a: F1, b: F2, relation: 'hostile' }],
+      timeLimitTicks: 40,
+      extraModules: [makeUnitKiller([F1], 5)],
+    });
+
+    for (let t = 0; t <= 12; t++) {
+      w.sim.step();
+    }
+    const saved = w.sim.serialize();
+    for (let t = 13; t <= 40; t++) {
+      w.sim.step();
+    }
+
+    const f1 = readChannel(w.sim.snapshot(F1), MatchSummaryChannel)?.factions.find(
+      (f) => f.faction === F1,
+    );
+    expect(f1?.peakUnitsAlive).toBe(2);
+    expect(f1?.unitsAlive).toBe(1);
+    expect(f1?.powerOutEntityTicks).toBeGreaterThan(0);
+    expect(f1?.interceptedCycles).toBeGreaterThanOrEqual(1);
+
+    const w2 = buildTestWorld({
+      starts: [
+        {
+          faction: F1,
+          structures: [
+            { kind: BASE.index, x: 2, y: 2 },
+            { kind: STATION.index, x: 10, y: 2 },
+            { kind: TURRET.index, x: 20, y: 12 },
+          ],
+          units: [{ kind: ROBOT.index, x: 3, y: 6, count: 2 }],
+        },
+        {
+          faction: F2,
+          structures: [{ kind: HIVE.index, x: 16, y: 8 }],
+          units: [{ kind: RAIDER.index, x: 7, y: 3, count: 2 }],
+        },
+      ],
+      relations: [{ a: F1, b: F2, relation: 'hostile' }],
+      timeLimitTicks: 40,
+      extraModules: [makeUnitKiller([F1], 5)],
+    });
+    const restored = restoreSimulation(w2.config, w2.modules, saved);
+    for (let t = 13; t <= 40; t++) {
+      restored.step();
+    }
+    expect(restored.hash()).toBe(w.sim.hash());
   });
 });

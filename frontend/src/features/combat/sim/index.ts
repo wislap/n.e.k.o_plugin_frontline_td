@@ -5,4 +5,4 @@ export type { CombatModule } from './module';
 // Spawn-part factories for road segments, structures, and units.
 export { roadSegmentParts, structureParts, unitParts } from './parts';
 // Combat components and FireRate stat re-exported for back-compat.
-export { FireRate, Health, Weapon } from './components';
+export { FireRate, Health, Targetable, Weapon } from './components';

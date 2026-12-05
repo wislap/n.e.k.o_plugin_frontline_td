@@ -1,7 +1,7 @@
 # 0011. 弹道与效果的组合模型
 
 - 状态：已采纳
-- 实现：部分（缺：仅 instant 交付与单体伤害；追踪/抛物线投送、地面/区域目标选择与范围/状态效果包未做）
+- 实现：已实现（注：ADR 0074 已补齐 instant/homing/ballistic 投送、minRange、AoE 溅射、targetDomains、slow/armor_shred 与 energyDrain）
 - 日期：2026-11-14
 - 决策者：wislap
 - 批次：M0 架构基线

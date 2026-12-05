@@ -8,6 +8,7 @@ construction 在下一 tick 把废墟改建为工地。不改写任何 `Faction`
 ## 公开接口
 - `sim/index.ts`：`createCaptureModule(db, options?)`，`options.visible`
   注入 `VisibilityQuery`（默认全见），占领点圆心对观察者不可见时整行从快照隐藏；
+  `options.canCapture` 可注入占领资格钩子（`app/` 绑定地面域检查以排除空中单位，ADR 0074）；
   `captureRuinParts`（经 `app/` 注入 construction 的 `ruinParts`，镜像废墟
   身份使本模块不 import construction 内部）。
 - `protocol.ts`：`CaptureSpeed`（`linear` 响应曲线，ADR 0067）；
@@ -54,3 +55,5 @@ construction 在下一 tick 把废墟改建为工地。不改写任何 `Faction`
   （全局数值管线与按结构标签缩放的 `CaptureSpeed`）。
 - [ADR 0069](../../../../docs/adr/0069-construction-lifecycle-pause-plan-rebuild-and-capture.md)
   （开局中立废墟、可配置重建起始血量与成本比例）。
+- [ADR 0074](../../../../docs/adr/0074-combat-elevation-domain-grants-and-kpi-telemetry.md)
+  （`options.canCapture` 空中单位占领排除与按标签占领计数）。

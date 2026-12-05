@@ -4,7 +4,7 @@
 import type { ContentDb, ResolvedStructure } from '../../../content/index';
 import type { EntityHandle } from '../../../core/index';
 import { MILLI } from '../../../core/index';
-import type { SimBuilder } from '../../../kernel/index';
+import type { SimBuilder, SystemContext } from '../../../kernel/index';
 import { Faction, InWorld } from '../../../kernel/index';
 import {
   ActivateCommand,
@@ -42,8 +42,10 @@ export function registerConstructionCommands(
   builder: SimBuilder,
   env: ConstructionEnv,
   db: ContentDb,
+  syncGrants?: (ctx: SystemContext) => void,
 ): void {
   builder.command(PlaceCommand, (ctx, payload, issuer) => {
+    syncGrants?.(ctx);
     const kind = db.structures.byId(payload.kind);
     if (kind === undefined || kind.build === undefined) {
       ctx.reject('not_buildable');
@@ -124,6 +126,7 @@ export function registerConstructionCommands(
   });
 
   builder.command(ActivateCommand, (ctx, payload, issuer) => {
+    syncGrants?.(ctx);
     const bp = ctx.read(Blueprint);
     const fac = ctx.read(Faction);
     const targets: number[] = [];

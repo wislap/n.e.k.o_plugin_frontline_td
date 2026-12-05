@@ -10,7 +10,11 @@ import { CombatDied } from '../../features/combat/protocol';
 import { healthFraction } from '../../features/combat/sim/index';
 import { ConstructionCompleted, RoadSegmentCompleted } from '../../features/construction/protocol';
 import { Core, Structure } from '../../features/construction/sim/index';
-import type { LogisticsModule } from '../../features/logistics/sim/index';
+import {
+  EnergyEmptyModifier,
+  PowerOutModifier,
+  type LogisticsModule,
+} from '../../features/logistics/sim/index';
 import { SquadsLaunched } from '../../features/squads/protocol';
 import { UnitKind } from '../../features/units/sim/index';
 import { Faction, InWorld, SubjectTags } from '../../kernel/index';
@@ -32,7 +36,11 @@ interface FactionCounters {
   capturesCompleted: number;
   constructionsCompleted: number;
   roadSegmentsCompleted: number;
+  powerOutEntityTicks: number;
+  interceptedCycles: number;
+  peakUnitsAlive: number;
   lossesByTag: Map<ContentId, number>;
+  capturesByTag: Map<ContentId, number>;
 }
 
 interface SerializedFactionCounters {
@@ -40,7 +48,11 @@ interface SerializedFactionCounters {
   capturesCompleted: number;
   constructionsCompleted: number;
   roadSegmentsCompleted: number;
+  powerOutEntityTicks?: number;
+  interceptedCycles?: number;
+  peakUnitsAlive?: number;
   lossesByTag: Record<string, number>;
+  capturesByTag?: Record<string, number>;
 }
 
 const UNENDED_SUMMARY: MatchSummary = {
@@ -56,7 +68,11 @@ function emptyCounters(): FactionCounters {
     capturesCompleted: 0,
     constructionsCompleted: 0,
     roadSegmentsCompleted: 0,
+    powerOutEntityTicks: 0,
+    interceptedCycles: 0,
+    peakUnitsAlive: 0,
     lossesByTag: new Map(),
+    capturesByTag: new Map(),
   };
 }
 
@@ -112,7 +128,11 @@ export function createAssaultSummaryModule(
                   capturesCompleted: c.capturesCompleted,
                   constructionsCompleted: c.constructionsCompleted,
                   roadSegmentsCompleted: c.roadSegmentsCompleted,
+                  powerOutEntityTicks: c.powerOutEntityTicks,
+                  interceptedCycles: c.interceptedCycles,
+                  peakUnitsAlive: c.peakUnitsAlive,
                   lossesByTag: toSortedRecord(c.lossesByTag),
+                  capturesByTag: toSortedRecord(c.capturesByTag),
                 },
               ]),
           ),
@@ -130,12 +150,20 @@ export function createAssaultSummaryModule(
             for (const [tag, count] of Object.entries(entry.lossesByTag)) {
               lossesByTag.set(tag as ContentId, count);
             }
+            const capturesByTag = new Map<ContentId, number>();
+            for (const [tag, count] of Object.entries(entry.capturesByTag ?? {})) {
+              capturesByTag.set(tag as ContentId, count);
+            }
             counters.set(Number(k), {
               wavesLaunched: entry.wavesLaunched,
               capturesCompleted: entry.capturesCompleted,
               constructionsCompleted: entry.constructionsCompleted,
               roadSegmentsCompleted: entry.roadSegmentsCompleted,
+              powerOutEntityTicks: entry.powerOutEntityTicks ?? 0,
+              interceptedCycles: entry.interceptedCycles ?? 0,
+              peakUnitsAlive: entry.peakUnitsAlive ?? 0,
               lossesByTag,
+              capturesByTag,
             });
           }
         },
@@ -160,7 +188,14 @@ export function createAssaultSummaryModule(
             ensureCounter(e.faction).wavesLaunched += 1;
           }
           for (const e of ctx.read(CaptureCompleted)) {
-            ensureCounter(e.faction).capturesCompleted += 1;
+            const c = ensureCounter(e.faction);
+            c.capturesCompleted += 1;
+            const kind = db.structures.byIndex(e.kind);
+            if (kind !== undefined) {
+              for (const tag of kind.tags) {
+                c.capturesByTag.set(tag, (c.capturesByTag.get(tag) ?? 0) + 1);
+              }
+            }
           }
           for (const e of ctx.read(ConstructionCompleted)) {
             ensureCounter(e.issuer).constructionsCompleted += 1;
@@ -177,6 +212,43 @@ export function createAssaultSummaryModule(
             for (const tag of ctx.tagsOf(id)) {
               const key = tag as ContentId;
               losses.set(key, (losses.get(key) ?? 0) + 1);
+            }
+          }
+
+          const facRead = ctx.read(Faction);
+          for (const id of ctx.query([Faction, InWorld, PowerOutModifier])) {
+            const eid = id as EntityId;
+            if (!ctx.isPendingDespawn(eid)) {
+              ensureCounter(facRead.id[eid] ?? 0).powerOutEntityTicks += 1;
+            }
+          }
+          for (const id of ctx.query([Faction, InWorld, EnergyEmptyModifier])) {
+            const eid = id as EntityId;
+            if (!ctx.isPendingDespawn(eid) && !ctx.has(PowerOutModifier, eid)) {
+              ensureCounter(facRead.id[eid] ?? 0).powerOutEntityTicks += 1;
+            }
+          }
+
+          if (ctx.tick % db.logistics.cycleTicks === 0) {
+            for (const f of ctx.factions()) {
+              if (logistics.hadInterceptedLink(f)) {
+                ensureCounter(Number(f)).interceptedCycles += 1;
+              }
+            }
+          }
+
+          const liveUnits = new Map<number, number>();
+          for (const id of ctx.query([UnitKind, Faction, InWorld])) {
+            const eid = id as EntityId;
+            if (!ctx.isPendingDespawn(eid)) {
+              const f = facRead.id[eid] ?? 0;
+              liveUnits.set(f, (liveUnits.get(f) ?? 0) + 1);
+            }
+          }
+          for (const [f, count] of liveUnits) {
+            const c = ensureCounter(f);
+            if (count > c.peakUnitsAlive) {
+              c.peakUnitsAlive = count;
             }
           }
         },
@@ -225,8 +297,12 @@ export function createAssaultSummaryModule(
             constructionsCompleted: c.constructionsCompleted,
             roadSegmentsCompleted: c.roadSegmentsCompleted,
             lowestCoreHpBp: lowestCore.get(f) ?? -1,
+            powerOutEntityTicks: c.powerOutEntityTicks,
+            interceptedCycles: c.interceptedCycles,
+            peakUnitsAlive: c.peakUnitsAlive,
             stock,
             lossesByTag: toSortedRecord(c.lossesByTag),
+            capturesByTag: toSortedRecord(c.capturesByTag),
           };
         });
 

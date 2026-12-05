@@ -42,6 +42,7 @@ import type {
 } from './env';
 import { footprintCells, loadReservations, saveReservations, setFootprintBlocked } from './env';
 import { finishDemolition, startSite } from './lifecycle';
+import { registerStructureGrants } from './grants';
 import { endProjectOfSegment, registerRoads } from './roads';
 import { buildBlocker, deliveredAllowed, spawnBlueprint, spawnRuin, spawnStructure } from './spawn';
 import { Salvage } from './components';
@@ -407,7 +408,8 @@ export function createConstructionModule(
         },
       });
 
-      registerConstructionCommands(builder, env, db);
+      const syncGrants = registerStructureGrants(builder, db);
+      registerConstructionCommands(builder, env, db, syncGrants);
       registerRoads(builder, env, db, options.healthBp);
       registerConstructionViews(builder, env, db, options.healthBp, options.visible);
     },

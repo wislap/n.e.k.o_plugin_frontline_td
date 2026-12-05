@@ -152,12 +152,14 @@ describe('loadContent', () => {
   it('derives sorted deduplicated capability tags and preserves requiresUnlock', () => {
     const baseDb = loadContent();
     expect(baseDb.units.byId('frontline_td:robot')?.tags).toEqual([
+      'frontline_td:domain.ground',
       'frontline_td:kind.unit',
       'frontline_td:move.ground',
       'frontline_td:robot',
       'frontline_td:role.combat',
     ]);
     expect(baseDb.units.byId('frontline_td:raider')?.tags).toEqual([
+      'frontline_td:domain.ground',
       'frontline_td:kind.unit',
       'frontline_td:move.ground',
       'frontline_td:raider',
@@ -165,6 +167,7 @@ describe('loadContent', () => {
       'frontline_td:role.interceptor',
     ]);
     expect(baseDb.structures.byId('frontline_td:main_base')?.tags).toEqual([
+      'frontline_td:domain.ground',
       'frontline_td:kind.structure',
       'frontline_td:main_base',
       'frontline_td:role.core',
@@ -173,6 +176,7 @@ describe('loadContent', () => {
     ]);
     expect(baseDb.structures.byId('frontline_td:turret')?.tags).toEqual([
       'frontline_td:cat.military',
+      'frontline_td:domain.ground',
       'frontline_td:kind.structure',
       'frontline_td:role.combat',
       'frontline_td:role.turret',
@@ -255,6 +259,7 @@ describe('loadContent', () => {
     expect(scout?.tags).toEqual([
       'frontline_td:aa_custom',
       'frontline_td:custom_scout',
+      'frontline_td:domain.ground',
       'frontline_td:kind.unit',
       'frontline_td:move.ground',
       'frontline_td:zz_custom',
@@ -266,6 +271,7 @@ describe('loadContent', () => {
       'frontline_td:aa_tag',
       'frontline_td:cat.logistics',
       'frontline_td:custom_node',
+      'frontline_td:domain.ground',
       'frontline_td:kind.structure',
       'frontline_td:role.logistics',
       'frontline_td:zz_tag',
@@ -653,5 +659,106 @@ describe('canyon_02 map and footprints', () => {
     // South lane: east ramp -> south of central rock ridge -> east approach -> enemy_rally.
     const southReach = bfsHeavy([{ x: 24, y: 50 }], (x, y) => !(x >= 25 && y <= 21));
     expect(southReach.has(rallyKey)).toBe(true);
+  });
+});
+
+describe('ADR 0074 content schemas (weapons, armor, domain, factionGrant)', () => {
+  it('resolves orthogonal weapon fields, unit domain/armor, and structure factionGrant', () => {
+    const db = loadContent(
+      sourceWith({
+        units: [
+          ...BASE_PACK_CONTENT.units,
+          {
+            id: contentId('frontline_td:test_gunship'),
+            speed: 4,
+            radius: 0.4,
+            movementClass: contentId('frontline_td:ground'),
+            domain: 'air',
+            hp: 80,
+            armor: 5,
+            weapon: {
+              range: 9,
+              minRange: 2,
+              damage: 18,
+              cooldown: 1.5,
+              delivery: 'ballistic',
+              projectileSpeed: 10,
+              aoeRadius: 2.5,
+              targetDomains: 'both',
+              armorPierceBp: 3000,
+              status: { kind: 'slow', duration: 2, valueBp: 4000 },
+              energyDrain: 3,
+            },
+          },
+        ],
+        structures: [
+          ...BASE_PACK_CONTENT.structures,
+          {
+            id: contentId('frontline_td:test_relay_grant'),
+            footprint: { w: 2, h: 2 },
+            visual: { height: 1 },
+            hp: 400,
+            armor: 12,
+            factionGrant: {
+              unlocks: [contentId('frontline_td:unlock.heavy')],
+              modifiers: [
+                {
+                  stat: contentId('frontline_td:production.speed'),
+                  op: 'rate_bp',
+                  value: 2000,
+                  tags: [contentId('frontline_td:kind.structure')],
+                },
+              ],
+            },
+          },
+        ],
+      }),
+    );
+
+    const gunship = db.units.byId('frontline_td:test_gunship');
+    expect(gunship?.domain).toBe('air');
+    expect(gunship?.armorMilli).toBe(5000);
+    expect(gunship?.tags).toContain('frontline_td:domain.air');
+    expect(gunship?.weapon).toMatchObject({
+      range: 9,
+      minRange: 2,
+      delivery: 'ballistic',
+      projectileCellsPerTick: 0.5,
+      aoeRadius: 2.5,
+      targetDomains: 'both',
+      armorPierceBp: 3000,
+      energyDrainMilli: 3000,
+      status: { kind: 'slow', durationTicks: 40, valueBp: 4000 },
+    });
+
+    const relay = db.structures.byId('frontline_td:test_relay_grant');
+    expect(relay?.armorMilli).toBe(12000);
+    expect(relay?.factionGrant?.unlocks).toEqual(['frontline_td:unlock.heavy']);
+    expect(relay?.factionGrant?.modifiers).toHaveLength(1);
+  });
+
+  it('rejects non-instant weapon without projectileSpeed and minRange >= range', () => {
+    expect(() =>
+      loadContent(
+        sourceWith({
+          units: [
+            {
+              id: contentId('frontline_td:bad_homing'),
+              speed: 2,
+              radius: 0.35,
+              movementClass: contentId('frontline_td:ground'),
+              hp: 50,
+              weapon: {
+                range: 5,
+                minRange: 5,
+                damage: 10,
+                cooldown: 1,
+                delivery: 'homing',
+              },
+            },
+          ],
+        }),
+      ),
+    ).toThrow(/minRange.*projectileSpeed|projectileSpeed.*minRange/s);
   });
 });

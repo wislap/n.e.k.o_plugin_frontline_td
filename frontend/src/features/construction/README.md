@@ -43,6 +43,9 @@
   直放遇 `units_in_way` 自动落等待蓝图；普通战毁留重建蓝图，`capture` 取消/战毁均变废墟。
 - 暂停期间建造/激活/取消进客户端可撤销的 `usePausePlanStore`，恢复时确定性刷出；
   建造进度受已交付材料封顶并随 `HealIntent` 升至满血，`paidCostBp` 锁定拆除返还上限。
+- 运营中（非 `UnderConstruction`）建筑的 `factionGrant` 通过单一写者域
+  `frontline_td:construction.structure_grants` 聚合进 kernel 阵营解锁与修饰符，
+  在 `PlaceCommand`/`ActivateCommand` 前即时同步，建筑损毁后立刻撤回（ADR 0074）。
 - `capture` 结构战毁生成 `Ruin`；`UpgradeLinksCommand` 逐段铺路并校验上游节点。
 
 ## 对应设计
@@ -51,5 +54,6 @@
   [ADR 0039](../../../../docs/adr/0039-vision-fog-of-war.md)、
   [ADR 0047](../../../../docs/adr/0047-component-ownership-manifest.md)、
   [ADR 0067](../../../../docs/adr/0067-global-stat-curves-modifier-and-unlock-domains.md)、
-  [ADR 0069](../../../../docs/adr/0069-construction-lifecycle-pause-plan-rebuild-and-capture.md)。
+  [ADR 0069](../../../../docs/adr/0069-construction-lifecycle-pause-plan-rebuild-and-capture.md)、
+  [ADR 0074](../../../../docs/adr/0074-combat-elevation-domain-grants-and-kpi-telemetry.md)。
 - [architecture.md §6.10](../../../../docs/design/architecture.md#610-建造)。

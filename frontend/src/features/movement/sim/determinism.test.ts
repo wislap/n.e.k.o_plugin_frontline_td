@@ -15,11 +15,11 @@ const F1 = toFactionId(1);
 const F2 = toFactionId(2);
 const TICKS = 400;
 // This world installs terrain + pathing + movement + units only. Re-derived
-// after H-MC-01/H-MC-03/H-MC-06/H-MC-12d fixes (symmetric diagonal stepCost,
-// approach-band direction normalization, horizontal bucket bounds, and per-tick
-// velocity+push clamping). Any further change to movement or serialized inputs
-// legitimately changes the hash; update it in the same commit with the reason.
-const GOLDEN_HASH = '3ebab5469f75e888';
+// after H-MC-01/H-MC-03/H-MC-06/H-MC-12d fixes and ADR 0074 (derived
+// `frontline_td:domain.ground` unit capability tag interned in SubjectTags).
+// Any further change to movement or serialized inputs legitimately changes
+// the hash; update it in the same commit with the reason.
+const GOLDEN_HASH = 'a9289511e52bea44';
 
 function makeSim() {
   const db = loadContent();

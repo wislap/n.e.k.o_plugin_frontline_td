@@ -52,14 +52,39 @@ interface ResolvedBuild {
   readonly category: BuildCategory;
 }
 
-// Damage in milli units, cooldown in ticks, cost amount in milli.
+// Damage in milli units, cooldown in ticks, cost/drain amount in milli.
 // costCargo is -1 for free weapons.
 export interface ResolvedWeapon {
   range: number;
+  minRange: number;
   damageMilli: number;
   cooldownTicks: number;
+  delivery: 'instant' | 'homing' | 'ballistic';
+  projectileCellsPerTick: number;
+  aoeRadius: number;
+  targetDomains: 'ground' | 'air' | 'both';
+  armorPierceBp: number;
+  status?: {
+    kind: 'slow' | 'armor_shred';
+    durationTicks: number;
+    valueBp: number;
+  };
+  energyDrainMilli: number;
   costCargo: number;
   costMilli: number;
+}
+
+interface ResolvedFactionGrantModifier {
+  stat: ContentId;
+  op: 'add' | 'rate_bp' | 'mult_bp';
+  value: number;
+  tags?: readonly ContentId[];
+  visibility?: 'faction' | 'all';
+}
+
+interface ResolvedFactionGrant {
+  unlocks: readonly ContentId[];
+  modifiers: readonly ResolvedFactionGrantModifier[];
 }
 
 // Inputs/outputs resolved to cargo indices and sorted by index
@@ -80,6 +105,7 @@ export interface ResolvedStructure {
   footprint: { w: number; h: number };
   core?: boolean;
   hp?: number;
+  armorMilli: number;
   build?: ResolvedBuild;
   node?: ResolvedNodeProfile;
   stores?: readonly ResolvedStoreProfile[];
@@ -87,6 +113,7 @@ export interface ResolvedStructure {
   requiresDeposit?: number;
   producer?: ResolvedProducer;
   weapon?: ResolvedWeapon;
+  factionGrant?: ResolvedFactionGrant;
   // Hostile build-exclusion radius in cells while operational.
   exclusion?: number;
   capture?: ResolvedCapture;
@@ -117,15 +144,30 @@ interface ResolvedCapture {
   rebuildCostBp: number;
 }
 
+const factionGrantModifierSchema = s.object({
+  stat: s.contentId(),
+  op: s.enumOf(['add', 'rate_bp', 'mult_bp'] as const),
+  value: s.int({ min: -1_000_000_000, max: 1_000_000_000 }),
+  tags: s.optional(s.array(s.contentId(), { maxLength: 16 })),
+  visibility: s.optional(s.enumOf(['faction', 'all'] as const)),
+});
+
+const factionGrantSchema = s.object({
+  unlocks: s.optional(s.array(s.contentId(), { maxLength: 8 })),
+  modifiers: s.optional(s.array(factionGrantModifierSchema, { maxLength: 8 })),
+});
+
 // Composite structure schema: construction base fields + logistics
 // profiles + production and combat fields.
 export const structureSchema = s.object({
   ...structureBaseFields,
+  armor: s.optional(s.int({ min: 0, max: 100_000 })),
   node: s.optional(nodeProfileSchema),
   stores: s.optional(s.array(storeProfileSchema, { maxLength: 4 })),
   producer: s.optional(producerSchema),
   weapon: s.optional(weaponSchema),
   capture: s.optional(captureProfileSchema),
+  factionGrant: s.optional(factionGrantSchema),
   ...visionFields,
   ...visionLandmarkFields,
   // Faction core structure flag — modes read it via the Core component,
@@ -136,6 +178,7 @@ export const structureSchema = s.object({
 });
 
 const TAG_KIND_STRUCTURE = contentId('frontline_td:kind.structure');
+const TAG_DOMAIN_GROUND = contentId('frontline_td:domain.ground');
 const TAG_ROLE_COMBAT = contentId('frontline_td:role.combat');
 const TAG_ROLE_TURRET = contentId('frontline_td:role.turret');
 const TAG_ROLE_LOGISTICS = contentId('frontline_td:role.logistics');
@@ -219,6 +262,13 @@ export function resolveWeapon(
   if (entry === undefined) {
     return undefined;
   }
+  const minRange = entry.minRange ?? 0;
+  if (minRange >= entry.range) {
+    errors.push(`${owner} weapon minRange (${minRange}) must be < range (${entry.range})`);
+  }
+  if (entry.delivery !== 'instant' && entry.projectileSpeed === undefined) {
+    errors.push(`${owner} weapon delivery '${entry.delivery}' requires projectileSpeed`);
+  }
   let costCargo = -1;
   let costMilli = 0;
   if (entry.cost !== undefined) {
@@ -232,11 +282,57 @@ export function resolveWeapon(
   }
   return {
     range: entry.range,
+    minRange,
     damageMilli: entry.damage * MILLI,
     cooldownTicks: Math.max(1, Math.round(entry.cooldown * TICKS_PER_SECOND)),
+    delivery: entry.delivery,
+    projectileCellsPerTick:
+      entry.delivery === 'instant' ? 0 : (entry.projectileSpeed ?? 1) / TICKS_PER_SECOND,
+    aoeRadius: entry.aoeRadius ?? 0,
+    targetDomains: entry.targetDomains ?? 'ground',
+    armorPierceBp: entry.armorPierceBp ?? 0,
+    ...(entry.status !== undefined
+      ? {
+          status: {
+            kind: entry.status.kind,
+            durationTicks: Math.max(1, Math.round(entry.status.duration * TICKS_PER_SECOND)),
+            valueBp: entry.status.valueBp,
+          },
+        }
+      : {}),
+    energyDrainMilli: entry.energyDrain !== undefined ? Math.round(entry.energyDrain * MILLI) : 0,
     costCargo,
     costMilli,
   };
+}
+
+function resolveFactionGrant(
+  id: string,
+  entry: Infer<typeof factionGrantSchema> | undefined,
+  errors: string[],
+): ResolvedFactionGrant | undefined {
+  if (entry === undefined) {
+    return undefined;
+  }
+  const unlocks = canonicalTags(entry.unlocks ?? []);
+  const modifiers: ResolvedFactionGrantModifier[] = [];
+  for (const mod of entry.modifiers ?? []) {
+    if (mod.tags !== undefined && mod.tags.length === 0) {
+      errors.push(`structures: '${id}' factionGrant modifier tags array must be non-empty`);
+      continue;
+    }
+    modifiers.push({
+      stat: mod.stat,
+      op: mod.op,
+      value: Math.trunc(mod.value),
+      ...(mod.tags !== undefined ? { tags: canonicalTags(mod.tags) } : {}),
+      ...(mod.visibility !== undefined ? { visibility: mod.visibility } : {}),
+    });
+  }
+  if (unlocks.length === 0 && modifiers.length === 0) {
+    return undefined;
+  }
+  return { unlocks, modifiers };
 }
 
 function resolveProducer(
@@ -317,9 +413,11 @@ export function resolveStructures(
         ? undefined
         : resolveProducer(entry.id, entry.producer, cargoIndex, unitIndex, errors);
     const weapon = resolveWeapon(`structures: '${entry.id}'`, entry.weapon, cargoIndex, errors);
+    const factionGrant = resolveFactionGrant(entry.id, entry.factionGrant, errors);
     const tags = canonicalTags([
       entry.id,
       TAG_KIND_STRUCTURE,
+      TAG_DOMAIN_GROUND,
       ...(build !== undefined ? [contentId(`frontline_td:cat.${build.category}`)] : []),
       ...(weapon !== undefined ? [TAG_ROLE_COMBAT, TAG_ROLE_TURRET] : []),
       ...(node !== undefined ? [TAG_ROLE_LOGISTICS] : []),
@@ -331,6 +429,7 @@ export function resolveStructures(
       id: entry.id,
       index,
       footprint: entry.footprint,
+      armorMilli: (entry.armor ?? 0) * MILLI,
       visual: {
         height: entry.visual.height,
         silhouette: entry.visual.silhouette ?? 'block',
@@ -343,6 +442,7 @@ export function resolveStructures(
       ...(requiresDeposit !== undefined ? { requiresDeposit } : {}),
       ...(producer !== undefined ? { producer } : {}),
       ...(weapon !== undefined ? { weapon } : {}),
+      ...(factionGrant !== undefined ? { factionGrant } : {}),
       ...(entry.core === true ? { core: true } : {}),
       ...(entry.exclusion !== undefined ? { exclusion: entry.exclusion } : {}),
       vision: entry.vision ?? DEFAULT_STRUCTURE_VISION_CELLS,

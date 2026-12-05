@@ -1,0 +1,142 @@
+// Combat status effects (ADR 0074): entity-level modifiers for slow and
+// armor_shred backed by StatusTimers and kernel scheduled expiration
+// effects (ADR 0021). Refreshing a debuff extends its timer without
+// premature removal by earlier scheduled effect entries.
+import type { EntityHandle, EntityId } from '../../../core/index';
+import { defineModifier } from '../../../kernel/index';
+import type { ComponentWriter, SystemContext } from '../../../kernel/index';
+import { MoveSpeed } from '../../movement/protocol';
+import { DamageTaken, STATUS_ARMOR_SHRED, STATUS_SLOW } from '../protocol';
+import { StatusTimers } from './components';
+
+export const STATUS_EXPIRE_EFFECT = 'frontline_td:combat.status_expire';
+
+export const StatusSlowModifier = defineModifier(
+  'frontline_td:combat.status_slow',
+  MoveSpeed,
+  'mult_bp',
+);
+
+export const StatusArmorShredModifier = defineModifier(
+  'frontline_td:combat.status_armor_shred',
+  DamageTaken,
+  'rate_bp',
+);
+
+export interface StatusWriters {
+  timers: ComponentWriter<{ slowUntil: 'u32'; shredUntil: 'u32' }>;
+  slow: ComponentWriter<{ value: 'i32' }>;
+  shred: ComponentWriter<{ value: 'i32' }>;
+}
+
+interface PendingTimerState {
+  slowUntil: number;
+  shredUntil: number;
+}
+
+// Tracks status components removed at the start of resolve by status_expire
+// so a same-tick re-application cleanly queues addComponent instead of
+// mutating a component about to be removed at tick end.
+export interface ResolveStatusScratch {
+  removedSlow: Set<number>;
+  removedShred: Set<number>;
+  pendingTimers: Map<number, PendingTimerState>;
+}
+
+export function createResolveStatusScratch(): ResolveStatusScratch {
+  return {
+    removedSlow: new Set(),
+    removedShred: new Set(),
+    pendingTimers: new Map(),
+  };
+}
+
+export function applyHitStatus(
+  ctx: SystemContext,
+  writers: StatusWriters,
+  scratch: ResolveStatusScratch,
+  id: EntityId,
+  handle: EntityHandle,
+  kind: number,
+  valueBp: number,
+  durationTicks: number,
+): void {
+  if (durationTicks <= 0 || valueBp <= 0) {
+    return;
+  }
+  if (kind !== STATUS_SLOW && kind !== STATUS_ARMOR_SHRED) {
+    return;
+  }
+  const until = ctx.tick + durationTicks;
+  const hasTimers = ctx.has(StatusTimers, id);
+  const timersR = ctx.read(StatusTimers);
+  const prevPending = scratch.pendingTimers.get(id);
+  let slowUntil = prevPending?.slowUntil ?? (hasTimers ? (timersR.slowUntil[id] ?? 0) : 0);
+  let shredUntil = prevPending?.shredUntil ?? (hasTimers ? (timersR.shredUntil[id] ?? 0) : 0);
+
+  if (kind === STATUS_SLOW) {
+    slowUntil = Math.max(slowUntil, until);
+    const modVal = -Math.min(10000, Math.max(0, valueBp));
+    if (ctx.has(StatusSlowModifier, id) && !scratch.removedSlow.has(id)) {
+      ctx.write(writers.slow).value[id] = modVal;
+    } else {
+      ctx.addComponent(writers.slow, handle, { value: modVal });
+    }
+  } else {
+    shredUntil = Math.max(shredUntil, until);
+    const modVal = Math.max(0, valueBp);
+    if (ctx.has(StatusArmorShredModifier, id) && !scratch.removedShred.has(id)) {
+      ctx.write(writers.shred).value[id] = modVal;
+    } else {
+      ctx.addComponent(writers.shred, handle, { value: modVal });
+    }
+  }
+
+  if (hasTimers) {
+    const tW = ctx.write(writers.timers);
+    tW.slowUntil[id] = slowUntil;
+    tW.shredUntil[id] = shredUntil;
+  } else {
+    scratch.pendingTimers.set(id, { slowUntil, shredUntil });
+    ctx.addComponent(writers.timers, handle, { slowUntil, shredUntil });
+  }
+
+  ctx.schedule(STATUS_EXPIRE_EFFECT, durationTicks, { kind }, [handle]);
+}
+
+export function expireHitStatus(
+  ctx: SystemContext,
+  writers: StatusWriters,
+  scratch: ResolveStatusScratch,
+  params: unknown,
+  handles: readonly EntityHandle[],
+): void {
+  const kind = (params as { kind?: number } | null)?.kind ?? 0;
+  const timersR = ctx.read(StatusTimers);
+  const timersW = ctx.write(writers.timers);
+  for (const h of handles) {
+    const id = ctx.resolve(h);
+    if (id === null || ctx.isPendingDespawn(id) || !ctx.has(StatusTimers, id)) {
+      continue;
+    }
+    if (kind === STATUS_SLOW) {
+      const until = timersR.slowUntil[id] ?? 0;
+      if (until > 0 && ctx.tick >= until) {
+        timersW.slowUntil[id] = 0;
+        if (ctx.has(StatusSlowModifier, id)) {
+          ctx.removeComponent(writers.slow, h);
+          scratch.removedSlow.add(id);
+        }
+      }
+    } else if (kind === STATUS_ARMOR_SHRED) {
+      const until = timersR.shredUntil[id] ?? 0;
+      if (until > 0 && ctx.tick >= until) {
+        timersW.shredUntil[id] = 0;
+        if (ctx.has(StatusArmorShredModifier, id)) {
+          ctx.removeComponent(writers.shred, h);
+          scratch.removedShred.add(id);
+        }
+      }
+    }
+  }
+}

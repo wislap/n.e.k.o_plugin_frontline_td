@@ -349,4 +349,17 @@ describe('VisionRange stat scaling', () => {
     expect(structureKinds(w.structures(F1), DEPOT.index)).toBe(0);
     expect(structureKinds(w.memory(F1), DEPOT.index)).toBe(0);
   });
+
+  it('adds high-ground vision radius bonus (+floor(h/2), cap +2) (ADR 0074)', () => {
+    const heights = new Uint8Array(W * W);
+    heights[20 * W + 20] = 6; // +2 vision bonus -> robot radius 7 + 2 = 9
+    const w = makeWorld({
+      starts: [robotStart(1, 20, 20)],
+      heights,
+    });
+    w.run(1);
+    const layer = w.layer(F1);
+    expect(layer[20 * W + 29]).toBe(2);
+    expect(layer[20 * W + 30]).toBe(0);
+  });
 });

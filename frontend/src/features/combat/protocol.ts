@@ -1,7 +1,44 @@
-// Combat protocol (ADR 0011): damage intents are emitted by the fire
-// system and read back by combat's own resolve system; events feed the
-// client (shot tracers) and the cleanup-phase death readers.
+// Combat protocol (ADR 0011, ADR 0074): damage intents are emitted by the
+// fire system and scheduled impacts and read back by combat.resolve; events
+// feed the client (shot tracers) and cleanup-phase death readers.
 import { defineEvent, defineIntent, defineStat } from '../../core/index';
+
+export const DOMAIN_GROUND = 0;
+const DOMAIN_AIR = 1;
+
+export const DOMAIN_MASK_GROUND = 1 << DOMAIN_GROUND;
+const DOMAIN_MASK_AIR = 1 << DOMAIN_AIR;
+export const DOMAIN_MASK_BOTH = DOMAIN_MASK_GROUND | DOMAIN_MASK_AIR;
+
+export const DELIVERY_INSTANT = 0;
+export const DELIVERY_HOMING = 1;
+export const DELIVERY_BALLISTIC = 2;
+
+const STATUS_NONE = 0;
+export const STATUS_SLOW = 1;
+export const STATUS_ARMOR_SHRED = 2;
+
+export function domainCodeOf(domain: 'ground' | 'air'): number {
+  return domain === 'air' ? DOMAIN_AIR : DOMAIN_GROUND;
+}
+
+export function domainMaskOf(targetDomains: 'ground' | 'air' | 'both'): number {
+  if (targetDomains === 'air') return DOMAIN_MASK_AIR;
+  if (targetDomains === 'both') return DOMAIN_MASK_BOTH;
+  return DOMAIN_MASK_GROUND;
+}
+
+export function deliveryCodeOf(delivery: 'instant' | 'homing' | 'ballistic'): number {
+  if (delivery === 'homing') return DELIVERY_HOMING;
+  if (delivery === 'ballistic') return DELIVERY_BALLISTIC;
+  return DELIVERY_INSTANT;
+}
+
+export function statusCodeOf(kind: 'slow' | 'armor_shred' | undefined): number {
+  if (kind === 'slow') return STATUS_SLOW;
+  if (kind === 'armor_shred') return STATUS_ARMOR_SHRED;
+  return STATUS_NONE;
+}
 
 // Weapon fire rate in basis points (10000 = 1.0x; linear response, floor-quantized, min 0, max 1_000_000).
 export const FireRate = defineStat('frontline_td:combat.fire_rate', {
@@ -58,8 +95,17 @@ export const MaxHealth = defineStat('frontline_td:combat.max_health', {
   displayUnit: 'milli',
 });
 
-// target = entity handle, amount = milli damage.
-export type DamagePayload = { target: number; amount: number };
+// target = entity handle, amount = milli damage; optional armor pierce,
+// status application, and target energy drain (ADR 0074).
+export type DamagePayload = {
+  target: number;
+  amount: number;
+  pierceBp?: number;
+  statusKind?: number;
+  statusValueBp?: number;
+  statusTicks?: number;
+  energyDrainMilli?: number;
+};
 // Damage intent emitted by fire systems and resolved in combat.resolve.
 export const DamageIntent = defineIntent<DamagePayload>('frontline_td:combat.damage');
 
@@ -71,7 +117,7 @@ export type HealPayload = { target: number; fromBp: number; toBp: number };
 // Bounded proportional HP gain over [fromBp, toBp] (preserves prior combat damage).
 export const HealIntent = defineIntent<HealPayload>('frontline_td:combat.heal');
 
-// Instant shot tracer endpoints and entity handles.
+// Shot tracer endpoints, entity handles, and optional delivery metadata.
 export type ShotPayload = {
   from: number;
   to: number;
@@ -79,6 +125,9 @@ export type ShotPayload = {
   y0: number;
   x1: number;
   y1: number;
+  delivery?: number;
+  flightTicks?: number;
+  aoeRadius?: number;
 };
 // Event emitted when a weapon fires (visible to all observers).
 export const CombatShot = defineEvent<ShotPayload>('frontline_td:combat.shot', 'all');

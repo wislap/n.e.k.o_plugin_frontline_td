@@ -70,8 +70,12 @@ function makeSummary(winner: number, tick: number, ended = true): MatchSummary {
     constructionsCompleted: 0,
     roadSegmentsCompleted: 0,
     lowestCoreHpBp: 0,
+    powerOutEntityTicks: 0,
+    interceptedCycles: 0,
+    peakUnitsAlive: 0,
     stock: {},
     lossesByTag: {},
+    capturesByTag: {},
   };
   return {
     ended,

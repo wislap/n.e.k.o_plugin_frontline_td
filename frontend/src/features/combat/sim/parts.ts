@@ -4,7 +4,14 @@
 import type { ResolvedStructure, ResolvedUnit, ResolvedWeapon } from '../../../content/index';
 import { floorDiv, MILLI } from '../../../core/index';
 import type { ComponentRef, SpawnInit } from '../../../kernel/index';
-import { SITE_START_HP_BP } from '../protocol';
+import {
+  DOMAIN_GROUND,
+  SITE_START_HP_BP,
+  deliveryCodeOf,
+  domainCodeOf,
+  domainMaskOf,
+  statusCodeOf,
+} from '../protocol';
 import { FREE_COST_CARGO, Health, Targetable, Weapon } from './components';
 
 type Part = readonly [ComponentRef, Record<string, number>?];
@@ -12,9 +19,19 @@ type Part = readonly [ComponentRef, Record<string, number>?];
 function weaponInit(weapon: ResolvedWeapon): Record<string, number> {
   return {
     range: weapon.range,
+    minRange: weapon.minRange,
     damage: weapon.damageMilli,
     cooldown: weapon.cooldownTicks,
     readyAt: 0,
+    delivery: deliveryCodeOf(weapon.delivery),
+    projSpeed: weapon.projectileCellsPerTick,
+    aoeRadius: weapon.aoeRadius,
+    targetDomains: domainMaskOf(weapon.targetDomains),
+    armorPierceBp: weapon.armorPierceBp,
+    statusKind: statusCodeOf(weapon.status?.kind),
+    statusValueBp: weapon.status?.valueBp ?? 0,
+    statusTicks: weapon.status?.durationTicks ?? 0,
+    energyDrainMilli: weapon.energyDrainMilli,
     costCargo: weapon.costCargo < 0 ? FREE_COST_CARGO : weapon.costCargo,
     costAmount: weapon.costMilli,
     target: 0,
@@ -26,7 +43,14 @@ export function unitParts(unit: ResolvedUnit): SpawnInit {
   const hp = unit.hp * MILLI;
   const init: Part[] = [
     [Health, { hp, max: hp, baseMax: hp }],
-    [Targetable, { radius: unit.radius }],
+    [
+      Targetable,
+      {
+        radius: unit.radius,
+        domain: domainCodeOf(unit.domain),
+        armor: unit.armorMilli,
+      },
+    ],
   ];
   if (unit.weapon !== undefined) {
     init.push([Weapon, weaponInit(unit.weapon)]);
@@ -41,7 +65,7 @@ export function roadSegmentParts(desc: { hp: number }): SpawnInit {
   const hp = desc.hp * MILLI;
   return [
     [Health, { hp, max: hp, baseMax: hp }],
-    [Targetable, { radius: 0.5 }],
+    [Targetable, { radius: 0.5, domain: DOMAIN_GROUND, armor: 0 }],
   ];
 }
 
@@ -62,7 +86,14 @@ export function structureParts(
     const hp = phase === 'site' ? Math.max(1, floorDiv(max * clampedBp, 10000)) : max;
     init.push([Health, { hp, max, baseMax: max }]);
   }
-  init.push([Targetable, { radius: Math.max(kind.footprint.w, kind.footprint.h) / 2 }]);
+  init.push([
+    Targetable,
+    {
+      radius: Math.max(kind.footprint.w, kind.footprint.h) / 2,
+      domain: DOMAIN_GROUND,
+      armor: kind.armorMilli,
+    },
+  ]);
   if (kind.weapon !== undefined) {
     init.push([Weapon, weaponInit(kind.weapon)]);
   }

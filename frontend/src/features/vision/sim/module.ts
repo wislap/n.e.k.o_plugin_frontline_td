@@ -74,7 +74,7 @@ export const structureVisionParts: StructurePartsFn = (kind, x, y) => [
 
 export function createVisionModule(
   db: ContentDb,
-  grid: { width: number; height: number },
+  grid: { width: number; height: number; heights?: Uint8Array },
   options: VisionOptions = {},
 ): { module: SimModule; api: VisionApi } {
   const omniscient = options.omniscient ?? new Set<number>();
@@ -251,14 +251,23 @@ export function createVisionModule(
             if (baseRadius <= 0) {
               continue;
             }
+            const cx = ctx.has(Position, id as EntityId) ? (pos.x[id] ?? 0) : (vis.x[id] ?? 0);
+            const cy = ctx.has(Position, id as EntityId) ? (pos.y[id] ?? 0) : (vis.y[id] ?? 0);
+            const hx = Math.floor(cx);
+            const hy = Math.floor(cy);
+            const cellH =
+              grid.heights !== undefined && inBounds(hx, hy)
+                ? (grid.heights[hy * grid.width + hx] ?? 0)
+                : 0;
+            const heightBonus = Math.min(2, Math.floor(cellH / 2));
             const r = Math.min(
-              ctx.stat(VisionRange, id as EntityId, baseRadius),
+              ctx.stat(VisionRange, id as EntityId, baseRadius + heightBonus),
               grid.width + grid.height,
             );
             sources.push({
               f: fac.id[id] ?? 0,
-              cx: ctx.has(Position, id as EntityId) ? (pos.x[id] ?? 0) : (vis.x[id] ?? 0),
-              cy: ctx.has(Position, id as EntityId) ? (pos.y[id] ?? 0) : (vis.y[id] ?? 0),
+              cx,
+              cy,
               r,
             });
           }

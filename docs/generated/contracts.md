@@ -8,6 +8,7 @@
 
 | 阶段 | 系统 | 模块 | 每 N tick | 偏移 |
 |---|---|---|---|---|
+| command | `frontline_td:construction.sync_grants` | `frontline_td:construction` | 1 | 0 |
 | orders | `frontline_td:squads.update` | `frontline_td:squads` | 1 | 0 |
 | movement | `frontline_td:movement.intents` | `frontline_td:movement` | 1 | 0 |
 | movement | `frontline_td:movement.steer` | `frontline_td:movement` | 1 | 0 |
@@ -91,6 +92,7 @@
 
 | 系统 | 阶段 | 每 N tick | 偏移 | 读取 | 发出 |
 |---|---|---|---|---|---|
+| `frontline_td:construction.sync_grants` | command | 1 | 0 | — | — |
 | `frontline_td:construction.free_dead` | cleanup | 1 | 0 | `frontline_td:combat.died` | — |
 | `frontline_td:construction.progress` | construction | 1 | 0 | — | `frontline_td:combat.heal`、`frontline_td:construction.completed` |
 | `frontline_td:construction.activate` | construction | 20 | 0 | — | — |
@@ -106,6 +108,10 @@
 - 模块状态：`frontline_td:construction.reservations`、`frontline_td:construction.road_projects`
 
 - 检查器：`frontline_td:construction`
+
+- 修饰域：`frontline_td:construction.structure_grants`
+
+- 解锁域：`frontline_td:construction.structure_grants`
 
 ### `frontline_td:units`
 
@@ -128,9 +134,11 @@
 | 系统 | 阶段 | 每 N tick | 偏移 | 读取 | 发出 |
 |---|---|---|---|---|---|
 | `frontline_td:combat.fire` | combat_intent | 1 | 0 | — | `frontline_td:combat.damage`、`frontline_td:combat.shot`、`frontline_td:logistics.consume` |
-| `frontline_td:combat.resolve` | resolve | 1 | 0 | `frontline_td:combat.damage` | `frontline_td:combat.died` |
+| `frontline_td:combat.resolve` | resolve | 1 | 0 | `frontline_td:combat.damage` | `frontline_td:combat.died`、`frontline_td:logistics.consume` |
 | `frontline_td:combat.despawn` | cleanup | 1 | 0 | `frontline_td:combat.died` | — |
 | `frontline_td:combat.heal` | capture_fog | 1 | 0 | `frontline_td:combat.heal` | — |
+
+- 延迟效果：`frontline_td:combat.impact`（发出：`frontline_td:combat.damage`）、`frontline_td:combat.status_expire`
 
 - 检查器：`frontline_td:combat`
 
@@ -209,8 +217,11 @@
 | `frontline_td:blueprint` | kind: u16、x: u16、y: u16、activated: u8、orderTick: u32、origin: u8、waitingReason: u8 | frontline_td:construction | frontline_td:construction |
 | `frontline_td:capture` | owner: u16、progress: u32、done: u8、kind: u16、x: u16、y: u16、leader: u16、contested: u8 | frontline_td:capture | frontline_td:capture |
 | `frontline_td:combat.health` | hp: i32、max: i32、baseMax: i32、syncedEpoch: u32 | frontline_td:combat | frontline_td:combat |
-| `frontline_td:combat.targetable` | radius: f64 | frontline_td:combat | — |
-| `frontline_td:combat.weapon` | range: f64、damage: i32、cooldown: u32、readyAt: u32、costCargo: u16、costAmount: i32、target: f64 | frontline_td:combat | frontline_td:combat |
+| `frontline_td:combat.status_armor_shred` | value: i32 | frontline_td:combat | frontline_td:combat |
+| `frontline_td:combat.status_slow` | value: i32 | frontline_td:combat | frontline_td:combat |
+| `frontline_td:combat.status_timers` | slowUntil: u32、shredUntil: u32 | frontline_td:combat | frontline_td:combat |
+| `frontline_td:combat.targetable` | radius: f64、domain: u8、armor: i32 | frontline_td:combat | — |
+| `frontline_td:combat.weapon` | range: f64、minRange: f64、damage: i32、cooldown: u32、readyAt: u32、delivery: u8、projSpeed: f64、aoeRadius: f64、targetDomains: u8、armorPierceBp: u16、statusKind: u8、statusValueBp: i32、statusTicks: u32、energyDrainMilli: i32、costCargo: u16、costAmount: i32、target: f64 | frontline_td:combat | frontline_td:combat |
 | `frontline_td:construction_progress` | progress: u32、total: u32、mode: u8、startHpBp: u16 | frontline_td:construction | frontline_td:construction |
 | `frontline_td:core` | — | frontline_td:construction | frontline_td:construction |
 | `frontline_td:faction` | id: u16 | kernel | kernel |
@@ -315,6 +326,8 @@
 
 | 修饰器 | 统计量 | 运算 |
 |---|---|---|
+| `frontline_td:combat.status_armor_shred` | `frontline_td:combat.damage_taken` | rate_bp |
 | `frontline_td:logistics.power_out` | `frontline_td:combat.fire_rate` | mult_bp |
+| `frontline_td:combat.status_slow` | `frontline_td:movement.speed` | mult_bp |
 | `frontline_td:logistics.energy_empty` | `frontline_td:movement.speed` | mult_bp |
 | `frontline_td:logistics.energy_low` | `frontline_td:movement.speed` | mult_bp |

@@ -14,9 +14,13 @@ export interface FactionMatchSummary {
   readonly constructionsCompleted: number;
   readonly roadSegmentsCompleted: number;
   readonly lowestCoreHpBp: number; // 10000 = full, -1 = no core
+  readonly powerOutEntityTicks: number;
+  readonly interceptedCycles: number;
+  readonly peakUnitsAlive: number;
   readonly stock: Readonly<Record<string, number>>; // cargo localName -> whole units
   /** Objective counts aggregated by SubjectTags (never by hardcoded content ID). */
   readonly lossesByTag: Readonly<Record<ContentId, number>>;
+  readonly capturesByTag: Readonly<Record<ContentId, number>>;
 }
 
 export interface MatchSummary {

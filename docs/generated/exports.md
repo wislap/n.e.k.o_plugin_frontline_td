@@ -29,7 +29,7 @@
 | `ResolvedStructure` | interface |  |
 | `ResolvedSurface` | interface |  |
 | `ResolvedUnit` | interface |  |
-| `ResolvedWeapon` | interface | Damage in milli units, cooldown in ticks, cost amount in milli. |
+| `ResolvedWeapon` | interface | Damage in milli units, cooldown in ticks, cost/drain amount in milli. |
 
 ## src/content/meta.ts
 
@@ -172,15 +172,27 @@
 | `CombatInspection` | type | Inspector section payload emitted by frontline_td:combat. |
 | `CombatShot` | event def | Event emitted when a weapon fires (visible to all observers). |
 | `DamageIntent` | intent def | Damage intent emitted by fire systems and resolved in combat.resolve. |
-| `DamagePayload` | type | target = entity handle, amount = milli damage. |
+| `DamagePayload` | type | target = entity handle, amount = milli damage; optional armor pierce, status application, and target energy drain (ADR 0074). |
 | `DamageTaken` | stat def | Incoming damage multiplier in milli hp (hyperbolic diminishing returns, floor-quantized, min 0, max 2e9). |
+| `DELIVERY_BALLISTIC` | const |  |
+| `DELIVERY_HOMING` | const |  |
+| `DELIVERY_INSTANT` | const |  |
+| `deliveryCodeOf` | function |  |
 | `DiedPayload` | type | Emitted once per entity when its hp drops to 0; cleanup-phase readers (movement, construction) release per-entity resources before combat's own despawn runs. |
+| `DOMAIN_GROUND` | const |  |
+| `DOMAIN_MASK_BOTH` | const |  |
+| `DOMAIN_MASK_GROUND` | const |  |
+| `domainCodeOf` | function |  |
+| `domainMaskOf` | function |  |
 | `FireRate` | stat def | Weapon fire rate in basis points (10000 = 1.0x; linear response, floor-quantized, min 0, max 1_000_000). |
 | `HealIntent` | intent def | Bounded proportional HP gain over [fromBp, toBp] (preserves prior combat damage). |
 | `HealPayload` | type | Heal/progress-hp gain intent emitted by construction and resolved in combat.heal. |
 | `MaxHealth` | stat def | Entity maximum health in milli hp (linear response, floor-quantized, min 1, max 2e9). |
-| `ShotPayload` | type | Instant shot tracer endpoints and entity handles. |
+| `ShotPayload` | type | Shot tracer endpoints, entity handles, and optional delivery metadata. |
 | `SITE_START_HP_BP` | const | Fraction of max HP a construction site starts with before build progress heals the rest. |
+| `STATUS_ARMOR_SHRED` | const |  |
+| `STATUS_SLOW` | const |  |
+| `statusCodeOf` | function |  |
 | `WeaponRange` | stat def | Effective weapon range in cells (logarithmic scaling, min 0.5, max 256). |
 | `WeaponShotCost` | stat def | Ammo/energy cost per shot in milli units (hyperbolic curve, floor-quantized, min 0, max 2e9). |
 
@@ -195,14 +207,15 @@
 | 名称 | 种类 | 说明 |
 |---|---|---|
 | `CombatModule` | interface |  |
-| `createCombatModule` | function | Create the combat simulation module (fire, resolve, despawn, inspector). |
+| `createCombatModule` | function | Create the combat simulation module (fire, impact, resolve, despawn, inspector). |
 | `FireRate` | stat def | Weapon fire rate in basis points (10000 = 1.0x; linear response, floor-quantized, min 0, max 1_000_000). |
 | `Health` | component def | Entity health component storing current hp, effective max, base max in milli hp, and the last synced modifierEpoch + 1 (0 = force resync). |
 | `healthFraction` | function | hp fraction in basis points; entities without Health read as full. |
 | `roadSegmentParts` | function | Road-segment parts (E1): flat segment hp and a 0.5-cell hit radius. |
 | `structureParts` | function | Combat spawn-part factory for structures (optional Health, Targetable, optional Weapon). |
+| `Targetable` | component def | Spawn-only hit shape, spatial domain (0 = ground, 1 = air), and flat milli armor. |
 | `unitParts` | function | Combat spawn-part factory for units (Health, Targetable, optional Weapon). |
-| `Weapon` | component def | Instant-delivery weapon component for units and defensive structures. |
+| `Weapon` | component def | Weapon component for units and defensive structures (ADR 0011, ADR 0074). |
 
 ## src/features/combat/ui/index.ts
 

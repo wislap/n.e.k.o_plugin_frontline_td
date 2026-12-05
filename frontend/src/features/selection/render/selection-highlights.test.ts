@@ -553,6 +553,8 @@ describe('collectSelectionHighlights', () => {
       radius: robot.radius,
       movementClass: robot.movementClass,
       hp: robot.hp,
+      armorMilli: robot.armorMilli,
+      domain: robot.domain,
       vision: robot.vision,
       visual: robot.visual,
       tags: robot.tags,

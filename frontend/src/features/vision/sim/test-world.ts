@@ -61,6 +61,7 @@ export interface WorldOpts {
   extra?: readonly SimModule[];
   omniscient?: ReadonlySet<number>;
   modifiers?: Readonly<Record<number, readonly FactionModifierInput[]>>;
+  heights?: Uint8Array;
 }
 
 // Despawns the first mover at `tick`, running in cleanup — before the
@@ -91,6 +92,9 @@ export function despawnFirstMover(tick: number): SimModule {
 
 export function makeWorld(opts: WorldOpts = {}) {
   const grid = makeGrid();
+  if (opts.heights !== undefined) {
+    grid.heights.set(opts.heights);
+  }
   const starts = opts.starts ?? [];
   const terrain = createTerrainModule(grid, SURFACES);
   const pathing = createPathingModule(terrain.api, 1);

@@ -8,7 +8,7 @@
 import type { ContentDb } from '../../../content/index';
 import { floorDiv, lnMilli, MILLI, toFactionId } from '../../../core/index';
 import type { EntityId } from '../../../core/index';
-import type { SimModule, SpawnInit, VisibilityQuery } from '../../../kernel/index';
+import type { SimModule, SpawnInit, SystemContext, VisibilityQuery } from '../../../kernel/index';
 import { Faction, InWorld } from '../../../kernel/index';
 import type { ResolvedStructure } from '../../../content/index';
 import { Mover, Position } from '../../movement/sim/index';
@@ -33,6 +33,8 @@ export interface CaptureOptions {
   // Injected observer visibility (vision wires it in app); capture
   // points hide unless their centre cell is visible. Default: all seen.
   visible?: VisibilityQuery;
+  // Optional mover eligibility check (e.g. ground-only capture rule, ADR 0074).
+  canCapture?: (ctx: SystemContext, id: EntityId) => boolean;
 }
 
 export function createCaptureModule(db: ContentDb, options: CaptureOptions = {}): SimModule {
@@ -51,7 +53,11 @@ export function createCaptureModule(db: ContentDb, options: CaptureOptions = {})
           const fac = ctx.read(Faction);
           const movers: { f: number; x: number; y: number }[] = [];
           for (const id of ctx.query([Mover, Position, Faction, InWorld])) {
-            if (ctx.isPendingDespawn(id as EntityId)) {
+            const eid = id as EntityId;
+            if (ctx.isPendingDespawn(eid)) {
+              continue;
+            }
+            if (options.canCapture !== undefined && !options.canCapture(ctx, eid)) {
               continue;
             }
             movers.push({ f: fac.id[id] ?? 0, x: pos.x[id] ?? 0, y: pos.y[id] ?? 0 });

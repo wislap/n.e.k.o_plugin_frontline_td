@@ -367,4 +367,19 @@ describe('capture tug-of-war', () => {
     expect(rows.owner[0]).toBe(0);
     expect(rows.leader[0]).toBe(0);
   });
+
+  it('excludes movers rejected by canCapture (air-domain guard, ADR 0074)', () => {
+    const config = makeConfig();
+    const sim = createSimulation(config, [
+      createCaptureModule(DB, { canCapture: () => false }),
+      spawnAll([ruinInit(), moverInit(1, 11.5, 11.5)]),
+    ]);
+    for (let t = 0; t < 10; t++) {
+      sim.step();
+    }
+    const rows = captureRows(sim);
+    expect(rows.progressBp[0]).toBe(0);
+    expect(rows.owner[0]).toBe(0);
+    expect(rows.leader[0]).toBe(0);
+  });
 });

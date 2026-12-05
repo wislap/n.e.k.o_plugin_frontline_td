@@ -112,6 +112,9 @@ export interface LogisticsModule extends SimModule {
   energyBp(ctx: SystemContext, id: EntityId): number;
   // Warehouse stock in milli by cargo index (module state, not a component).
   stockOf(faction: FactionId): readonly number[];
+  // True when any logistics link of `faction` suffered interception (> 0 bp)
+  // in the most recent allocation cycle.
+  hadInterceptedLink(faction: FactionId): boolean;
   // Pave cells at `level` in the road layer (never lowers a level).
   pave(cells: readonly { x: number; y: number }[], level: number): void;
   // Current road level at flat cell index (live, immediately updated on pave).
@@ -356,6 +359,9 @@ export function createLogisticsModule(
     },
     stockOf(faction) {
       return stateOf(faction).stock;
+    },
+    hadInterceptedLink(faction) {
+      return stateOf(faction).intercept.some((bp) => bp > 0);
     },
     pave(cells, level) {
       paveRoads(env, cells, level);

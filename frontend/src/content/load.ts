@@ -55,6 +55,8 @@ export interface ResolvedUnit {
   radius: number;
   movementClass: number;
   hp: number;
+  armorMilli: number;
+  domain: 'ground' | 'air';
   stores?: readonly ResolvedStoreProfile[];
   weapon?: ResolvedWeapon;
   // Logistics interception strength in basis points.
@@ -119,6 +121,8 @@ export interface ContentDb {
 
 const BASE_PACK_PREFIX = 'frontline_td:';
 const TAG_KIND_UNIT = contentId('frontline_td:kind.unit');
+const TAG_DOMAIN_GROUND = contentId('frontline_td:domain.ground');
+const TAG_DOMAIN_AIR = contentId('frontline_td:domain.air');
 const TAG_ROLE_COMBAT = contentId('frontline_td:role.combat');
 const TAG_ROLE_INTERCEPTOR = contentId('frontline_td:role.interceptor');
 
@@ -323,9 +327,11 @@ export function loadContent(source: ContentSource = BASE_PACK_CONTENT): ContentD
     }
     const stores = resolveStores(`units: '${entry.id}'`, entry.stores);
     const weapon = resolveWeapon(`units: '${entry.id}'`, entry.weapon, cargoIndex, errors);
+    const domain = entry.domain ?? 'ground';
     const tags = canonicalTags([
       entry.id,
       TAG_KIND_UNIT,
+      domain === 'air' ? TAG_DOMAIN_AIR : TAG_DOMAIN_GROUND,
       contentId(
         `frontline_td:move.${parseContentId(entry.movementClass)?.name ?? entry.movementClass}`,
       ),
@@ -340,6 +346,8 @@ export function loadContent(source: ContentSource = BASE_PACK_CONTENT): ContentD
       radius: entry.radius,
       movementClass: movementClass ?? -1,
       hp: entry.hp,
+      armorMilli: (entry.armor ?? 0) * MILLI,
+      domain,
       tags,
       ...(entry.requiresUnlock !== undefined ? { requiresUnlock: entry.requiresUnlock } : {}),
       ...(stores !== undefined ? { stores } : {}),

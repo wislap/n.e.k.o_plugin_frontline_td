@@ -43,8 +43,9 @@
 ## 不变量
 - 按固定重算周期在 `capture_fog` 阶段无缓存全量刷新：先把上次当前可见格降级为
   已探索记忆格，再按活跃视野源（基础半径 `> 0` 时经 `ctx.stat(VisionRange,
-  id, baseRadius)` 计算，0 保持不看）盖出整数圆盘可见域；视野源位置优先取
-  `Position` 快照坐标，缺 `Position` 时回退到 `Vision` 烘入坐标。
+  id, baseRadius)` 计算，若注入地形 `heights` 且所在格高 `cellH > 0` 再追加
+  `+min(2, floor(cellH / 2))` 高地视野加成，0 保持不看，ADR 0074）盖出整数圆盘；
+  视野源位置优先取 `Position` 快照坐标，缺 `Position` 时回退到 `Vision` 烘入坐标。
 - 首个视野 tick 将带 `visionLandmark` 的结构（outpost / hive）在
   未目击前即种入各阵营 `vision.memory`；当被记忆占地重新进入当前
   视野时，先经句柄校验实体是否仍为存活结构，失效则逐出记忆，存活则由
@@ -67,4 +68,6 @@
   [ADR 0063](../../../../docs/adr/0063-field-visual-pipeline-hud-and-camera-evolution.md)
   （Linear 迷雾管线与镜头演进）、
   [ADR 0067](../../../../docs/adr/0067-global-stat-curves-modifier-and-unlock-domains.md)
-  （`VisionRange` 对数响应曲线）。
+  （`VisionRange` 对数响应曲线）、
+  [ADR 0074](../../../../docs/adr/0074-combat-elevation-domain-grants-and-kpi-telemetry.md)
+  （高地视野加成）。
