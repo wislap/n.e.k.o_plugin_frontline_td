@@ -179,6 +179,7 @@
 | `DELIVERY_INSTANT` | const |  |
 | `deliveryCodeOf` | function |  |
 | `DiedPayload` | type | Emitted once per entity when its hp drops to 0; cleanup-phase readers (movement, construction) release per-entity resources before combat's own despawn runs. |
+| `DOMAIN_AIR` | const |  |
 | `DOMAIN_GROUND` | const |  |
 | `DOMAIN_MASK_BOTH` | const |  |
 | `DOMAIN_MASK_GROUND` | const |  |

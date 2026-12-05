@@ -88,7 +88,7 @@ M2、M3 是团队后续开发时 AI 和人都会模仿的参考实现，逐行�
 - 模拟层禁止直接使用超越函数，统一使用自有确定性实现（原因：CI 的 Node 与 NEKO 的 Electron V8 版本不同，且会随升级变化）。
 
 ### 3.4 地形
-- 不是平面：有空中层、城墙、高地，将来可能有海域、悬崖等。高地射程/视野修正及空地空间域目标过滤已在 [ADR 0074](../adr/0074-combat-elevation-domain-grants-and-kpi-telemetry.md) 实现，空中/两栖独立寻路层待后续接入（见 [ADR 0010](../adr/0010-terrain-model-sector-flowfields.md)、[ADR 0011](../adr/0011-projectile-effect-composition.md)）。
+- 不是平面：有空中层、城墙、高地，将来可能有海域、悬崖等。高地射程/视野修正及空地空间域目标过滤已在 [ADR 0074](../adr/0074-combat-elevation-domain-grants-and-kpi-telemetry.md) 实现，数据驱动空中移动层已在 [ADR 0075](../adr/0075-air-movement-layer-visuals-and-tactical-content-pack.md) 实现，两栖/海域移动类待后续接入（见 [ADR 0010](../adr/0010-terrain-model-sector-flowfields.md)、[ADR 0011](../adr/0011-projectile-effect-composition.md)）。
 
 ### 3.5 内容与地图
 - 当前内置 2 张战区地图（`proto_01`、`canyon_02`）；将来一关一张地图，地图来源多样（手工、生成、外部工具导入等）。

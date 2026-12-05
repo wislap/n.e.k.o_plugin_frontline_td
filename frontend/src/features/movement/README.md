@@ -40,6 +40,8 @@
   目标防分道，标准成员在重型流场到不了的位置回落到标准档流场。
 - `FormationGuide` 的限速只做标量上限，不走 `MoveSpeed` 修正值通道；
   `MoveSpeed` 统一以整数 milli-cells/s 结算并受地形单步 1 格上限（`20_000`）约束。
+- `separate` 按 `terrain.separationLayer(cls)` 隔离碰撞，空地不互挤、同层正常分离；
+  `steer` 传入 `unit.cls` 供 `speedBpAt` 对 `ignoresSurfaceSlow` 免疫减速（ADR 0075）。
 - 热路径零堆分配；遵守纯度区规则（无随机、时间与超越函数）。
 
 ## 对应设计
@@ -53,4 +55,5 @@
   [ADR 0056](../../../../docs/adr/0056-watershed-proof-corridor-chains-command-snap-and-rear-yielding.md)、
   [ADR 0059](../../../../docs/adr/0059-damped-aperture-locomotion-mixed-cohesion-and-surround-arcs.md)、
   [ADR 0067](../../../../docs/adr/0067-global-stat-curves-modifier-and-unlock-domains.md)、
-  [ADR 0073](../../../../docs/adr/0073-command-waypoints-trajectory-and-motion-prediction.md)。
+  [ADR 0073](../../../../docs/adr/0073-command-waypoints-trajectory-and-motion-prediction.md)、
+  [ADR 0075](../../../../docs/adr/0075-air-movement-layer-visuals-and-tactical-content-pack.md)。

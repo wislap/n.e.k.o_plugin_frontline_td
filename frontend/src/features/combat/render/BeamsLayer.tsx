@@ -1,6 +1,6 @@
-// Shot tracers (M3 D): line segments from combat.shot events, fading
-// over ~150 ms. The client's event log delivers each event to this
-// consumer exactly once via its own cursor.
+// Shot tracers, homing AA trails, and ballistic parabolic arcs + AoE splash
+// rings (M3 D, ADR 0075): reads combat.shot events and renders all delivery
+// kinds into a single dynamic LineSegments buffer with zero per-frame allocs.
 import { useEffect, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
@@ -14,21 +14,61 @@ import {
 } from '../../../render/line-buffer';
 import { terrainY } from '../../../client/world';
 import { VISUAL } from '../../../render/theme/index';
+import { cameraTransitionState } from '../../../render/camera-transition';
 import { VISION_STATE_LAYER_ID } from '../../vision/protocol';
 import { isCellVisible } from '../../vision/rules/index';
-import { BEAM_LIFE_MS, collectBeams, type Beam } from './beams';
+import { DELIVERY_BALLISTIC, DELIVERY_HOMING } from '../protocol';
+import { BEAM_LIFE_MS, IMPACT_RING_MS, collectBeams, type Beam } from './beams';
 import { renderNowMs } from '../../../client/capture-mode';
 import { readLayer } from '../../../core/index';
 
 const MAX_BEAMS = 256;
 const BEAM_COLOR = new THREE.Color(VISUAL.markers.tracer);
+const HOMING_COLOR = new THREE.Color('#66e3ff');
+const BALLISTIC_COLOR = new THREE.Color('#ff9d42');
 const BEAM_LIFT = 0.6;
+const AIR_LIFT = 2.6;
+const RING_SEGMENTS = 12;
+
+function totalLifeMs(b: Beam): number {
+  return b.durationMs + (b.aoeRadius > 0 ? IMPACT_RING_MS : 0);
+}
+
+function pushSeg(
+  buf: LineBuffer,
+  segIdx: number,
+  x0: number,
+  y0: number,
+  z0: number,
+  x1: number,
+  y1: number,
+  z1: number,
+  color: THREE.Color,
+): number {
+  ensureLineCapacity(buf, (segIdx + 1) * 2);
+  const pos = buf.positions;
+  const col = buf.colors;
+  const base = segIdx * 6;
+  pos[base] = x0;
+  pos[base + 1] = y0;
+  pos[base + 2] = z0;
+  pos[base + 3] = x1;
+  pos[base + 4] = y1;
+  pos[base + 5] = z1;
+  if (col !== null) {
+    col[base] = color.r;
+    col[base + 1] = color.g;
+    col[base + 2] = color.b;
+    col[base + 3] = color.r;
+    col[base + 4] = color.g;
+    col[base + 5] = color.b;
+  }
+  return segIdx + 1;
+}
 
 export function BeamsLayer({ ctx }: SceneLayerProps) {
   const { client, heights } = ctx;
   const { width: mapWidth, height: mapHeight, ramps } = ctx.map.grid;
-  // Mutable GPU-side state lives behind a ref: created lazily inside
-  // useFrame, attached to the object imperatively, disposed on unmount.
   const bufRef = useRef<LineBuffer | null>(null);
   useEffect(() => {
     return () => {
@@ -36,8 +76,6 @@ export function BeamsLayer({ ctx }: SceneLayerProps) {
     };
   }, []);
   const active = useRef<Beam[]>([]);
-  // Start from the current tail of the event log so WebGL context-restore
-  // remounts do not replay up to 256 historical tracers simultaneously.
   const eventCursor = useRef<number | null>(null);
   useEffect(() => {
     eventCursor.current = client.eventsSince(Number.MAX_SAFE_INTEGER).cursor;
@@ -52,7 +90,7 @@ export function BeamsLayer({ ctx }: SceneLayerProps) {
     if (segs === null) {
       return;
     }
-    bufRef.current ??= createLineBuffer(MAX_BEAMS * 2, true);
+    bufRef.current ??= createLineBuffer(MAX_BEAMS * 4, true);
     const buf = bufRef.current;
     bindLineBuffer(segs, buf);
     const now = renderNowMs();
@@ -61,8 +99,6 @@ export function BeamsLayer({ ctx }: SceneLayerProps) {
     eventCursor.current = delivered.cursor;
     const latest = client.snapshots().latest;
     if (delivered.events.length > 0) {
-      // Fog: events are all-visible on the wire; hide a shot only when
-      // neither endpoint's cell is visible to the observer.
       const fog = readLayer(latest, `${VISION_STATE_LAYER_ID}#${latest?.observer}`);
       for (const beam of collectBeams(delivered.events, now)) {
         if (
@@ -77,12 +113,12 @@ export function BeamsLayer({ ctx }: SceneLayerProps) {
         active.current.splice(0, active.current.length - MAX_BEAMS);
       }
     }
-    // Drop expired beams in place and rebuild the buffers (fade by darkening).
+
     const beams = active.current;
     let write = 0;
     for (let i = 0; i < beams.length; i++) {
       const b = beams[i];
-      if (b !== undefined && now - b.born < BEAM_LIFE_MS) {
+      if (b !== undefined && now - b.born < totalLifeMs(b)) {
         beams[write] = b;
         write += 1;
       }
@@ -99,38 +135,89 @@ export function BeamsLayer({ ctx }: SceneLayerProps) {
     }
     wasEmptyRef.current = false;
 
-    ensureLineCapacity(buf, beams.length * 2);
-    bindLineBuffer(segs, buf);
-    const positions = buf.positions;
-    const colors = buf.colors;
-    if (colors === null) {
-      return;
+    const airLiftScale = 1 - cameraTransitionState.info2d * 0.85;
+    let segCount = 0;
+    const color = tempColorRef.current;
+
+    for (const beam of beams) {
+      const elapsed = Math.max(0, now - beam.born);
+      const y0Base =
+        terrainY(heights, mapWidth, mapHeight, beam.x0, beam.y0, ramps) +
+        BEAM_LIFT +
+        (beam.srcAir ? AIR_LIFT * airLiftScale : 0);
+      const y1Ground = terrainY(heights, mapWidth, mapHeight, beam.x1, beam.y1, ramps);
+      const y1Base = y1Ground + BEAM_LIFT + (beam.dstAir ? AIR_LIFT * airLiftScale : 0);
+
+      if (beam.delivery === DELIVERY_HOMING) {
+        const t = Math.min(1, elapsed / beam.durationMs);
+        const t0 = Math.max(0, t - 0.25);
+        const fade = t < 1 ? 1 : Math.max(0, 1 - (elapsed - beam.durationMs) / BEAM_LIFE_MS);
+        color.copy(HOMING_COLOR).multiplyScalar(fade);
+        const sx0 = beam.x0 + (beam.x1 - beam.x0) * t0;
+        const sy0 = y0Base + (y1Base - y0Base) * t0 + 0.4 * Math.sin(Math.PI * t0);
+        const sz0 = beam.y0 + (beam.y1 - beam.y0) * t0;
+        const sx1 = beam.x0 + (beam.x1 - beam.x0) * t;
+        const sy1 = y0Base + (y1Base - y0Base) * t + 0.4 * Math.sin(Math.PI * t);
+        const sz1 = beam.y0 + (beam.y1 - beam.y0) * t;
+        segCount = pushSeg(buf, segCount, sx0, sy0, sz0, sx1, sy1, sz1, color);
+      } else if (beam.delivery === DELIVERY_BALLISTIC) {
+        if (elapsed <= beam.durationMs) {
+          const t = Math.min(1, elapsed / beam.durationMs);
+          const t0 = Math.max(0, t - 0.18);
+          const dx = beam.x1 - beam.x0;
+          const dz = beam.y1 - beam.y0;
+          const dist = Math.hypot(dx, dz);
+          const arcH = Math.max(1.8, Math.min(6, dist * 0.35)) * airLiftScale;
+          color.copy(BALLISTIC_COLOR);
+          const sx0 = beam.x0 + dx * t0;
+          const sy0 = y0Base + (y1Base - y0Base) * t0 + 4 * arcH * t0 * (1 - t0);
+          const sz0 = beam.y0 + dz * t0;
+          const sx1 = beam.x0 + dx * t;
+          const sy1 = y0Base + (y1Base - y0Base) * t + 4 * arcH * t * (1 - t);
+          const sz1 = beam.y0 + dz * t;
+          segCount = pushSeg(buf, segCount, sx0, sy0, sz0, sx1, sy1, sz1, color);
+        }
+        if (beam.aoeRadius > 0 && elapsed >= beam.durationMs) {
+          const ringP = Math.min(1, (elapsed - beam.durationMs) / IMPACT_RING_MS);
+          const r = beam.aoeRadius * (0.35 + 0.65 * ringP);
+          color.copy(BALLISTIC_COLOR).multiplyScalar(1 - ringP);
+          const ringY = y1Ground + 0.16;
+          for (let s = 0; s < RING_SEGMENTS; s++) {
+            const a0 = (s / RING_SEGMENTS) * Math.PI * 2;
+            const a1 = ((s + 1) / RING_SEGMENTS) * Math.PI * 2;
+            segCount = pushSeg(
+              buf,
+              segCount,
+              beam.x1 + Math.cos(a0) * r,
+              ringY,
+              beam.y1 + Math.sin(a0) * r,
+              beam.x1 + Math.cos(a1) * r,
+              ringY,
+              beam.y1 + Math.sin(a1) * r,
+              color,
+            );
+          }
+        }
+      } else {
+        const fade = Math.max(0, 1 - elapsed / beam.durationMs);
+        color.copy(BEAM_COLOR).multiplyScalar(fade);
+        segCount = pushSeg(
+          buf,
+          segCount,
+          beam.x0,
+          y0Base,
+          beam.y0,
+          beam.x1,
+          y1Base,
+          beam.y1,
+          color,
+        );
+      }
     }
 
-    let count = 0;
-    const color = tempColorRef.current;
-    for (const beam of beams) {
-      const fade = 1 - (now - beam.born) / BEAM_LIFE_MS;
-      color.copy(BEAM_COLOR).multiplyScalar(fade);
-      const base = count * 6;
-      positions[base] = beam.x0;
-      positions[base + 1] =
-        terrainY(heights, mapWidth, mapHeight, beam.x0, beam.y0, ramps) + BEAM_LIFT;
-      positions[base + 2] = beam.y0;
-      positions[base + 3] = beam.x1;
-      positions[base + 4] =
-        terrainY(heights, mapWidth, mapHeight, beam.x1, beam.y1, ramps) + BEAM_LIFT;
-      positions[base + 5] = beam.y1;
-      colors[base] = color.r;
-      colors[base + 1] = color.g;
-      colors[base + 2] = color.b;
-      colors[base + 3] = color.r;
-      colors[base + 4] = color.g;
-      colors[base + 5] = color.b;
-      count += 1;
-    }
-    commitLineBuffer(buf, count * 2);
-    segs.visible = count > 0;
+    bindLineBuffer(segs, buf);
+    commitLineBuffer(buf, segCount * 2);
+    segs.visible = segCount > 0;
   });
 
   return (

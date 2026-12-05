@@ -20,8 +20,20 @@ const CLS = DB.movementClasses.byId('frontline_td:ground')?.index ?? 0;
 // Same minimal surface pair as test-world: index 0 ground (cost 10),
 // index 1 impassable.
 const SURFACES: ResolvedSurface[] = [
-  { id: contentId('a:g'), index: 0, costs: [10], speedBp: 10000, color: '#000000' },
-  { id: contentId('a:x'), index: 1, costs: [-1], speedBp: 10000, color: '#000000' },
+  {
+    id: contentId('a:g'),
+    index: 0,
+    costs: DB.movementClasses.list.map(() => 10),
+    speedBp: 10000,
+    color: '#000000',
+  },
+  {
+    id: contentId('a:x'),
+    index: 1,
+    costs: DB.movementClasses.list.map(() => -1),
+    speedBp: 10000,
+    color: '#000000',
+  },
 ];
 const EMPTY_ROADS = (terrain: TerrainApi): Uint8Array =>
   new Uint8Array(terrain.width * terrain.height);

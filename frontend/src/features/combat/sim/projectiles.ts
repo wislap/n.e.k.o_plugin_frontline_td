@@ -32,6 +32,8 @@ type ScheduledImpactParams = {
   statusValueBp: number;
   statusTicks: number;
   energyDrainMilli: number;
+  srcAir?: boolean;
+  dstAir?: boolean;
 };
 
 // Flat armor mitigation after DamageTaken curve, pierced by pierceBp (0..10000),
@@ -231,6 +233,8 @@ export interface DispatchShotArgs {
   statusValueBp: number;
   statusTicks: number;
   energyDrainMilli: number;
+  srcAir?: boolean;
+  dstAir?: boolean;
 }
 
 export function dispatchWeaponShot(a: DispatchShotArgs): void {
@@ -290,6 +294,8 @@ export function dispatchWeaponShot(a: DispatchShotArgs): void {
       x1,
       y1,
       ...(a.aoeRadius > 0 ? { aoeRadius: a.aoeRadius } : {}),
+      ...(a.srcAir === true ? { srcAir: true } : {}),
+      ...(a.dstAir === true ? { dstAir: true } : {}),
     };
     ctx.emit(CombatShot, shot);
     return;
@@ -322,6 +328,8 @@ export function dispatchWeaponShot(a: DispatchShotArgs): void {
     delivery: a.delivery,
     flightTicks,
     ...(a.aoeRadius > 0 ? { aoeRadius: a.aoeRadius } : {}),
+    ...(a.srcAir === true ? { srcAir: true } : {}),
+    ...(a.dstAir === true ? { dstAir: true } : {}),
   };
   ctx.emit(CombatShot, shot);
 }

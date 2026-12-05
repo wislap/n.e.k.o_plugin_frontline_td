@@ -14,8 +14,9 @@ describe('loadContent', () => {
   it('loads the base pack and exposes registries', () => {
     const db = loadContent();
     expect(db.surfaces.list.length).toBe(6);
-    expect(db.movementClasses.list).toHaveLength(1);
-    expect(db.movementClasses.byId('frontline_td:ground')?.index).toBe(0);
+    expect(db.movementClasses.list).toHaveLength(2);
+    expect(db.movementClasses.byId('frontline_td:air')?.index).toBe(0);
+    expect(db.movementClasses.byId('frontline_td:ground')?.index).toBe(1);
     expect(db.units.byId('frontline_td:robot')?.cellsPerTick).toBeCloseTo(0.125);
     const map = db.maps.byId('frontline_td:proto_01');
     expect(map?.grid.width).toBe(96);
@@ -30,10 +31,14 @@ describe('loadContent', () => {
 
   it('resolves surface costs into per-class arrays', () => {
     const db = loadContent();
+    const airCls = db.movementClasses.byId('frontline_td:air')?.index ?? -1;
+    const groundCls = db.movementClasses.byId('frontline_td:ground')?.index ?? -1;
     const ground = db.surfaces.byId('frontline_td:ground');
     const rock = db.surfaces.byId('frontline_td:rock');
-    expect(ground?.costs[0]).toBe(10);
-    expect(rock?.costs[0]).toBe(-1);
+    expect(ground?.costs[groundCls]).toBe(10);
+    expect(ground?.costs[airCls]).toBe(10);
+    expect(rock?.costs[groundCls]).toBe(-1);
+    expect(rock?.costs[airCls]).toBe(10);
   });
 
   it('reports a bad legend surface', () => {
@@ -760,5 +765,29 @@ describe('ADR 0074 content schemas (weapons, armor, domain, factionGrant)', () =
         }),
       ),
     ).toThrow(/minRange.*projectileSpeed|projectileSpeed.*minRange/s);
+  });
+
+  it('resolves Milestone B air/anti-air/armor units and tactical structures', () => {
+    const db = loadContent();
+    const airCls = db.movementClasses.byId('frontline_td:air');
+    expect(airCls?.ignoresBlockers).toBe(true);
+    expect(airCls?.ignoresHeight).toBe(true);
+    expect(airCls?.ignoresSurfaceSlow).toBe(true);
+    expect(airCls?.layer).toBe('air');
+
+    expect(db.units.byId('frontline_td:interceptor_drone')?.domain).toBe('air');
+    expect(db.units.byId('frontline_td:wasp')?.domain).toBe('air');
+    expect(db.units.byId('frontline_td:vanguard_mech')?.armorMilli).toBe(4000);
+    expect(db.units.byId('frontline_td:beetle')?.armorMilli).toBe(4000);
+
+    expect(db.structures.byId('frontline_td:aa_battery')?.weapon?.delivery).toBe('homing');
+    expect(db.structures.byId('frontline_td:mortar_battery')?.weapon?.delivery).toBe('ballistic');
+    expect(db.structures.byId('frontline_td:cryo_tower')?.weapon?.status?.kind).toBe('slow');
+    expect(db.structures.byId('frontline_td:tactical_radar')?.factionGrant?.modifiers).toHaveLength(
+      2,
+    );
+    expect(db.structures.byId('frontline_td:drone_hangar')?.producer?.unitOutput).toHaveLength(1);
+    expect(db.structures.byId('frontline_td:heavy_bay')?.producer?.unitOutput).toHaveLength(1);
+    expect(db.structures.byId('frontline_td:spire_hive')?.core).toBe(true);
   });
 });

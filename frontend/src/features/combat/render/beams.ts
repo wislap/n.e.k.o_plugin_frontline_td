@@ -1,21 +1,29 @@
-// Combat beam collection (M3 D): the client delivers each shot event to
-// this consumer exactly once via its eventsSince cursor, so no dedupe is
-// needed here — beams are appended, then faded out.
+// Combat beam & projectile collection (M3 D, ADR 0075): collects
+// instant tracers, animated homing tracers, and ballistic arcs + AoE
+// splash rings from combat.shot events.
 import type { SnapshotEventEntry } from '../../../core/index';
-import { CombatShot, type ShotPayload } from '../protocol';
+import { CombatShot, DELIVERY_INSTANT, type ShotPayload } from '../protocol';
 
 export interface Beam {
   x0: number;
   y0: number;
   x1: number;
   y1: number;
-  // Wall-clock spawn time (performance.now()), for fade-out.
+  // Wall-clock spawn time (performance.now()), for animation and fade-out.
   born: number;
+  delivery: number;
+  // Active travel/fade duration in milliseconds.
+  durationMs: number;
+  aoeRadius: number;
+  srcAir: boolean;
+  dstAir: boolean;
 }
 
 export const BEAM_LIFE_MS = 150;
+export const IMPACT_RING_MS = 220;
+const TICK_MS = 50;
 
-// Extract the beam geometry from newly delivered events.
+// Extract beam/projectile geometry from newly delivered events.
 export function collectBeams(events: readonly SnapshotEventEntry[], now: number): Beam[] {
   const beams: Beam[] = [];
   for (const event of events) {
@@ -23,7 +31,23 @@ export function collectBeams(events: readonly SnapshotEventEntry[], now: number)
       continue;
     }
     const p = event.payload as ShotPayload;
-    beams.push({ x0: p.x0, y0: p.y0, x1: p.x1, y1: p.y1, born: now });
+    const delivery = p.delivery ?? DELIVERY_INSTANT;
+    const durationMs =
+      delivery === DELIVERY_INSTANT
+        ? BEAM_LIFE_MS
+        : Math.max(BEAM_LIFE_MS, (p.flightTicks ?? 1) * TICK_MS);
+    beams.push({
+      x0: p.x0,
+      y0: p.y0,
+      x1: p.x1,
+      y1: p.y1,
+      born: now,
+      delivery,
+      durationMs,
+      aoeRadius: p.aoeRadius ?? 0,
+      srcAir: p.srcAir === true,
+      dstAir: p.dstAir === true,
+    });
   }
   return beams;
 }

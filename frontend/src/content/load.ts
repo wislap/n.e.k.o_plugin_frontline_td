@@ -32,6 +32,10 @@ export interface Registry<T> {
 interface ResolvedMovementClass {
   id: ContentId;
   index: number;
+  ignoresBlockers: boolean;
+  ignoresHeight: boolean;
+  ignoresSurfaceSlow: boolean;
+  layer: 'ground' | 'air';
 }
 
 export interface ResolvedSurface {
@@ -209,6 +213,10 @@ export function loadContent(source: ContentSource = BASE_PACK_CONTENT): ContentD
   const resolvedClasses: ResolvedMovementClass[] = classEntries.map((entry, index) => ({
     id: entry.id,
     index,
+    ignoresBlockers: entry.ignoresBlockers ?? false,
+    ignoresHeight: entry.ignoresHeight ?? false,
+    ignoresSurfaceSlow: entry.ignoresSurfaceSlow ?? false,
+    layer: entry.layer ?? 'ground',
   }));
   const classIndex = new Map<string, number>(resolvedClasses.map((c) => [c.id, c.index]));
 

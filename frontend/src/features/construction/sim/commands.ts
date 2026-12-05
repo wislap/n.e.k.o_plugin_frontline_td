@@ -99,7 +99,7 @@ export function registerConstructionCommands(
         ctx.reject('no_vision');
         return;
       }
-      if (moversInside(ctx, kind, payload.x, payload.y)) {
+      if (moversInside(env, ctx, kind, payload.x, payload.y)) {
         // Transient unit blockage converts smoothly into an activated waiting
         // blueprint so the site auto-spawns as soon as the cells clear.
         spawnBlueprint(env, ctx, issuer, kind, payload.x, payload.y, {

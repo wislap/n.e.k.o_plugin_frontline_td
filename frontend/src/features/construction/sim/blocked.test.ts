@@ -50,9 +50,9 @@ describe('sites block terrain and reroute flow fields', () => {
     w.issue(PlaceCommand.type, { kind: 'frontline_td:station', x: 18, y: 4, blueprint: false });
     run(w, 2); // the place command lands two steps after submit
     expect(w.rejections()).toEqual([]);
-    // The footprint is blocked for every movement class immediately.
+    // The footprint is blocked for ground movement class immediately.
     expect(w.terrain.blocked(18, 4)).toBe(true);
-    expect(w.terrain.passable(19, 5, 0)).toBe(false);
+    expect(w.terrain.passable(19, 5, 1)).toBe(false);
     // It routed around (through y<=3 or y>=6) rather than stopping.
     let crossed = false;
     for (let t = 0; t < 800 && !crossed; t++) {

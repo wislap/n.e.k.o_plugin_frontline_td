@@ -1,32 +1,41 @@
-// Damaged-unit HP bars (ADR 0062 step 1): feature-owned wrapper over
-// the shared render/hp-bars instanced sink. The collector was moved
-// here from GameCanvas.
-import { useCallback, useRef } from 'react';
+// Damaged-unit HP bars (ADR 0062, ADR 0075): reads unit snapshot
+// channels and pushes damaged bars, hovering over air units in 3D view.
+import { useCallback, useMemo, useRef } from 'react';
 import { ChannelPositionInterpolator } from '../../../client/interpolate';
 import type { SnapshotPair } from '../../../client/sim-client';
+import { cameraTransitionState } from '../../../render/camera-transition';
 import { HpBars, type HpBarSink } from '../../../render/hp-bars';
 import type { SceneLayerProps } from '../../../render/scene';
 import { DenseUnitsChannel } from '../protocol';
 
 const UNIT_BAR_TOP = 0.8;
+const AIR_HOVER_Y = 2.6;
 
 export function UnitHpBars({ ctx }: SceneLayerProps) {
+  const { db } = ctx;
+  const isAirByKind = useMemo(() => db.units.list.map((u) => u.domain === 'air'), [db]);
   const interpRef = useRef(new ChannelPositionInterpolator(DenseUnitsChannel));
-  const collect = useCallback((pair: SnapshotPair, alpha: number, sink: HpBarSink): void => {
-    const interp = interpRef.current;
-    const units = interp.update(pair);
-    if (units === null) {
-      return;
-    }
-    for (let i = 0; i < units.handles.length; i++) {
-      const bp = units.hpBp[i] ?? 10000;
-      if (bp >= 10000) {
-        continue;
+  const collect = useCallback(
+    (pair: SnapshotPair, alpha: number, sink: HpBarSink): void => {
+      const interp = interpRef.current;
+      const units = interp.update(pair);
+      if (units === null) {
+        return;
       }
-      const pos = interp.interpolated(units, i, alpha);
-      sink.push(pos.x, pos.y, UNIT_BAR_TOP, 0.9, bp);
-    }
-  }, []);
+      const hoverScale = 1 - cameraTransitionState.info2d * 0.85;
+      for (let i = 0; i < units.handles.length; i++) {
+        const bp = units.hpBp[i] ?? 10000;
+        if (bp >= 10000) {
+          continue;
+        }
+        const pos = interp.interpolated(units, i, alpha);
+        const kind = units.kind[i] ?? 0;
+        const hoverY = isAirByKind[kind] === true ? AIR_HOVER_Y * hoverScale : 0;
+        sink.push(pos.x, pos.y, UNIT_BAR_TOP + hoverY, 0.9, bp);
+      }
+    },
+    [isAirByKind],
+  );
 
   return (
     <HpBars

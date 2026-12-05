@@ -4,7 +4,7 @@
 import { defineEvent, defineIntent, defineStat } from '../../core/index';
 
 export const DOMAIN_GROUND = 0;
-const DOMAIN_AIR = 1;
+export const DOMAIN_AIR = 1;
 
 export const DOMAIN_MASK_GROUND = 1 << DOMAIN_GROUND;
 const DOMAIN_MASK_AIR = 1 << DOMAIN_AIR;
@@ -128,6 +128,8 @@ export type ShotPayload = {
   delivery?: number;
   flightTicks?: number;
   aoeRadius?: number;
+  srcAir?: boolean;
+  dstAir?: boolean;
 };
 // Event emitted when a weapon fires (visible to all observers).
 export const CombatShot = defineEvent<ShotPayload>('frontline_td:combat.shot', 'all');

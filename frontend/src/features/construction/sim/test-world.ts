@@ -37,8 +37,20 @@ export const DEPOT = must(DB.structures.byId('frontline_td:supply_depot'), 'supp
 export const BASE = must(DB.structures.byId('frontline_td:main_base'), 'main_base');
 
 const SURFACES: ResolvedSurface[] = [
-  { id: contentId('a:g'), index: 0, costs: [10], speedBp: 10000, color: '#000000' },
-  { id: contentId('a:x'), index: 1, costs: [-1], speedBp: 10000, color: '#000000' },
+  {
+    id: contentId('a:g'),
+    index: 0,
+    costs: DB.movementClasses.list.map(() => 10),
+    speedBp: 10000,
+    color: '#000000',
+  },
+  {
+    id: contentId('a:x'),
+    index: 1,
+    costs: DB.movementClasses.list.map(() => -1),
+    speedBp: 10000,
+    color: '#000000',
+  },
 ];
 
 // '.': flat ground, '#': impassable rock, '^': ramp cell (flat height).
@@ -119,7 +131,7 @@ export function buildWorld(opts: WorldOpts): BuiltWorld {
   const db = opts.db ?? DB;
   const grid = makeGrid(opts.rows);
   const terrain = createTerrainModule(grid, SURFACES);
-  const pathing = createPathingModule(terrain.api, 1);
+  const pathing = createPathingModule(terrain.api, DB.movementClasses.list.length);
   terrain.api.onBlockedChange((cells) => {
     pathing.api.invalidateCells(cells);
   });

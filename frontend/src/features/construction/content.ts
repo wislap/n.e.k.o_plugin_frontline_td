@@ -23,6 +23,11 @@ export const STRUCTURE_SILHOUETTES = [
   'turret_mount',
   'gantry_bay',
   'bio_spire',
+  'radar_dish',
+  'cryo_pylon',
+  'aa_launcher',
+  'mortar_pit',
+  'drone_pad',
 ] as const;
 export type StructureSilhouette = (typeof STRUCTURE_SILHOUETTES)[number];
 
@@ -39,6 +44,11 @@ export const STRUCTURE_GLYPHS = [
   'reticle',
   'gantry_bot',
   'bio_hazard',
+  'radar_wave',
+  'cryo_flake',
+  'aa_chevron',
+  'mortar_ring',
+  'drone_wings',
 ] as const;
 export type StructureGlyph = (typeof STRUCTURE_GLYPHS)[number];
 

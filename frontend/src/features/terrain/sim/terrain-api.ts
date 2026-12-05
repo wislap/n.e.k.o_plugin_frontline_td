@@ -13,6 +13,13 @@ import {
 } from '../rules/index';
 import type { TerrainGrid } from '../content';
 
+export interface MovementClassCapabilities {
+  readonly ignoresBlockers: boolean;
+  readonly ignoresHeight: boolean;
+  readonly ignoresSurfaceSlow: boolean;
+  readonly layer: 'ground' | 'air';
+}
+
 export interface TerrainApi {
   readonly width: number;
   readonly height: number;
@@ -24,6 +31,9 @@ export interface TerrainApi {
   depositAt(x: number, y: number): number;
   // True on ramp cells (the only legal height transitions).
   isRamp(x: number, y: number): boolean;
+  ignoresBlockers(cls: number): boolean;
+  ignoresHeight(cls: number): boolean;
+  separationLayer(cls: number): number;
   passable(x: number, y: number, cls: number, tier?: ClearanceTier): boolean;
   // Static passability ignoring the dynamic blocked overlay (placement
   // rules distinguish 'terrain' from 'occupied').
@@ -38,7 +48,7 @@ export interface TerrainApi {
     cls: number,
     tier?: ClearanceTier,
   ): number;
-  speedBpAt(x: number, y: number): number;
+  speedBpAt(x: number, y: number, cls?: number): number;
   // Dynamic blocker overlay: blocked cells are impassable for every class.
   blocked(x: number, y: number): boolean;
   setBlocked(cells: readonly { x: number; y: number }[], value: boolean): void;
@@ -66,11 +76,28 @@ const DIAGONAL_SCALE_DEN = 10;
 function buildApi(
   grid: TerrainGrid,
   surfaces: readonly ResolvedSurface[],
+  classes: readonly MovementClassCapabilities[] = [],
 ): { api: TerrainApi; store: TerrainBlockedStore } {
   const { width, height } = grid;
   const blockedCells = new Uint8Array(width * height);
   const listeners: ((cells: readonly { x: number; y: number }[], blocked: boolean) => void)[] = [];
   let dirty = false;
+
+  function classCaps(cls: number): MovementClassCapabilities | undefined {
+    return classes[cls];
+  }
+
+  function clsIgnoresBlockers(cls: number): boolean {
+    return classCaps(cls)?.ignoresBlockers === true;
+  }
+
+  function clsIgnoresHeight(cls: number): boolean {
+    return classCaps(cls)?.ignoresHeight === true;
+  }
+
+  function clsIgnoresSurfaceSlow(cls: number): boolean {
+    return classCaps(cls)?.ignoresSurfaceSlow === true;
+  }
 
   function idx(x: number, y: number): number {
     return y * width + x;
@@ -99,6 +126,9 @@ function buildApi(
     if (costAt(ax, ay, cls) < 0 || costAt(bx, by, cls) < 0) {
       return false;
     }
+    if (clsIgnoresHeight(cls)) {
+      return true;
+    }
     return heightStepPassable(
       grid.heights[idx(ax, ay)] ?? 0,
       grid.heights[idx(bx, by)] ?? 0,
@@ -108,7 +138,7 @@ function buildApi(
   }
 
   function edgePassable(ax: number, ay: number, bx: number, by: number, cls: number): boolean {
-    if (blockedAt(ax, ay) || blockedAt(bx, by)) {
+    if (!clsIgnoresBlockers(cls) && (blockedAt(ax, ay) || blockedAt(bx, by))) {
       return false;
     }
     return staticEdgePassable(ax, ay, bx, by, cls);
@@ -222,11 +252,22 @@ function buildApi(
     isRamp(x, y) {
       return inBounds(x, y) && (grid.ramps[idx(x, y)] ?? 0) !== 0;
     },
+    ignoresBlockers(cls) {
+      return clsIgnoresBlockers(cls);
+    },
+    ignoresHeight(cls) {
+      return clsIgnoresHeight(cls);
+    },
+    separationLayer(cls) {
+      return classCaps(cls)?.layer === 'air' ? 1 : 0;
+    },
     passable(x, y, cls, tier = CLEARANCE_STANDARD) {
       if (tier === CLEARANCE_HEAVY) {
         return passableHeavy(x, y, cls);
       }
-      return inBounds(x, y) && !blockedAt(x, y) && costAt(x, y, cls) >= 0;
+      return (
+        inBounds(x, y) && (clsIgnoresBlockers(cls) || !blockedAt(x, y)) && costAt(x, y, cls) >= 0
+      );
     },
     staticPassable(x, y, cls, tier = CLEARANCE_STANDARD) {
       if (tier === CLEARANCE_HEAVY) {
@@ -240,7 +281,10 @@ function buildApi(
       }
       return stepCost0(ax, ay, bx, by, cls);
     },
-    speedBpAt(x, y) {
+    speedBpAt(x, y, cls) {
+      if (cls !== undefined && clsIgnoresSurfaceSlow(cls)) {
+        return 10000;
+      }
       const surface = surfaces[grid.surfaces[idx(x, y)] ?? 0];
       return surface?.speedBp ?? 0;
     },
@@ -296,8 +340,9 @@ function buildApi(
 export function createTerrainApi(
   grid: TerrainGrid,
   surfaces: readonly ResolvedSurface[],
+  classes?: readonly MovementClassCapabilities[],
 ): TerrainApi {
-  return buildApi(grid, surfaces).api;
+  return buildApi(grid, surfaces, classes).api;
 }
 
 // The module variant additionally exposes the overlay's serialization/mirror
@@ -305,7 +350,8 @@ export function createTerrainApi(
 export function createTerrainApiWithStore(
   grid: TerrainGrid,
   surfaces: readonly ResolvedSurface[],
+  classes?: readonly MovementClassCapabilities[],
 ): { api: TerrainApi; blocked: TerrainBlockedStore } {
-  const built = buildApi(grid, surfaces);
+  const built = buildApi(grid, surfaces, classes);
   return { api: built.api, blocked: built.store };
 }

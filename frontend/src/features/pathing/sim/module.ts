@@ -595,9 +595,29 @@ export function createPathingModule(
     // recycling pooled fields + resumable lazy `expandUntil` keeps determinism intact.
     invalidateCells(cells) {
       for (const sc of slotCaches) {
-        sc?.invalidate(cells);
+        if (sc !== undefined && !terrain.ignoresBlockers(sc.cls)) {
+          sc.invalidate(cells);
+        }
       }
-      recycleAllFields();
+      for (let i = 0; i < fieldSlots.length; i++) {
+        const field = fieldSlots[i];
+        if (field !== undefined && !terrain.ignoresBlockers(field.cls)) {
+          releaseGoalField(pools, field);
+          fieldSlots[i] = undefined;
+        }
+      }
+      for (const [key, field] of parkedFields) {
+        if (!terrain.ignoresBlockers(field.cls)) {
+          releaseGoalField(pools, field);
+          parkedFields.delete(key);
+        }
+      }
+      for (const [key, field] of expiringFields) {
+        if (!terrain.ignoresBlockers(field.cls)) {
+          releaseGoalField(pools, field);
+          expiringFields.delete(key);
+        }
+      }
     },
   };
 

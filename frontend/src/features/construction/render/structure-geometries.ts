@@ -308,6 +308,46 @@ function populateSilhouette(b: MeshBuilder, silhouette: StructureSilhouette): vo
       b.pushCylinderPrism(0, 0.22, 0, 0.26, 0.1, 0.64, 6, 1.0, Math.PI / 6, 2);
       b.pushCylinderPrism(0, 0.86, 0, 0.11, 0.03, 0.14, 6, 1.15, 0, 3);
       return;
+
+    case 'radar_dish':
+      b.pushCylinderPrism(0, 0, 0, 0.48, 0.44, 0.16, 8, 0.66, 0, 1);
+      b.pushBox(0, 0.16, 0, 0.52, 0.28, 0.52, 0.88);
+      b.pushCylinderPrism(0, 0.44, 0, 0.12, 0.1, 0.28, 8, 0.96, 0, 1);
+      b.pushCylinderPrism(0, 0.72, 0, 0.42, 0.36, 0.12, 12, 1.1, 0, 2);
+      b.pushCylinderPrism(0, 0.84, 0, 0.06, 0.03, 0.15, 6, 1.15, 0, 3);
+      return;
+
+    case 'cryo_pylon':
+      b.pushCylinderPrism(0, 0, 0, 0.45, 0.4, 0.18, 6, 0.68, 0, 1);
+      b.pushCylinderPrism(0, 0.18, 0, 0.28, 0.2, 0.52, 6, 0.95);
+      b.pushCylinderPrism(0, 0.7, 0, 0.2, 0.06, 0.22, 6, 1.12, 0, 3);
+      b.pushBox(-0.24, 0.24, 0, 0.08, 0.42, 0.14, 1.04, 2);
+      b.pushBox(0.24, 0.24, 0, 0.08, 0.42, 0.14, 1.04, 2);
+      return;
+
+    case 'aa_launcher':
+      b.pushBox(0, 0, 0, 0.94, 0.16, 0.94, 0.66, 1);
+      b.pushCylinderPrism(0, 0.16, 0, 0.36, 0.3, 0.28, 8, 0.88);
+      b.pushBox(-0.2, 0.44, 0, 0.22, 0.34, 0.52, 1.06, 2);
+      b.pushBox(0.2, 0.44, 0, 0.22, 0.34, 0.52, 1.06, 2);
+      b.pushCylinderPrism(0, 0.78, -0.06, 0.08, 0.06, 0.14, 8, 1.14, 0, 3);
+      return;
+
+    case 'mortar_pit':
+      b.pushCylinderPrism(0, 0, 0, 0.5, 0.48, 0.28, 12, 0.68, 0, 1);
+      b.pushCylinderPrism(0, 0.28, 0, 0.34, 0.28, 0.2, 12, 0.92);
+      b.pushCylinderPrism(0, 0.42, 0.08, 0.18, 0.15, 0.46, 10, 1.08, 0, 2);
+      b.pushBox(0, 0.88, 0.08, 0.14, 0.08, 0.14, 1.14, 3);
+      return;
+
+    case 'drone_pad':
+      b.pushBox(0, 0, 0, 0.98, 0.12, 0.98, 0.66, 1);
+      b.pushBox(0, 0.12, -0.26, 0.78, 0.44, 0.32, 0.9);
+      b.pushBox(0, 0.12, 0.2, 0.74, 0.1, 0.48, 1.02, 2);
+      b.pushBox(-0.34, 0.56, -0.26, 0.16, 0.24, 0.18, 1.1, 1);
+      b.pushBox(0.34, 0.56, -0.26, 0.16, 0.24, 0.18, 1.1, 1);
+      b.pushBox(0, 0.56, -0.26, 0.26, 0.1, 0.16, 1.15, 3);
+      return;
   }
 }
 

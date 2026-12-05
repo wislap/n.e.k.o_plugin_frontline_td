@@ -347,10 +347,12 @@ describe('meta/compiler', () => {
       (s) => s.footprint.w === 2 && s.footprint.h === 2 && (s.requiresDeposit ?? -1) < 0,
     );
     const miner = baseSimDb.structures.list.find((s) => (s.requiresDeposit ?? -1) >= 0);
-    const rock = baseSimDb.surfaces.list.find((s) => !s.costs.some((c) => c >= 0));
+    const groundCls = baseSimDb.movementClasses.byId('frontline_td:ground')?.index ?? 0;
+    const rock = baseSimDb.surfaces.list.find((s) => (s.costs[groundCls] ?? -1) < 0);
     const shallowWater = baseSimDb.surfaces.list.find((s) => s.visual === 'shallow_water');
     const ground = baseSimDb.surfaces.list.find(
-      (s) => s.costs.some((c) => c >= 0) && s.deposit === undefined && s.visual !== 'shallow_water',
+      (s) =>
+        (s.costs[groundCls] ?? -1) >= 0 && s.deposit === undefined && s.visual !== 'shallow_water',
     );
     const ore = baseSimDb.surfaces.list.find((s) => s.deposit !== undefined);
     const material = baseSimDb.cargos.byId('frontline_td:material');

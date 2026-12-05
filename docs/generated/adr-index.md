@@ -63,11 +63,12 @@
 | [0058](../adr/0058-real-map-locomotion-hardening-and-squad-cleanup.md) | 实图寻路硬化、混编净空统一与走廊及状态收口 | 已采纳；部分被 0059 取代（将 `squadGoalTier` 混编小队默认净空统一提升至 `CLEARANCE_HEAVY`，仅对跨墙离群标准成员懒惰探测 `CLEARANCE_STANDARD`；桥前反向宽度漏斗斜率由 `1.25` 改为 `0.7`） | 已实现 | wislap | P4 寻路与运动实图硬化与收口 | 2026-11-21 |
 | [0059](../adr/0059-damped-aperture-locomotion-mixed-cohesion-and-surround-arcs.md) | 阻尼速度惯性、混编统一流域、空间孔径缩列与弧形包抄 | 已采纳 | 已实现 | wislap | P5 寻路与集群运动融合重构 | 2026-11-21 |
 | [0074](../adr/0074-combat-elevation-domain-grants-and-kpi-telemetry.md) | 正交战斗原语、高地与空地空间域、运营建筑阵营授予及无雾泄 KPI 遥测 | 已采纳 | 已实现 | wislap | Milestone A 底层正交原语底座 | 2026-12-04 |
+| [0075](../adr/0075-air-movement-layer-visuals-and-tactical-content-pack.md) | 数据驱动空中移动层、空军与多投送弹道渲染及基础战术内容扩充 | 已采纳 | 已实现 | wislap | Milestone B 空中移动层与局内战术扩充 | 2026-12-04 |
 
 ### 地形
 | 编号 | 标题 | 状态 | 实现 | 决策者 | 批次 | 日期 |
 |---|---|---|---|---|---|---|
-| [0010](../adr/0010-terrain-model-sector-flowfields.md) | 地形模型与分区流场 | 已采纳；部分被 0052 取代（补齐按移动类别 × 净空分档 1×1 标准档 / 2×2 重型档的门户流场，并在离散 8 向流场之上新增扇区内对偶双线性连续流向梯度查询 smoothDirectionAt）、部分被 0055 取代（以按需暂停/恢复的迎风 Eikonal 连续距离场、Dial 环形桶队列与懒惰连通分量缓存取代 16×16 扇区门户图与局部 Dijkstra）、部分被 0074 取代（补齐高地射程/视野规则及 `ground`/`air` 空间域划分与派生标签） | 部分（两栖/海域/空中独立寻路移动层未做；高地射程/视野修正及空地空间域目标过滤已于 ADR 0074 实现；原分区流场已由 ADR 0055 迎风 Eikonal 取代） | wislap | M0 架构基线 | 2026-11-14 |
+| [0010](../adr/0010-terrain-model-sector-flowfields.md) | 地形模型与分区流场 | 已采纳；部分被 0052 取代（补齐按移动类别 × 净空分档 1×1 标准档 / 2×2 重型档的门户流场，并在离散 8 向流场之上新增扇区内对偶双线性连续流向梯度查询 smoothDirectionAt）、部分被 0055 取代（以按需暂停/恢复的迎风 Eikonal 连续距离场、Dial 环形桶队列与懒惰连通分量缓存取代 16×16 扇区门户图与局部 Dijkstra）、部分被 0074 取代（补齐高地射程/视野规则及 `ground`/`air` 空间域划分与派生标签）、部分被 0075 取代（补齐数据驱动的空中移动类与跨建筑/悬崖/水体通航、分离层隔离与建造占位忽略） | 部分（两栖/海域独立寻路移动层未做；高地射程/视野与空地空间域目标过滤于 ADR 0074 实现，数据驱动空中移动层于 ADR 0075 实现；原分区流场已由 ADR 0055 迎风 Eikonal 取代） | wislap | M0 架构基线 | 2026-11-14 |
 | [0027](../adr/0027-map-terrain-flowfield-movement.md) | 地图格式、地形规则、分区流场与移动的实现约定 | 已采纳；部分被 0053 取代（转向接入连续流向梯度 smoothDirectionAt 并引入到达减速带与守位迟滞死区；分离改为双斜率过阻尼排斥、r²×状态非对称让路、友军/对向切向绕行与单 tick 推挤限幅；积分增加按净空分档的平面墙距与凸角圆弧夹紧；移动编组与出兵按 (cls, tier) 分档）、部分被 0055 取代（分区流场与门户近似实现改为全图无缝迎风 Eikonal 求解与 O(1) 连通分量可达性判定）、部分被 0056 取代（为 `MoveCommand` 引入 `<= 3` 格近端向己侧吸附，替代死区零容错直接拒绝） | 已实现 | wislap | M2 第一个参考实现 | 2026-11-16 |
 | [0052](../adr/0052-terrain-clearance-tiers-and-smooth-flow-gradients.md) | 地形净空分档与连续流场方向梯度 | 已采纳；部分被 0055 取代（保留两档净空与三段式连续流向梯度契约，并将双线性插值与中心差分从扇区内限制升级为全图无缝跨区查询）、部分被 0059 取代（在 `smoothDirectionAt` Stage 1/2 失败时增加 Stage 2b 贴墙单侧迎风合法梯度回退，保留亚格安全门控） | 已实现 | wislap | S1 地形净空与连续流场 | 2026-11-21 |
 | [0055](../adr/0055-resumable-upwind-eikonal-and-component-reachability.md) | 可恢复迎风 Eikonal 求解器与连通分量可达性 | 已采纳；部分被 0058 取代（澄清 Dial 环形桶采用 O(1) FIFO 尾插出队，由固定起点与 DIR_ORDER 保证确定性） | 已实现 | wislap | P1 寻路与运动 V2 重构 | 2026-11-21 |
@@ -75,7 +76,7 @@
 ### 战斗
 | 编号 | 标题 | 状态 | 实现 | 决策者 | 批次 | 日期 |
 |---|---|---|---|---|---|---|
-| [0011](../adr/0011-projectile-effect-composition.md) | 弹道与效果的组合模型 | 已采纳；部分被 0074 取代（武器扩展为 `instant`/`homing`/`ballistic` 三类投送、最小射程、范围溅射、`targetDomains`、状态效果与能耗打击） | 已实现（ADR 0074 已补齐 instant/homing/ballistic 投送、minRange、AoE 溅射、targetDomains、slow/armor_shred 与 energyDrain） | wislap | M0 架构基线 | 2026-11-14 |
+| [0011](../adr/0011-projectile-effect-composition.md) | 弹道与效果的组合模型 | 已采纳；部分被 0074 取代（武器扩展为 `instant`/`homing`/`ballistic` 三类投送、最小射程、范围溅射、`targetDomains`、状态效果与能耗打击）、部分被 0075 取代（补齐追踪导弹与抛物线溅射弹道渲染表现） | 已实现（ADR 0074 已补齐 instant/homing/ballistic 投送、minRange、AoE 溅射、targetDomains、slow/armor_shred 与 energyDrain） | wislap | M0 架构基线 | 2026-11-14 |
 | [0031](../adr/0031-combat-modifiers-inspect.md) | 战斗、修正值与检视约定 | 已采纳；部分被 0043 取代（修正值数量类 floorDiv / 几何类浮点之分；combat 最后注册的理由）、部分被 0066 取代（战斗开火接入 `FireRate` 修正值管线，非导出生命线空电施加 `PowerOutModifier` 断电停火修正；检视器修正值改为有符号百分比展示）、部分被 0067 取代（修正源从仅实体扩展为实体与阵营双层，检视器按组件相关性归因（`bindStat`）并支持三段式曲线与净倍率汇总，区分 `add`/`rate_bp`/`mult_bp`） | 已实现（战斗六项统计量与能源/断电惩罚均已接入三段式管线，检视归因扩展至阵营级，见 ADR 0067） | wislap | M3 跨模块参考实现 | 2026-11-17 |
 
 ### 建造
@@ -251,3 +252,6 @@
 
 ### Milestone A 底层正交原语底座（2026-12-04）
 - [0074 正交战斗原语、高地与空地空间域、运营建筑阵营授予及无雾泄 KPI 遥测](../adr/0074-combat-elevation-domain-grants-and-kpi-telemetry.md)
+
+### Milestone B 空中移动层与局内战术扩充（2026-12-04）
+- [0075 数据驱动空中移动层、空军与多投送弹道渲染及基础战术内容扩充](../adr/0075-air-movement-layer-visuals-and-tactical-content-pack.md)

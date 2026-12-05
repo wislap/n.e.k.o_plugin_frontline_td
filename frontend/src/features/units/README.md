@@ -16,11 +16,10 @@
   出怪，负载自带 faction/kind/x/y/source（出口位置由调用方算，
   非本模块内建）；`units.spawn` 在 `capture_fog` 阶段结算并同 tick
   发出 `UnitsSpawned`，实体经 `flushStructural` 于下一 tick 进入查询。
-- `render/`：`unitsSceneLayers`（`UnitsLayer` 使用统一程序化机器人几何体
-  `buildRobotGeometry` 与 `MeshStandardMaterial` 主题材质合批渲染，
-  附单位 HP 条；ADR 0062 / ADR 0063）。阵营配色在 `render/faction-colors`，
-  跨特征位置插值器在 `client/interpolate`（selection 拾取与高亮共用
-  `DenseUnitsChannel`）。
+- `render/`：`unitsSceneLayers`（`UnitsLayer` 按 `domain` 将地面单位画为
+  `buildRobotGeometry`、空中单位画为悬停 `buildDroneGeometry` 并附地面投影圈，
+  `UnitHpBars` 对空中单位同步抬升血条；ADR 0062 / ADR 0063 / ADR 0075）。阵营配色在
+  `render/faction-colors`，跨特征位置插值器在 `client/interpolate`。
 - `ui/`：`unitsInspectorSubjects`（ADR 0062 检视器主题注册：
   own_unit / hostile_unit / multi_own）、`unitsMinimapMarks`
   （ADR 0062 小地图标记贡献：单位色块与选中描边）。导出全表见
@@ -51,4 +50,5 @@
   [ADR 0052](../../../../docs/adr/0052-terrain-clearance-tiers-and-smooth-flow-gradients.md)、
   [ADR 0062](../../../../docs/adr/0062-client-contribution-registry.md)、
   [ADR 0063](../../../../docs/adr/0063-field-visual-pipeline-hud-and-camera-evolution.md)、
-  [ADR 0067](../../../../docs/adr/0067-global-stat-curves-modifier-and-unlock-domains.md)。
+  [ADR 0067](../../../../docs/adr/0067-global-stat-curves-modifier-and-unlock-domains.md)、
+  [ADR 0075](../../../../docs/adr/0075-air-movement-layer-visuals-and-tactical-content-pack.md)。

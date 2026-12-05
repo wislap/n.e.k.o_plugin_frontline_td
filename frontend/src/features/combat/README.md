@@ -15,7 +15,8 @@
   `DamageIntent`/`HealIntent`、`CombatShot`/`CombatDied` 事件与检查器契约。
 - `content.ts`：`weaponSchema`（range/minRange/delivery/projectileSpeed/aoeRadius/
   targetDomains/damage/armorPierceBp/status/energyDrain/cooldown/cost）。
-- `render/`：`combatSceneLayers`（`BeamsLayer` 消费 `combat.shot`，向后兼容可选字段）。
+- `render/`：`combatSceneLayers`（`BeamsLayer` 消费 `combat.shot`，渲染
+  `instant` 射线、`homing` 追踪尾迹与 `ballistic` 抛物线及 AoE 溅射环，ADR 0075）。
 - `ui/`：`CombatSection`（血量/装填/弹药）。导出全表见
   [exports.md](../../../../docs/generated/exports.md) 与
   [contracts.md](../../../../docs/generated/contracts.md)。
@@ -49,4 +50,5 @@
   [ADR 0065](../../../../docs/adr/0065-third-review-remediation-and-agent-guardrails.md)、
   [ADR 0066](../../../../docs/adr/0066-supply-triage-cascading-coverage-and-power-blackout.md)、
   [ADR 0067](../../../../docs/adr/0067-global-stat-curves-modifier-and-unlock-domains.md)、
-  [ADR 0074](../../../../docs/adr/0074-combat-elevation-domain-grants-and-kpi-telemetry.md)。
+  [ADR 0074](../../../../docs/adr/0074-combat-elevation-domain-grants-and-kpi-telemetry.md)、
+  [ADR 0075](../../../../docs/adr/0075-air-movement-layer-visuals-and-tactical-content-pack.md)。

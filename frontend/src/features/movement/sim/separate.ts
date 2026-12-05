@@ -81,6 +81,7 @@ export function makeSeparate(terrain: TerrainApi, velW: () => VelWriter) {
     const posX = pos.x;
     const posY = pos.y;
     const moverR = mover.radius;
+    const moverCls = mover.cls;
     const moverSpeed = mover.speed;
     const velRX = velR.x;
     const velRY = velR.y;
@@ -146,6 +147,9 @@ export function makeSeparate(terrain: TerrainApi, velW: () => VelWriter) {
         return;
       }
       const b = ids[other] as number;
+      if (terrain.separationLayer(moverCls[a] ?? 0) !== terrain.separationLayer(moverCls[b] ?? 0)) {
+        return;
+      }
       const br = moverR[b] as number;
       const ddx = (posX[b] as number) - ax;
       const ddy = (posY[b] as number) - ay;

@@ -44,7 +44,13 @@ import { createConstructionModule } from './module';
 const F1 = toFactionId(1);
 const F2 = toFactionId(2);
 const SURFACES: ResolvedSurface[] = [
-  { id: contentId('a:g'), index: 0, costs: [10], speedBp: 10000, color: '#000000' },
+  {
+    id: contentId('a:g'),
+    index: 0,
+    costs: [10, 10],
+    speedBp: 10000,
+    color: '#000000',
+  },
 ];
 
 function buildGrantsWorld() {
@@ -115,7 +121,7 @@ function buildGrantsWorld() {
 
   function createModules(extra: readonly SimModule[] = []) {
     const terrain = createTerrainModule(grid, SURFACES);
-    const pathing = createPathingModule(terrain.api, 1);
+    const pathing = createPathingModule(terrain.api, db.movementClasses.list.length);
     terrain.api.onBlockedChange((c) => {
       pathing.api.invalidateCells(c);
     });

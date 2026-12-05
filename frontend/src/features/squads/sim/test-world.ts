@@ -50,8 +50,20 @@ const H = 20;
 const FLAT = Array.from({ length: H }, () => '.'.repeat(W));
 
 const SURFACES: ResolvedSurface[] = [
-  { id: contentId('a:g'), index: 0, costs: [10], speedBp: 10000, color: '#000000' },
-  { id: contentId('a:x'), index: 1, costs: [-1], speedBp: 10000, color: '#000000' },
+  {
+    id: contentId('a:g'),
+    index: 0,
+    costs: DB.movementClasses.list.map(() => 10),
+    speedBp: 10000,
+    color: '#000000',
+  },
+  {
+    id: contentId('a:x'),
+    index: 1,
+    costs: DB.movementClasses.list.map(() => -1),
+    speedBp: 10000,
+    color: '#000000',
+  },
 ];
 
 export type PartPatch = (comp: unknown, init: Record<string, number>) => Record<string, number>;
@@ -134,7 +146,7 @@ export interface World {
 export function world(opts: Opts): World {
   const grid = makeGrid([...(opts.rows ?? FLAT)]);
   const terrain = createTerrainModule(grid, SURFACES);
-  const pathing = createPathingModule(terrain.api, 1);
+  const pathing = createPathingModule(terrain.api, DB.movementClasses.list.length);
   terrain.api.onBlockedChange((cells) => {
     pathing.api.invalidateCells(cells);
   });

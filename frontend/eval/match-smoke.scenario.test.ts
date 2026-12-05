@@ -24,10 +24,10 @@ const TICKS = 6000; // 5 minutes
 const SAMPLE_EVERY = 20; // 1 s
 const RESUPPLY_LIMIT = 120 * TPS; // continuous resupplying budget
 
-// Golden hash (updated: ADR 0074 — derived domain.ground tag, high-ground
-// combat range & vision bonuses on proto_01, and KPI summary counter state):
+// Golden hash (updated: ADR 0074 + ADR 0075 — air movement class index shift,
+// base-pack unit/structure registry expansion, and turret.targetDomains = 'ground'):
 // rule/content changes may legitimately change it — update with reason.
-const GOLDEN_HASH = '23a170491231b41c';
+const GOLDEN_HASH = 'b332c75ab4a127e1';
 
 describe('match smoke (proto_01, balanced bot vs director)', () => {
   it('plays 5 minutes: hash golden, waves launch, sane unit state', () => {

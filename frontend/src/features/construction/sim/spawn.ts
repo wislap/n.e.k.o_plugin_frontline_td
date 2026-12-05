@@ -143,19 +143,24 @@ export function spawnBlueprint(
   return handle;
 }
 
-// Any mover's Position inside the footprint rect blocks placement and
-// blueprint starts. Blueprints create no blockers themselves.
+// Any ground-layer mover's Position inside the footprint rect blocks placement
+// and blueprint starts; air movers (ignoresBlockers) pass overhead harmlessly.
 export function moversInside(
+  env: ConstructionEnv,
   ctx: SystemContext,
   kind: ResolvedStructure,
   x: number,
   y: number,
 ): boolean {
   const pos = ctx.read(Position);
+  const mover = ctx.read(Mover);
   const x1 = x + kind.footprint.w;
   const y1 = y + kind.footprint.h;
   for (const id of ctx.query([Mover, Position])) {
     if (ctx.isPendingDespawn(id as EntityId)) {
+      continue;
+    }
+    if (env.terrain.ignoresBlockers(mover.cls[id] ?? 0)) {
       continue;
     }
     const px = pos.x[id] ?? 0;
@@ -359,7 +364,7 @@ export function buildBlocker(
   if (hasRawBlockedFootprint(env, kind, x, y)) {
     return 'occupied';
   }
-  return moversInside(ctx, kind, x, y) ? 'units_in_way' : null;
+  return moversInside(env, ctx, kind, x, y) ? 'units_in_way' : null;
 }
 
 // The delivered-material progress cap shared by structure sites and road

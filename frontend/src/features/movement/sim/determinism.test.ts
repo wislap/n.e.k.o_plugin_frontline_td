@@ -15,11 +15,11 @@ const F1 = toFactionId(1);
 const F2 = toFactionId(2);
 const TICKS = 400;
 // This world installs terrain + pathing + movement + units only. Re-derived
-// after H-MC-01/H-MC-03/H-MC-06/H-MC-12d fixes and ADR 0074 (derived
-// `frontline_td:domain.ground` unit capability tag interned in SubjectTags).
+// after H-MC-01/H-MC-03/H-MC-06/H-MC-12d fixes, ADR 0074 (derived tags),
+// and ADR 0075 (air movement class index shift & base-pack expansion).
 // Any further change to movement or serialized inputs legitimately changes
 // the hash; update it in the same commit with the reason.
-const GOLDEN_HASH = 'a9289511e52bea44';
+const GOLDEN_HASH = '2665b31dcd8d97da';
 
 function makeSim() {
   const db = loadContent();
@@ -27,12 +27,13 @@ function makeSim() {
   if (map === undefined) {
     throw new Error('proto_01 missing');
   }
-  const terrain = createTerrainModule(map.grid, db.surfaces.list);
+  const terrain = createTerrainModule(map.grid, db.surfaces.list, db.movementClasses.list);
   const pathing = createPathingModule(terrain.api, db.movementClasses.list.length);
   const movement = createMovementModule(terrain.api, pathing.api);
+  const crawlerKind = db.units.byId(contentId('frontline_td:crawler'))?.index ?? 0;
   const units = createUnitsModule(db, terrain.api, [
-    { faction: F1, units: [{ kind: 0, x: 10, y: 52, count: 60 }] },
-    { faction: F2, units: [{ kind: 0, x: 30, y: 4, count: 30 }] },
+    { faction: F1, units: [{ kind: crawlerKind, x: 10, y: 52, count: 60 }] },
+    { faction: F2, units: [{ kind: crawlerKind, x: 30, y: 4, count: 30 }] },
   ]);
   const modules: SimModule[] = [terrain.module, pathing.module, movement, units];
   const config: SimConfig = {

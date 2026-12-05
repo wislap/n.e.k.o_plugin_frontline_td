@@ -196,7 +196,8 @@ function steerHolding(frame: SteerFrame, unit: SteerUnit): void {
   const scx = Math.min(maxScx, Math.max(0, Math.floor(px)));
   const scy = Math.min(maxScy, Math.max(0, Math.floor(py)));
   const maxSpeed =
-    effectiveMoveSpeed(ctx, id as EntityId, unit.speed) * (terrain.speedBpAt(scx, scy) / 10000);
+    effectiveMoveSpeed(ctx, id as EntityId, unit.speed) *
+    (terrain.speedBpAt(scx, scy, unit.cls) / 10000);
   const returnScale = Math.min(1, (dist - HOLD_DEADBAND_DIST) / SLOWDOWN_DIST);
   const effSpeed = Math.min(
     maxSpeed * (HOLD_RETURN_MIN + HOLD_RETURN_RANGE * returnScale),
@@ -317,7 +318,8 @@ function effectiveSpeed(frame: SteerFrame, unit: SteerUnit): number {
   const scx = Math.min(maxScx, Math.max(0, Math.floor(px)));
   const scy = Math.min(maxScy, Math.max(0, Math.floor(py)));
   const statSpeed =
-    effectiveMoveSpeed(ctx, id as EntityId, unit.speed) * (terrain.speedBpAt(scx, scy) / 10000);
+    effectiveMoveSpeed(ctx, id as EntityId, unit.speed) *
+    (terrain.speedBpAt(scx, scy, unit.cls) / 10000);
   const maxSpeed = unit.gCap > 0 && unit.gCap < statSpeed ? unit.gCap : statSpeed;
   return approaching && dist < SLOWDOWN_DIST
     ? Math.min(

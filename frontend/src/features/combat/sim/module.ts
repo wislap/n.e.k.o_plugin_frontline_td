@@ -14,6 +14,7 @@ import {
   COMBAT_INSPECTOR_ID,
   CombatDied,
   CombatShot,
+  DOMAIN_AIR,
   DOMAIN_GROUND,
   DOMAIN_MASK_BOTH,
   DOMAIN_MASK_GROUND,
@@ -418,6 +419,8 @@ export function createCombatModule(options: CombatOptions = {}): CombatModule {
               statusValueBp: wp.statusValueBp[id] ?? 0,
               statusTicks: wp.statusTicks[id] ?? 0,
               energyDrainMilli: wp.energyDrainMilli[id] ?? 0,
+              ...(attackerDomain === DOMAIN_AIR ? { srcAir: true } : {}),
+              ...((tar.domain[target] ?? DOMAIN_GROUND) === DOMAIN_AIR ? { dstAir: true } : {}),
             });
             const baseCd = wp.cooldown[id] ?? 1;
             const effectiveCd =

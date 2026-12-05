@@ -6,10 +6,10 @@
 `builder.state` 序列化并镜像进 `blocked` 网格层。
 
 ## 公开接口
-- `sim/index.ts`：`createTerrainModule(grid, surfaces)` → `{ module, api }`；
+- `sim/index.ts`：`createTerrainModule(grid, surfaces, classes?)` → `{ module, api }`；
   `createTerrainApi` → `TerrainApi`（通行/代价查询可选 `tier` 净空参数、
-  `setBlocked` 仅在实际变化格回调、`onBlockedChange` 供 pathing 与
-  logistics 失效重算）。
+  `ignoresBlockers`/`ignoresHeight`/`separationLayer` 与按移动类查询 `speedBpAt(x,y,cls)`、
+  `setBlocked` 仅在实际变化格回调、`onBlockedChange` 供 pathing 与 logistics 失效重算）。
 - `protocol.ts`：三层网格层 ID 常量（height/surface/blocked）。
 - `content.ts`：surface（含仅渲染提示 `SurfaceVisual`）/movementClass/map schema 与 `decodeMap`。
 - `rules/index.ts`：`heightStepPassable`、`spiralOffsets`、净空分档规则
@@ -31,8 +31,9 @@
 - 模块状态 `frontline_td:terrain.blocked_overlay`（序列化）。
 
 ## 不变量
-- 8 邻居边规则：等高可通，或高差为 1 且较低格为坡道；对角步要求两条正交腿均可
-  通行，对角步进代价按整数定点比例缩放；阻挡格对所有移动类别不可通行。
+- 8 邻居边规则：等高可通，或高差为 1 且较低格为坡道（带 `ignoresHeight` 能力标记的
+  空中移动类跳过高度差限制）；对角步要求两条正交腿均可通行；`ignoresBlockers`
+  移动类可飞越建筑动态阻挡层，普通移动类按阻挡层不可通行（ADR 0075）。
 - 净空两档（标准档 1×1、重型档 2×2，按半径分档）；重型要求四格均在界内且
   内部边均可通行，子步代价取四格最大。
 - 高度与地表不可变；`setBlocked` 在 tick 中途（`command`/`cleanup`/
@@ -46,4 +47,5 @@
   [ADR 0027](../../../../docs/adr/0027-map-terrain-flowfield-movement.md)、
   [ADR 0052](../../../../docs/adr/0052-terrain-clearance-tiers-and-smooth-flow-gradients.md)、
   [ADR 0062](../../../../docs/adr/0062-client-contribution-registry.md)、
-  [ADR 0063](../../../../docs/adr/0063-field-visual-pipeline-hud-and-camera-evolution.md)。
+  [ADR 0063](../../../../docs/adr/0063-field-visual-pipeline-hud-and-camera-evolution.md)、
+  [ADR 0075](../../../../docs/adr/0075-air-movement-layer-visuals-and-tactical-content-pack.md)。

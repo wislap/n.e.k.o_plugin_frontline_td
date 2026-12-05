@@ -81,6 +81,7 @@ export function createSlotCache(terrain: TerrainApi, cls: number, tier: Clearanc
   const bfsQueue = new Int32Array(size);
   const surfCost = new Int16Array(SURFACE_CACHE_SIZE).fill(-2);
   const isStd = tier === STD_TIER;
+  const clsIgnoresHeight = terrain.ignoresHeight(cls);
   const metaCost = new Int16Array(isStd ? size : 0).fill(-2);
   const metaHeight = new Int16Array(isStd ? size : 0);
   const metaRamp = new Uint8Array(isStd ? size : 0);
@@ -169,7 +170,8 @@ export function createSlotCache(terrain: TerrainApi, cls: number, tier: Clearanc
           const cn = ensureCellMeta(nx, ny, ni);
           if (
             cn >= 0 &&
-            (h0 === (metaHeight[ni] as number) ||
+            (clsIgnoresHeight ||
+              h0 === (metaHeight[ni] as number) ||
               stepPassable(h0, metaHeight[ni] as number, r0, metaRamp[ni] as number))
           ) {
             mask |= 1 << d;
@@ -202,9 +204,10 @@ export function createSlotCache(terrain: TerrainApi, cls: number, tier: Clearanc
           const h1 = metaHeight[f1i] as number;
           const h2 = metaHeight[f2i] as number;
           if (
-            (h0 === hd || stepPassable(h0, hd, r0, rd)) &&
-            (h1 === hd || stepPassable(h1, hd, metaRamp[f1i] as number, rd)) &&
-            (h2 === hd || stepPassable(h2, hd, metaRamp[f2i] as number, rd))
+            clsIgnoresHeight ||
+            ((h0 === hd || stepPassable(h0, hd, r0, rd)) &&
+              (h1 === hd || stepPassable(h1, hd, metaRamp[f1i] as number, rd)) &&
+              (h2 === hd || stepPassable(h2, hd, metaRamp[f2i] as number, rd)))
           ) {
             mask |= 1 << (4 + i);
             const diagScaled = (((cd * 14) / 10) | 0) * COST_SCALE;

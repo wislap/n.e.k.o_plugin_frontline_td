@@ -6,6 +6,14 @@ import type { ContentId, Infer } from '../../core/index';
 
 export const movementClassSchema = s.object({
   id: s.contentId(),
+  // True when dynamic structure blockers never impede this movement class (air).
+  ignoresBlockers: s.optional(s.bool()),
+  // True when terrain cliff height steps never impede movement (air).
+  ignoresHeight: s.optional(s.bool()),
+  // True when surface slowdowns do not affect movement speed (air).
+  ignoresSurfaceSlow: s.optional(s.bool()),
+  // Separation spatial layer ('ground' | 'air'); defaults to 'ground'.
+  layer: s.optional(s.enumOf(['ground', 'air'] as const)),
 });
 export type MovementClassContent = Infer<typeof movementClassSchema>;
 

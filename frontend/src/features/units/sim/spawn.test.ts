@@ -19,8 +19,8 @@ import { denseUnits, makeGrid } from '../../../testing/index';
 const F1 = toFactionId(1);
 const HEAVY_ID = contentId('frontline_td:heavy_test');
 const SURFACES: ResolvedSurface[] = [
-  { id: contentId('a:g'), index: 0, costs: [10], speedBp: 10000, color: '#000000' },
-  { id: contentId('a:x'), index: 1, costs: [-1], speedBp: 10000, color: '#000000' },
+  { id: contentId('a:g'), index: 0, costs: [10, 10], speedBp: 10000, color: '#000000' },
+  { id: contentId('a:x'), index: 1, costs: [-1, -1], speedBp: 10000, color: '#000000' },
 ];
 
 function makeHeavyDb(): ContentDb {
@@ -162,12 +162,13 @@ describe('units.spawn', () => {
       { faction: 1, kind: HEAVY_ID, x: 1.5, y: 1.5, source: 0 },
     ];
     const { sim, terrain, db } = makeHeavySim(rows, [], [emitter(queue)]);
+    const heavyCls = db.units.byId(HEAVY_ID)?.movementClass ?? 0;
     sim.step();
     const d1 = denseUnits(sim, F1);
     expect(d1.handles.length).toBe(1);
     expect(d1.x[0]).toBe(4);
     expect(d1.y[0]).toBe(2);
-    expect(terrain.passable((d1.x[0] ?? 0) - 1, (d1.y[0] ?? 0) - 1, 0, 1)).toBe(true);
+    expect(terrain.passable((d1.x[0] ?? 0) - 1, (d1.y[0] ?? 0) - 1, heavyCls, 1)).toBe(true);
 
     // Next tick: live heavy unit occupies 2x2 {3,4}x{1,2}, so a second spawn at (3.5, 1.5)
     // must pick a disjoint 2x2 anchor (Chebyshev center distance >= 2).
@@ -178,7 +179,7 @@ describe('units.spawn', () => {
     const dx = Math.abs((d2.x[0] ?? 0) - (d2.x[1] ?? 0));
     const dy = Math.abs((d2.y[0] ?? 0) - (d2.y[1] ?? 0));
     expect(Math.max(dx, dy)).toBeGreaterThanOrEqual(2);
-    expect(terrain.passable((d2.x[1] ?? 0) - 1, (d2.y[1] ?? 0) - 1, 0, 1)).toBe(true);
+    expect(terrain.passable((d2.x[1] ?? 0) - 1, (d2.y[1] ?? 0) - 1, heavyCls, 1)).toBe(true);
 
     // Also verify onStart heavy placement keeps adjacent 2x2 footprints disjoint.
     const heavyIndex = db.units.byId(HEAVY_ID)?.index ?? -1;

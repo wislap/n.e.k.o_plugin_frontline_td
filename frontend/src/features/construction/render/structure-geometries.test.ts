@@ -22,7 +22,7 @@ function readVec(buf: Float32Array, index: number): Vec3 {
 }
 
 describe('structure-geometries', () => {
-  it('builds valid outward-wound unit-box geometries for all 11 silhouettes', () => {
+  it('builds valid outward-wound unit-box geometries for all silhouettes', () => {
     const signatures = new Set<string>();
 
     for (const silhouette of STRUCTURE_SILHOUETTES) {

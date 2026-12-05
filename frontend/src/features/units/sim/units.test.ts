@@ -39,17 +39,18 @@ function makeSim(starts: Parameters<typeof createUnitsModule>[2]) {
 
 describe('units', () => {
   it('spawns start-state units on passable cells', () => {
-    const robot = 0;
-    const { sim, terrain } = makeSim([
+    const robot = 1;
+    const { sim, terrain, db } = makeSim([
       { faction: F1, units: [{ kind: robot, x: 10, y: 52, count: 25 }] },
     ]);
+    const robotCls = db.units.byIndex(robot)?.movementClass ?? 1;
     const d = denseUnits(sim, F1);
     expect(d.handles.length).toBe(25);
     const seen = new Set<string>();
     for (let i = 0; i < 25; i++) {
       const cx = Math.floor(d.x[i] ?? 0);
       const cy = Math.floor(d.y[i] ?? 0);
-      expect(terrain.passable(cx, cy, 0), `cell ${cx},${cy}`).toBe(true);
+      expect(terrain.passable(cx, cy, robotCls), `cell ${cx},${cy}`).toBe(true);
       // One unit per cell.
       expect(seen.has(`${cx},${cy}`)).toBe(false);
       seen.add(`${cx},${cy}`);

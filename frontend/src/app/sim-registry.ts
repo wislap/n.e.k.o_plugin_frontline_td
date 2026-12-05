@@ -77,7 +77,7 @@ export function createSimModules(
   // Must register before pathing in `modules[]`: on restore, terrain's
   // blocked overlay loads before pathing.load resets derived caches.
   // Pathing invalidates on runtime changes via terrain.api.onBlockedChange.
-  const terrain = createTerrainModule(map.grid, db.surfaces.list);
+  const terrain = createTerrainModule(map.grid, db.surfaces.list, db.movementClasses.list);
   const pathing = createPathingModule(terrain.api, db.movementClasses.list.length);
   terrain.api.onBlockedChange((cells) => {
     pathing.api.invalidateCells(cells);

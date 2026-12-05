@@ -30,9 +30,9 @@
 - `reachable` 只查连通分量，不展开距离场；`directionAt` /
   `smoothDirectionAt` 返回内部复用 scratch，调用方不得长期持有。
 - 距离场与队列池化并随释放/失效回收；热路径零堆分配。
-- `invalidateCells` 回收全部 Eikonal 距离场（按需重展）、重置受影响格的烘焙
-  标志，并将连通分量标记为 `compValid = false` 懒惰失效（下次可达性查询时按需
-  重算）；接线时经 `terrain.onBlockedChange` 自动触发。
+- `invalidateCells` 跳过 `terrain.ignoresBlockers(cls)` 的空中槽位与流场（建筑不阻断空中航线，
+  ADR 0075），回收其余地面 Eikonal 距离场、重置受影响格烘焙标志并懒惰失效连通分量；
+  接线时经 `terrain.onBlockedChange` 自动触发；`ensureCellBaked` 对 `ignoresHeight` 跳过坡道高度检查。
 - 状态载入时重置全部派生数据——地形覆盖层必须先于 pathing 载入
   （sim-registry 顺序）。
 
@@ -43,4 +43,5 @@
   [ADR 0052](../../../../docs/adr/0052-terrain-clearance-tiers-and-smooth-flow-gradients.md)、
   [ADR 0055](../../../../docs/adr/0055-resumable-upwind-eikonal-and-component-reachability.md)、
   [ADR 0059](../../../../docs/adr/0059-damped-aperture-locomotion-mixed-cohesion-and-surround-arcs.md)、
-  [ADR 0073](../../../../docs/adr/0073-command-waypoints-trajectory-and-motion-prediction.md)。
+  [ADR 0073](../../../../docs/adr/0073-command-waypoints-trajectory-and-motion-prediction.md)、
+  [ADR 0075](../../../../docs/adr/0075-air-movement-layer-visuals-and-tactical-content-pack.md)。

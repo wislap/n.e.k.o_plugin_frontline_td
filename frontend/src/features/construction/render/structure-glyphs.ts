@@ -209,6 +209,68 @@ function drawGlyphSymbol(ctx: CanvasRenderingContext2D, glyph: ActiveGlyph): voi
       ctx.fill();
       return;
     }
+
+    case 'radar_wave': {
+      ctx.lineWidth = 3.2;
+      ctx.beginPath();
+      ctx.arc(CENTER, 40, 4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(CENTER, 40, 11, -Math.PI * 0.8, -Math.PI * 0.2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(CENTER, 40, 19, -Math.PI * 0.8, -Math.PI * 0.2);
+      ctx.stroke();
+      return;
+    }
+
+    case 'cryo_flake': {
+      ctx.lineWidth = 3.0;
+      for (let i = 0; i < 3; i++) {
+        const a = (i / 3) * Math.PI;
+        ctx.beginPath();
+        ctx.moveTo(CENTER - Math.cos(a) * 15, CENTER - Math.sin(a) * 15);
+        ctx.lineTo(CENTER + Math.cos(a) * 15, CENTER + Math.sin(a) * 15);
+        ctx.stroke();
+      }
+      return;
+    }
+
+    case 'aa_chevron': {
+      ctx.lineWidth = 3.6;
+      ctx.beginPath();
+      ctx.moveTo(19, 34);
+      ctx.lineTo(CENTER, 19);
+      ctx.lineTo(45, 34);
+      ctx.moveTo(19, 45);
+      ctx.lineTo(CENTER, 30);
+      ctx.lineTo(45, 45);
+      ctx.stroke();
+      return;
+    }
+
+    case 'mortar_ring': {
+      ctx.lineWidth = 3.2;
+      ctx.beginPath();
+      ctx.arc(CENTER, CENTER, 14, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(CENTER, CENTER, 5, 0, Math.PI * 2);
+      ctx.fill();
+      return;
+    }
+
+    case 'drone_wings': {
+      ctx.lineWidth = 3.2;
+      ctx.beginPath();
+      ctx.moveTo(16, 36);
+      ctx.lineTo(CENTER, 20);
+      ctx.lineTo(48, 36);
+      ctx.moveTo(CENTER, 20);
+      ctx.lineTo(CENTER, 45);
+      ctx.stroke();
+      return;
+    }
   }
 }
 

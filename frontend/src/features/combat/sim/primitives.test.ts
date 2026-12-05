@@ -39,8 +39,9 @@ import { structureParts as combatStructureParts, unitParts as combatUnitParts } 
 const F1 = toFactionId(1);
 const F2 = toFactionId(2);
 
+const ALL_PASS_COSTS = Array.from({ length: 8 }, () => 10);
 const SURFACES: ResolvedSurface[] = [
-  { id: contentId('a:g'), index: 0, costs: [10], speedBp: 10000, color: '#000000' },
+  { id: contentId('a:g'), index: 0, costs: ALL_PASS_COSTS, speedBp: 10000, color: '#000000' },
 ];
 
 interface CustomEnt {
@@ -75,7 +76,7 @@ function createHarness(opts: {
 
   function buildModules() {
     const terrain = createTerrainModule(grid, SURFACES);
-    const pathing = createPathingModule(terrain.api, 1);
+    const pathing = createPathingModule(terrain.api, opts.db.movementClasses.list.length);
     terrain.api.onBlockedChange((cells) => {
       pathing.api.invalidateCells(cells);
     });

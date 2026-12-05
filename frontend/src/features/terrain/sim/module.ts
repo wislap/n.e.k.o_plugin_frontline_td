@@ -11,7 +11,7 @@ import {
   TERRAIN_HEIGHT_LAYER_ID,
   TERRAIN_SURFACE_LAYER_ID,
 } from '../protocol';
-import { createTerrainApiWithStore } from './terrain-api';
+import { createTerrainApiWithStore, type MovementClassCapabilities } from './terrain-api';
 import type { TerrainApi } from './terrain-api';
 
 const HeightLayer = defineGridLayer(TERRAIN_HEIGHT_LAYER_ID, 'u8', {
@@ -27,8 +27,9 @@ const BlockedLayer = defineGridLayer(TERRAIN_BLOCKED_LAYER_ID, 'u8', {
 export function createTerrainModule(
   grid: TerrainGrid,
   surfaces: readonly ResolvedSurface[],
+  classes?: readonly MovementClassCapabilities[],
 ): { module: SimModule; api: TerrainApi } {
-  const { api, blocked } = createTerrainApiWithStore(grid, surfaces);
+  const { api, blocked } = createTerrainApiWithStore(grid, surfaces, classes);
   const module: SimModule = {
     id: 'frontline_td:terrain',
     install(builder) {
