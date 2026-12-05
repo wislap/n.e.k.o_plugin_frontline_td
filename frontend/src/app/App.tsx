@@ -3,6 +3,7 @@ import type { SimClient } from '../client/sim-client';
 import type { ContentDb, ResolvedMap } from '../content/index';
 import type { PanTracker } from '../input/pan';
 import { subscribeGhostSync } from '../features/construction/ui/index';
+import { subscribeCommandPlanPruning } from '../features/squads/ui/index';
 import { readTerrainHeights } from '../features/terrain/render/index';
 import { GameCanvas } from '../render/GameCanvas';
 import { EndScreen } from '../ui/EndScreen';
@@ -45,6 +46,7 @@ export function App({
 }) {
   useEffect(() => subscribeSelectionPruning(client), [client]);
   useEffect(() => subscribeGhostSync({ client, db, map, isHostile }), [client, db, map, isHostile]);
+  useEffect(() => subscribeCommandPlanPruning(client), [client]);
 
   return (
     <main>

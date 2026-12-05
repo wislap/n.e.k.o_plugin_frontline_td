@@ -122,6 +122,8 @@
       "grab_pan": "Shift+MMB",
       "right_click": "Right-click",
       "ctrl_right_click": "Ctrl+Right-click",
+      "shift_right_click": "Shift+Right-click",
+      "ctrl_shift_right_click": "Ctrl+Shift+Right-click",
       "shift_click": "Shift+Click",
       "wasd_arrows": "WASD / Arrows"
     },
@@ -144,6 +146,8 @@
       "squad_create": "Bind selection to squad",
       "move": "Move order",
       "guard": "Guard order",
+      "waypoint_append": "Append move waypoint",
+      "waypoint_guard": "Append guard waypoint",
       "build_category": "Quick-select build card 1–9",
       "place_blueprint": "Place blueprint (keep tool)",
       "activate": "Activate selected blueprints",
@@ -532,6 +536,9 @@
     "create_btn": "+ Squad",
     "empty_hint": "Select own units and press {{keys}} or click + Squad",
     "center_hint": "Double-click to center",
+    "waypoint_limit": "Waypoint queue full (max {{max}})",
+    "eta_sec": "{{seconds}}s",
+    "eta_delta_sec": "+{{seconds}}s",
     "phase": {
       "moving": "moving",
       "holding": "holding",

@@ -247,7 +247,8 @@ function InputBridge({
   return null;
 }
 
-// Short-lived ring at the last move-command target.
+// Short-lived expanding pulse at the last move-command target (click confirmation;
+// persistent waypoint anchors live in CommandOrderLayer).
 function MoveMarker({ ctx }: { ctx: SceneContext }) {
   const { heights } = ctx;
   const { width: mapWidth, height: mapHeight } = ctx.map.grid;
@@ -260,8 +261,11 @@ function MoveMarker({ ctx }: { ctx: SceneContext }) {
       return;
     }
     const age = renderNowMs() - marker.at;
-    const life = 900;
-    material.current.opacity = Math.max(0, 1 - age / life);
+    const life = 450;
+    const t = Math.max(0, Math.min(1, age / life));
+    const scale = 0.65 + t * 0.7;
+    ref.current.scale.set(scale, scale, 1);
+    material.current.opacity = 1 - t;
     ref.current.visible = age >= 0 && age < life;
   });
 

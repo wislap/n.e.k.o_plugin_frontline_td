@@ -26,6 +26,7 @@ import {
   digitPress,
   playerSquadTag,
   squadForDigit,
+  usePauseCommandStore,
   type DigitPress,
 } from '../features/squads/ui/index';
 import { useUiStore } from '../client/ui-store';
@@ -52,11 +53,16 @@ export function createIntentRouter(deps: {
 
   const isPaused = (): boolean => useRuntimeStore.getState().stats?.paused === true;
 
+  const flushPauseDrafts = (): void => {
+    usePausePlanStore.getState().flush(client);
+    usePauseCommandStore.getState().flush(client);
+  };
+
   const dispatch: IntentDispatch = (intent) => {
     switch (intent.kind) {
       case 'runtime.toggle_pause':
         if (isPaused()) {
-          usePausePlanStore.getState().flush(client);
+          flushPauseDrafts();
         }
         client.togglePause();
         return;
@@ -68,22 +74,31 @@ export function createIntentRouter(deps: {
         const curIndex = stats?.speedIndex ?? 1;
         const index = nextSpeedIndex(curIndex, intent.delta, SPEED_STEPS.length);
         if (isPaused() && index > 0) {
-          usePausePlanStore.getState().flush(client);
+          flushPauseDrafts();
         }
         client.setSpeedIndex(index);
         return;
       }
       case 'runtime.set_speed':
         if (isPaused() && intent.index > 0) {
-          usePausePlanStore.getState().flush(client);
+          flushPauseDrafts();
         }
         client.setSpeedIndex(intent.index);
         return;
-      case 'pause.undo':
-        if (isPaused() && usePausePlanStore.getState().undo()) {
+      case 'pause.undo': {
+        if (!isPaused()) {
+          return;
+        }
+        const plan = usePausePlanStore.getState();
+        const cmd = usePauseCommandStore.getState();
+        const planSeq = plan.lastHistorySeq();
+        const cmdSeq = cmd.lastHistorySeq();
+        const undone = cmdSeq > planSeq ? cmd.undo() : planSeq > 0 ? plan.undo() : cmd.undo();
+        if (undone) {
           useToastStore.getState().push('info', i18n.t('hud.pause_undone'), 'pause-undone');
         }
         return;
+      }
       case 'mode.select':
         useInteractionStore.getState().setMode(intent.mode);
         useCameraStore.getState().syncForPrimaryMode(intent.mode);

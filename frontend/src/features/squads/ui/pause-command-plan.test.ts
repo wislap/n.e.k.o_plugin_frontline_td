@@ -1,0 +1,192 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { SimClient } from '../../../client/sim-client';
+import { resetPauseUndoSeq } from '../../../client/pause-undo';
+import { toFactionId, toTick, type Snapshot } from '../../../core/index';
+import { MoveCommand, MoveOrdersChannel } from '../../movement/protocol';
+import { usePausePlanStore } from '../../construction/ui/index';
+import { SquadsChannel, SquadsOrder } from '../protocol';
+import { usePauseCommandStore } from './pause-command-plan';
+
+function fakeClient(tick = 10): {
+  client: SimClient;
+  submitted: { type: string; payload: unknown }[];
+} {
+  const submitted: { type: string; payload: unknown }[] = [];
+  const client: SimClient = {
+    start: vi.fn(),
+    restart: vi.fn(),
+    stop: vi.fn(),
+    isRunning: () => true,
+    submit: (cmd) => {
+      submitted.push(cmd);
+    },
+    setSpeedIndex: vi.fn(),
+    togglePause: vi.fn(),
+    snapshots: () => ({
+      previous: null,
+      latest: {
+        tick: toTick(tick),
+        observer: toFactionId(1),
+        channels: {},
+        events: [],
+        layers: {},
+        changedLayers: [],
+      },
+      receivedAt: 0,
+      intervalMs: 0,
+    }),
+    inspect: vi.fn(),
+    inspection: () => null,
+    eventsSince: () => ({ events: [], cursor: 0 }),
+    subscribe: () => () => undefined,
+  };
+  return { client, submitted };
+}
+
+function makeSnapshot(): Snapshot {
+  return {
+    tick: toTick(10),
+    observer: toFactionId(1),
+    channels: {
+      [SquadsChannel.id]: {
+        squads: [
+          {
+            id: 3,
+            faction: 1,
+            memberCount: 2,
+            strength: 2,
+            order: { kind: 'advance', x: 10, y: 10, radius: 0 },
+            phase: 'moving',
+            centroid: { x: 4, y: 4 },
+            waypoints: [{ kind: 'advance', x: 15, y: 10 }],
+          },
+        ],
+      },
+      [MoveOrdersChannel.id]: {
+        orders: [{ handle: 41, targetX: 9, targetY: 9, waypoints: [] }],
+      },
+    },
+    events: [],
+    layers: {},
+    changedLayers: [],
+  };
+}
+
+describe('usePauseCommandStore', () => {
+  beforeEach(() => {
+    usePauseCommandStore.getState().reset();
+    usePausePlanStore.getState().reset();
+    resetPauseUndoSeq();
+  });
+
+  it('queues replace/append paused plans, enforces cap, undoes step-by-step, and flushes atomically', () => {
+    const snap = makeSnapshot();
+    const store = usePauseCommandStore.getState();
+
+    // Append onto squad 3 (already has 1 active + 1 queued = 2) and unit 41 (1 active = 1).
+    const r1 = store.queueOrders({
+      snapshot: snap,
+      squads: [3],
+      plainUnits: [41, 42],
+      x: 20,
+      y: 12,
+      guard: false,
+      append: true,
+      tick: 10,
+    });
+    expect(r1).toEqual({ applied: true, capped: false });
+    expect(usePauseCommandStore.getState().squadPlans[0]?.mode).toBe('append');
+    expect(usePauseCommandStore.getState().unitPlans).toHaveLength(2);
+    expect(usePauseCommandStore.getState().unitPlans.find((u) => u.handle === 42)?.mode).toBe(
+      'replace',
+    );
+
+    const r2 = store.queueOrders({
+      snapshot: snap,
+      squads: [3],
+      plainUnits: [41, 42],
+      x: 25,
+      y: 14,
+      guard: true,
+      append: true,
+      tick: 10,
+    });
+    expect(r2).toEqual({ applied: true, capped: false });
+    expect(usePauseCommandStore.getState().squadPlans[0]?.waypoints).toEqual([
+      { kind: 'advance', x: 20, y: 12 },
+      { kind: 'guard', x: 25, y: 14, radius: 6 },
+    ]);
+
+    // Undo second step restores first step.
+    expect(usePauseCommandStore.getState().undo()).toBe(true);
+    expect(usePauseCommandStore.getState().squadPlans[0]?.waypoints).toEqual([
+      { kind: 'advance', x: 20, y: 12 },
+    ]);
+
+    // Flush submits SquadsOrder + batched MoveCommand and marks flushedAtTick.
+    const { client, submitted } = fakeClient(10);
+    usePauseCommandStore.getState().flush(client);
+    expect(submitted).toEqual([
+      {
+        type: SquadsOrder.type,
+        payload: { squad: 3, kind: 'advance', x: 20, y: 12, append: true },
+      },
+      {
+        type: MoveCommand.type,
+        payload: { units: [41], x: 20, y: 12, append: true },
+      },
+      {
+        type: MoveCommand.type,
+        payload: { units: [42], x: 20, y: 12 },
+      },
+    ]);
+    expect(usePauseCommandStore.getState().pendingCount()).toBe(0);
+
+    // Prunes only at currentTick >= flushedAtTick + 2.
+    usePauseCommandStore.getState().pruneExecuted(11);
+    expect(usePauseCommandStore.getState().squadPlans).toHaveLength(1);
+    usePauseCommandStore.getState().pruneExecuted(12);
+    expect(usePauseCommandStore.getState().squadPlans).toHaveLength(0);
+    expect(usePauseCommandStore.getState().unitPlans).toHaveLength(0);
+  });
+
+  it('orders chronological undo sequences across construction pause-plan and command pause-plan', () => {
+    const plan = usePausePlanStore.getState();
+    const cmd = usePauseCommandStore.getState();
+
+    plan.addPlacement({
+      kindId: 'frontline_td:depot',
+      x: 1,
+      y: 1,
+      w: 2,
+      h: 2,
+      blueprint: true,
+      activate: false,
+      queuedAtTick: 5,
+    });
+    const seq1 = usePausePlanStore.getState().lastHistorySeq();
+
+    cmd.queueOrders({
+      snapshot: null,
+      squads: [1],
+      plainUnits: [],
+      x: 8,
+      y: 8,
+      guard: false,
+      append: false,
+      facing: { hx: 0, hy: 1 },
+      tick: 5,
+    });
+    const seq2 = usePauseCommandStore.getState().lastHistorySeq();
+    expect(seq2).toBeGreaterThan(seq1);
+
+    const { client, submitted } = fakeClient(5);
+    cmd.flush(client);
+    expect(submitted).toEqual([
+      {
+        type: SquadsOrder.type,
+        payload: { squad: 1, kind: 'advance', x: 8, y: 8, hx: 0, hy: 1 },
+      },
+    ]);
+  });
+});

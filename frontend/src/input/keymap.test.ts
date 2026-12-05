@@ -347,7 +347,7 @@ describe('conflicts, held camera protection, atomic swap, and safe reset', () =>
   });
 
   it('exposes i18n keysKey on all fixed mouse gesture entries', () => {
-    expect(MOUSE_GESTURE_ENTRIES).toHaveLength(6);
+    expect(MOUSE_GESTURE_ENTRIES).toHaveLength(8);
     for (const entry of MOUSE_GESTURE_ENTRIES) {
       expect(entry.keysKey).toMatch(/^help\.gesture\./);
     }
