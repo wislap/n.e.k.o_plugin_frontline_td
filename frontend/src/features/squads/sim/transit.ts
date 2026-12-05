@@ -207,6 +207,7 @@ export function collectMemberInfos(
 }
 
 export function releaseGuideIfActive(ctx: SystemContext, squad: Squad): void {
+  delete squad.cruiseSpeed;
   if (squad.guideActive === true) {
     if (squad.members.length > 0) {
       ctx.emit(FormationGuideIntent, {
@@ -331,6 +332,7 @@ export function emitTransitGuide(
     }
     ctx.emit(FormationGuideIntent, { units, maxSpeeds, active: true });
     squad.guideActive = true;
+    squad.cruiseSpeed = pacing.vCruise;
   } finally {
     if (stdFallbackGoalId !== null) {
       deps.pathing.releaseGoal(stdFallbackGoalId);

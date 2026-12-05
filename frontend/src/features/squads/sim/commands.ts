@@ -1,7 +1,7 @@
 // Squad commands: every handler validates fully before mutating so a
 // rejected command never half-applies (ADR 0027). Reject codes are part
 // of the protocol surface (i18n keys in the client batch).
-import type { EntityHandle, EntityId, FactionId } from '../../../core/index';
+import { distance, type EntityHandle, type EntityId, type FactionId } from '../../../core/index';
 import type { ComponentWriter, SimBuilder, SystemContext } from '../../../kernel/index';
 import { Faction } from '../../../kernel/index';
 import { FormationGuideIntent } from '../../movement/protocol';
@@ -13,6 +13,7 @@ import {
   type ClearanceTier,
 } from '../../terrain/rules/index';
 import {
+  MAX_SQUAD_WAYPOINTS,
   SquadsAssign,
   SquadsCreate,
   SquadsDisband,
@@ -148,6 +149,20 @@ function addToSquad(
   squad.members.sort((a, b) => a - b);
 }
 
+function parseFacing(
+  hx: number | undefined,
+  hy: number | undefined,
+): { hx: number; hy: number } | undefined {
+  if (hx === undefined || hy === undefined || !Number.isFinite(hx) || !Number.isFinite(hy)) {
+    return undefined;
+  }
+  const len = distance(0, 0, hx, hy);
+  if (len <= 1e-4) {
+    return undefined;
+  }
+  return { hx: hx / len, hy: hy / len };
+}
+
 export function installSquadCommands(
   builder: SimBuilder,
   env: SquadsEnv,
@@ -236,7 +251,35 @@ export function installSquadCommands(
       return;
     }
     const radius = payload.kind === 'guard' ? (payload.radius ?? 6) : 0;
-    squad.order = { kind: payload.kind, x: payload.x, y: payload.y, radius };
+    const facing = parseFacing(payload.hx, payload.hy);
+    const isIdleOrHoldingTerminal =
+      squad.order.kind === 'idle' ||
+      (squad.order.kind === 'guard' &&
+        squad.phase === 'holding' &&
+        (squad.waypoints?.length ?? 0) === 0);
+    if (payload.append === true && !isIdleOrHoldingTerminal) {
+      const queued = squad.waypoints ?? [];
+      if (queued.length >= MAX_SQUAD_WAYPOINTS - 1) {
+        ctx.reject('waypoint_limit');
+        return;
+      }
+      queued.push({
+        kind: payload.kind,
+        x: payload.x,
+        y: payload.y,
+        radius,
+        ...(facing !== undefined ? { facing } : {}),
+      });
+      squad.waypoints = queued;
+      return;
+    }
+    squad.order = {
+      kind: payload.kind,
+      x: payload.x,
+      y: payload.y,
+      radius,
+      ...(facing !== undefined ? { facing } : {}),
+    };
     squad.phase = 'moving';
     squad.immediate = true;
     delete squad.engage;
@@ -246,6 +289,10 @@ export function installSquadCommands(
     delete squad.heading;
     delete squad.slots;
     delete squad.slotBaseline;
+    delete squad.waypoints;
+    delete squad.blocked;
+    delete squad.resupplyTarget;
+    delete squad.cruiseSpeed;
   });
 
   builder.command(SquadsGather, (ctx, payload, issuer) => {
@@ -278,6 +325,10 @@ export function installSquadCommands(
     delete squad.heading;
     delete squad.slots;
     delete squad.slotBaseline;
+    delete squad.waypoints;
+    delete squad.blocked;
+    delete squad.resupplyTarget;
+    delete squad.cruiseSpeed;
     // Store the predicted gather→target route (pathing descent
     // polyline, capped at 512 cells); the snapshot shows it and the
     // advance order follows it at launchTick.

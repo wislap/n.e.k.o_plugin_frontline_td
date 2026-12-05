@@ -127,6 +127,7 @@ function rebuildSquadSlots(
     goalY,
     cls,
     goalTier,
+    squad.order.facing,
   );
   squad.heading = { hx: res.hx, hy: res.hy };
   const nextSlots: SquadSlot[] = [];

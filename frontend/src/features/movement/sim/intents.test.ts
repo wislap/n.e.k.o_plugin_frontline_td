@@ -3,9 +3,16 @@
 // command, and release/acquire shared goals exactly once per unit.
 import { describe, expect, it } from 'vitest';
 import type { EntityHandle, Serializable } from '../../../core/index';
+import { readChannel, toFactionId, toTick } from '../../../core/index';
 import type { SimModule } from '../../../kernel/index';
-import { makeWorld, move, run } from './test-world';
-import { FormationGuideIntent, MoveIntent, StopIntent } from '../protocol';
+import { F1, makeWorld, move, rejections, run } from './test-world';
+import {
+  FormationGuideIntent,
+  MoveCommand,
+  MoveIntent,
+  MoveOrdersChannel,
+  StopIntent,
+} from '../protocol';
 import { FormationGuide } from './components';
 
 // A command-phase system emitting the queued intents each tick; the
@@ -258,5 +265,117 @@ describe('movement intents', () => {
     run(d.world, 30);
     expect(d.world.active(0)).toBe(2);
     expect(d.guideActive(0)).toBe(0);
+  });
+
+  it('queues loose unit MoveCommand waypoints, transitions smoothly, filters MoveOrdersChannel by observer, and clears on stop/overwrite', () => {
+    const grid = Array.from({ length: 6 }, () => '.'.repeat(20));
+    const queue: { def: never; payload: Serializable }[] = [];
+    const world = makeWorld(
+      grid,
+      [
+        { x: 1, y: 2, faction: 1 },
+        { x: 1, y: 4, faction: 2 },
+      ],
+      [emitter(queue)],
+    );
+    const emit = (def: never, payload: Serializable) => queue.push({ def, payload });
+    const h0 = world.handles[0];
+    const h1 = world.handles[1];
+    if (h0 === undefined || h1 === undefined) {
+      throw new Error('missing test unit handles');
+    }
+    const f1Only = [h0];
+    const f2Only = [h1];
+
+    // Idle unit with append:true starts moving immediately.
+    world.sim.submit({
+      tick: toTick(1),
+      issuer: F1,
+      type: MoveCommand.type,
+      payload: { units: f1Only, x: 8, y: 2, append: true },
+    });
+    // Second & third waypoints queue onto the moving unit.
+    world.sim.submit({
+      tick: toTick(2),
+      issuer: F1,
+      type: MoveCommand.type,
+      payload: { units: f1Only, x: 14, y: 2, append: true },
+    });
+    world.sim.submit({
+      tick: toTick(3),
+      issuer: F1,
+      type: MoveCommand.type,
+      payload: { units: f1Only, x: 14, y: 4, append: true },
+    });
+    // Hostile unit order should stay hidden from F1 MoveOrdersChannel.
+    world.sim.submit({
+      tick: toTick(1),
+      issuer: toFactionId(2),
+      type: MoveCommand.type,
+      payload: { units: f2Only, x: 10, y: 4 },
+    });
+    run(world, 4);
+
+    const f1Chan = readChannel(world.sim.snapshot(toFactionId(1)), MoveOrdersChannel);
+    expect(f1Chan?.orders).toHaveLength(1);
+    expect(f1Chan?.orders[0]?.handle).toBe(Number(f1Only[0]));
+    expect(f1Chan?.orders[0]?.waypoints).toEqual([
+      { x: 14, y: 2 },
+      { x: 14, y: 4 },
+    ]);
+
+    // Enforces MAX_UNIT_WAYPOINTS (1 active + 7 queued = 8).
+    for (let k = 0; k < 7; k++) {
+      world.sim.submit({
+        tick: toTick(world.sim.tick + 1),
+        issuer: F1,
+        type: MoveCommand.type,
+        payload: { units: f1Only, x: 10 + k, y: 1, append: true },
+      });
+      run(world, 1);
+    }
+    expect(rejections(world)).toContain('waypoint_limit');
+
+    // Run until all legs complete; unit ends up near final waypoint (14, 4).
+    world.sim.submit({
+      tick: toTick(world.sim.tick + 1),
+      issuer: F1,
+      type: MoveCommand.type,
+      payload: { units: f1Only, x: 8, y: 2 },
+    });
+    world.sim.submit({
+      tick: toTick(world.sim.tick + 2),
+      issuer: F1,
+      type: MoveCommand.type,
+      payload: { units: f1Only, x: 14, y: 4, append: true },
+    });
+    run(world, 220);
+    const dxEnd = world.pos(0).x - 14.5;
+    const dyEnd = world.pos(0).y - 4.5;
+    expect(Math.sqrt(dxEnd * dxEnd + dyEnd * dyEnd)).toBeLessThan(1);
+    expect(readChannel(world.sim.snapshot(toFactionId(1)), MoveOrdersChannel)?.orders).toHaveLength(
+      0,
+    );
+
+    // StopIntent clears any queued waypoints.
+    world.sim.submit({
+      tick: toTick(world.sim.tick + 1),
+      issuer: F1,
+      type: MoveCommand.type,
+      payload: { units: f1Only, x: 2, y: 2 },
+    });
+    world.sim.submit({
+      tick: toTick(world.sim.tick + 2),
+      issuer: F1,
+      type: MoveCommand.type,
+      payload: { units: f1Only, x: 6, y: 2, append: true },
+    });
+    run(world, 3);
+    emit(StopIntent as never, { units: [Number(f1Only[0])] });
+    run(world, 1);
+    expect(world.active(0)).toBe(0);
+    expect(readChannel(world.sim.snapshot(toFactionId(1)), MoveOrdersChannel)?.orders).toHaveLength(
+      0,
+    );
   });
 });
