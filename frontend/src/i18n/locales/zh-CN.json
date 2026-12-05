@@ -916,6 +916,8 @@
       "close": "关闭存档管理",
       "new_placeholder": "输入新存档名称（1-40 字符）…",
       "create_btn": "新建存档",
+      "create_sandbox_btn": "全解锁测试档",
+      "sandbox_default_name": "全解锁测试档",
       "empty_slots": "暂无存档槽位。",
       "active_badge": "当前使用",
       "slot_summary": "{{id}} · r{{rev}} · 胜 {{wins}} · 攻克 {{conquered}}",

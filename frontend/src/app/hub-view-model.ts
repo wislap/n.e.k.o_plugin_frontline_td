@@ -162,6 +162,8 @@ export function buildMapPreviewCache(simDb: ContentDb): ReadonlyMap<ContentId, M
   return new Map(simDb.maps.list.map((m) => [m.id, buildMapPreview(m, simDb)]));
 }
 
+export type SaveSlotPreset = 'standard' | 'sandbox';
+
 export function createFreshSlotProfile(metaCatalog: MetaCatalog, nowIso: string): PlayerProfileV1 {
   const initialProject = resolveDefaultProject(metaCatalog);
   const onboardingId = initialProject?.mails.onboarding;
@@ -172,6 +174,57 @@ export function createFreshSlotProfile(metaCatalog: MetaCatalog, nowIso: string)
     ...(starterMailId !== undefined ? { starterMailId } : {}),
     nowIso,
   });
+}
+
+export function createSandboxSlotProfile(
+  metaCatalog: MetaCatalog,
+  nowIso: string,
+): PlayerProfileV1 {
+  const base = createFreshSlotProfile(metaCatalog, nowIso);
+  const simUnlocks = [...new Set(metaCatalog.foundryNodes.list.map((n) => n.unlockId))].sort(
+    (a, b) => (a < b ? -1 : a > b ? 1 : 0),
+  );
+  const metaUnlocks = [
+    ...new Set(
+      metaCatalog.modifierPacks.list
+        .filter((p) => p.kind === 'doctrine' && (p.unlockCostPractice ?? 0) > 0)
+        .map((p) => p.id),
+    ),
+  ].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+
+  const sandboxBase: PlayerProfileV1 = {
+    ...base,
+    permanent: {
+      ...base.permanent,
+      simUnlocks,
+      metaUnlocks,
+      currencies: {
+        [CREDITS_CURRENCY_KEY]: 2000,
+        [RESEARCH_CURRENCY_KEY]: 500,
+        [PRACTICE_CURRENCY_KEY]: 500,
+      },
+    },
+  };
+
+  const starBelt =
+    metaCatalog.projects.list.find((p) => localName(p.id) === 'project_star_belt') ??
+    resolveDefaultProject(metaCatalog);
+  if (starBelt === undefined) return sandboxBase;
+
+  const onboardingMailId = metaCatalog.mails.byId(starBelt.mails.onboarding)?.id;
+  const started = startCampaign(sandboxBase, metaCatalog, {
+    projectId: starBelt.id,
+    campaignId: `sandbox_${Date.now()}`,
+    seed: 1,
+    startedAt: nowIso,
+    ...(onboardingMailId !== undefined ? { onboardingMailId } : {}),
+  });
+  if (started.activeCampaign === null) return started;
+  const conqueredSectors = starBelt.sectors.slice(0, -1).map((s) => s.scenarioId);
+  return {
+    ...started,
+    activeCampaign: { ...started.activeCampaign, conqueredSectors },
+  };
 }
 
 export function startProjectCampaign(

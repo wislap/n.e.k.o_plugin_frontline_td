@@ -916,6 +916,8 @@
       "close": "Close save manager",
       "new_placeholder": "New save name (1-40 chars)…",
       "create_btn": "Create Save",
+      "create_sandbox_btn": "Sandbox Slot",
+      "sandbox_default_name": "Sandbox Test",
       "empty_slots": "No save slots found.",
       "active_badge": "Active",
       "slot_summary": "{{id}} · r{{rev}} · {{wins}}W · {{conquered}} sectors",

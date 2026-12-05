@@ -42,6 +42,7 @@ const {
   buildHubViewModel,
   buildMapPreviewCache,
   createFreshSlotProfile,
+  createSandboxSlotProfile,
   isMatchEndedSnapshot,
   projectSaveSlots,
   sanitizeLoadedSlot,
@@ -744,5 +745,68 @@ describe('hub-view-model & AppRoot', () => {
 
     expect(html).not.toContain('PROTO_01');
     expect(html).toContain('data-system-overlay="pause"');
+  });
+
+  it('creates sandbox slot profile with all Foundry unlocks, Academy doctrines, currencies, and all Star Belt sectors', async () => {
+    const profile = createSandboxSlotProfile(metaCatalog, '2026-12-05T02:00:00Z');
+    const vm = buildHubViewModel(simDb, metaCatalog, profile, null, previewsByMapId);
+
+    expect(profile.permanent.simUnlocks).toHaveLength(metaCatalog.foundryNodes.list.length);
+    const paidDoctrines = metaCatalog.modifierPacks.list.filter(
+      (p) => p.kind === 'doctrine' && (p.unlockCostPractice ?? 0) > 0,
+    );
+    expect(profile.permanent.metaUnlocks).toHaveLength(paidDoctrines.length);
+    expect(vm.credits).toBe(2000);
+    expect(vm.researchPoints).toBe(500);
+    expect(vm.practicePoints).toBe(500);
+    expect(vm.activeProject?.projectId).toBe(contentId('frontline_td:project_star_belt'));
+    expect(vm.sectors).toHaveLength(3);
+    expect(vm.sectors.every((s) => s.unlocked)).toBe(true);
+
+    const storage = createLocalSaveStorage({
+      storage: makeMemStorage(),
+      now: () => '2026-12-05T02:05:00Z',
+    });
+    let hubState: HubSlotState = {
+      activeSaveId: 'slot_1',
+      saves: [],
+      backupsBySaveId: {},
+      profile: createFreshSlotProfile(metaCatalog, '2026-12-05T01:00:00Z'),
+      readOnlyReason: null,
+      needsPreMigrateBackup: false,
+      storageError: null,
+    };
+    const controller = createHubSaveController(
+      {
+        storage,
+        simDb,
+        metaCatalog,
+        captureMode: false,
+        now: () => '2026-12-05T02:05:00Z',
+      },
+      {
+        getHub: () => hubState,
+        commitSlot: (slot, saves) => {
+          hubState = {
+            ...hubState,
+            activeSaveId: slot.saveId,
+            saves,
+            profile: slot.profile,
+          };
+        },
+        updateHub: (fn) => {
+          hubState = fn(hubState);
+        },
+        defaultSlotName: () => 'Save 1',
+      },
+    );
+    const err = await controller.createSave('Sandbox Test', 'sandbox');
+    expect(err).toBeNull();
+    expect(hubState.profile.permanent.simUnlocks).toHaveLength(
+      metaCatalog.foundryNodes.list.length,
+    );
+    expect(hubState.profile.activeCampaign?.projectId).toBe(
+      contentId('frontline_td:project_star_belt'),
+    );
   });
 });

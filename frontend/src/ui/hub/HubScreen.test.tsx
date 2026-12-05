@@ -596,4 +596,12 @@ describe('HubScreen & Hub modals markup', () => {
     );
     expect(academyHtml).toContain('Unlock Doctrine');
   });
+
+  it('renders one-click sandbox preset button in SaveManagerModal', () => {
+    const props = buildTestProps();
+    useOverlayStore.getState().openHubOverlay('hub-save-manager', { dismissible: true });
+    const html = renderToStaticMarkup(<HubScreen {...props} />);
+    expect(html).toContain('data-testid="create-sandbox-save-btn"');
+    expect(html).toContain('Sandbox Slot');
+  });
 });

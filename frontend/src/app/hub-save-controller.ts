@@ -13,10 +13,12 @@ import {
 import { buildSaveSummary, type PlayerProfileV1 } from '../meta/index';
 import {
   createFreshSlotProfile,
+  createSandboxSlotProfile,
   projectSaveSlots,
   sanitizeLoadedSlot,
   type HubSlotState,
   type LoadedSaveSlot,
+  type SaveSlotPreset,
 } from './hub-view-model';
 
 export function allocateNextSaveId(
@@ -55,11 +57,15 @@ export async function createDefaultSaveSlot(
   saveId: string,
   displayName: string,
   nowIso: string,
+  preset: SaveSlotPreset = 'standard',
 ): Promise<
   | { readonly ok: true; readonly slot: LoadedSaveSlot; readonly saves: readonly SaveSlotInfo[] }
   | { readonly ok: false; readonly errorKey: string }
 > {
-  const profile = createFreshSlotProfile(metaCatalog, nowIso);
+  const profile =
+    preset === 'sandbox'
+      ? createSandboxSlotProfile(metaCatalog, nowIso)
+      : createFreshSlotProfile(metaCatalog, nowIso);
   const res = await storage.writeSave(
     saveId,
     profile,
@@ -440,7 +446,7 @@ export function createHubSaveController(
         });
       });
     },
-    createSave: (displayName: string) => {
+    createSave: (displayName: string, preset: SaveSlotPreset = 'standard') => {
       cancelPendingPersist();
       return run(async (b) => {
         const hub = b.getHub();
@@ -458,6 +464,7 @@ export function createHubSaveController(
           saveId,
           displayName,
           now(),
+          preset,
         );
         if (!created.ok) return created.errorKey;
         slotEpoch += 1;

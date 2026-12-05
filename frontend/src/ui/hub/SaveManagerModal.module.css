@@ -82,6 +82,24 @@
   outline-offset: 1px;
 }
 
+.sandboxBtn {
+  height: 32px;
+  padding: 0 12px;
+  border-radius: var(--radius-btn);
+  border: 1px solid var(--mode-accent);
+  background: var(--mode-accent-dim);
+  color: var(--mode-accent);
+  font-family: var(--font-sans);
+  font-size: var(--text-sm);
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.sandboxBtn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
 .errorText {
   width: 100%;
   margin: 0;

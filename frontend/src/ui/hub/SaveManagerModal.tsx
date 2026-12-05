@@ -176,6 +176,21 @@ export function SaveManagerModal(props: SaveManagerModalProps) {
     });
   };
 
+  const handleCreateSandbox = (): void => {
+    if (busy) return;
+    const trimmed = newName.trim();
+    const resolvedName = trimmed.length > 0 ? trimmed : t('hub.save.sandbox_default_name');
+    submitName(
+      resolvedName,
+      setFormErrorKey,
+      (name) => props.onCreateSave(name, 'sandbox'),
+      () => {
+        setNewName('');
+        setActiveAction(IDLE_ACTION);
+      },
+    );
+  };
+
   const handleRenameSubmit = (saveId: string): void => {
     if (activeAction.kind !== 'rename' || activeAction.saveId !== saveId) return;
     submitName(
@@ -344,6 +359,15 @@ export function SaveManagerModal(props: SaveManagerModalProps) {
           <ActionButton type="submit" variant="primary" size="md" disabled={busy}>
             {t('hub.save.create_btn')}
           </ActionButton>
+          <button
+            type="button"
+            className={styles['sandboxBtn']}
+            data-testid="create-sandbox-save-btn"
+            disabled={busy}
+            onClick={handleCreateSandbox}
+          >
+            {t('hub.save.create_sandbox_btn')}
+          </button>
           {formErrorKey !== null && (
             <p className={styles['errorText']} role="alert">
               {t(formErrorKey)}

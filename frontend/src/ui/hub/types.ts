@@ -184,7 +184,10 @@ export interface HubScreenProps {
   readonly onMarkMailRead: (instanceId: string) => void;
   readonly onOpenSettings: () => void;
 
-  readonly onCreateSave: (displayName: string) => Promise<string | null>;
+  readonly onCreateSave: (
+    displayName: string,
+    preset?: 'standard' | 'sandbox',
+  ) => Promise<string | null>;
   readonly onSwitchSave: (saveId: string) => Promise<string | null>;
   readonly onRenameSave: (saveId: string, displayName: string) => Promise<string | null>;
   readonly onCreateBackup: (saveId: string) => Promise<string | null>;
@@ -201,7 +204,10 @@ export interface SaveManagerModalProps {
   readonly readOnlyReason?: HubReadOnlyReason | null | undefined;
   readonly storageError?: string | null | undefined;
   readonly backupsBySaveId: Readonly<Record<string, readonly BackupRecord[]>>;
-  readonly onCreateSave: (displayName: string) => Promise<string | null>;
+  readonly onCreateSave: (
+    displayName: string,
+    preset?: 'standard' | 'sandbox',
+  ) => Promise<string | null>;
   readonly onSwitchSave: (saveId: string) => Promise<string | null>;
   readonly onRenameSave: (saveId: string, displayName: string) => Promise<string | null>;
   readonly onCreateBackup: (saveId: string) => Promise<string | null>;
