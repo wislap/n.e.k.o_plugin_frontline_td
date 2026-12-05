@@ -67,6 +67,8 @@
 
 - 命令：`frontline_td:movement.move`（发出：`frontline_td:movement.ordered`）
 
+- 快照通道：`frontline_td:movement.orders`
+
 - 模块状态：`frontline_td:movement.routes`
 
 ### `frontline_td:logistics`

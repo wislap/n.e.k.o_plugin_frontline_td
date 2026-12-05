@@ -13,6 +13,8 @@
   `reachable` / `distanceAt` / `directionAt` / `smoothDirectionAt` /
   `invalidateCells`
 - `DIR_ORDER`（固定邻序）、`UNREACHABLE`、`dijkstra`（供 logistics 图路由复用）
+- `rules/`：`buildKnownBlockerGrid`、`predictCorridorRoute`、`projectKnownFormationSlots`
+  （防迷雾泄密的客户端轨迹与走廊包络预测）
 - 导出全表见 [exports.md](../../../../docs/generated/exports.md) 与
   [contracts.md](../../../../docs/generated/contracts.md)。
 
@@ -40,4 +42,5 @@
 - [ADR 0010](../../../../docs/adr/0010-terrain-model-sector-flowfields.md)、
   [ADR 0052](../../../../docs/adr/0052-terrain-clearance-tiers-and-smooth-flow-gradients.md)、
   [ADR 0055](../../../../docs/adr/0055-resumable-upwind-eikonal-and-component-reachability.md)、
-  [ADR 0059](../../../../docs/adr/0059-damped-aperture-locomotion-mixed-cohesion-and-surround-arcs.md)。
+  [ADR 0059](../../../../docs/adr/0059-damped-aperture-locomotion-mixed-cohesion-and-surround-arcs.md)、
+  [ADR 0073](../../../../docs/adr/0073-command-waypoints-trajectory-and-motion-prediction.md)。

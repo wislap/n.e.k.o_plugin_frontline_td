@@ -8,18 +8,17 @@
 
 ## 公开接口
 - `protocol.ts`：命令 `squads.create / assign / disband /
-  set_strength / order(guard|advance) / gather`，事件
-  `SquadsLaunched`，快照通道 `SquadsChannel`（己方全量，敌方公开
-  视图：集结点、launchTick、目标与存储路径）。
+  set_strength / order(guard|advance, append) / gather`，事件
+  `SquadsLaunched`，快照通道 `SquadsChannel`（己方全量含路径点与阵型，
+  敌方公开视图：集结点、launchTick、目标与存储路径）。
 - `sim/index.ts`：`createSquadsModule(deps)`。
 - `rules/`：`gatheringThreats` / `routedThreats` / `arrowSpots` /
-  `bannerThreat`（纯威胁筛选与横幅汇总，ThreatsLayer 与 ThreatBanner 共用）。
-- `render/`：`squadsSceneLayers`（ThreatsLayer：敌方小队预警，
-  卸载时释放 GPU 资源；ADR 0062 场景层注册）；
-  `ui/`：`squadsHudPanels`（ADR 0062 HUD 面板注册：SquadPanel 仅指挥
-  模式、ThreatBanner 敌方小队预警横幅）、`squadsCanvasIntents`
-  （command.move_to 与编队数字键/移动下单辅助）、`squadsMinimapMarks`
-  （ADR 0062 小地图标记贡献：敌方小队威胁路径与脉冲菱形）。导出全表见
+  `bannerThreat` 与纯阵型布局 `computeFormationLayout` 等。
+- `render/`：`squadsSceneLayers`（ThreatsLayer 敌方预警与
+  CommandOrderLayer 己方 S1 全息轨迹 / 贴障凹包全息阵地 / 右键拖拽朝向预览 /
+  L0-L2 个体异常与悬停槽位连线透视，卸载释放 GPU 资源）；
+  `ui/`：`squadsHudPanels`、`squadsCanvasIntents`、`usePauseCommandStore`、
+  `squadsMinimapMarks`（敌方威胁路径与己方 `own_orders` 路线）。导出全表见
   [exports.md](../../../../docs/generated/exports.md) 与
   [contracts.md](../../../../docs/generated/contracts.md)。
 
@@ -63,6 +62,7 @@
   [ADR 0059](../../../../docs/adr/0059-damped-aperture-locomotion-mixed-cohesion-and-surround-arcs.md)、
   [ADR 0062](../../../../docs/adr/0062-client-contribution-registry.md)、
   [ADR 0066](../../../../docs/adr/0066-supply-triage-cascading-coverage-and-power-blackout.md)、
-  [ADR 0068](../../../../docs/adr/0068-energy-blackout-hard-stop-and-stranded-squad-isolation.md)。
+  [ADR 0068](../../../../docs/adr/0068-energy-blackout-hard-stop-and-stranded-squad-isolation.md)、
+  [ADR 0073](../../../../docs/adr/0073-command-waypoints-trajectory-and-motion-prediction.md)。
 - [game_design.md §4.7](../../../../docs/design/game_design.md#47-我方小队)
   （小队玩法）。

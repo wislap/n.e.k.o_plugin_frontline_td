@@ -419,11 +419,15 @@
 | 名称 | 种类 | 说明 |
 |---|---|---|
 | `FormationGuideIntent` | intent def | Transient scalar squad cruise speed cap (ADR 0054 / ADR 0057). |
+| `MAX_UNIT_WAYPOINTS` | const |  |
 | `MoveCommand` | command def |  |
 | `MoveIntent` | intent def | Sim-internal order channel (ADR 0008): squads/AI emit these; the resolver validates handle liveness and Mover but not faction (the emitter's responsibility). |
 | `MoveOrdered` | event def | Emitted by the MoveCommand handler with the handles it applied (player override — squads drop these members). |
+| `MoveOrdersChannel` | channel def |  |
+| `MoveOrdersSnapshot` | interface |  |
 | `MoveSpeed` | stat def | Unit movement speed stat in integer milli-cells/s (tanh diminishing returns on rate_bp, [0, 20_000]; ADR 0067). |
 | `StopIntent` | intent def |  |
+| `UnitMoveOrderView` | interface | Per-observer active loose-unit move targets and queued waypoints (ADR 0073). |
 
 ## src/features/movement/sim/index.ts
 
@@ -437,6 +441,22 @@
 | `MoveSpeed` | stat def | Unit movement speed stat in integer milli-cells/s (tanh diminishing returns on rate_bp, [0, 20_000]; ADR 0067). |
 | `MoveTarget` | component def | One shared pathing goal id + the unit's slot point (cell centre). |
 | `Position` | component def |  |
+
+## src/features/pathing/rules/index.ts
+
+| 名称 | 种类 | 说明 |
+|---|---|---|
+| `buildKnownBlockerGrid` | function | Build a fog-safe KnownGrid using strictly observer-visible structures, fog memories, and local non-blueprint paused placement drafts. |
+| `collectKnownSpiralSlots` | function | Mirror of movement/sim/slots.ts:collectSlots + intents.ts:138-165 on KnownGrid so loose-unit hover previews predict the exact axis-aligned compact block created on right-click. |
+| `CorridorSample` | interface |  |
+| `isExplored` | function |  |
+| `KnownFormationMember` | interface |  |
+| `KnownGrid` | interface |  |
+| `knownLineWalkable` | function | DDA supercover line-of-sight walkability mirroring features/movement/sim/line.ts. |
+| `knownPassable` | function |  |
+| `predictCorridorRoute` | function | Predict a fog-safe route polyline + corridor width envelope from (startX, startY) to (goalX, goalY). |
+| `PredictedCorridorRoute` | interface |  |
+| `projectKnownFormationSlots` | function | Project formation ghost footprints onto passable non-overlapping cells around (centerX, centerY) using observer-known passability (mirrors squads/sim projectFormationSlots). |
 
 ## src/features/pathing/sim/index.ts
 
@@ -493,6 +513,7 @@
 
 | 名称 | 种类 | 说明 |
 |---|---|---|
+| `MAX_SQUAD_WAYPOINTS` | const |  |
 | `SquadsAssign` | command def |  |
 | `SquadsChannel` | channel def |  |
 | `SquadsCreate` | command def | Payload `units` are entity handles; `squad` is a squad id. |
@@ -516,8 +537,12 @@
 |---|---|---|
 | `arrowSpots` | function | Arrowhead positions every `every` waypoints, pointing at the next one. |
 | `bannerThreat` | function | Banner summary while any gather is visible: biggest gathering squad's member count and the soonest launch. |
+| `computeFormationHeading` | function | Unit heading vector from `from` toward `to`, defaulting to east (+X) on zero distance. |
+| `computeFormationLayout` | function | Compute role-ordered local formation offsets (fwd, right) and total formation halfWidth. |
+| `FORMATION_PAD` | const | Shared pure squad formation layout math (ADR 0054 / ADR 0073). |
 | `gatheringThreats` | function | Hostile squads currently gathering (visible marker + countdown). |
 | `routedThreats` | function | Hostile squads with a stored route — gathering waves plus launched waves still en route (order advance until they arrive). |
+| `sortFormationMembers` | function |  |
 
 ## src/features/squads/sim/index.ts
 
@@ -531,12 +556,16 @@
 |---|---|---|
 | `digitPress` | function | 'select' on a first/different-digit press; 'center' when the same digit is pressed again within `windowMs`. |
 | `DigitPress` | interface |  |
+| `PausedSquadCommandPlan` | interface |  |
+| `PausedUnitCommandPlan` | interface |  |
 | `playerSquadTag` | function |  |
 | `squadForDigit` | function | The observer's squad bound to a digit; undefined when none is bound. |
 | `squadsCanvasIntents` | const |  |
 | `squadsHudPanels` | const |  |
 | `squadsMinimapMarks` | const |  |
 | `submitMoveOrder` | function |  |
+| `subscribeCommandPlanPruning` | function |  |
+| `usePauseCommandStore` | const |  |
 
 ## src/features/terrain/content.ts
 

@@ -11,7 +11,8 @@
   `MoveSpeed`（自 `protocol.ts` 兼容重导出）；组件
   `Position` / `Mover` / `MoveTarget`。
 - `protocol.ts`：`MoveSpeed`（整数 milli-cells/s，`1000 = 1 cell/s`，`max: 20_000`，
-  `tanh` 饱和响应曲线，ADR 0067）；`MoveIntent`（可带显式 `slots`）/`StopIntent`/
+  `tanh` 饱和响应曲线，ADR 0067）；`MoveCommand`（`append` 最多 8 路径点）与
+  `MoveOrdersChannel`；`MoveIntent`（可带显式 `slots`）/`StopIntent`/
   `FormationGuideIntent`（小队标量速度上限）/`MoveOrdered` 事件。
   AI 与小队只能经这些意图驱动单位，意图与 `MoveCommand` 共用同一
   结算函数；`MoveIntent` 对不可通行目标做面向来向的可达格吸附，
@@ -51,4 +52,5 @@
   [ADR 0053](../../../../docs/adr/0053-damped-asymmetric-avoidance-arrival-hysteresis-and-wall-margins.md)、
   [ADR 0056](../../../../docs/adr/0056-watershed-proof-corridor-chains-command-snap-and-rear-yielding.md)、
   [ADR 0059](../../../../docs/adr/0059-damped-aperture-locomotion-mixed-cohesion-and-surround-arcs.md)、
-  [ADR 0067](../../../../docs/adr/0067-global-stat-curves-modifier-and-unlock-domains.md)。
+  [ADR 0067](../../../../docs/adr/0067-global-stat-curves-modifier-and-unlock-domains.md)、
+  [ADR 0073](../../../../docs/adr/0073-command-waypoints-trajectory-and-motion-prediction.md)。
