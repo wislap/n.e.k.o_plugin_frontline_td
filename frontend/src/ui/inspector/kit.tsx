@@ -94,7 +94,8 @@ function localStatKey(stat: string): string {
 export function resolveModifierSourceLabel(rawSource: string, t: TFunction): string {
   const localSource = localStatKey(rawSource);
   const source = localSource.split('.').pop() ?? localSource;
-  const packTitle = t(`hub.pack.${source}.title`, { defaultValue: source });
+  const structureTitle = t(`structure.${source}`, { defaultValue: source });
+  const packTitle = t(`hub.pack.${source}.title`, { defaultValue: structureTitle });
   return t(`mod.${source}`, { defaultValue: packTitle });
 }
 

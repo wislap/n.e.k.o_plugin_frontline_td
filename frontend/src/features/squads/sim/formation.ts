@@ -83,7 +83,7 @@ export function isFootprintFree(
 export function projectFormationSlots(
   terrain: TerrainApi,
   pathing: PathingApi | null,
-  goalId: number | null,
+  goalId: number | ReadonlyMap<number, number> | null,
   centerX: number,
   centerY: number,
   hx: number,
@@ -108,7 +108,9 @@ export function projectFormationSlots(
     let chosen: { x: number; y: number } | null = null;
     let farChosen: { x: number; y: number } | null = null;
     let fallback: { x: number; y: number } | null = null;
-    const checkNear = goalId !== null && pathing !== null;
+    const memberGoalId =
+      goalId === null ? null : typeof goalId === 'number' ? goalId : (goalId.get(m.cls) ?? null);
+    const checkNear = memberGoalId !== null && pathing !== null;
 
     for (const [dx, dy] of spiralOffsets(baseAx, baseAy, terrain.width, terrain.height)) {
       if (Math.max(Math.abs(dx), Math.abs(dy)) > PROJECT_SPIRAL_RING) {
@@ -119,7 +121,7 @@ export function projectFormationSlots(
       if (!terrain.passable(ax, ay, m.cls, m.tier)) {
         continue;
       }
-      if (checkNear && pathing.directionAt(goalId, ax, ay) === null) {
+      if (checkNear && pathing.directionAt(memberGoalId, ax, ay) === null) {
         continue;
       }
       const cx = clearanceAnchorCenter(ax, m.tier);
@@ -131,7 +133,7 @@ export function projectFormationSlots(
         continue;
       }
       if (checkNear) {
-        const gd = pathing.distanceAt(goalId, cx, cy);
+        const gd = pathing.distanceAt(memberGoalId, cx, cy);
         const euclidSq = (cx - centerX) * (cx - centerX) + (cy - centerY) * (cy - centerY);
         const maxGeodesic = Math.sqrt(euclidSq) * MAX_GEODESIC_FACTOR + MAX_GEODESIC_BIAS;
         if (gd !== null && gd <= maxGeodesic) {
@@ -184,7 +186,7 @@ const SURROUND_ARC_FAN: readonly (readonly [number, number])[] = [
 export function projectSurroundArcSlots(
   terrain: TerrainApi,
   pathing: PathingApi | null,
-  goalId: number | null,
+  goalId: number | ReadonlyMap<number, number> | null,
   hx: number,
   hy: number,
   centroidX: number,
@@ -206,7 +208,6 @@ export function projectSurroundArcSlots(
 
   const ordered = sortFormationMembers(members);
   const usedCells = new Set<number>(reservedCells);
-  const checkNear = goalId !== null && pathing !== null;
   const fallbackMap = projectFormationSlots(
     terrain,
     pathing,
@@ -222,6 +223,9 @@ export function projectSurroundArcSlots(
   const slots: { x: number; y: number }[] = [];
 
   for (const m of ordered) {
+    const memberGoalId =
+      goalId === null ? null : typeof goalId === 'number' ? goalId : (goalId.get(m.cls) ?? null);
+    const checkNear = memberGoalId !== null && pathing !== null;
     const rBase = m.range <= 1.2 ? 0.85 : Math.max(1.6, m.range - 0.35);
     const radii =
       m.range <= 1.2
@@ -240,7 +244,7 @@ export function projectSurroundArcSlots(
         if (!terrain.inBounds(ax, ay) || !terrain.passable(ax, ay, m.cls, m.tier)) {
           continue;
         }
-        if (checkNear && pathing.directionAt(goalId, ax, ay) === null) {
+        if (checkNear && pathing.directionAt(memberGoalId, ax, ay) === null) {
           continue;
         }
         const cx = clearanceAnchorCenter(ax, m.tier);
@@ -249,7 +253,7 @@ export function projectSurroundArcSlots(
           continue;
         }
         if (checkNear) {
-          const gd = pathing.distanceAt(goalId, cx, cy);
+          const gd = pathing.distanceAt(memberGoalId, cx, cy);
           const euclidSq = (cx - hx) * (cx - hx) + (cy - hy) * (cy - hy);
           if (gd !== null && gd <= Math.sqrt(euclidSq) * 2.5 + 3.0) {
             picked = { x: cx, y: cy };

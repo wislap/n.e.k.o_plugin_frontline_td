@@ -82,10 +82,11 @@ export function AcademyModal({
               </h3>
               <div className={styles['doctrineGrid']}>
                 {group.options.map((opt) => {
-                  const unlocked = opt.unlocked !== false;
+                  const unlocked = opt.unlocked ?? true;
                   const equipped = opt.id === group.equippedId;
                   const cost = opt.unlockCostPractice ?? 0;
-                  const canUnlock = !readOnly && !unlocked && practicePoints >= cost;
+                  const canAffordUnlock = opt.canUnlock ?? (!unlocked && practicePoints >= cost);
+                  const canUnlock = !readOnly && canAffordUnlock;
                   return (
                     <article
                       key={opt.id}
@@ -143,7 +144,7 @@ export function AcademyModal({
                               onUnlockDoctrine(opt.id);
                             }}
                           >
-                            {practicePoints < cost
+                            {!canAffordUnlock
                               ? t('hub.academy.unlock_insufficient')
                               : t('hub.academy.unlock_btn')}
                           </ActionButton>

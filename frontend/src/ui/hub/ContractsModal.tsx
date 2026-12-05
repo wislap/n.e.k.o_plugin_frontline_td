@@ -132,19 +132,13 @@ export function ContractsModal({
                     <span className={styles['metaLabel']}>{t('hub.contracts.rewards_label')}</span>
                     <div className={styles['chipRow']}>
                       <span className={styles['chip']}>
-                        {t('hub.credits', {
-                          count: opt.sectorRewardCredits + opt.completionRewardCredits,
-                        })}
+                        {t('hub.credits', { count: opt.totalBaseCredits })}
                       </span>
                       <span className={styles['chip']}>
-                        {t('hub.research_points', {
-                          count: opt.sectorRewardResearch + opt.completionRewardResearch,
-                        })}
+                        {t('hub.research_points', { count: opt.totalBaseResearch })}
                       </span>
                       <span className={styles['chip']}>
-                        {t('hub.practice_points', {
-                          count: opt.sectorRewardPractice + opt.completionRewardPractice,
-                        })}
+                        {t('hub.practice_points', { count: opt.totalBasePractice })}
                       </span>
                     </div>
                   </div>
@@ -154,7 +148,17 @@ export function ContractsModal({
                       <div className={styles['metaLabel']}>{t('hub.contracts.kpis_label')}</div>
                       {opt.kpis.map((kpi) => (
                         <div key={kpi.id} className={styles['kpiRow']}>
-                          <span>{t(kpi.titleKey, { defaultValue: kpi.titleKey })}</span>
+                          <div className={styles['kpiInfo']}>
+                            <span className={styles['kpiTitle']}>
+                              {t(kpi.titleKey, { defaultValue: kpi.titleKey })}
+                            </span>
+                            <span className={styles['kpiDesc']}>
+                              {t(kpi.descKey, {
+                                threshold: kpi.threshold,
+                                defaultValue: kpi.descKey,
+                              })}
+                            </span>
+                          </div>
                           <span className={styles['kpiReward']}>
                             {t('hub.contracts.kpi_reward', {
                               credits: kpi.rewardCredits,

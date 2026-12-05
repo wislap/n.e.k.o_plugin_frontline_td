@@ -92,6 +92,8 @@ interface VisualMarkers {
   cellHover: string;
   neutral: string;
   tracer: string;
+  tracerHoming: string;
+  tracerBallistic: string;
   hostileGlyph: string;
 }
 
@@ -223,6 +225,8 @@ export const VISUAL: RenderVisual = {
     cellHover: '#94b8d8',
     neutral: '#8890a0',
     tracer: '#ffd24f',
+    tracerHoming: '#66e3ff',
+    tracerBallistic: '#ff9d42',
     hostileGlyph: '#ff8a80',
   },
   scatter: { density: 0.55 },

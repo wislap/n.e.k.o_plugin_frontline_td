@@ -4,27 +4,33 @@
 // selects/pins it, select.box projects own units/structures into the
 // marquee. Moved verbatim from render/input-dispatch.ts.
 import { readChannel } from '../../../core/index';
+import { useCameraStore } from '../../../client/camera-store';
 import { cursorState } from '../../../client/cursor';
 import { useInspectorStore } from '../../../client/inspector-store';
 import { useInteractionStore } from '../../../client/interaction-store';
 import { useRuntimeStore } from '../../../client/runtime-store';
 import { useSelectionStore } from '../../../client/selection-store';
+import { useUiStore } from '../../../client/ui-store';
 import {
   defineCanvasIntentHandler,
   type CanvasIntentHandlerDef,
 } from '../../../client/canvas-input';
 import { interpolateChannelEntities } from '../../../client/interpolate';
 import { pickGround, type Ray } from '../../../client/picking';
-import { HEIGHT_STEP } from '../../../client/world';
+import { airHoverOffset, HEIGHT_STEP } from '../../../client/world';
 import { StructuresChannel } from '../../construction/protocol';
 import { pickDemolishableByRay, usePausePlanStore } from '../../construction/ui/index';
 import { LogisticsNetworkChannel, type LogisticsNetwork } from '../../logistics/protocol';
 import { nearestLink, useRoadToolStore } from '../../logistics/ui/index';
 import { DenseUnitsChannel } from '../../units/protocol';
 import { ownSubjectForHandle } from './pick';
-import { pickSubjectByRay } from './pick-ray';
+import { isAirUnitDef, pickSubjectByRay } from './pick-ray';
 
 const CLICK_RADIUS_CELLS = 0.6;
+
+function selectionInfo2d(): number {
+  return useCameraStore.getState().mode === 'tactical' && useUiStore.getState().info2d ? 1 : 0;
+}
 
 const cursorMove = defineCanvasIntentHandler({
   id: 'selection.cursor_move',
@@ -53,6 +59,7 @@ const cursorMove = defineCanvasIntentHandler({
       CLICK_RADIUS_CELLS,
       pausedPlacements,
       ramps,
+      selectionInfo2d(),
     );
     useInspectorStore.getState().setHovered(picked.subject);
 
@@ -122,6 +129,7 @@ const selectClick = defineCanvasIntentHandler({
       CLICK_RADIUS_CELLS,
       pausedPlacements,
       ramps,
+      selectionInfo2d(),
     );
     if (picked.subject === null) {
       if (!intent.additive) {
@@ -176,11 +184,22 @@ const selectBox = defineCanvasIntentHandler({
     const picked = new Set<number>();
 
     if (mode !== 'build') {
+      const unitKindByHandle = new Map<number, number>();
+      const denseUnits = readChannel(latest, DenseUnitsChannel);
+      if (denseUnits !== null) {
+        for (let i = 0; i < denseUnits.handles.length; i++) {
+          unitKindByHandle.set(denseUnits.handles[i] ?? 0, denseUnits.kind[i] ?? 0);
+        }
+      }
+      const airHoverY = airHoverOffset(selectionInfo2d());
       for (const [handle, u] of units) {
         if (u.faction !== observer) {
           continue;
         }
-        const p = env.project(u.x, u.y, 0.3);
+        const kindIdx = unitKindByHandle.get(handle);
+        const unitDef = kindIdx !== undefined ? db.units.byIndex(kindIdx) : undefined;
+        const elevOffset = 0.3 + (isAirUnitDef(db, unitDef) ? airHoverY : 0);
+        const p = env.project(u.x, u.y, elevOffset);
         if (p.inFront && inside(p.x, p.y)) {
           picked.add(handle);
         }

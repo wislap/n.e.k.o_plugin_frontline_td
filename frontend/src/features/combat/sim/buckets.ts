@@ -8,7 +8,7 @@ import { Faction, InWorld } from '../../../kernel/index';
 import { Position } from '../../movement/sim/index';
 import { DOMAIN_GROUND } from '../protocol';
 import { Health, Targetable } from './components';
-import { elevationRangeBonus } from './projectiles';
+import { elevationRangeBonus, MAX_ELEVATION_RANGE_BONUS } from './projectiles';
 
 const BUCKET = 4;
 
@@ -121,7 +121,7 @@ export function createBucketGrid(heightAt?: (x: number, y: number) => number): B
       const useElevation =
         applyElevation && heightAt !== undefined && attackerDomain === DOMAIN_GROUND;
       const attackerH = useElevation ? heightAt(x, y) : 0;
-      const maxSearchRadius = baseRange + (useElevation ? 2 : 0);
+      const maxSearchRadius = baseRange + (useElevation ? MAX_ELEVATION_RANGE_BONUS : 0);
       const bx = Math.floor(x / BUCKET);
       const by = Math.floor(y / BUCKET);
       const reach = Math.ceil(maxSearchRadius / BUCKET) + 1;

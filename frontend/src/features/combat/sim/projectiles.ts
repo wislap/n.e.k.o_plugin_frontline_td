@@ -19,6 +19,11 @@ import { Health, Targetable } from './components';
 
 export const IMPACT_EFFECT = 'frontline_td:combat.impact';
 
+// High-ground range bonus for ground attackers: +0.5 cells per height step
+// above target, capped at +2.0 cells (shared with buckets.ts search reach).
+export const MAX_ELEVATION_RANGE_BONUS = 2;
+const ELEVATION_RANGE_STEP = 0.5;
+
 type ScheduledImpactParams = {
   faction: number;
   delivery: number;
@@ -32,8 +37,6 @@ type ScheduledImpactParams = {
   statusValueBp: number;
   statusTicks: number;
   energyDrainMilli: number;
-  srcAir?: boolean;
-  dstAir?: boolean;
 };
 
 // Flat armor mitigation after DamageTaken curve, pierced by pierceBp (0..10000),
@@ -66,7 +69,7 @@ export function elevationRangeBonus(
     return 0;
   }
   const delta = attackerH - targetH;
-  return delta > 0 ? Math.min(2, delta * 0.5) : 0;
+  return delta > 0 ? Math.min(MAX_ELEVATION_RANGE_BONUS, delta * ELEVATION_RANGE_STEP) : 0;
 }
 
 function buildDamagePayload(
@@ -126,6 +129,122 @@ function collectSplashTargets(
   return hits;
 }
 
+interface ImpactDamageSpec {
+  amount: number;
+  pierceBp: number;
+  statusKind: number;
+  statusValueBp: number;
+  statusTicks: number;
+  energyDrainMilli: number;
+}
+
+// Unified primary-target + splash damage emission: aoeRadius === 0 hits only
+// primaryTarget (if present); aoeRadius > 0 splashes exact aoeRadius around
+// (cx, cy) and deduplicates primaryTarget so it is never double-hit.
+function emitImpactDamage(
+  ctx: SystemContext,
+  shooterFaction: FactionId,
+  cx: number,
+  cy: number,
+  aoeRadius: number,
+  targetDomains: number,
+  primaryTarget: EntityHandle | null,
+  spec: ImpactDamageSpec,
+): void {
+  const emitOne = (h: EntityHandle): void => {
+    ctx.emit(
+      DamageIntent,
+      buildDamagePayload(
+        h,
+        spec.amount,
+        spec.pierceBp,
+        spec.statusKind,
+        spec.statusValueBp,
+        spec.statusTicks,
+        spec.energyDrainMilli,
+      ),
+    );
+  };
+  if (aoeRadius <= 0) {
+    if (primaryTarget !== null) {
+      emitOne(primaryTarget);
+    }
+    return;
+  }
+  const hits = collectSplashTargets(ctx, shooterFaction, cx, cy, aoeRadius, targetDomains);
+  const emitted = new Set<number>();
+  for (const h of hits) {
+    emitted.add(Number(h));
+    emitOne(h);
+  }
+  if (primaryTarget !== null && !emitted.has(Number(primaryTarget))) {
+    emitOne(primaryTarget);
+  }
+}
+
+// Strict single-target hit resolution for zero-AoE ballistic shells: hits at
+// most one hostile whose hitbox covers the impact point (dist <= 0), preferring
+// the originally targeted handle when it is still at the impact point.
+function findBallisticDirectHit(
+  ctx: SystemContext,
+  shooterFaction: FactionId,
+  cx: number,
+  cy: number,
+  targetDomains: number,
+  preferred: EntityHandle | undefined,
+): EntityHandle | null {
+  const pos = ctx.read(Position);
+  const fac = ctx.read(Faction);
+  const tar = ctx.read(Targetable);
+  if (preferred !== undefined) {
+    const pid = ctx.resolve(preferred);
+    if (
+      pid !== null &&
+      !ctx.isPendingDespawn(pid) &&
+      ctx.has(Health, pid) &&
+      ctx.has(Targetable, pid) &&
+      ctx.has(Position, pid) &&
+      ctx.has(InWorld, pid) &&
+      ctx.has(Faction, pid) &&
+      ctx.isHostile(shooterFaction, (fac.id[pid] ?? 0) as FactionId) &&
+      (targetDomains & (1 << (tar.domain[pid] ?? DOMAIN_GROUND))) !== 0
+    ) {
+      const dx = (pos.x[pid] ?? 0) - cx;
+      const dy = (pos.y[pid] ?? 0) - cy;
+      if (Math.sqrt(dx * dx + dy * dy) - (tar.radius[pid] ?? 0) <= 0) {
+        return preferred;
+      }
+    }
+  }
+  let bestHandle: EntityHandle | null = null;
+  let bestId = Infinity;
+  let bestDist = Infinity;
+  for (const tid of ctx.query([Health, Targetable, Position, InWorld, Faction])) {
+    const id = tid as EntityId;
+    if (ctx.isPendingDespawn(id)) {
+      continue;
+    }
+    if (!ctx.isHostile(shooterFaction, (fac.id[id] ?? 0) as FactionId)) {
+      continue;
+    }
+    if ((targetDomains & (1 << (tar.domain[id] ?? DOMAIN_GROUND))) === 0) {
+      continue;
+    }
+    const dx = (pos.x[id] ?? 0) - cx;
+    const dy = (pos.y[id] ?? 0) - cy;
+    const dist = Math.sqrt(dx * dx + dy * dy) - (tar.radius[id] ?? 0);
+    if (dist <= 0 && (dist < bestDist || (dist === bestDist && tid < bestId))) {
+      const h = ctx.handleOf(id);
+      if (h !== null) {
+        bestDist = dist;
+        bestId = tid;
+        bestHandle = h;
+      }
+    }
+  }
+  return bestHandle;
+}
+
 export function handleImpactEffect(
   ctx: SystemContext,
   params: unknown,
@@ -136,6 +255,14 @@ export function handleImpactEffect(
     return;
   }
   const shooterFaction = p.faction as FactionId;
+  const spec: ImpactDamageSpec = {
+    amount: p.amount,
+    pierceBp: p.pierceBp,
+    statusKind: p.statusKind,
+    statusValueBp: p.statusValueBp,
+    statusTicks: p.statusTicks,
+    energyDrainMilli: p.energyDrainMilli,
+  };
   if (p.delivery === DELIVERY_HOMING) {
     const targetHandle = handles[0];
     if (targetHandle === undefined) {
@@ -152,64 +279,35 @@ export function handleImpactEffect(
     ) {
       return;
     }
-    if (p.aoeRadius <= 0) {
-      ctx.emit(
-        DamageIntent,
-        buildDamagePayload(
-          targetHandle,
-          p.amount,
-          p.pierceBp,
-          p.statusKind,
-          p.statusValueBp,
-          p.statusTicks,
-          p.energyDrainMilli,
-        ),
-      );
-      return;
-    }
     const pos = ctx.read(Position);
-    const hits = collectSplashTargets(
+    emitImpactDamage(
       ctx,
       shooterFaction,
       pos.x[tid] ?? p.x1,
       pos.y[tid] ?? p.y1,
       p.aoeRadius,
       p.targetDomains,
+      targetHandle,
+      spec,
     );
-    for (const h of hits) {
-      ctx.emit(
-        DamageIntent,
-        buildDamagePayload(
-          h,
-          p.amount,
-          p.pierceBp,
-          p.statusKind,
-          p.statusValueBp,
-          p.statusTicks,
-          p.energyDrainMilli,
-        ),
-      );
-    }
     return;
   }
 
   if (p.delivery === DELIVERY_BALLISTIC) {
-    const radius = Math.max(0.6, p.aoeRadius);
-    const hits = collectSplashTargets(ctx, shooterFaction, p.x1, p.y1, radius, p.targetDomains);
-    for (const h of hits) {
-      ctx.emit(
-        DamageIntent,
-        buildDamagePayload(
-          h,
-          p.amount,
-          p.pierceBp,
-          p.statusKind,
-          p.statusValueBp,
-          p.statusTicks,
-          p.energyDrainMilli,
-        ),
-      );
-    }
+    const primaryTarget =
+      p.aoeRadius <= 0
+        ? findBallisticDirectHit(ctx, shooterFaction, p.x1, p.y1, p.targetDomains, handles[0])
+        : null;
+    emitImpactDamage(
+      ctx,
+      shooterFaction,
+      p.x1,
+      p.y1,
+      p.aoeRadius,
+      p.targetDomains,
+      primaryTarget,
+      spec,
+    );
   }
 }
 
@@ -240,52 +338,14 @@ export interface DispatchShotArgs {
 export function dispatchWeaponShot(a: DispatchShotArgs): void {
   const { ctx, shooterFaction, self, to, x0, y0, x1, y1, shotDamage } = a;
   if (a.delivery === DELIVERY_INSTANT) {
-    if (a.aoeRadius <= 0) {
-      ctx.emit(
-        DamageIntent,
-        buildDamagePayload(
-          to,
-          shotDamage,
-          a.pierceBp,
-          a.statusKind,
-          a.statusValueBp,
-          a.statusTicks,
-          a.energyDrainMilli,
-        ),
-      );
-    } else {
-      const hits = collectSplashTargets(ctx, shooterFaction, x1, y1, a.aoeRadius, a.targetDomains);
-      const emitted = new Set<number>();
-      for (const h of hits) {
-        emitted.add(Number(h));
-        ctx.emit(
-          DamageIntent,
-          buildDamagePayload(
-            h,
-            shotDamage,
-            a.pierceBp,
-            a.statusKind,
-            a.statusValueBp,
-            a.statusTicks,
-            a.energyDrainMilli,
-          ),
-        );
-      }
-      if (!emitted.has(Number(to))) {
-        ctx.emit(
-          DamageIntent,
-          buildDamagePayload(
-            to,
-            shotDamage,
-            a.pierceBp,
-            a.statusKind,
-            a.statusValueBp,
-            a.statusTicks,
-            a.energyDrainMilli,
-          ),
-        );
-      }
-    }
+    emitImpactDamage(ctx, shooterFaction, x1, y1, a.aoeRadius, a.targetDomains, to, {
+      amount: shotDamage,
+      pierceBp: a.pierceBp,
+      statusKind: a.statusKind,
+      statusValueBp: a.statusValueBp,
+      statusTicks: a.statusTicks,
+      energyDrainMilli: a.energyDrainMilli,
+    });
     const shot: ShotPayload = {
       from: Number(self),
       to: Number(to),

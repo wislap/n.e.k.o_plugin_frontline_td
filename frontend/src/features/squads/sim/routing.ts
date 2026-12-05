@@ -63,19 +63,42 @@ export function traceRoute(
   }
 }
 
+export interface ResupplyClassRef {
+  cls: number;
+  x: number;
+  y: number;
+}
+
 // Nearest own-faction passable & live-supply covered cell within the search
-// radius (spiral), falling back to plain passable coverage and then any
-// covered cell before returning null — used for the resupply retreat point.
+// radius (spiral). Supports both single-class and mixed-class squads: prefers
+// live-supply cells passable & reachable by every present movement class before
+// falling back to partial-class reachability, plain passable coverage, and any
+// covered cell.
 export function nearestCovered(
   ctx: SystemContext,
   deps: SquadsDeps,
   faction: FactionId,
   cx: number,
   cy: number,
-  moveCls?: number,
+  moveCls?: number | readonly number[],
+  classRefs?: readonly ResupplyClassRef[],
 ): { x: number; y: number } | null {
   const ix = Math.floor(cx);
   const iy = Math.floor(cy);
+  const classes: readonly number[] =
+    moveCls === undefined ? [] : typeof moveCls === 'number' ? [moveCls] : moveCls;
+  const reachRefs = (classRefs ?? [])
+    .map((ref) => ({
+      cls: ref.cls,
+      rx: Math.floor(ref.x),
+      ry: Math.floor(ref.y),
+    }))
+    .filter(
+      (ref) =>
+        deps.terrain.inBounds(ref.rx, ref.ry) && deps.terrain.passable(ref.rx, ref.ry, ref.cls),
+    );
+  let anyReachableResupply: { x: number; y: number } | null = null;
+  let allPassableResupply: { x: number; y: number } | null = null;
   let walkableCovered: { x: number; y: number } | null = null;
   let anyCovered: { x: number; y: number } | null = null;
   for (const [dx, dy] of spiralOffsets(ix, iy, deps.terrain.width, deps.terrain.height)) {
@@ -90,15 +113,40 @@ export function nearestCovered(
       continue;
     }
     anyCovered ??= { x: px, y: py };
-    if (moveCls !== undefined && !deps.terrain.passable(gx, gy, moveCls)) {
+    const allPassable = classes.every((cls) => deps.terrain.passable(gx, gy, cls));
+    const anyPassable =
+      classes.length === 0 ||
+      allPassable ||
+      classes.some((cls) => deps.terrain.passable(gx, gy, cls));
+    if (allPassable) {
+      walkableCovered ??= { x: px, y: py };
+    }
+    if (!anyPassable || !deps.logistics.resupplyCovered(ctx, faction, px, py)) {
       continue;
     }
-    walkableCovered ??= { x: px, y: py };
-    if (deps.logistics.resupplyCovered(ctx, faction, px, py)) {
-      return { x: px, y: py };
+    if (allPassable) {
+      allPassableResupply ??= { x: px, y: py };
+      if (
+        reachRefs.length === 0 ||
+        reachRefs.every((r) =>
+          deps.pathing.reachable(r.rx, r.ry, gx, gy, r.cls, CLEARANCE_STANDARD),
+        )
+      ) {
+        return { x: px, y: py };
+      }
+    }
+    if (
+      anyReachableResupply === null &&
+      reachRefs.some(
+        (r) =>
+          deps.terrain.passable(gx, gy, r.cls) &&
+          deps.pathing.reachable(r.rx, r.ry, gx, gy, r.cls, CLEARANCE_STANDARD),
+      )
+    ) {
+      anyReachableResupply = { x: px, y: py };
     }
   }
-  return walkableCovered ?? anyCovered;
+  return anyReachableResupply ?? allPassableResupply ?? walkableCovered ?? anyCovered;
 }
 
 // Fixed neighbour expansion order (cardinals first, then diagonals) —

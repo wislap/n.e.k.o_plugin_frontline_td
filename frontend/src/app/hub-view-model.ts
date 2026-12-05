@@ -251,7 +251,7 @@ export function sanitizeLoadedSlot(
   return mk(res.profile, null, undefined, res.sanitizedDroppedIds);
 }
 
-function toHubPackView(pack: ModifierPackDef, unlocked = true): HubPackView {
+function toHubPackView(pack: ModifierPackDef, unlocked = true, canUnlock = false): HubPackView {
   return {
     id: pack.id,
     localName: localName(pack.id),
@@ -263,6 +263,7 @@ function toHubPackView(pack: ModifierPackDef, unlocked = true): HubPackView {
       ? { unlockCostPractice: pack.unlockCostPractice }
       : {}),
     unlocked,
+    canUnlock,
   };
 }
 
@@ -277,6 +278,7 @@ function buildDoctrineGroups(
   metaCatalog: MetaCatalog,
   profile: PlayerProfileV1,
 ): HubDoctrineGroupView[] {
+  const practicePoints = profile.permanent.currencies[PRACTICE_CURRENCY_KEY] ?? 0;
   return resolveDoctrineGroups(
     metaCatalog,
     profile.permanent.equippedDoctrines,
@@ -285,7 +287,11 @@ function buildDoctrineGroups(
     groupId: group.groupId,
     titleKey: group.titleKey,
     equippedId: group.equippedId,
-    options: group.options.map((opt) => toHubPackView(opt, isDoctrineUnlocked(profile, opt))),
+    options: group.options.map((opt) => {
+      const unlocked = isDoctrineUnlocked(profile, opt);
+      const cost = opt.unlockCostPractice ?? 0;
+      return toHubPackView(opt, unlocked, !unlocked && practicePoints >= cost);
+    }),
   }));
 }
 
@@ -318,33 +324,44 @@ function buildAvailableProjects(
   metaCatalog: MetaCatalog,
   activeProjectId: ContentId | null,
 ): HubProjectOptionView[] {
-  return metaCatalog.projects.list.map((p) => ({
-    id: p.id,
-    titleKey: p.titleKey,
-    descKey: p.descKey,
-    tier: p.tier ?? (p.sectors.length <= 1 ? 'single_sector' : 'multi_sector'),
-    sectorCount: p.sectors.length,
-    sectorTitleKeys: p.sectors.flatMap((sec) => {
-      const sc = metaCatalog.scenarios.byId(sec.scenarioId);
-      return sc !== undefined ? [sc.titleKey] : [];
-    }),
-    kpiCount: p.kpis?.length ?? 0,
-    kpis: (p.kpis ?? []).map((kpi) => ({
-      id: kpi.id,
-      titleKey: kpi.titleKey,
-      descKey: kpi.descKey,
-      rewardCredits: kpi.rewardCredits,
-      rewardResearch: kpi.rewardResearch,
-      rewardPractice: kpi.rewardPractice,
-    })),
-    sectorRewardCredits: p.sectorRewardCredits,
-    sectorRewardResearch: p.sectorRewardResearch ?? 0,
-    sectorRewardPractice: p.sectorRewardPractice ?? 0,
-    completionRewardCredits: p.completionRewardCredits,
-    completionRewardResearch: p.completionRewardResearch ?? 0,
-    completionRewardPractice: p.completionRewardPractice ?? 0,
-    active: activeProjectId === p.id,
-  }));
+  return metaCatalog.projects.list.map((p) => {
+    const sectorCount = p.sectors.length;
+    const sectorRewardResearch = p.sectorRewardResearch ?? 0;
+    const sectorRewardPractice = p.sectorRewardPractice ?? 0;
+    const completionRewardResearch = p.completionRewardResearch ?? 0;
+    const completionRewardPractice = p.completionRewardPractice ?? 0;
+    return {
+      id: p.id,
+      titleKey: p.titleKey,
+      descKey: p.descKey,
+      tier: p.tier ?? (sectorCount <= 1 ? 'single_sector' : 'multi_sector'),
+      sectorCount,
+      sectorTitleKeys: p.sectors.flatMap((sec) => {
+        const sc = metaCatalog.scenarios.byId(sec.scenarioId);
+        return sc !== undefined ? [sc.titleKey] : [];
+      }),
+      kpiCount: p.kpis?.length ?? 0,
+      kpis: (p.kpis ?? []).map((kpi) => ({
+        id: kpi.id,
+        titleKey: kpi.titleKey,
+        descKey: kpi.descKey,
+        threshold: kpi.threshold,
+        rewardCredits: kpi.rewardCredits,
+        rewardResearch: kpi.rewardResearch,
+        rewardPractice: kpi.rewardPractice,
+      })),
+      sectorRewardCredits: p.sectorRewardCredits,
+      sectorRewardResearch,
+      sectorRewardPractice,
+      completionRewardCredits: p.completionRewardCredits,
+      completionRewardResearch,
+      completionRewardPractice,
+      totalBaseCredits: sectorCount * p.sectorRewardCredits + p.completionRewardCredits,
+      totalBaseResearch: sectorCount * sectorRewardResearch + completionRewardResearch,
+      totalBasePractice: sectorCount * sectorRewardPractice + completionRewardPractice,
+      active: activeProjectId === p.id,
+    };
+  });
 }
 
 function buildMailViews(metaCatalog: MetaCatalog, profile: PlayerProfileV1): MailInstanceView[] {
@@ -408,6 +425,7 @@ export function buildHubViewModel(
         id: kpi.id,
         titleKey: kpi.titleKey,
         descKey: kpi.descKey,
+        threshold: kpi.threshold,
         rewardCredits: kpi.rewardCredits,
         rewardResearch: kpi.rewardResearch,
         rewardPractice: kpi.rewardPractice,

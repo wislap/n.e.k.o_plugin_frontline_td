@@ -3,6 +3,14 @@
 // North (map y = 0) is screen-up, which is scene -Z.
 export const HEIGHT_STEP = 0.5;
 
+// Single source of truth for air-domain unit hover altitude above terrainY in
+// 3D spectate view; compresses toward the ground plane as info2d approaches 1.
+export const AIR_HOVER_Y = 2.6;
+
+export function airHoverOffset(info2d: number): number {
+  return AIR_HOVER_Y * (1 - info2d * 0.85);
+}
+
 export interface ScenePoint {
   x: number;
   y: number;

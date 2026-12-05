@@ -1,8 +1,9 @@
 // Beam & projectile collection (M3 D, ADR 0075): covers instant,
 // homing, and ballistic + AoE splash rings + air elevation flags.
 import { describe, expect, it } from 'vitest';
+import { VISUAL } from '../../../render/theme/index';
 import { CombatShot, DELIVERY_BALLISTIC, DELIVERY_HOMING, DELIVERY_INSTANT } from '../protocol';
-import { BEAM_LIFE_MS, collectBeams } from './beams';
+import { BEAM_LIFE_MS, IMPACT_RING_MS, collectBeams, impactRingState, totalLifeMs } from './beams';
 
 const shot = {
   type: CombatShot.type,
@@ -77,5 +78,38 @@ describe('collectBeams', () => {
   it('ignores non-shot events', () => {
     const other = { type: 'frontline_td:combat.died', payload: { handle: 1, faction: 1 } };
     expect(collectBeams([other], 0)).toHaveLength(0);
+  });
+
+  it('computes impact ring state consistently for any delivery kind with aoeRadius > 0 and uses theme tracer tokens', () => {
+    expect(VISUAL.markers.tracerHoming).toMatch(/^#[0-9a-fA-F]{6}$/);
+    expect(VISUAL.markers.tracerBallistic).toMatch(/^#[0-9a-fA-F]{6}$/);
+
+    const deliveries = [DELIVERY_INSTANT, DELIVERY_HOMING, DELIVERY_BALLISTIC];
+    for (const delivery of deliveries) {
+      const aoeBeam = {
+        x0: 0,
+        y0: 0,
+        x1: 10,
+        y1: 0,
+        born: 0,
+        delivery,
+        durationMs: 300,
+        aoeRadius: 2.0,
+        srcAir: false,
+        dstAir: delivery === DELIVERY_HOMING,
+      };
+      expect(totalLifeMs(aoeBeam)).toBe(300 + IMPACT_RING_MS);
+      expect(impactRingState(aoeBeam, 299)).toBeNull();
+      const startRing = impactRingState(aoeBeam, 300);
+      expect(startRing?.radius).toBeCloseTo(0.7, 6);
+      expect(startRing?.fade).toBeCloseTo(1, 6);
+      const midRing = impactRingState(aoeBeam, 300 + IMPACT_RING_MS / 2);
+      expect(midRing?.radius).toBeCloseTo(2.0 * 0.675, 6);
+      expect(midRing?.fade).toBeCloseTo(0.5, 6);
+
+      const noAoe = { ...aoeBeam, aoeRadius: 0 };
+      expect(totalLifeMs(noAoe)).toBe(300);
+      expect(impactRingState(noAoe, 300)).toBeNull();
+    }
   });
 });

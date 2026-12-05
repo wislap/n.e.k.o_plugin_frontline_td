@@ -3,7 +3,7 @@
 // to ground-point picking so shallow-pitch camera angles still click tall
 // silhouettes accurately while closer terrain occludes entities behind
 // cliffs. Ray math lives in render/picking.
-import type { ContentDb } from '../../../content/index';
+import type { ContentDb, ResolvedUnit } from '../../../content/index';
 import { readChannel, type Snapshot } from '../../../core/index';
 import {
   STATE_BLUEPRINT,
@@ -22,7 +22,17 @@ import {
   surfaceHeightAt,
   type Ray,
 } from '../../../client/picking';
+import { airHoverOffset } from '../../../client/world';
 import { pickSubjectAt, type PickResult } from './pick';
+
+export function isAirUnitDef(db: ContentDb, unitDef: ResolvedUnit | undefined): boolean {
+  if (unitDef === undefined) {
+    return false;
+  }
+  return (
+    unitDef.domain === 'air' || db.movementClasses.byIndex(unitDef.movementClass)?.layer === 'air'
+  );
+}
 
 export function pickSubjectByRay(
   db: ContentDb,
@@ -37,6 +47,7 @@ export function pickSubjectByRay(
   radius = 0.6,
   pausedPlacements?: readonly PausedPlacement[],
   ramps?: ArrayLike<number>,
+  info2d = 0,
 ): PickResult {
   const nRay = normalizeRay(ray);
   if (nRay !== null) {
@@ -53,21 +64,17 @@ export function pickSubjectByRay(
     let bestIsUnit = false;
     let bestIsOwnUnit = false;
     let bestPick: PickResult | null = null;
+    const airHoverY = airHoverOffset(info2d);
 
     for (const [handle, u] of units) {
       const kindIdx = unitKindByHandle.get(handle);
       const unitDef = kindIdx !== undefined ? db.units.byIndex(kindIdx) : undefined;
       const uRadius = unitDef?.radius ?? 0.35;
       const scale = unitDef?.visual.scale ?? 1;
-      const baseY = surfaceHeightAt(
-        heights,
-        mapDims.width,
-        mapDims.height,
-        u.x,
-        u.y,
-        heightStep,
-        ramps,
-      );
+      const hoverY = isAirUnitDef(db, unitDef) ? airHoverY : 0;
+      const baseY =
+        surfaceHeightAt(heights, mapDims.width, mapDims.height, u.x, u.y, heightStep, ramps) +
+        hoverY;
       const t = rayCylinderHitT(
         nRay,
         u.x,

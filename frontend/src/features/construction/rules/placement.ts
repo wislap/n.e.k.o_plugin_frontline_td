@@ -36,6 +36,9 @@ export interface PlacementView {
   // visible() must hold for at least one footprint cell to spawn/start a site.
   explored?(x: number, y: number): boolean;
   visible?(x: number, y: number): boolean;
+  // Optional client-side filter for unit kinds that pass overhead without
+  // blocking construction (e.g. air movers with ignoresBlockers).
+  unitIgnoresBlockers?(kindIndex: number): boolean;
 }
 
 export const FOOTPRINT_CODES = [

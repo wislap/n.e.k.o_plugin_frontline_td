@@ -247,6 +247,89 @@ export function acquireProbeWithFallback(
   return null;
 }
 
+export interface MoveClassGroup {
+  cls: number;
+  members: FormationMemberInfo[];
+  tier: ClearanceTier;
+  c: { x: number; y: number };
+}
+
+export interface AcquiredProbe {
+  goalId: number;
+  tier: ClearanceTier;
+  gx: number;
+  gy: number;
+}
+
+// Partition squad members by movement class (ascending cls order for determinism)
+// with per-class clearance tier and centroid.
+export function groupByMoveClass(members: readonly FormationMemberInfo[]): MoveClassGroup[] {
+  const byCls = new Map<number, FormationMemberInfo[]>();
+  for (const m of members) {
+    const list = byCls.get(m.cls);
+    if (list === undefined) {
+      byCls.set(m.cls, [m]);
+    } else {
+      list.push(m);
+    }
+  }
+  const classes = [...byCls.keys()].sort((a, b) => a - b);
+  return classes.map((cls) => {
+    const group = byCls.get(cls) ?? [];
+    let sx = 0;
+    let sy = 0;
+    for (const m of group) {
+      sx += m.x;
+      sy += m.y;
+    }
+    const n = Math.max(1, group.length);
+    return {
+      cls,
+      members: group,
+      tier: squadGoalTier(group),
+      c: { x: sx / n, y: sy / n },
+    };
+  });
+}
+
+// Acquire one probe GoalField per movement class group; caller must always
+// release every probe in `finally` via `releaseClassProbes`.
+export function acquireClassProbes(
+  terrain: SquadsDeps['terrain'],
+  pathing: SquadsDeps['pathing'],
+  groups: readonly MoveClassGroup[],
+  goalX: number,
+  goalY: number,
+): Map<number, AcquiredProbe> {
+  const probes = new Map<number, AcquiredProbe>();
+  for (const g of groups) {
+    const ref = pickPassableRef(terrain, g.members, g.cls, g.tier, g.c);
+    const probe = acquireProbeWithFallback(
+      terrain,
+      pathing,
+      g.cls,
+      g.tier,
+      goalX,
+      goalY,
+      ref.x,
+      ref.y,
+    );
+    if (probe !== null) {
+      probes.set(g.cls, probe);
+    }
+  }
+  return probes;
+}
+
+export function releaseClassProbes(
+  pathing: SquadsDeps['pathing'],
+  probes: ReadonlyMap<number, AcquiredProbe>,
+): void {
+  for (const probe of probes.values()) {
+    pathing.releaseGoal(probe.goalId);
+  }
+}
+
 export function emitTransitGuide(
   ctx: SystemContext,
   deps: SquadsDeps,
@@ -265,25 +348,37 @@ export function emitTransitGuide(
     return;
   }
 
-  const cls = memberInfos[0]?.cls ?? 0;
-  const preferredTier = squadGoalTier(memberInfos);
-  const ref = pickPassableRef(deps.terrain, memberInfos, cls, preferredTier, c);
-  const probe = acquireProbeWithFallback(
-    deps.terrain,
-    deps.pathing,
-    cls,
-    preferredTier,
-    goalX,
-    goalY,
-    ref.x,
-    ref.y,
-  );
-  if (probe === null) {
+  const groups = groupByMoveClass(memberInfos);
+  const probes =
+    groups.length === 1
+      ? (() => {
+          const g = groups[0];
+          const map = new Map<number, AcquiredProbe>();
+          if (g !== undefined) {
+            const ref = pickPassableRef(deps.terrain, memberInfos, g.cls, g.tier, c);
+            const p = acquireProbeWithFallback(
+              deps.terrain,
+              deps.pathing,
+              g.cls,
+              g.tier,
+              goalX,
+              goalY,
+              ref.x,
+              ref.y,
+            );
+            if (p !== null) {
+              map.set(g.cls, p);
+            }
+          }
+          return map;
+        })()
+      : acquireClassProbes(deps.terrain, deps.pathing, groups, goalX, goalY);
+  if (probes.size === 0) {
     releaseGuideIfActive(ctx, squad);
     return;
   }
 
-  let stdFallbackGoalId: number | null = null;
+  const stdFallbackByCls = new Map<number, number>();
   try {
     const fwdByHandle = new Map<number, number>();
     for (const s of squad.slots) {
@@ -292,10 +387,20 @@ export function emitTransitGuide(
     const distByHandle = new Map<number, number | null>();
     const samples: GeodesicSample[] = [];
     for (const m of memberInfos) {
-      let d = deps.pathing.distanceAt(probe.goalId, m.x, m.y);
-      if (d === null && probe.tier === CLEARANCE_HEAVY && m.tier === CLEARANCE_STANDARD) {
-        stdFallbackGoalId ??= deps.pathing.acquireGoal(probe.gx, probe.gy, cls, CLEARANCE_STANDARD);
-        d = deps.pathing.distanceAt(stdFallbackGoalId, m.x, m.y);
+      const probe = probes.get(m.cls);
+      let d = probe !== undefined ? deps.pathing.distanceAt(probe.goalId, m.x, m.y) : null;
+      if (
+        d === null &&
+        probe !== undefined &&
+        probe.tier === CLEARANCE_HEAVY &&
+        m.tier === CLEARANCE_STANDARD
+      ) {
+        let fb = stdFallbackByCls.get(m.cls);
+        if (fb === undefined) {
+          fb = deps.pathing.acquireGoal(probe.gx, probe.gy, m.cls, CLEARANCE_STANDARD);
+          stdFallbackByCls.set(m.cls, fb);
+        }
+        d = deps.pathing.distanceAt(fb, m.x, m.y);
       }
       distByHandle.set(m.handle, d);
       if (d !== null) {
@@ -334,9 +439,9 @@ export function emitTransitGuide(
     squad.guideActive = true;
     squad.cruiseSpeed = pacing.vCruise;
   } finally {
-    if (stdFallbackGoalId !== null) {
-      deps.pathing.releaseGoal(stdFallbackGoalId);
+    for (const fb of stdFallbackByCls.values()) {
+      deps.pathing.releaseGoal(fb);
     }
-    deps.pathing.releaseGoal(probe.goalId);
+    releaseClassProbes(deps.pathing, probes);
   }
 }

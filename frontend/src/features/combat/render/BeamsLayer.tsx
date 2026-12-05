@@ -12,27 +12,22 @@ import {
   ensureLineCapacity,
   type LineBuffer,
 } from '../../../render/line-buffer';
-import { terrainY } from '../../../client/world';
+import { AIR_HOVER_Y, airHoverOffset, terrainY } from '../../../client/world';
 import { VISUAL } from '../../../render/theme/index';
 import { cameraTransitionState } from '../../../render/camera-transition';
 import { VISION_STATE_LAYER_ID } from '../../vision/protocol';
 import { isCellVisible } from '../../vision/rules/index';
 import { DELIVERY_BALLISTIC, DELIVERY_HOMING } from '../protocol';
-import { BEAM_LIFE_MS, IMPACT_RING_MS, collectBeams, type Beam } from './beams';
+import { collectBeams, impactRingState, totalLifeMs, type Beam } from './beams';
 import { renderNowMs } from '../../../client/capture-mode';
 import { readLayer } from '../../../core/index';
 
 const MAX_BEAMS = 256;
 const BEAM_COLOR = new THREE.Color(VISUAL.markers.tracer);
-const HOMING_COLOR = new THREE.Color('#66e3ff');
-const BALLISTIC_COLOR = new THREE.Color('#ff9d42');
+const HOMING_COLOR = new THREE.Color(VISUAL.markers.tracerHoming);
+const BALLISTIC_COLOR = new THREE.Color(VISUAL.markers.tracerBallistic);
 const BEAM_LIFT = 0.6;
-const AIR_LIFT = 2.6;
 const RING_SEGMENTS = 12;
-
-function totalLifeMs(b: Beam): number {
-  return b.durationMs + (b.aoeRadius > 0 ? IMPACT_RING_MS : 0);
-}
 
 function pushSeg(
   buf: LineBuffer,
@@ -135,7 +130,8 @@ export function BeamsLayer({ ctx }: SceneLayerProps) {
     }
     wasEmptyRef.current = false;
 
-    const airLiftScale = 1 - cameraTransitionState.info2d * 0.85;
+    const airHoverY = airHoverOffset(cameraTransitionState.info2d);
+    const airLiftScale = airHoverY / AIR_HOVER_Y;
     let segCount = 0;
     const color = tempColorRef.current;
 
@@ -144,22 +140,23 @@ export function BeamsLayer({ ctx }: SceneLayerProps) {
       const y0Base =
         terrainY(heights, mapWidth, mapHeight, beam.x0, beam.y0, ramps) +
         BEAM_LIFT +
-        (beam.srcAir ? AIR_LIFT * airLiftScale : 0);
+        (beam.srcAir ? airHoverY : 0);
       const y1Ground = terrainY(heights, mapWidth, mapHeight, beam.x1, beam.y1, ramps);
-      const y1Base = y1Ground + BEAM_LIFT + (beam.dstAir ? AIR_LIFT * airLiftScale : 0);
+      const y1Base = y1Ground + BEAM_LIFT + (beam.dstAir ? airHoverY : 0);
 
       if (beam.delivery === DELIVERY_HOMING) {
-        const t = Math.min(1, elapsed / beam.durationMs);
-        const t0 = Math.max(0, t - 0.25);
-        const fade = t < 1 ? 1 : Math.max(0, 1 - (elapsed - beam.durationMs) / BEAM_LIFE_MS);
-        color.copy(HOMING_COLOR).multiplyScalar(fade);
-        const sx0 = beam.x0 + (beam.x1 - beam.x0) * t0;
-        const sy0 = y0Base + (y1Base - y0Base) * t0 + 0.4 * Math.sin(Math.PI * t0);
-        const sz0 = beam.y0 + (beam.y1 - beam.y0) * t0;
-        const sx1 = beam.x0 + (beam.x1 - beam.x0) * t;
-        const sy1 = y0Base + (y1Base - y0Base) * t + 0.4 * Math.sin(Math.PI * t);
-        const sz1 = beam.y0 + (beam.y1 - beam.y0) * t;
-        segCount = pushSeg(buf, segCount, sx0, sy0, sz0, sx1, sy1, sz1, color);
+        if (elapsed <= beam.durationMs) {
+          const t = Math.min(1, elapsed / beam.durationMs);
+          const t0 = Math.max(0, t - 0.25);
+          color.copy(HOMING_COLOR);
+          const sx0 = beam.x0 + (beam.x1 - beam.x0) * t0;
+          const sy0 = y0Base + (y1Base - y0Base) * t0 + 0.4 * Math.sin(Math.PI * t0);
+          const sz0 = beam.y0 + (beam.y1 - beam.y0) * t0;
+          const sx1 = beam.x0 + (beam.x1 - beam.x0) * t;
+          const sy1 = y0Base + (y1Base - y0Base) * t + 0.4 * Math.sin(Math.PI * t);
+          const sz1 = beam.y0 + (beam.y1 - beam.y0) * t;
+          segCount = pushSeg(buf, segCount, sx0, sy0, sz0, sx1, sy1, sz1, color);
+        }
       } else if (beam.delivery === DELIVERY_BALLISTIC) {
         if (elapsed <= beam.durationMs) {
           const t = Math.min(1, elapsed / beam.durationMs);
@@ -177,28 +174,7 @@ export function BeamsLayer({ ctx }: SceneLayerProps) {
           const sz1 = beam.y0 + dz * t;
           segCount = pushSeg(buf, segCount, sx0, sy0, sz0, sx1, sy1, sz1, color);
         }
-        if (beam.aoeRadius > 0 && elapsed >= beam.durationMs) {
-          const ringP = Math.min(1, (elapsed - beam.durationMs) / IMPACT_RING_MS);
-          const r = beam.aoeRadius * (0.35 + 0.65 * ringP);
-          color.copy(BALLISTIC_COLOR).multiplyScalar(1 - ringP);
-          const ringY = y1Ground + 0.16;
-          for (let s = 0; s < RING_SEGMENTS; s++) {
-            const a0 = (s / RING_SEGMENTS) * Math.PI * 2;
-            const a1 = ((s + 1) / RING_SEGMENTS) * Math.PI * 2;
-            segCount = pushSeg(
-              buf,
-              segCount,
-              beam.x1 + Math.cos(a0) * r,
-              ringY,
-              beam.y1 + Math.sin(a0) * r,
-              beam.x1 + Math.cos(a1) * r,
-              ringY,
-              beam.y1 + Math.sin(a1) * r,
-              color,
-            );
-          }
-        }
-      } else {
+      } else if (elapsed <= beam.durationMs) {
         const fade = Math.max(0, 1 - elapsed / beam.durationMs);
         color.copy(BEAM_COLOR).multiplyScalar(fade);
         segCount = pushSeg(
@@ -212,6 +188,33 @@ export function BeamsLayer({ ctx }: SceneLayerProps) {
           beam.y1,
           color,
         );
+      }
+
+      const ring = impactRingState(beam, elapsed);
+      if (ring !== null) {
+        const ringColor =
+          beam.delivery === DELIVERY_HOMING
+            ? HOMING_COLOR
+            : beam.delivery === DELIVERY_BALLISTIC
+              ? BALLISTIC_COLOR
+              : BEAM_COLOR;
+        color.copy(ringColor).multiplyScalar(ring.fade);
+        const ringY = y1Ground + (beam.dstAir ? airHoverY : 0) + 0.16;
+        for (let s = 0; s < RING_SEGMENTS; s++) {
+          const a0 = (s / RING_SEGMENTS) * Math.PI * 2;
+          const a1 = ((s + 1) / RING_SEGMENTS) * Math.PI * 2;
+          segCount = pushSeg(
+            buf,
+            segCount,
+            beam.x1 + Math.cos(a0) * ring.radius,
+            ringY,
+            beam.y1 + Math.sin(a0) * ring.radius,
+            beam.x1 + Math.cos(a1) * ring.radius,
+            ringY,
+            beam.y1 + Math.sin(a1) * ring.radius,
+            color,
+          );
+        }
       }
     }
 

@@ -468,7 +468,11 @@ export function syncEntityEnergyModifiers(
     }
   }
 
-  if (env.hasWeapon(ctx, eid)) {
+  // Armed entities and non-mover powered facilities (e.g. tactical_radar)
+  // catch PowerOutModifier when their lifeline energy empties, enabling
+  // blackout telemetry, structuralRevision() grant revocation, and vision
+  // fallback without altering armed-mover blackout behavior.
+  if (env.hasWeapon(ctx, eid) || !ctx.has(Mover, eid)) {
     if (empty && !ctx.has(PowerOutModifier, eid)) {
       ctx.addComponent(powerOutW, handle, { value: -10000 });
     } else if (!empty && ctx.has(PowerOutModifier, eid)) {

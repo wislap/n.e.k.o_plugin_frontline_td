@@ -235,25 +235,35 @@ export function settleMatch(
       let sectorCredits = 0;
       let sectorResearch = 0;
       let sectorPractice = 0;
+      let kpiCredits = 0;
+      let kpiResearch = 0;
+      let kpiPractice = 0;
       let completionCredits = 0;
       let completionResearch = 0;
       let completionPractice = 0;
 
-      const grantKpis = outcome === 'victory' && isSectorUnlocked && !alreadyConquered;
+      const won = outcome === 'victory';
+      const grantKpis = won && isSectorUnlocked && !alreadyConquered;
       if (project.kpis !== undefined && project.kpis.length > 0) {
-        kpiResults = evaluateContractKpis(project.kpis, ctx.summary, localFactionId, grantKpis);
+        kpiResults = evaluateContractKpis(
+          project.kpis,
+          ctx.summary,
+          localFactionId,
+          won,
+          grantKpis,
+        );
       }
 
-      if (outcome === 'victory' && isSectorUnlocked) {
+      if (won && isSectorUnlocked) {
         if (!alreadyConquered) {
           nextConquered = [...campaign.conqueredSectors, ctx.scenarioId];
           sectorCredits = Math.max(0, Math.trunc(project.sectorRewardCredits));
           sectorResearch = Math.max(0, Math.trunc(project.sectorRewardResearch ?? 0));
           sectorPractice = Math.max(0, Math.trunc(project.sectorRewardPractice ?? 0));
           for (const kpi of kpiResults) {
-            rewardCredits += kpi.rewardCredits;
-            rewardResearch += kpi.rewardResearch;
-            rewardPractice += kpi.rewardPractice;
+            kpiCredits += kpi.rewardCredits;
+            kpiResearch += kpi.rewardResearch;
+            kpiPractice += kpi.rewardPractice;
           }
         }
 
@@ -265,9 +275,9 @@ export function settleMatch(
           completionPractice = Math.max(0, Math.trunc(project.completionRewardPractice ?? 0));
         }
 
-        rewardCredits += sectorCredits + completionCredits;
-        rewardResearch += sectorResearch + completionResearch;
-        rewardPractice += sectorPractice + completionPractice;
+        rewardCredits += sectorCredits + kpiCredits + completionCredits;
+        rewardResearch += sectorResearch + kpiResearch + completionResearch;
+        rewardPractice += sectorPractice + kpiPractice + completionPractice;
 
         if (after.completed) {
           nextPendingOffer = null;
@@ -298,14 +308,18 @@ export function settleMatch(
         nextMailInbox = appendMailInstance(nextMailInbox, mailId, ctx.nowIso, params);
       };
 
-      if (outcome === 'victory') {
-        if (sectorCredits > 0) {
+      const sectorTotalCredits = sectorCredits + kpiCredits;
+      const sectorTotalResearch = sectorResearch + kpiResearch;
+      const sectorTotalPractice = sectorPractice + kpiPractice;
+
+      if (won) {
+        if (sectorTotalCredits > 0 || sectorTotalResearch > 0 || sectorTotalPractice > 0) {
           pushProjectMail(project.mails.sectorCleared, {
             scenarioId: scenario.id,
             scenarioTitleKey: scenario.titleKey,
-            credits: sectorCredits,
-            research: sectorResearch,
-            practice: sectorPractice,
+            credits: sectorTotalCredits,
+            research: sectorTotalResearch,
+            practice: sectorTotalPractice,
           });
         }
       } else if (outcome === 'draw') {

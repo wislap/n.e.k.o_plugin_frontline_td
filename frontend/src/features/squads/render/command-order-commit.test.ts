@@ -853,7 +853,15 @@ describe('committed trajectory invariance', () => {
     });
 
     const grid = buildKnownBlockerGrid(db, map, startSnap, 1);
-    const spiralSlots = collectKnownSpiralSlots(grid, 18.5, 12.5, 0, CLEARANCE_STANDARD, handles);
+    const groundCls = db.movementClasses.list.find((m) => !m.ignoresBlockers)?.index ?? 0;
+    const spiralSlots = collectKnownSpiralSlots(
+      grid,
+      18.5,
+      12.5,
+      groundCls,
+      CLEARANCE_STANDARD,
+      handles,
+    );
     const commitSnap = makeSnapshot(11, {
       [DenseUnitsChannel.id]: {
         handles: new Float64Array(handles),
@@ -983,13 +991,14 @@ describe('committed trajectory invariance', () => {
     const emptyFog = new Uint8Array(map.width * map.height);
     const fogSnap = makeSnapshot(1, {}, { [`${VISION_STATE_LAYER_ID}#1`]: emptyFog });
     const grid = buildKnownBlockerGrid(db, map, fogSnap, 1);
+    const groundCls = db.movementClasses.list.find((m) => !m.ignoresBlockers)?.index ?? 0;
     const pred = predictCorridorRoute({
       grid,
       startX: 6.5,
       startY: 10.5,
       goalX: 20.5,
       goalY: 10.5,
-      cls: 0,
+      cls: groundCls,
       preferredTier: CLEARANCE_STANDARD,
       targetHalfW: 1.5,
     });
@@ -1015,7 +1024,15 @@ describe('committed trajectory invariance', () => {
       }
     }
     const handles = Array.from({ length: 24 }, (_, i) => 200 + i);
-    const slots = collectKnownSpiralSlots(splitGrid, 14.5, 10.5, 0, CLEARANCE_STANDARD, handles);
+    const groundCls = db.movementClasses.list.find((m) => !m.ignoresBlockers)?.index ?? 0;
+    const slots = collectKnownSpiralSlots(
+      splitGrid,
+      14.5,
+      10.5,
+      groundCls,
+      CLEARANCE_STANDARD,
+      handles,
+    );
     expect(slots).toHaveLength(24);
     expect(slots.every((s) => s.x < 16)).toBe(true);
   });

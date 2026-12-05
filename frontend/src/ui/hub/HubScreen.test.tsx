@@ -177,23 +177,41 @@ function buildTestProps(): HubScreenProps & {
       completionRewardCredits: project.completionRewardCredits,
       kpis: [],
     },
-    availableProjects: meta.projects.list.map((p) => ({
-      id: p.id,
-      titleKey: p.titleKey,
-      descKey: p.descKey,
-      tier: p.tier ?? 'multi_sector',
-      sectorCount: p.sectors.length,
-      sectorTitleKeys: [],
-      kpiCount: p.kpis?.length ?? 0,
-      kpis: [],
-      sectorRewardCredits: p.sectorRewardCredits,
-      sectorRewardResearch: p.sectorRewardResearch ?? 0,
-      sectorRewardPractice: p.sectorRewardPractice ?? 0,
-      completionRewardCredits: p.completionRewardCredits,
-      completionRewardResearch: p.completionRewardResearch ?? 0,
-      completionRewardPractice: p.completionRewardPractice ?? 0,
-      active: p.id === project.id,
-    })),
+    availableProjects: meta.projects.list.map((p) => {
+      const sectorCount = p.sectors.length;
+      const sectorRewardResearch = p.sectorRewardResearch ?? 0;
+      const sectorRewardPractice = p.sectorRewardPractice ?? 0;
+      const completionRewardResearch = p.completionRewardResearch ?? 0;
+      const completionRewardPractice = p.completionRewardPractice ?? 0;
+      return {
+        id: p.id,
+        titleKey: p.titleKey,
+        descKey: p.descKey,
+        tier: p.tier ?? 'multi_sector',
+        sectorCount,
+        sectorTitleKeys: [],
+        kpiCount: p.kpis?.length ?? 0,
+        kpis: (p.kpis ?? []).map((kpi) => ({
+          id: kpi.id,
+          titleKey: kpi.titleKey,
+          descKey: kpi.descKey,
+          threshold: kpi.threshold,
+          rewardCredits: kpi.rewardCredits,
+          rewardResearch: kpi.rewardResearch,
+          rewardPractice: kpi.rewardPractice,
+        })),
+        sectorRewardCredits: p.sectorRewardCredits,
+        sectorRewardResearch,
+        sectorRewardPractice,
+        completionRewardCredits: p.completionRewardCredits,
+        completionRewardResearch,
+        completionRewardPractice,
+        totalBaseCredits: sectorCount * p.sectorRewardCredits + p.completionRewardCredits,
+        totalBaseResearch: sectorCount * sectorRewardResearch + completionRewardResearch,
+        totalBasePractice: sectorCount * sectorRewardPractice + completionRewardPractice,
+        active: p.id === project.id,
+      };
+    }),
     credits: 100,
     researchPoints: 50,
     practicePoints: 45,
@@ -394,6 +412,8 @@ describe('HubScreen & Hub modals markup', () => {
     expect(mailHtml).toContain('Outpost Ridge · 01');
     expect(mailHtml).toContain('Twin Canyon · 02');
     expect(mailHtml).toContain('100');
+    expect(mailHtml).not.toContain('{{research}}');
+    expect(mailHtml).not.toContain('{{practice}}');
     expect(mailHtml).not.toContain('aria-pressed');
   });
 
@@ -478,6 +498,19 @@ describe('HubScreen & Hub modals markup', () => {
       for (const kpi of project.kpis ?? []) {
         expect(keySet.has(kpi.titleKey), kpi.titleKey).toBe(true);
         expect(keySet.has(kpi.descKey), kpi.descKey).toBe(true);
+        const readKey = (bundle: Record<string, unknown>, path: string): unknown =>
+          path
+            .split('.')
+            .reduce<unknown>(
+              (cur, part) => (cur as Record<string, unknown> | undefined)?.[part],
+              bundle,
+            );
+        expect(readKey(en as Record<string, unknown>, kpi.descKey), kpi.descKey).toContain(
+          '{{threshold}}',
+        );
+        expect(readKey(zhCN as Record<string, unknown>, kpi.descKey), kpi.descKey).toContain(
+          '{{threshold}}',
+        );
       }
     }
     for (const node of meta.foundryNodes.list) {
@@ -512,5 +545,55 @@ describe('HubScreen & Hub modals markup', () => {
     const contractsHtml = renderToStaticMarkup(<HubScreen {...props} />);
     expect(contractsHtml).toContain('data-testid="hub-contracts-modal"');
     expect(contractsHtml).toContain('data-testid="contract-card-frontline_td:project_star_belt"');
+    // Multi-sector total base rewards multiply by sector count (star_belt: 3*160+400=880C, 3*35+80=185R, 3*30+70=160P).
+    expect(contractsHtml).toContain('880 Credits');
+    expect(contractsHtml).toContain('185 Research');
+    expect(contractsHtml).toContain('160 Practice');
+    // KPI descriptions render with interpolated thresholds (never raw {{threshold}}).
+    expect(contractsHtml).toContain('500');
+    expect(contractsHtml).toContain('18000');
+    expect(contractsHtml).not.toContain('{{threshold}}');
+  });
+
+  it('renders dynamic Foundry branches beyond BRANCH_ORDER and consumes precomputed Academy canUnlock', () => {
+    const props = buildTestProps();
+    const extraBranchNode = {
+      id: contentId('frontline_td:foundry.orbital_uplink'),
+      unlockId: contentId('frontline_td:unlock.orbital_uplink'),
+      branch: 'orbital_ops',
+      titleKey: 'Orbital Uplink',
+      descKey: 'Experimental orbital relay',
+      costResearch: 90,
+      status: 'available' as const,
+      prerequisiteTitleKeys: [],
+      grantsStructureKey: null,
+      grantsUnitKey: null,
+    };
+    useOverlayStore.getState().openHubOverlay('hub-foundry', { dismissible: true });
+    const foundryHtml = renderToStaticMarkup(
+      <HubScreen {...props} foundryNodes={[...props.foundryNodes, extraBranchNode]} />,
+    );
+    expect(foundryHtml).toContain('orbital_ops');
+    expect(foundryHtml).toContain('data-testid="foundry-node-frontline_td:foundry.orbital_uplink"');
+
+    useOverlayStore.getState().reset();
+    useOverlayStore.getState().openHubOverlay('hub-academy', { dismissible: true });
+    const lockedGroup = props.doctrineGroups[0];
+    if (lockedGroup === undefined) throw new Error('missing doctrine group');
+    const customGroups = [
+      {
+        ...lockedGroup,
+        options: lockedGroup.options.map((o, idx) => ({
+          ...o,
+          unlocked: idx === 0,
+          canUnlock: idx === 1,
+          unlockCostPractice: idx === 0 ? 0 : 40,
+        })),
+      },
+    ];
+    const academyHtml = renderToStaticMarkup(
+      <HubScreen {...props} practicePoints={0} doctrineGroups={customGroups} />,
+    );
+    expect(academyHtml).toContain('Unlock Doctrine');
   });
 });

@@ -1,12 +1,29 @@
 // Vision layer + memory + channel filtering tests (M5 batch B). The
 // shared world lives in ./test-world.ts.
 import { describe, expect, it } from 'vitest';
-import { evaluateStat } from '../../../core/index';
-import { restoreSimulation, type SimModule } from '../../../kernel/index';
+import { loadContent } from '../../../content/index';
+import { contentId, evaluateStat } from '../../../core/index';
+import { createSimulation, restoreSimulation, type SimModule } from '../../../kernel/index';
 import { Faction, InWorld } from '../../../kernel/index';
+import {
+  createCombatModule,
+  structureParts as combatStructureParts,
+  Weapon,
+} from '../../combat/sim/index';
+import { createConstructionModule } from '../../construction/sim/index';
+import type { StructurePartsFn } from '../../construction/sim/index';
 import { StructuresChannel } from '../../construction/protocol';
 import type { ConstructionStructures } from '../../construction/protocol';
+import {
+  CargoStore,
+  createLogisticsModule,
+  structureParts as logisticsStructureParts,
+} from '../../logistics/sim/index';
+import { createMovementModule } from '../../movement/sim/index';
+import { createPathingModule } from '../../pathing/sim/index';
+import { createTerrainModule } from '../../terrain/sim/index';
 import { VisionRange } from '../protocol';
+import { createVisionModule, structureVisionParts, VisionLayer } from './index';
 import { Vision } from './components';
 import {
   DEPOT,
@@ -350,7 +367,7 @@ describe('VisionRange stat scaling', () => {
     expect(structureKinds(w.memory(F1), DEPOT.index)).toBe(0);
   });
 
-  it('adds high-ground vision radius bonus (+floor(h/2), cap +2) (ADR 0074)', () => {
+  it('adds high-ground vision radius bonus (+floor(h/2), cap +2) outside VisionRange scaling (ADR 0074 / Mt3)', () => {
     const heights = new Uint8Array(W * W);
     heights[20 * W + 20] = 6; // +2 vision bonus -> robot radius 7 + 2 = 9
     const w = makeWorld({
@@ -361,5 +378,98 @@ describe('VisionRange stat scaling', () => {
     const layer = w.layer(F1);
     expect(layer[20 * W + 29]).toBe(2);
     expect(layer[20 * W + 30]).toBe(0);
+
+    // With +10000 rate_bp VisionRange modifier:
+    // stat(VisionRange, 7) = floor(7 * 1.3465) = 9; adding +2 outside gives 11
+    // (NOT floor((7 + 2) * 1.3465) = 12).
+    const wMod = makeWorld({
+      starts: [robotStart(1, 20, 20)],
+      heights,
+      modifiers: {
+        1: [{ stat: VisionRange.id, op: 'rate_bp', value: 10000, source: 'test:optics_hill' }],
+      },
+    });
+    wMod.run(1);
+    const lMod = wMod.layer(F1);
+    expect(lMod[20 * W + 31]).toBe(2); // dx = 11 -> visible
+    expect(lMod[20 * W + 32]).toBe(0); // dx = 12 -> NOT visible
+  });
+
+  it('drops blacked-out weaponless facility (tactical_radar) vision to fallback 2 while sparing armed turrets (M2)', () => {
+    const db = loadContent();
+    const radar = db.structures.byId('frontline_td:tactical_radar');
+    const turret = db.structures.byId('frontline_td:turret');
+    if (radar === undefined || turret === undefined) {
+      throw new Error('tactical_radar or turret missing');
+    }
+    const buildPowerWorld = (kindIndex: number, emptyEnergy: boolean) => {
+      const grid = {
+        width: W,
+        height: W,
+        heights: new Uint8Array(W * W),
+        surfaces: new Uint16Array(W * W),
+        ramps: new Uint8Array(W * W),
+      };
+      const surfaces = [
+        {
+          id: contentId('a:g'),
+          index: 0,
+          costs: db.movementClasses.list.map(() => 10),
+          speedBp: 10000,
+          color: '#000000',
+        },
+      ];
+      const starts = [{ faction: F1, structures: [{ kind: kindIndex, x: 20, y: 20 }] }];
+      const terrain = createTerrainModule(grid, surfaces, db.movementClasses.list);
+      const pathing = createPathingModule(terrain.api, db.movementClasses.list.length);
+      const movement = createMovementModule(terrain.api, pathing.api);
+      const logistics = createLogisticsModule(db, terrain.api, {
+        starts,
+        hasWeapon: (ctx, id) => ctx.has(Weapon, id),
+      });
+      const vision = createVisionModule(db, grid);
+      const patchedLogisticsParts: StructurePartsFn = (kind, x, y, phase, tick, costScaleBp) =>
+        logisticsStructureParts(kind, x, y, phase, tick, costScaleBp).map((entry) => {
+          const [comp, init] = entry;
+          return comp === CargoStore && init !== undefined
+            ? ([comp, { ...init, amt0: emptyEnergy ? 0 : (init['cap0'] ?? 20_000) }] as const)
+            : entry;
+        });
+      const construction = createConstructionModule(db, terrain.api, logistics, {
+        structureParts: [patchedLogisticsParts, combatStructureParts, structureVisionParts],
+        starts,
+        visible: vision.api.visible,
+      });
+      const combat = createCombatModule();
+      const sim = createSimulation(
+        {
+          seed: 7,
+          factions: [{ id: F1 }],
+          relations: [],
+          grid: { width: W, height: W },
+          rngStreams: [],
+          controllers: [],
+        },
+        [terrain.module, pathing.module, movement, logistics, construction, combat, vision.module],
+      );
+      // Step through tick 0 (logistics attaches PowerOutModifier on empty lifeline) and tick 5 recompute.
+      for (let t = 0; t < 6; t++) {
+        sim.step();
+      }
+      return sim.snapshot(F1).layers[`${VisionLayer.id}#${Number(F1)}`] ?? [];
+    };
+
+    // Powered tactical_radar at (20, 20) (center 21, 21) sees radius 18.
+    const poweredRadar = buildPowerWorld(radar.index, false);
+    expect(poweredRadar[21 * W + 39]).toBe(2);
+
+    // Blacked-out tactical_radar gets PowerOutModifier via logistics cycle -> vision drops to fallback 2.
+    const blackedOutRadar = buildPowerWorld(radar.index, true);
+    expect(blackedOutRadar[21 * W + 23]).toBe(2); // dx = 2 visible
+    expect(blackedOutRadar[21 * W + 24]).toBe(1); // dx = 3 downgraded to explored (no longer visible)
+
+    // Blacked-out armed turret at (20, 20) (center 20.5, 20.5) keeps its normal vision radius 9.
+    const blackedOutTurret = buildPowerWorld(turret.index, true);
+    expect(blackedOutTurret[20 * W + 29]).toBe(2); // dx = 9 still visible
   });
 });

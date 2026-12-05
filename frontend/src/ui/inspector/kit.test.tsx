@@ -143,5 +143,15 @@ describe('ModifiersSection formatRateBp precision', () => {
       'Artillery Calibrations',
     );
     expect(resolveModifierSourceLabel('frontline_td:logistics.energy_low', tEn)).toBe('low energy');
+    expect(resolveModifierSourceLabel('frontline_td:tactical_radar', tEn)).toBe('Tactical Radar');
+    expect(resolveModifierSourceLabel('frontline_td:tactical_radar', tZh)).toBe('战术雷达站');
+    expect(resolveModifierSourceLabel('frontline_td:combat.status_slow', tEn)).toBe('Cryo Slow');
+    expect(resolveModifierSourceLabel('frontline_td:combat.status_slow', tZh)).toBe('冷冻减速');
+    expect(resolveModifierSourceLabel('frontline_td:combat.status_armor_shred', tEn)).toBe(
+      'Armor Shred',
+    );
+    expect(resolveModifierSourceLabel('frontline_td:combat.status_armor_shred', tZh)).toBe(
+      '破甲脆弱',
+    );
   });
 });

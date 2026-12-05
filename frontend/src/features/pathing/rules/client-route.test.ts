@@ -14,7 +14,13 @@ import { CLEARANCE_HEAVY, CLEARANCE_STANDARD } from '../../terrain/rules/index';
 import { TERRAIN_BLOCKED_LAYER_ID } from '../../terrain/protocol';
 import { VISION_STATE_LAYER_ID } from '../../vision/protocol';
 import { predictCorridorRoute } from './client-route';
-import { buildKnownBlockerGrid, knownPassable, projectKnownFormationSlots } from './known-grid';
+import {
+  buildKnownBlockerGrid,
+  knownLineWalkable,
+  knownPassable,
+  knownStepCost,
+  projectKnownFormationSlots,
+} from './known-grid';
 
 function makeDb(w: number, h: number, structureW = 1, structureH = 1): ContentDb {
   const surfaces = [
@@ -32,12 +38,27 @@ function makeDb(w: number, h: number, structureW = 1, structureH = 1): ContentDb
       tags: [],
     },
   ];
+  const movementClasses = [
+    {
+      id: 'test:ground',
+      index: 0,
+      ignoresBlockers: false,
+      ignoresHeight: false,
+      ignoresSurfaceSlow: false,
+      layer: 'ground',
+    },
+  ];
   return {
     surfaces: { list: surfaces, byIndex: (i: number) => surfaces[i], byId: () => surfaces[0] },
     structures: {
       list: structures,
       byIndex: (i: number) => structures[i],
       byId: () => structures[0],
+    },
+    movementClasses: {
+      list: movementClasses,
+      byIndex: (i: number) => movementClasses[i],
+      byId: () => movementClasses[0],
     },
   } as unknown as ContentDb;
 }
@@ -271,6 +292,120 @@ describe('pathing/rules client-route', () => {
     expect(s1).toBeDefined();
     if (s0 !== undefined && s1 !== undefined) {
       expect(s0.x === s1.x && s0.y === s1.y).toBe(false);
+    }
+  });
+
+  it('respects movement class capabilities so air crosses walls, cliffs, and slow terrain while ground is blocked', () => {
+    const w = 12;
+    const h = 7;
+    const surfaces = [
+      { index: 0, id: 'grass', name: 'Grass', speedBp: 10000, deposit: -1, costs: [10, 10] },
+      { index: 1, id: 'swamp', name: 'Swamp', speedBp: 5000, deposit: -1, costs: [20, 20] },
+    ];
+    const structures = [
+      {
+        index: 0,
+        id: 'wall',
+        name: 'Wall',
+        footprint: { w: 1, h: 1 },
+        blocksMovement: true,
+        visual: { height: 1, color: '#888' },
+        tags: [],
+      },
+    ];
+    const movementClasses = [
+      {
+        id: 'test:ground',
+        index: 0,
+        ignoresBlockers: false,
+        ignoresHeight: false,
+        ignoresSurfaceSlow: false,
+        layer: 'ground',
+      },
+      {
+        id: 'test:air',
+        index: 1,
+        ignoresBlockers: true,
+        ignoresHeight: true,
+        ignoresSurfaceSlow: true,
+        layer: 'air',
+      },
+    ];
+    const db = {
+      surfaces: { list: surfaces, byIndex: (i: number) => surfaces[i], byId: () => surfaces[0] },
+      structures: {
+        list: structures,
+        byIndex: (i: number) => structures[i],
+        byId: () => structures[0],
+      },
+      movementClasses: {
+        list: movementClasses,
+        byIndex: (i: number) => movementClasses[i],
+        byId: (id: string) => movementClasses.find((c) => c.id === id),
+      },
+    } as unknown as ContentDb;
+
+    const map = makeMap(w, h);
+    // Raised un-ramped cliff on x >= 6 and slow swamp strip along x = 3..4.
+    const { heights, surfaces: surfGrid } = map.grid;
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        if (x >= 6) {
+          heights[y * w + x] = 2;
+        }
+        if (x === 3 || x === 4) {
+          surfGrid[y * w + x] = 1;
+        }
+      }
+    }
+    // Full operational wall column at x = 5.
+    const structs = Array.from({ length: h }, (_, y) => ({
+      x: 5,
+      y,
+      state: STATE_OPERATIONAL,
+      faction: 1,
+    }));
+    const snap = makeSnapshot(w, h, 1, structs, null);
+    const grid = buildKnownBlockerGrid(db, map, snap, 1);
+
+    // Blocker cell (5, 3): blocked for ground (cls=0), passable for air (cls=1).
+    expect(knownPassable(grid, 5, 3, 0, CLEARANCE_STANDARD)).toBe(false);
+    expect(knownPassable(grid, 5, 3, 1, CLEARANCE_STANDARD)).toBe(true);
+
+    // Un-ramped cliff step (5,3) -> (6,3) and wall+cliff line walkability.
+    expect(knownStepCost(grid, 5, 3, 6, 3, 0, CLEARANCE_STANDARD)).toBe(-1);
+    expect(knownStepCost(grid, 5, 3, 6, 3, 1, CLEARANCE_STANDARD)).toBe(10);
+    expect(knownLineWalkable(grid, 0, 1.5, 3.5, 10.5, 3.5, CLEARANCE_STANDARD)).toBe(false);
+    expect(knownLineWalkable(grid, 1, 1.5, 3.5, 10.5, 3.5, CLEARANCE_STANDARD)).toBe(true);
+
+    // Slow swamp cell (3,3) -> (4,3): ground pays 20, air ignores surface slow and pays flat 10.
+    expect(knownStepCost(grid, 3, 3, 4, 3, 0, CLEARANCE_STANDARD)).toBe(20);
+    expect(knownStepCost(grid, 3, 3, 4, 3, 1, CLEARANCE_STANDARD)).toBe(10);
+
+    const groundRoute = predictCorridorRoute({
+      grid,
+      startX: 1.5,
+      startY: 3.5,
+      goalX: 10.5,
+      goalY: 3.5,
+      cls: 0,
+      preferredTier: CLEARANCE_STANDARD,
+    });
+    expect(groundRoute.reachable).toBe(false);
+
+    const airRoute = predictCorridorRoute({
+      grid,
+      startX: 1.5,
+      startY: 3.5,
+      goalX: 10.5,
+      goalY: 3.5,
+      cls: 1,
+      preferredTier: CLEARANCE_STANDARD,
+    });
+    expect(airRoute.reachable).toBe(true);
+    for (const s of airRoute.samples) {
+      expect(Math.abs(s.y - 3.5)).toBeLessThan(0.1);
+      expect(s.speedFactor).toBe(1);
     }
   });
 });

@@ -2,10 +2,18 @@
 // profiles are shared between units and structures, and structures add
 // the node profile (cells -> cost units) and the construction build
 // profile (units -> milli, seconds -> ticks).
-import { contentId, s } from '../core/index';
+import { contentId, getStatDef, parseContentId, s } from '../core/index';
 import type { ContentId } from '../core/index';
 import type { Infer } from '../core/index';
 import { MILLI, TICKS_PER_SECOND } from '../core/index';
+// Ensure all built-in feature StatDefs register in STAT_REGISTRY before
+// loadContent() validates structure factionGrant.modifiers[].stat.
+import '../features/capture/protocol';
+import '../features/combat/protocol';
+import '../features/construction/protocol';
+import '../features/movement/protocol';
+import '../features/production/protocol';
+import '../features/vision/protocol';
 import { captureProfileSchema } from '../features/capture/content';
 import { weaponSchema } from '../features/combat/content';
 import {
@@ -314,9 +322,29 @@ function resolveFactionGrant(
   if (entry === undefined) {
     return undefined;
   }
-  const unlocks = canonicalTags(entry.unlocks ?? []);
+  const validUnlocks: ContentId[] = [];
+  for (const u of entry.unlocks ?? []) {
+    if (parseContentId(u) === null) {
+      errors.push(`structures: '${id}' factionGrant unlock '${u}' is not a valid ContentId`);
+      continue;
+    }
+    validUnlocks.push(u);
+  }
+  const unlocks = canonicalTags(validUnlocks);
   const modifiers: ResolvedFactionGrantModifier[] = [];
   for (const mod of entry.modifiers ?? []) {
+    if (parseContentId(mod.stat) === null) {
+      errors.push(
+        `structures: '${id}' factionGrant modifier stat '${mod.stat}' is not a valid ContentId`,
+      );
+      continue;
+    }
+    if (getStatDef(mod.stat) === undefined) {
+      errors.push(
+        `structures: '${id}' factionGrant modifier references unknown stat '${mod.stat}'`,
+      );
+      continue;
+    }
     if (mod.tags !== undefined && mod.tags.length === 0) {
       errors.push(`structures: '${id}' factionGrant modifier tags array must be non-empty`);
       continue;

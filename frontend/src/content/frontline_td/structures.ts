@@ -284,11 +284,13 @@ export const structures = [
     ],
     factionGrant: {
       modifiers: [
-        { stat: contentId('frontline_td:vision.range'), op: 'rate_bp', value: 1500 },
+        // Log (scaleBp 5000, pivotBp 10000): +3500 bp -> +15.0% vision range.
+        { stat: contentId('frontline_td:vision.range'), op: 'rate_bp', value: 3500 },
         {
           stat: contentId('frontline_td:combat.weapon_range'),
           op: 'rate_bp',
-          value: 1000,
+          // Log (scaleBp 5000, pivotBp 10000): +2215 bp -> +10.0% ground weapon range.
+          value: 2215,
           tags: [contentId('frontline_td:domain.ground')],
         },
       ],

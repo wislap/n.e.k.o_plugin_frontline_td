@@ -42,9 +42,11 @@
 
 ## 不变量
 - 按固定重算周期在 `capture_fog` 阶段无缓存全量刷新：先把上次当前可见格降级为
-  已探索记忆格，再按活跃视野源（基础半径 `> 0` 时经 `ctx.stat(VisionRange,
-  id, baseRadius)` 计算，若注入地形 `heights` 且所在格高 `cellH > 0` 再追加
-  `+min(2, floor(cellH / 2))` 高地视野加成，0 保持不看，ADR 0074）盖出整数圆盘；
+  已探索记忆格，再按活跃视野源（带 `PowerOutModifier` 的无武器供电设施如
+  `tactical_radar` 先将基础半径降至保底 `2` 格；基础半径 `> 0` 时先经
+  `ctx.stat(VisionRange, id, baseRadius)` 计算，若注入地形 `heights` 且所在格高
+  `cellH > 0` 再在其外部追加 `+min(2, floor(cellH / 2))` 高地视野加成，避免高地
+  加成被修饰符二次缩放，0 保持不看，ADR 0074）盖出整数圆盘；
   视野源位置优先取 `Position` 快照坐标，缺 `Position` 时回退到 `Vision` 烘入坐标。
 - 首个视野 tick 将带 `visionLandmark` 的结构（outpost / hive）在
   未目击前即种入各阵营 `vision.memory`；当被记忆占地重新进入当前

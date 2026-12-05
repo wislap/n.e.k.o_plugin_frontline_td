@@ -5,43 +5,32 @@
 import { distance } from '../../../core/index';
 import type { EntityHandle, EntityId, FactionId } from '../../../core/index';
 import type { SystemContext } from '../../../kernel/index';
-import { Faction } from '../../../kernel/index';
-import { MoveIntent, StopIntent } from '../../movement/protocol';
-import { Mover, MoveTarget, Position } from '../../movement/sim/index';
-import {
-  CLEARANCE_HEAVY,
-  CLEARANCE_STANDARD,
-  clearanceAnchorCenter,
-} from '../../terrain/rules/index';
+import { MoveIntent } from '../../movement/protocol';
+import { Position } from '../../movement/sim/index';
+import { CLEARANCE_HEAVY, CLEARANCE_STANDARD } from '../../terrain/rules/index';
 import { SquadsLaunched } from '../protocol';
 import type { SquadsDeps } from './deps';
+import { tryEngageHostile } from './engage';
 import { meanEnergyBp } from './energy';
-import {
-  computeFormationLayout,
-  markFootprintCells,
-  projectSurroundArcSlots,
-  type FormationMemberInfo,
-} from './formation';
+import type { FormationMemberInfo } from './formation';
 import { nearestCovered, retargetStructure } from './routing';
 import type { Squad, SquadSlot, SquadsEnv } from './state';
 import {
   ARRIVE_DIST,
   SQUAD_PERIOD,
   STRAY_DIST,
-  acquireProbeWithFallback,
   collectMemberInfos,
   emitTransitGuide,
+  groupByMoveClass,
   isGoalReachableWithFallback,
+  pickPassableRef,
   releaseGuideIfActive,
-  squadGoalTier,
+  type MoveClassGroup,
 } from './transit';
 import { ensureSquadSlotsAndEmitMove } from './slot-emit';
 
 export { SQUAD_PERIOD };
 
-const ENGAGE_RADIUS = 8;
-const REGOAL_DRIFT = 2;
-const LEASH_EXTRA = 4;
 const RESUPPLY_LEAVE_BP = 3000;
 const RESUPPLY_RETURN_BP = 8000;
 const RETARGET_PERIOD = 40;
@@ -99,21 +88,6 @@ function isStrandedMember(
   return m.speed <= 0 && !deps.logistics.resupplyCovered(ctx, faction, m.x, m.y);
 }
 
-// Move-intent dedupe for engaging fallback moves.
-function needsMove(ctx: SystemContext, ids: readonly number[], px: number, py: number): boolean {
-  const pos = ctx.read(Position);
-  const tgt = ctx.read(MoveTarget);
-  for (const id of ids) {
-    if (
-      (tgt.active[id] ?? 0) === 0 &&
-      distance(0, 0, (pos.x[id] ?? 0) - px, (pos.y[id] ?? 0) - py) > ARRIVE_DIST
-    ) {
-      return true;
-    }
-  }
-  return false;
-}
-
 // One staggered update of a single squad. Emits movement intents only.
 export function updateSquad(
   ctx: SystemContext,
@@ -122,7 +96,6 @@ export function updateSquad(
   squad: Squad,
 ): void {
   const pos = ctx.read(Position);
-  const mover = ctx.read(Mover);
 
   // Drop dead members and prune dead slot entries; empty squads are deleted
   // (a gathering squad persists until launch).
@@ -191,12 +164,25 @@ export function updateSquad(
   }
   if (squad.phase === 'resupplying') {
     releaseGuideIfActive(ctx, squad);
-    // Re-evaluated every update: coverage can appear later, and
-    // the nearest covered cell shifts as the squad moves.
-    // Why not partition resupply routing per member movement class: all current squad units
-    // share a single movement class; defer per-class splitting until mixed-class squads exist.
-    const moveCls = activeIds[0] !== undefined ? (mover.cls[activeIds[0]] ?? 0) : undefined;
-    const cell = nearestCovered(ctx, deps, squad.faction as FactionId, c.x, c.y, moveCls);
+    // Re-evaluated every update: coverage can appear later, and the nearest
+    // covered cell shifts as the squad moves. Evaluate passability &
+    // reachability across all movement classes present in the squad so a
+    // mixed air+ground squad never picks a ground-impassable or cut-off cell.
+    const classGroups = groupByMoveClass(activeInfos);
+    const moveClasses = classGroups.map((g) => g.cls);
+    const classRefs = classGroups.map((g) => {
+      const ref = pickPassableRef(deps.terrain, g.members, g.cls, CLEARANCE_STANDARD, g.c);
+      return { cls: g.cls, x: ref.x, y: ref.y };
+    });
+    const cell = nearestCovered(
+      ctx,
+      deps,
+      squad.faction as FactionId,
+      c.x,
+      c.y,
+      moveClasses,
+      classRefs,
+    );
     if (cell !== null) {
       squad.resupplyTarget = { x: cell.x, y: cell.y };
       ensureSquadSlotsAndEmitMove(ctx, deps, squad, activeInfos, c, cell.x, cell.y);
@@ -224,131 +210,13 @@ export function updateSquad(
     return;
   }
 
-  const engageRadius = order.kind === 'guard' ? order.radius : ENGAGE_RADIUS;
-  const ax = order.kind === 'guard' ? order.x : c.x;
-  const ay = order.kind === 'guard' ? order.y : c.y;
   const wasEngaging = squad.phase === 'engaging';
-  // Guard retention: keep chasing the engaged target while it
-  // stays inside the leash (radius + LEASH_EXTRA); new targets
-  // are acquired only inside the guard radius.
-  let hostile: EntityId | null = null;
-  if (order.kind === 'guard' && squad.engage !== undefined) {
-    const id = ctx.resolve(squad.engage as EntityHandle);
-    const fac = ctx.read(Faction);
-    if (
-      id !== null &&
-      ctx.has(Faction, id) &&
-      ctx.isHostile(squad.faction as FactionId, (fac.id[id] ?? 0) as FactionId) &&
-      distance(0, 0, (pos.x[id] ?? 0) - order.x, (pos.y[id] ?? 0) - order.y) <=
-        order.radius + LEASH_EXTRA
-    ) {
-      hostile = id;
-    } else {
-      delete squad.engage;
-      squad.phase = 'returning';
-    }
-  }
-  if (hostile === null) {
-    hostile = deps.combat.nearestHostile(ctx, squad.faction as FactionId, ax, ay, engageRadius);
-    if (hostile !== null && order.kind === 'guard') {
-      squad.engage = Number(ctx.handleOf(hostile));
-    }
-  }
-
-  if (hostile !== null) {
-    releaseGuideIfActive(ctx, squad);
-    delete squad.heading;
-    const hx = pos.x[hostile] ?? 0;
-    const hy = pos.y[hostile] ?? 0;
-    squad.phase = 'engaging';
-    const infoById = new Map<EntityId, FormationMemberInfo>();
-    for (const m of activeInfos) {
-      infoById.set(m.id, m);
-    }
-    // Engage split: members in weapon range stop, the rest move.
-    const stop: EntityId[] = [];
-    const move: EntityId[] = [];
-    for (const id of activeIds) {
-      // Same reach test combat fires with (range minus target radius).
-      (deps.combat.inWeaponReach(ctx, id) ? stop : move).push(id);
-    }
-    // Stop only members that still hold a goal — re-stopping an idle
-    // member is a no-op intent that churns nothing but the event list.
-    const moving = ctx.read(MoveTarget);
-    const needStop = stop.filter((id) => (moving.active[id] ?? 0) !== 0);
-    if (needStop.length > 0) {
-      ctx.emit(StopIntent, {
-        units: needStop.map((id) => Number(ctx.handleOf(id))),
-      });
-    }
-    if (
-      move.length > 0 &&
-      (squad.lastGoal === undefined ||
-        distance(0, 0, hx - squad.lastGoal.x, hy - squad.lastGoal.y) >= REGOAL_DRIFT ||
-        needsMove(ctx, move, hx, hy))
-    ) {
-      const reservedCells = new Set<number>();
-      for (const id of stop) {
-        const m = infoById.get(id);
-        if (m !== undefined) {
-          markFootprintCells(
-            reservedCells,
-            deps.terrain.width,
-            deps.terrain.height,
-            m.x,
-            m.y,
-            m.tier,
-          );
-        }
-      }
-      const moveInfos = move
-        .map((id) => infoById.get(id))
-        .filter((m): m is FormationMemberInfo => m !== undefined);
-      const layout = computeFormationLayout(moveInfos);
-      const moveCls = moveInfos[0]?.cls ?? 0;
-      const moveSingleCls = moveInfos.every((m) => m.cls === moveCls);
-      const moveTier = squadGoalTier(moveInfos);
-      const probe = moveSingleCls
-        ? acquireProbeWithFallback(deps.terrain, deps.pathing, moveCls, moveTier, hx, hy, c.x, c.y)
-        : null;
-      try {
-        const projX = probe !== null ? clearanceAnchorCenter(probe.gx, probe.tier) : hx;
-        const projY = probe !== null ? clearanceAnchorCenter(probe.gy, probe.tier) : hy;
-        const slotsMap = projectSurroundArcSlots(
-          deps.terrain,
-          deps.pathing,
-          probe?.goalId ?? null,
-          hx,
-          hy,
-          c.x,
-          c.y,
-          moveInfos,
-          layout.offsets,
-          reservedCells,
-        );
-        const moveHandles: number[] = [];
-        const moveSlots: { x: number; y: number }[] = [];
-        for (const m of moveInfos) {
-          moveHandles.push(m.handle);
-          moveSlots.push(slotsMap.get(m.handle) ?? { x: projX, y: projY });
-        }
-        ctx.emit(MoveIntent, {
-          units: moveHandles,
-          x: probe !== null ? probe.gx : hx,
-          y: probe !== null ? probe.gy : hy,
-          slots: moveSlots,
-        });
-        squad.lastGoal = { x: hx, y: hy };
-      } finally {
-        if (probe !== null) {
-          deps.pathing.releaseGoal(probe.goalId);
-        }
-      }
-    }
+  if (tryEngageHostile(ctx, deps, squad, activeIds, activeInfos, c)) {
     return;
   }
 
   let movedHandles = new Set<number>();
+  const blockedHandles = new Set<number>();
 
   // Waypoint lookahead promotion: when approaching an intermediate waypoint
   // with follow-up legs queued, hand off smoothly before hitting ARRIVE_DIST.
@@ -373,24 +241,26 @@ export function updateSquad(
       releaseGuideIfActive(ctx, squad);
       return;
     }
-    // Re-check the original goal's reachability in O(1) via component
-    // connectivity — a route walled off mid-advance must still be caught
-    // without allocating or solving a probe GoalField.
-    const cls = mover.cls[activeIds[0] ?? 0] ?? 0;
-    const probeTier = squadGoalTier(activeInfos);
-    const reachable = isGoalReachableWithFallback(
-      deps.terrain,
-      deps.pathing,
-      cls,
-      probeTier,
-      curGoalX,
-      curGoalY,
-      activeInfos,
-      c,
-    );
-    if (reachable) {
-      // Route open (again): head for the real target — ensureSquadSlotsAndEmitMove
-      // no-ops when the squad already holds it.
+    // Re-check reachability per movement class in O(1) via component
+    // connectivity so mixed air+ground squads never miss a walled-off ground
+    // member just because an air member leads activeIds.
+    const classGroups = groupByMoveClass(activeInfos);
+    const reachableGroups: MoveClassGroup[] = [];
+    const blockedGroups: MoveClassGroup[] = [];
+    for (const g of classGroups) {
+      const ok = isGoalReachableWithFallback(
+        deps.terrain,
+        deps.pathing,
+        g.cls,
+        g.tier,
+        curGoalX,
+        curGoalY,
+        g.members,
+        g.c,
+      );
+      (ok ? reachableGroups : blockedGroups).push(g);
+    }
+    if (blockedGroups.length === 0) {
       squad.phase = 'moving';
       delete squad.retarget;
       delete squad.blocked;
@@ -406,28 +276,36 @@ export function updateSquad(
       );
       emitTransitGuide(ctx, deps, squad, activeInfos, c, curGoalX, curGoalY);
     } else if (squad.retarget === undefined || ctx.tick - squad.retarget >= RETARGET_PERIOD) {
-      // Blocked route: retarget to the nearest reachable hostile
-      // structure, at most once per RETARGET_PERIOD. The squad keeps
-      // marching on lastGoal between retargets.
       squad.retarget = ctx.tick;
-      let next = retargetStructure(ctx, deps, squad.faction as FactionId, cls, c.x, c.y, probeTier);
-      if (next === null && probeTier === CLEARANCE_HEAVY) {
+      let next: { x: number; y: number } | null = null;
+      for (const g of blockedGroups) {
+        const ref = pickPassableRef(deps.terrain, g.members, g.cls, g.tier, g.c);
         next = retargetStructure(
           ctx,
           deps,
           squad.faction as FactionId,
-          cls,
-          c.x,
-          c.y,
-          CLEARANCE_STANDARD,
+          g.cls,
+          ref.x,
+          ref.y,
+          g.tier,
         );
+        if (next === null && g.tier === CLEARANCE_HEAVY) {
+          const stdRef = pickPassableRef(deps.terrain, g.members, g.cls, CLEARANCE_STANDARD, g.c);
+          next = retargetStructure(
+            ctx,
+            deps,
+            squad.faction as FactionId,
+            g.cls,
+            stdRef.x,
+            stdRef.y,
+            CLEARANCE_STANDARD,
+          );
+        }
+        if (next !== null) {
+          break;
+        }
       }
-      if (next === null) {
-        squad.phase = 'holding';
-        squad.blocked = true;
-        delete squad.lastGoal;
-        releaseGuideIfActive(ctx, squad);
-      } else {
+      if (next !== null) {
         squad.phase = 'moving';
         delete squad.blocked;
         movedHandles = ensureSquadSlotsAndEmitMove(
@@ -441,6 +319,41 @@ export function updateSquad(
           wasEngaging,
         );
         emitTransitGuide(ctx, deps, squad, activeInfos, c, next.x, next.y);
+      } else if (reachableGroups.length > 0) {
+        const reachMembers = reachableGroups.flatMap((g) => g.members);
+        const reachC = centroid(
+          ctx,
+          reachMembers.map((m) => m.id),
+        );
+        for (const g of blockedGroups) {
+          for (const m of g.members) {
+            blockedHandles.add(m.handle);
+          }
+        }
+        squad.phase = 'moving';
+        squad.blocked = true;
+        movedHandles = ensureSquadSlotsAndEmitMove(
+          ctx,
+          deps,
+          squad,
+          reachMembers,
+          reachC,
+          curGoalX,
+          curGoalY,
+          wasEngaging,
+        );
+        emitTransitGuide(ctx, deps, squad, reachMembers, reachC, curGoalX, curGoalY);
+      } else {
+        squad.phase = 'holding';
+        squad.blocked = true;
+        delete squad.lastGoal;
+        releaseGuideIfActive(ctx, squad);
+      }
+    } else if (reachableGroups.length > 0) {
+      for (const g of blockedGroups) {
+        for (const m of g.members) {
+          blockedHandles.add(m.handle);
+        }
       }
     }
   } else if (curOrder.kind === 'guard') {
@@ -492,6 +405,7 @@ export function updateSquad(
   const hasUnassignedStray = activeInfos.some(
     (m) =>
       !movedHandles.has(m.handle) &&
+      !blockedHandles.has(m.handle) &&
       distance(0, 0, m.x - c.x, m.y - c.y) > STRAY_DIST &&
       !slotByHandle.has(m.handle),
   );
@@ -514,7 +428,10 @@ export function updateSquad(
     }
   }
   const strays = activeInfos.filter(
-    (m) => !movedHandles.has(m.handle) && distance(0, 0, m.x - c.x, m.y - c.y) > STRAY_DIST,
+    (m) =>
+      !movedHandles.has(m.handle) &&
+      !blockedHandles.has(m.handle) &&
+      distance(0, 0, m.x - c.x, m.y - c.y) > STRAY_DIST,
   );
   if (strays.length > 0) {
     const strayHandles: number[] = [];

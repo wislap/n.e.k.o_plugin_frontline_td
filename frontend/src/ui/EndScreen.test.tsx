@@ -26,14 +26,27 @@ vi.mock('zustand', async () => {
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
-    t: (key: string, opts?: { count?: number; time?: string; credits?: number }) =>
+    t: (
+      key: string,
+      opts?: {
+        count?: number;
+        time?: string;
+        credits?: number;
+        threshold?: number;
+        actual?: number;
+      },
+    ) =>
       opts?.count !== undefined
         ? `${key}:${opts.count}`
         : opts?.time !== undefined
           ? `${key}:${opts.time}`
           : opts?.credits !== undefined
             ? `${key}:${opts.credits}`
-            : key,
+            : opts?.actual !== undefined && opts.threshold !== undefined
+              ? `${key}:${opts.actual}/${opts.threshold}`
+              : opts?.threshold !== undefined
+                ? `${key}:${opts.threshold}`
+                : key,
   }),
 }));
 
@@ -257,19 +270,17 @@ describe('EndScreen', () => {
               kpiId: 'frontline_td:kpi.red_ridge.zero_blackout' as never,
               titleKey: 'hub.kpi.red_ridge.zero_blackout.title',
               descKey: 'hub.kpi.red_ridge.zero_blackout.desc',
+              threshold: 500,
+              actual: 120,
               met: true,
-              rewardCredits: 40,
-              rewardResearch: 15,
-              rewardPractice: 15,
             },
             {
               kpiId: 'frontline_td:kpi.red_ridge.rapid_clearance' as never,
               titleKey: 'hub.kpi.red_ridge.rapid_clearance.title',
               descKey: 'hub.kpi.red_ridge.rapid_clearance.desc',
+              threshold: 18000,
+              actual: 21000,
               met: false,
-              rewardCredits: 0,
-              rewardResearch: 0,
-              rewardPractice: 0,
             },
           ],
         }}
@@ -282,5 +293,9 @@ describe('EndScreen', () => {
     expect(kpiHtml).toContain('data-testid="end-kpi-list"');
     expect(kpiHtml).toContain('end.kpi_met');
     expect(kpiHtml).toContain('end.kpi_missed');
+    expect(kpiHtml).toContain('hub.kpi.red_ridge.zero_blackout.desc:500');
+    expect(kpiHtml).toContain('end.kpi_ratio:120/500');
+    expect(kpiHtml).toContain('hub.kpi.red_ridge.rapid_clearance.desc:18000');
+    expect(kpiHtml).toContain('end.kpi_ratio:21000/18000');
   });
 });

@@ -23,6 +23,21 @@ export const BEAM_LIFE_MS = 150;
 export const IMPACT_RING_MS = 220;
 const TICK_MS = 50;
 
+export function totalLifeMs(b: Beam): number {
+  return b.durationMs + (b.aoeRadius > 0 ? IMPACT_RING_MS : 0);
+}
+
+export function impactRingState(b: Beam, elapsed: number): { radius: number; fade: number } | null {
+  if (b.aoeRadius <= 0 || elapsed < b.durationMs) {
+    return null;
+  }
+  const progress = Math.min(1, (elapsed - b.durationMs) / IMPACT_RING_MS);
+  return {
+    radius: b.aoeRadius * (0.35 + 0.65 * progress),
+    fade: 1 - progress,
+  };
+}
+
 // Extract beam/projectile geometry from newly delivered events.
 export function collectBeams(events: readonly SnapshotEventEntry[], now: number): Beam[] {
   const beams: Beam[] = [];

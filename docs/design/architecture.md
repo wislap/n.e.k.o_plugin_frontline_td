@@ -230,7 +230,7 @@ frontend/src/
 - 跨功能引用（`cross-feature-public-only`）只能经由公共文件（`sim/index.ts`、`rules/index.ts`、`render/index.ts(x)`、`ui/index.ts(x)`、`protocol.ts`、`content.ts`）；禁止循环依赖；只有 `app/` 可以装配全部模块；客户端壳层（`shell-not-to-features`：`render/`、`ui/`、`client/`、`input/`、`dev/`、`host/`、`i18n/`）禁止依赖 `features/*`（含类型导入与测试，ADR 0062、0063）。
 - 渲染与 UI 分离（`ui-not-to-render`、`no-cross-feature-render`、`three-only-in-render`、`no-three-reachable-outside-render`）：`ui/`、`features/*/ui/`、`modes/` 禁止依赖 `render/` 与 `features/*/render/`；跨功能 `render/` 间互禁；只有 `render/`、`features/*/render/` 与 `app/` 可直接或传递依赖 `three` / `@react-three`。
 - 玩法隔离（`not-to-modes`、`modes-public-only`）：`modes/*` 仅可通过公共文件消费 `features/*`；除 `app/` 与 `modes/` 自身外，任何模块禁止依赖 `modes/`（§6.15）。
-- `frontend/eval/`（`eval-src-public-only`）仅可引用 `core`/`kernel`/`content`/`protocol` 的 `index.ts`、各功能 `sim/index.ts` / `rules/index.ts` / `protocol.ts` / `content.ts`、`app/resolve-setup.ts` 与 `modes/*/index.ts`；`src/` 禁止引用 `eval/` 与 `tooling/`。
+- `frontend/eval/`（`eval-src-public-only`）仅可引用 `core`/`kernel`/`content`/`protocol`/`meta` 的 `index.ts`、`content/meta.ts`、各功能 `sim/index.ts` / `rules/index.ts` / `protocol.ts` / `content.ts`、`app/resolve-setup.ts` 与 `modes/*/index.ts`（[ADR 0078](../adr/0078-multi-sector-balance-eval-and-kpi-calibration.md)）；`src/` 禁止引用 `eval/` 与 `tooling/`。
 
 ### 6.5 模拟运行时
 - 每 tick 50ms 模拟时间；倍速 s 时每秒 20·s 个 tick。

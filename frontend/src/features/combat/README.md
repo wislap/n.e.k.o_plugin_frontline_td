@@ -29,12 +29,12 @@
 ## 不变量
 - `Health.max` 随 `MaxHealth` 修饰符按比例缩放并保底不复活；`bindStat` 按组件过滤归因（ADR 0067）。
 - `combat.fire` 查询带 `OPERATIONAL_EXCLUDE`，目标过滤 `targetDomains` 与 `minRange`；
-  地面攻击者获高地射程加成 `+min(2, floor((attackerH-targetH)*0.5))`，与 `WeaponRange` 叠加。
+  地面攻击者获高地射程加成 `+min(2, (attackerH-targetH)*0.5)`（`attackerH > targetH` 时每级 `+0.5` 格、上限 `+2` 格），叠加在 `WeaponRange` 之外。
   分桶网格在 `movement` 前懒重建并在 `combat_intent` 开火前按移动后坐标重建（ADR 0040 / ADR 0045）。
 - `homing`/`ballistic` 经 `ctx.schedule('frontline_td:combat.impact')` 在 `combat_intent` 到期结算；
-  `homing` 发射者死亡后仍可命中，`ballistic` 按 `aoeRadius` 对落点范围敌军溅射（ADR 0021 / ADR 0074）。
-- 伤害先扣 `armor*(1-pierce)`（保留 `10%` 基础伤害保底，最低 `1` 毫血），再走 `DamageTaken`；
-  `status` 挂载 `MoveSpeed`/`DamageTaken` 修饰符并调度 `combat.status_expire`，含同 tick 重施保护。
+  `homing` 发射者死亡后仍可命中，`ballistic` 按精确 `aoeRadius` 对落点范围敌军溅射（`aoeRadius = 0` 时严格单体直击落点目标，ADR 0021 / ADR 0074）。
+- 伤害先经 `DamageTaken` 曲线缩放，再扣有效护甲 `floor(armor*(10000-pierceBp)/10000)`（保留缩放后伤害的 `10%` 保底，最低 `1` 毫血）；
+  `status` 挂载 `MoveSpeed`/`DamageTaken` 修饰符并调度 `combat.status_expire`，含同 tick 重施保护与保强覆盖（持续时间与减益强度均取更强值）。
 - 有消耗武器与 `energyDrain` 均通过 `ConsumeIntent` 扣减单格货槽；`BeamsLayer` 仅两端不可见时隐藏（ADR 0039）。
 - `CombatDied` 在 cleanup 先被移动与建造读取，本模块最后 despawn；绝无友伤。
 

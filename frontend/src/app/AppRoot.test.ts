@@ -185,6 +185,35 @@ describe('hub-view-model & AppRoot', () => {
     expect(vm.foundryNodes).toHaveLength(6);
     expect(vm.availableProjects).toHaveLength(5);
 
+    const starBeltOpt = vm.availableProjects.find(
+      (p) => p.id === contentId('frontline_td:project_star_belt'),
+    );
+    expect(starBeltOpt).toMatchObject({
+      sectorCount: 3,
+      totalBaseCredits: 880,
+      totalBaseResearch: 185,
+      totalBasePractice: 160,
+    });
+    expect(starBeltOpt?.kpis[0]?.threshold).toBe(2);
+
+    const skyShield = vm.doctrineGroups
+      .flatMap((g) => g.options)
+      .find((o) => o.id === contentId('frontline_td:doctrine_sky_shield'));
+    expect(skyShield).toMatchObject({ unlocked: false, canUnlock: false });
+
+    const richProfile: PlayerProfileV1 = {
+      ...profile,
+      permanent: {
+        ...profile.permanent,
+        currencies: { ...profile.permanent.currencies, practice: 50 },
+      },
+    };
+    const richVm = buildHubViewModel(simDb, metaCatalog, richProfile, null, previewsByMapId);
+    const richSkyShield = richVm.doctrineGroups
+      .flatMap((g) => g.options)
+      .find((o) => o.id === contentId('frontline_td:doctrine_sky_shield'));
+    expect(richSkyShield).toMatchObject({ unlocked: false, canUnlock: true });
+
     expect(vm.unreadMailCount).toBe(1);
     expect(vm.mails[0]?.mailId).toBe(STARTER_MAIL_ID);
     expect(vm.mails[0]?.read).toBe(false);
@@ -266,6 +295,7 @@ describe('hub-view-model & AppRoot', () => {
     );
     expect(defeat?.outcome).toBe('defeat');
     expect(defeat?.rewardCredits).toBe(0);
+    expect(defeat?.kpiResults.every((k) => !k.met)).toBe(true);
     expect(defeat?.profile.permanent.records[SECTOR_PROTO]?.attempts).toBe(1);
     expect(defeat?.profile.permanent.records[SECTOR_PROTO]?.wins).toBe(0);
   });

@@ -3,7 +3,13 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { formatClock } from '../../client/match-info';
-import { useOverlayStore, type HubOverlayId, type OverlayEntry } from '../../client/overlay-store';
+import {
+  isOverlayTopMost,
+  overlayZIndex,
+  useOverlayStore,
+  type HubOverlayId,
+  type OverlayEntry,
+} from '../../client/overlay-store';
 import { ActionButton, cx } from '../kit/index';
 import { AcademyModal } from './AcademyModal';
 import { ContractsModal } from './ContractsModal';
@@ -82,10 +88,9 @@ function resolveOverlayLayer(
   stack: readonly OverlayEntry[],
   id: HubOverlayId,
 ): { readonly zIndex: number; readonly isTopMost: boolean; readonly inert: boolean } {
-  const idx = stack.findIndex((e) => e.id === id);
-  const zIndex = idx >= 0 ? 1000 + idx * 10 : 1000;
-  const isTopMost = idx >= 0 ? stack[stack.length - 1]?.id === id : stack.length === 0;
-  return { zIndex, isTopMost, inert: !isTopMost };
+  const inStack = stack.some((e) => e.id === id);
+  const isTopMost = inStack ? isOverlayTopMost(stack, id) : stack.length === 0;
+  return { zIndex: overlayZIndex(stack, id), isTopMost, inert: !isTopMost };
 }
 
 export function HubScreen(props: HubScreenProps) {
@@ -119,37 +124,50 @@ export function HubScreen(props: HubScreenProps) {
     selectedSector?.lockedReasonKey !== undefined
       ? tr(selectedSector.lockedReasonKey)
       : t('hub.sector.locked');
+  const openOverlay = (id: HubOverlayId): void => {
+    if (id === 'hub-save-manager') setConfirmAbandonSaveId(null);
+    useOverlayStore.getState().openHubOverlay(id, { dismissible: true });
+  };
+  const closeOverlay = (id: HubOverlayId): void => {
+    useOverlayStore.getState().closeHubOverlay(id);
+  };
   const openSaveManager = (): void => {
-    setConfirmAbandonSaveId(null);
-    useOverlayStore.getState().openHubOverlay('hub-save-manager', { dismissible: true });
+    openOverlay('hub-save-manager');
   };
-  const openMailDrawer = (): void => {
-    useOverlayStore.getState().openHubOverlay('hub-mail', { dismissible: true });
-  };
-  const openFoundry = (): void => {
-    useOverlayStore.getState().openHubOverlay('hub-foundry', { dismissible: true });
-  };
-  const openAcademy = (): void => {
-    useOverlayStore.getState().openHubOverlay('hub-academy', { dismissible: true });
-  };
-  const openContracts = (): void => {
-    useOverlayStore.getState().openHubOverlay('hub-contracts', { dismissible: true });
-  };
-  const closeSaveManager = (): void => {
-    useOverlayStore.getState().closeHubOverlay('hub-save-manager');
-  };
-  const closeMailDrawer = (): void => {
-    useOverlayStore.getState().closeHubOverlay('hub-mail');
-  };
-  const closeFoundry = (): void => {
-    useOverlayStore.getState().closeHubOverlay('hub-foundry');
-  };
-  const closeAcademy = (): void => {
-    useOverlayStore.getState().closeHubOverlay('hub-academy');
-  };
-  const closeContracts = (): void => {
-    useOverlayStore.getState().closeHubOverlay('hub-contracts');
-  };
+  const facilityRow = (
+    <div className={styles['facilityRow']}>
+      <button
+        type="button"
+        className={styles['facilityBtn']}
+        data-testid="hub-contracts-btn"
+        onClick={() => {
+          openOverlay('hub-contracts');
+        }}
+      >
+        {t('hub.contracts.button')}
+      </button>
+      <button
+        type="button"
+        className={styles['facilityBtn']}
+        data-testid="hub-foundry-btn"
+        onClick={() => {
+          openOverlay('hub-foundry');
+        }}
+      >
+        {t('hub.foundry.button')}
+      </button>
+      <button
+        type="button"
+        className={styles['facilityBtn']}
+        data-testid="hub-academy-btn"
+        onClick={() => {
+          openOverlay('hub-academy');
+        }}
+      >
+        {t('hub.academy.button')}
+      </button>
+    </div>
+  );
   const proj = props.activeProject;
   const recoveryMessage =
     props.readOnlyReason === 'corrupted'
@@ -206,7 +224,9 @@ export function HubScreen(props: HubScreenProps) {
               type="button"
               className={styles['topBtn']}
               data-testid="hub-mail-btn"
-              onClick={openMailDrawer}
+              onClick={() => {
+                openOverlay('hub-mail');
+              }}
             >
               <span>{t('hub.mail.button')}</span>
               {props.unreadMailCount > 0 && (
@@ -305,32 +325,7 @@ export function HubScreen(props: HubScreenProps) {
                   >
                     {t('hub.project.start_btn')}
                   </ActionButton>
-                  <div className={styles['facilityRow']}>
-                    <button
-                      type="button"
-                      className={styles['facilityBtn']}
-                      data-testid="hub-contracts-btn"
-                      onClick={openContracts}
-                    >
-                      {t('hub.contracts.button')}
-                    </button>
-                    <button
-                      type="button"
-                      className={styles['facilityBtn']}
-                      data-testid="hub-foundry-btn"
-                      onClick={openFoundry}
-                    >
-                      {t('hub.foundry.button')}
-                    </button>
-                    <button
-                      type="button"
-                      className={styles['facilityBtn']}
-                      data-testid="hub-academy-btn"
-                      onClick={openAcademy}
-                    >
-                      {t('hub.academy.button')}
-                    </button>
-                  </div>
+                  {facilityRow}
                 </div>
               ) : (
                 <div className={styles['projectActions']}>
@@ -370,32 +365,7 @@ export function HubScreen(props: HubScreenProps) {
                       >
                         {t(proj.completed ? 'hub.project.new_project' : 'hub.project.abandon')}
                       </ActionButton>
-                      <div className={styles['facilityRow']}>
-                        <button
-                          type="button"
-                          className={styles['facilityBtn']}
-                          data-testid="hub-contracts-btn"
-                          onClick={openContracts}
-                        >
-                          {t('hub.contracts.button')}
-                        </button>
-                        <button
-                          type="button"
-                          className={styles['facilityBtn']}
-                          data-testid="hub-foundry-btn"
-                          onClick={openFoundry}
-                        >
-                          {t('hub.foundry.button')}
-                        </button>
-                        <button
-                          type="button"
-                          className={styles['facilityBtn']}
-                          data-testid="hub-academy-btn"
-                          onClick={openAcademy}
-                        >
-                          {t('hub.academy.button')}
-                        </button>
-                      </div>
+                      {facilityRow}
                     </>
                   )}
                 </div>
@@ -539,7 +509,9 @@ export function HubScreen(props: HubScreenProps) {
       {saveOpen && (
         <SaveManagerModal
           {...props}
-          onClose={closeSaveManager}
+          onClose={() => {
+            closeOverlay('hub-save-manager');
+          }}
           {...resolveOverlayLayer(stack, 'hub-save-manager')}
         />
       )}
@@ -548,7 +520,9 @@ export function HubScreen(props: HubScreenProps) {
           mails={props.mails}
           unreadCount={props.unreadMailCount}
           onMarkMailRead={props.onMarkMailRead}
-          onClose={closeMailDrawer}
+          onClose={() => {
+            closeOverlay('hub-mail');
+          }}
           {...resolveOverlayLayer(stack, 'hub-mail')}
         />
       )}
@@ -558,7 +532,9 @@ export function HubScreen(props: HubScreenProps) {
           researchPoints={props.researchPoints}
           readOnly={isReadOnly}
           onUnlockNode={props.onUnlockFoundryNode}
-          onClose={closeFoundry}
+          onClose={() => {
+            closeOverlay('hub-foundry');
+          }}
           {...resolveOverlayLayer(stack, 'hub-foundry')}
         />
       )}
@@ -569,7 +545,9 @@ export function HubScreen(props: HubScreenProps) {
           readOnly={isReadOnly}
           onUnlockDoctrine={props.onUnlockDoctrine}
           onEquipDoctrine={props.onEquipDoctrine}
-          onClose={closeAcademy}
+          onClose={() => {
+            closeOverlay('hub-academy');
+          }}
           {...resolveOverlayLayer(stack, 'hub-academy')}
         />
       )}
@@ -585,7 +563,9 @@ export function HubScreen(props: HubScreenProps) {
               props.onStartProject();
             }
           }}
-          onClose={closeContracts}
+          onClose={() => {
+            closeOverlay('hub-contracts');
+          }}
           {...resolveOverlayLayer(stack, 'hub-contracts')}
         />
       )}

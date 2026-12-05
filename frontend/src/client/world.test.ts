@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
+  AIR_HOVER_Y,
   HEIGHT_STEP,
+  airHoverOffset,
   buildCameraElevationField,
   cellToScene,
   getCameraElevationField,
@@ -59,5 +61,12 @@ describe('world mapping', () => {
     expect(sEdge).toBeLessThan(sAfter);
     // Crossing a cliff edge shifts sampled height by a tiny continuous fraction, never 2.0 units.
     expect(sAfter - sBefore).toBeLessThan(0.05);
+  });
+
+  it('computes air hover altitude from AIR_HOVER_Y across 3D and 2D info2d factors', () => {
+    expect(AIR_HOVER_Y).toBe(2.6);
+    expect(airHoverOffset(0)).toBeCloseTo(2.6, 6);
+    expect(airHoverOffset(0.5)).toBeCloseTo(2.6 * 0.575, 6);
+    expect(airHoverOffset(1)).toBeCloseTo(2.6 * 0.15, 6);
   });
 });

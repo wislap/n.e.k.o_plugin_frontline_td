@@ -8,16 +8,19 @@ import { BASE_PACK_CONTENT } from '../../../content/packs';
 import type { ResolvedSurface } from '../../../content/index';
 import {
   COMMAND_REJECTED,
+  FactionModifiersChannel,
   contentId,
   isContentUnlocked,
+  readChannel,
   snapshotFactionStat,
   toFactionId,
   toTick,
 } from '../../../core/index';
+import type { EntityHandle } from '../../../core/index';
 import { createSimulation, restoreSimulation } from '../../../kernel/index';
 import type { SimConfig, SimModule } from '../../../kernel/index';
 import { makeGrid, must } from '../../../testing/index';
-import { DamageIntent } from '../../combat/protocol';
+import { DamageIntent, WeaponRange } from '../../combat/protocol';
 import {
   createCombatModule,
   healthFraction,
@@ -25,6 +28,8 @@ import {
   unitParts as combatUnitParts,
 } from '../../combat/sim/index';
 import {
+  CargoStore,
+  PowerOutModifier,
   createLogisticsModule,
   structureParts as logisticsStructureParts,
   unitParts as logisticsUnitParts,
@@ -38,7 +43,9 @@ import {
 } from '../../production/sim/index';
 import { createTerrainModule } from '../../terrain/sim/index';
 import { createUnitsModule, type FactionStart } from '../../units/sim/index';
+import { VisionRange } from '../../vision/protocol';
 import { PlaceCommand } from '../protocol';
+import type { StructurePartsFn } from './env';
 import { createConstructionModule } from './module';
 
 const F1 = toFactionId(1);
@@ -285,5 +292,99 @@ describe('operational structure factionGrant (ADR 0074)', () => {
       restored.step();
     }
     expect(restored.hash()).toBe(sim.hash());
+  });
+
+  it('deduplicates same-kind facility auras and revokes grants when tactical_radar blacks out (M2)', () => {
+    const db = loadContent();
+    const radar = must(db.structures.byId('frontline_td:tactical_radar'), 'tactical_radar');
+    const grid = makeGrid(new Array<string>(18).fill('.'.repeat(24)));
+    // Two tactical_radar facilities for F1, no power supply so they drain to 0.
+    // Start with low energy by draining via a custom structureParts patch wrapper.
+    const lowEnergyParts: StructurePartsFn = (kind, x, y, phase, tick, costScaleBp) => {
+      const parts = logisticsStructureParts(kind, x, y, phase, tick, costScaleBp);
+      return parts.map((entry) => {
+        const [comp, init] = entry;
+        if (comp === CargoStore && kind.id === radar.id && init !== undefined) {
+          // Radar at x=2 starts with 1 cycle of energy (150 milli); radar at x=8 starts with 2 cycles (300 milli).
+          const amt0 = x === 2 ? 150 : 300;
+          return [comp, { ...init, amt0 }] as const;
+        }
+        return entry;
+      });
+    };
+    const starts: FactionStart[] = [
+      {
+        faction: F1,
+        structures: [
+          { kind: radar.index, x: 2, y: 2 },
+          { kind: radar.index, x: 8, y: 2 },
+        ],
+      },
+    ];
+    const terrain = createTerrainModule(grid, SURFACES);
+    const pathing = createPathingModule(terrain.api, db.movementClasses.list.length);
+    const movement = createMovementModule(terrain.api, pathing.api);
+    const logistics = createLogisticsModule(db, terrain.api, { starts, healthBp: healthFraction });
+    const construction = createConstructionModule(db, terrain.api, logistics, {
+      structureParts: [lowEnergyParts, productionStructureParts, combatStructureParts],
+      starts,
+      healthBp: healthFraction,
+    });
+    const production = createProductionModule(db);
+    const combat = createCombatModule();
+    const units = createUnitsModule(db, terrain.api, starts, [logisticsUnitParts, combatUnitParts]);
+    const sim = createSimulation(
+      {
+        seed: 11,
+        factions: [{ id: F1, vision: 'omniscient' }],
+        relations: [],
+        grid: { width: grid.width, height: grid.height },
+        rngStreams: [],
+        controllers: [],
+      },
+      [
+        terrain.module,
+        pathing.module,
+        movement,
+        logistics,
+        construction,
+        production,
+        combat,
+        units,
+      ],
+    );
+
+    const radarModsOf = () => {
+      const ch = readChannel(sim.snapshot(F1), FactionModifiersChannel);
+      return (ch?.byFaction[Number(F1)] ?? []).filter((m) => m.source === radar.id);
+    };
+
+    // Tick 0: radar at x=2 drains 150->0 (gets PowerOutModifier at end of tick 0),
+    // radar at x=8 drains 300->150 (still powered). Before tick 0 logistics runs,
+    // both start powered -> grants in command phase must still deduplicate to 1x aura (2 mods, not 4!).
+    sim.step();
+    const modsTick0 = radarModsOf();
+    expect(modsTick0).toHaveLength(2);
+    expect(modsTick0.filter((m) => m.stat === VisionRange.id)).toHaveLength(1);
+    expect(modsTick0.filter((m) => m.stat === WeaponRange.id)).toHaveLength(1);
+
+    // Tick 1: radar at x=2 now carries PowerOutModifier, while radar at x=8 is still powered ->
+    // unique aura stays active (still 1x, 2 mods).
+    sim.step();
+    expect(radarModsOf()).toHaveLength(2);
+    const stSnap = sim.snapshot(F1).channels['frontline_td:construction.structures'] as {
+      handles: Float64Array;
+      x: Uint16Array;
+    };
+    const radar1Handle = stSnap.handles[stSnap.x.indexOf(2)] ?? 0;
+    const radar1Insp = sim.inspect(F1, radar1Handle as EntityHandle);
+    expect(radar1Insp?.modifiers.map((m) => m.source)).toContain(PowerOutModifier.id);
+
+    // Step past the next logistics cycle (tick 20): radar at x=8 also drains 150->0 ->
+    // both radars carry PowerOutModifier -> tick 21 command phase revokes the aura completely!
+    for (let t = 0; t < db.logistics.cycleTicks + 2; t++) {
+      sim.step();
+    }
+    expect(radarModsOf()).toHaveLength(0);
   });
 });

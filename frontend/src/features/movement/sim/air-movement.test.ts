@@ -9,7 +9,15 @@ import type { ResolvedUnit } from '../../../content/load';
 import type { SimBuilder, SpawnInit } from '../../../kernel/index';
 import { Faction, InWorld, createSimulation, restoreSimulation } from '../../../kernel/index';
 import { denseUnits, must } from '../../../testing/index';
-import { PlaceCommand } from '../../construction/protocol';
+import {
+  PlaceCommand,
+  STATE_SITE,
+  STATE_WAITING,
+  StructuresChannel,
+  WAITING_NONE,
+  WAITING_UNITS_IN_WAY,
+  type ConstructionStructures,
+} from '../../construction/protocol';
 import { createConstructionModule } from '../../construction/sim/index';
 import {
   createLogisticsModule,
@@ -171,7 +179,7 @@ describe('air movement layer (ADR 0075)', () => {
     expect(restored.hash()).toBe(sim.hash());
   });
 
-  it('isolates air/ground separation while separating air-air, and never blocks ground placement', () => {
+  it('isolates air/ground separation while separating air-air', () => {
     const w = buildAirWorld({
       width: 20,
       height: 12,
@@ -196,32 +204,15 @@ describe('air movement layer (ADR 0075)', () => {
           groundA = Number(
             ctx.spawn([[Faction, { id: F1 }], [InWorld], ...unitInit(ROBOT, 14, 5)]),
           );
-          // Coincident air drone above groundA: must neither displace groundA nor block PlaceCommand.
+          // Coincident air drone above groundA must never displace groundA.
           ctx.spawn([[Faction, { id: F1 }], [InWorld], ...unitInit(DRONE, 14, 5)]);
         });
       },
     };
     const sim = createSimulation(w.config, [...b.modules, probeMod]);
-
-    sim.submit({
-      tick: toTick(1),
-      issuer: F1,
-      type: PlaceCommand.type,
-      payload: { kind: STATION.id, x: 14, y: 5, blueprint: false },
-    });
     for (let t = 0; t < 6; t++) {
       sim.step();
     }
-
-    const snap = sim.snapshot(F1);
-    const rejects = snap.events.filter((e) => e.type === COMMAND_REJECTED.type);
-    expect(rejects).toHaveLength(0);
-
-    const st = snap.channels['frontline_td:construction.structures'] as {
-      handles: Float64Array;
-      kind: Uint16Array;
-    };
-    expect(st.kind.includes(STATION.index)).toBe(true);
 
     const dense = denseUnits(sim, F1);
     const posOf = (handle: number): { x: number; y: number } => {
@@ -241,5 +232,85 @@ describe('air movement layer (ADR 0075)', () => {
     const pG = posOf(groundA);
     expect(pG.x).toBeCloseTo(14.5, 5);
     expect(pG.y).toBeCloseTo(5.5, 5);
+  });
+
+  it('never blocks ground placement under hovering air units (enters STATE_SITE directly with zero units_in_way)', () => {
+    const w = buildAirWorld({
+      width: 20,
+      height: 16,
+      starts: [
+        {
+          faction: F1,
+          structures: [{ kind: BASE.index, x: 1, y: 1 }],
+          stock: new Map([[MAT, 200]]),
+        },
+      ],
+    });
+    const b = w.buildModules();
+    const probeMod = {
+      id: 'frontline_td:test.air_no_block_place',
+      install(builder: SimBuilder) {
+        builder.onStart((ctx) => {
+          // Only an air drone hovers over (8, 5) — inside main_base service radius (12).
+          ctx.spawn([[Faction, { id: F1 }], [InWorld], ...unitInit(DRONE, 8, 5)]);
+          // Negative control: a ground robot stands on (8, 9) — must reject with units_in_way.
+          ctx.spawn([[Faction, { id: F1 }], [InWorld], ...unitInit(ROBOT, 8, 9)]);
+        });
+      },
+    };
+    const sim = createSimulation(w.config, [...b.modules, probeMod]);
+
+    sim.submit({
+      tick: toTick(1),
+      issuer: F1,
+      type: PlaceCommand.type,
+      payload: { kind: STATION.id, x: 8, y: 5, blueprint: false },
+    });
+    const airPlaceRejects: { reason?: string }[] = [];
+    for (let t = 0; t < 6; t++) {
+      sim.step();
+      for (const e of sim.snapshot(F1).events) {
+        if (e.type === COMMAND_REJECTED.type) {
+          airPlaceRejects.push(e.payload as { reason?: string });
+        }
+      }
+    }
+    expect(airPlaceRejects).toHaveLength(0);
+
+    const st = sim.snapshot(F1).channels[StructuresChannel.id] as ConstructionStructures;
+    let airStationState = -1;
+    let airStationWaiting = -1;
+    for (let i = 0; i < st.handles.length; i++) {
+      if (st.kind[i] === STATION.index && st.x[i] === 8 && st.y[i] === 5) {
+        airStationState = st.state[i] ?? -1;
+        airStationWaiting = st.waitingReason?.[i] ?? WAITING_NONE;
+      }
+    }
+    expect(airStationState).toBe(STATE_SITE);
+    expect(airStationWaiting).toBe(WAITING_NONE);
+
+    // Negative control: placing on top of the ground robot at (8, 9) must NOT enter
+    // STATE_SITE — it converts to a STATE_WAITING blueprint with WAITING_UNITS_IN_WAY.
+    const groundTick = Number(sim.tick) + 1;
+    sim.submit({
+      tick: toTick(groundTick),
+      issuer: F1,
+      type: PlaceCommand.type,
+      payload: { kind: STATION.id, x: 8, y: 9, blueprint: false },
+    });
+    while (Number(sim.tick) <= groundTick + 1) {
+      sim.step();
+    }
+    const stAfter = sim.snapshot(F1).channels[StructuresChannel.id] as ConstructionStructures;
+    let groundStationState = -1;
+    let groundStationWaiting = -1;
+    for (let i = 0; i < stAfter.handles.length; i++) {
+      if (stAfter.kind[i] === STATION.index && stAfter.x[i] === 8 && stAfter.y[i] === 9) {
+        groundStationState = stAfter.state[i] ?? -1;
+        groundStationWaiting = stAfter.waitingReason?.[i] ?? -1;
+      }
+    }
+    expect(groundStationState).toBe(STATE_WAITING);
+    expect(groundStationWaiting).toBe(WAITING_UNITS_IN_WAY);
   });
 });

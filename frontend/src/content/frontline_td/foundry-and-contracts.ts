@@ -133,13 +133,15 @@ export const academyDoctrines: readonly ModifierPackDef[] = [
         target: 'player',
         stat: contentId(WeaponRange.id),
         op: 'rate_bp',
-        value: 1500,
+        // Log (scaleBp 5000, pivotBp 10000): +3500 bp -> +15.0% range.
+        value: 3500,
       },
       {
         kind: 'modifier',
         target: 'player',
         stat: contentId(WeaponShotCost.id),
         op: 'rate_bp',
+        // Hyperbolic (capBp 20000, halfAtBp 10000): +527 bp -> +10.0% shot cost.
         value: 527,
       },
     ],
@@ -157,7 +159,8 @@ export const academyDoctrines: readonly ModifierPackDef[] = [
         target: 'player',
         stat: contentId(WeaponRange.id),
         op: 'rate_bp',
-        value: 2500,
+        // Log (scaleBp 5000, pivotBp 10000): +6488 bp -> +25.0% range.
+        value: 6488,
         tags: [contentId('frontline_td:kind.structure')],
       },
       {
@@ -173,7 +176,8 @@ export const academyDoctrines: readonly ModifierPackDef[] = [
         target: 'player',
         stat: contentId(BuildCost.id),
         op: 'rate_bp',
-        value: 500,
+        // Hyperbolic (capBp 20000, halfAtBp 10000): +257 bp -> +5.0% build cost.
+        value: 257,
       },
     ],
   },
@@ -487,7 +491,8 @@ export const extraBorderBonuses: readonly ModifierPackDef[] = [
         target: 'player',
         stat: contentId(WeaponRange.id),
         op: 'rate_bp',
-        value: 1500,
+        // Log (scaleBp 5000, pivotBp 10000): +3500 bp -> +15.0% range.
+        value: 3500,
         tags: [contentId('frontline_td:kind.structure')],
       },
     ],

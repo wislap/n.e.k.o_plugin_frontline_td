@@ -8,6 +8,7 @@ import {
   type ClearanceTier,
 } from '../../terrain/rules/index';
 import {
+  clsIgnoresSurfaceSlow,
   findNearestPassableAnchor,
   inGridBounds,
   isExplored,
@@ -395,9 +396,13 @@ function buildCorridorSamples(
       rawRight[i] = nominalHalfW;
       speedArr[i] = 1.0;
     } else {
-      const sIdx = grid.surfaces[cy * grid.width + cx] ?? 0;
-      const rawCost = grid.surfaceList[sIdx]?.costs[cls] ?? 10;
-      speedArr[i] = rawCost > 0 ? Math.max(0.45, Math.min(1.65, 10 / rawCost)) : 1.0;
+      if (clsIgnoresSurfaceSlow(grid, cls)) {
+        speedArr[i] = 1.0;
+      } else {
+        const sIdx = grid.surfaces[cy * grid.width + cx] ?? 0;
+        const rawCost = grid.surfaceList[sIdx]?.costs[cls] ?? 10;
+        speedArr[i] = rawCost > 0 ? Math.max(0.45, Math.min(1.65, 10 / rawCost)) : 1.0;
+      }
       const nx = -pt.ty;
       const ny = pt.tx;
       const rClear = probeLateralClearance(grid, cls, tier, pt.x, pt.y, nx, ny);

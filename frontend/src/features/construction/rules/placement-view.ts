@@ -44,6 +44,14 @@ function edgeDistance(
   return Math.sqrt(dx * dx + dy * dy);
 }
 
+function unitIgnoresBlockers(db: ContentDb, kindIdx: number): boolean {
+  const unitDef = db.units.byIndex(kindIdx);
+  if (unitDef === undefined) {
+    return false;
+  }
+  return db.movementClasses.byIndex(unitDef.movementClass)?.ignoresBlockers === true;
+}
+
 export interface PlacementViewOptions {
   // Blueprint placements can reserve over own demolishing structures.
   readonly blueprint?: boolean;
@@ -230,6 +238,7 @@ export function makePlacementView(
       }),
     explored: cellExplored,
     visible: cellVisible,
+    unitIgnoresBlockers: (kindIndex) => unitIgnoresBlockers(db, kindIndex),
   };
 }
 
@@ -239,6 +248,7 @@ export function hasUnitsInFootprint(
   y: number,
   w: number,
   h: number,
+  db?: ContentDb,
 ): boolean {
   if (snapshot === null) {
     return false;
@@ -250,6 +260,9 @@ export function hasUnitsInFootprint(
   const x1 = x + w;
   const y1 = y + h;
   for (let i = 0; i < units.handles.length; i++) {
+    if (db !== undefined && unitIgnoresBlockers(db, units.kind[i] ?? 0)) {
+      continue;
+    }
     const px = units.x[i] ?? 0;
     const py = units.y[i] ?? 0;
     if (px >= x && px < x1 && py >= y && py < y1) {
@@ -342,6 +355,9 @@ export function evaluateFootprintCells(
           : 0;
       if (cellCode === 1 && units !== null) {
         for (let i = 0; i < units.handles.length; i++) {
+          if (view.unitIgnoresBlockers?.(units.kind[i] ?? 0) === true) {
+            continue;
+          }
           const px = units.x[i] ?? 0;
           const py = units.y[i] ?? 0;
           if (px >= cx && px < cx + 1 && py >= cy && py < cy + 1) {
@@ -415,7 +431,7 @@ export function evaluatePlacement({
     unlocked &&
     footprintCode === 'ok' &&
     rangeOk &&
-    hasUnitsInFootprint(snapshot, x, y, kind.footprint.w, kind.footprint.h);
+    hasUnitsInFootprint(snapshot, x, y, kind.footprint.w, kind.footprint.h, db);
   let code: PlacementEvaluation['code'];
   if (!unlocked) {
     code = 'locked';

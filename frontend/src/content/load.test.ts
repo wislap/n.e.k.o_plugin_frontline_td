@@ -679,7 +679,7 @@ describe('ADR 0074 content schemas (weapons, armor, domain, factionGrant)', () =
             id: contentId('frontline_td:test_gunship'),
             speed: 4,
             radius: 0.4,
-            movementClass: contentId('frontline_td:ground'),
+            movementClass: contentId('frontline_td:air'),
             domain: 'air',
             hp: 80,
             armor: 5,
@@ -791,6 +791,115 @@ describe('ADR 0074 content schemas (weapons, armor, domain, factionGrant)', () =
     expect(db.structures.byId('frontline_td:drone_hangar')?.producer?.unitOutput).toHaveLength(1);
     expect(db.structures.byId('frontline_td:heavy_bay')?.producer?.unitOutput).toHaveLength(1);
     expect(db.structures.byId('frontline_td:spire_hive')?.core).toBe(true);
+  });
+
+  it('derives unit domain from movementClass.layer and rejects explicit domain/layer conflicts (Ab4)', () => {
+    const db = loadContent(
+      sourceWith({
+        units: [
+          ...BASE_PACK_CONTENT.units,
+          {
+            id: contentId('frontline_td:derived_air_unit'),
+            speed: 3,
+            radius: 0.35,
+            movementClass: contentId('frontline_td:air'),
+            hp: 50,
+          },
+          {
+            id: contentId('frontline_td:derived_ground_unit'),
+            speed: 2,
+            radius: 0.35,
+            movementClass: contentId('frontline_td:ground'),
+            hp: 50,
+          },
+        ],
+      }),
+    );
+    expect(db.units.byId('frontline_td:derived_air_unit')?.domain).toBe('air');
+    expect(db.units.byId('frontline_td:derived_air_unit')?.tags).toContain(
+      'frontline_td:domain.air',
+    );
+    expect(db.units.byId('frontline_td:derived_ground_unit')?.domain).toBe('ground');
+
+    expect(() =>
+      loadContent(
+        sourceWith({
+          units: [
+            {
+              id: contentId('frontline_td:bad_air_on_ground'),
+              speed: 3,
+              radius: 0.35,
+              movementClass: contentId('frontline_td:ground'),
+              domain: 'air',
+              hp: 50,
+            },
+          ],
+        }),
+      ),
+    ).toThrow(/conflicts with movement class/);
+
+    expect(() =>
+      loadContent(
+        sourceWith({
+          units: [
+            {
+              id: contentId('frontline_td:bad_ground_on_air'),
+              speed: 3,
+              radius: 0.35,
+              movementClass: contentId('frontline_td:air'),
+              domain: 'ground',
+              hp: 50,
+            },
+          ],
+        }),
+      ),
+    ).toThrow(/conflicts with movement class/);
+  });
+
+  it('rejects unknown factionGrant modifier stat and malformed factionGrant unlocks at load time (Ab6)', () => {
+    expect(() =>
+      loadContent(
+        sourceWith({
+          structures: [
+            ...BASE_PACK_CONTENT.structures,
+            {
+              id: contentId('frontline_td:bad_stat_grant'),
+              footprint: { w: 2, h: 2 },
+              visual: { height: 1 },
+              hp: 100,
+              factionGrant: {
+                modifiers: [
+                  {
+                    stat: contentId('frontline_td:nonexistent.stat'),
+                    op: 'rate_bp',
+                    value: 1000,
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+      ),
+    ).toThrow(/unknown stat/);
+
+    expect(() =>
+      loadContent(
+        sourceWith({
+          structures: [
+            ...BASE_PACK_CONTENT.structures,
+            {
+              id: contentId('frontline_td:bad_unlock_grant'),
+              footprint: { w: 2, h: 2 },
+              visual: { height: 1 },
+              hp: 100,
+              factionGrant: {
+                unlocks: ['not-a-valid-content-id'],
+              },
+            },
+          ],
+        }),
+      ),
+    ).toThrow(/content load failed/);
   });
 
   it('validates citadel_03 2-tier ridge, archipelago_04 sea bridges, and neutral ruin footprints', () => {

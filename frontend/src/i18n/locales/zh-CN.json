@@ -478,7 +478,9 @@
   "mod": {
     "energy_low": "能量不足",
     "energy_empty": "能量耗尽",
-    "power_out": "断电停火"
+    "power_out": "断电停火",
+    "status_slow": "冷冻减速",
+    "status_armor_shred": "破甲脆弱"
   },
   "mod_scope": {
     "faction": "阵营"
@@ -597,7 +599,8 @@
     "settlement_project_done": "工程已完成",
     "kpi_heading": "核心 KPI 考核",
     "kpi_met": "已达标",
-    "kpi_missed": "未达标"
+    "kpi_missed": "未达标",
+    "kpi_ratio": "{{actual}} / {{threshold}}"
   },
   "hub": {
     "kicker": "前线指挥中心",
@@ -675,7 +678,7 @@
       },
       "sector_recon": {
         "title": "前哨侦察与资源审计",
-        "desc": "单星区速攻合同：建立前哨防线并占领中立遗迹以评估星区开发价值。"
+        "desc": "单星区速攻合同：建立前哨防线并占领敌方据点或遗迹以评估星区开发价值。"
       },
       "sector_skywall": {
         "title": "苍穹壁垒防空试炼",
@@ -694,59 +697,59 @@
       "red_ridge": {
         "zero_blackout": {
           "title": "电网韧性考核",
-          "desc": "全战局累计断电停火实体时刻不超过 500。"
+          "desc": "全战局累计断电停火实体时刻不超过 {{threshold}}。"
         },
         "supply_integrity": {
           "title": "补给线畅通考核",
-          "desc": "物流链路被拦截周期不超过 12 次。"
+          "desc": "物流链路被拦截周期不超过 {{threshold}} 次。"
         },
         "rapid_clearance": {
           "title": "快速清剿考核",
-          "desc": "在 18000 Tick 内完成扇区战役。"
+          "desc": "在 {{threshold}} Tick 内完成扇区战役。"
         }
       },
       "recon": {
         "ruin_survey": {
           "title": "遗迹勘探指标",
-          "desc": "至少占领 1 处中立遗迹。"
+          "desc": "至少占领 {{threshold}} 处敌方据点或遗迹。"
         },
         "force_projection": {
           "title": "前线投送指标",
-          "desc": "峰值在场单位数达到 32 个。"
+          "desc": "峰值在场单位数达到 {{threshold}} 个。"
         }
       },
       "skywall": {
         "grid_stability": {
           "title": "高稳供电指标",
-          "desc": "断电停火累计不超过 300 实体 Tick。"
+          "desc": "断电停火累计不超过 {{threshold}} 实体 Tick。"
         },
         "convoy_guard": {
           "title": "护航守备指标",
-          "desc": "物流链路被拦截周期不超过 10 次。"
+          "desc": "物流链路被拦截周期不超过 {{threshold}} 次。"
         }
       },
       "citadel": {
         "ruin_sweep": {
           "title": "高脊遗迹清扫",
-          "desc": "至少占领 2 处遗迹或敌方据点。"
+          "desc": "至少占领 {{threshold}} 处遗迹或敌方据点。"
         },
         "power_hold": {
           "title": "前哨持续供电",
-          "desc": "断电停火累计不超过 400 实体 Tick。"
+          "desc": "断电停火累计不超过 {{threshold}} 实体 Tick。"
         }
       },
       "star_belt": {
         "ruin_network": {
           "title": "跨海前哨网格",
-          "desc": "每战局至少占领 2 处遗迹或据点。"
+          "desc": "每战局至少占领 {{threshold}} 处遗迹或据点。"
         },
         "grid_lock": {
           "title": "主网稳态考核",
-          "desc": "断电停火累计不超过 400 实体 Tick。"
+          "desc": "断电停火累计不超过 {{threshold}} 实体 Tick。"
         },
         "supply_shield": {
           "title": "堤桥防断链",
-          "desc": "物流链路被拦截周期不超过 12 次。"
+          "desc": "物流链路被拦截周期不超过 {{threshold}} 次。"
         }
       }
     },
@@ -777,7 +780,7 @@
         },
         "cryo_tower": {
           "title": "低温抑制阵地",
-          "desc": "解锁低温抑制塔，对海陆目标施加减速力场。"
+          "desc": "解锁低温抑制塔，对空地目标施加减速力场。"
         },
         "mortar_battery": {
           "title": "曲射迫击炮群",
@@ -953,13 +956,13 @@
       "mark_read": "标为已读",
       "items": {
         "onboarding": {
-          "subject": "红脊开拓令：初始部署许可",
-          "body": "前哨高地 01 已开放进驻。攻克相邻扇区后可激活边界支援并获取董事会临时指令。",
+          "subject": "拓荒委派令：初始部署许可",
+          "body": "本轮拓荒合同已签发，初始扇区已开放进驻。攻克相邻扇区后可激活边界支援并获取董事会临时指令。",
           "sender": "拓荒审计署"
         },
         "sector_cleared": {
           "subject": "扇区战报：{{scenario}} 推进确认",
-          "body": "{{scenario}} 敌军防线已瓦解，已拨付 {{credits}} 信用点并归档战果记录。",
+          "body": "{{scenario}} 敌军防线已瓦解，已拨付 {{credits}} 信用点、{{research}} 科研点、{{practice}} 实践点并归档战果记录。",
           "sender": "前线督察科"
         },
         "sector_failed": {
@@ -974,7 +977,7 @@
         },
         "project_complete": {
           "subject": "竣工审计：{{project}} 全线贯通",
-          "body": "{{project}} 全部扇区已攻克，竣工奖金 {{credits}} 信用点已拨付。您可随时开启新一轮工程试炼。",
+          "body": "{{project}} 全部扇区已攻克，竣工奖金 {{credits}} 信用点、{{research}} 科研点、{{practice}} 实践点已拨付。您可随时开启新一轮工程试炼。",
           "sender": "拓荒审计署"
         }
       }

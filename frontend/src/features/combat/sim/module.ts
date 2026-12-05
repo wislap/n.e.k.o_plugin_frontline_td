@@ -91,6 +91,7 @@ export interface CombatModule extends SimModule {
     y: number,
     radius: number,
     filter?: (id: EntityId) => boolean,
+    targetDomainsMask?: number,
   ): EntityId | null;
   // The weapon's effective range (0 without a Weapon component).
   weaponRange(ctx: SystemContext, id: EntityId): number;
@@ -115,7 +116,7 @@ export function createCombatModule(options: CombatOptions = {}): CombatModule {
   return {
     id: 'frontline_td:combat',
 
-    nearestHostile(ctx, faction, x, y, radius, filter) {
+    nearestHostile(ctx, faction, x, y, radius, filter, targetDomainsMask = DOMAIN_MASK_BOTH) {
       bucketGrid.ensureFresh(ctx);
       return bucketGrid.findNearest(
         ctx,
@@ -124,7 +125,7 @@ export function createCombatModule(options: CombatOptions = {}): CombatModule {
         y,
         radius,
         0,
-        DOMAIN_MASK_BOTH,
+        targetDomainsMask,
         DOMAIN_GROUND,
         false,
         -1,
@@ -444,6 +445,8 @@ export function createCombatModule(options: CombatOptions = {}): CombatModule {
             statusScratch.removedSlow.clear();
             statusScratch.removedShred.clear();
             statusScratch.pendingTimers.clear();
+            statusScratch.pendingSlow.clear();
+            statusScratch.pendingShred.clear();
             return;
           }
           const ordered = intents
@@ -508,6 +511,8 @@ export function createCombatModule(options: CombatOptions = {}): CombatModule {
           statusScratch.removedSlow.clear();
           statusScratch.removedShred.clear();
           statusScratch.pendingTimers.clear();
+          statusScratch.pendingSlow.clear();
+          statusScratch.pendingShred.clear();
         },
       });
 

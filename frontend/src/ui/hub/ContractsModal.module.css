@@ -173,6 +173,21 @@
   font-size: var(--text-xs);
 }
 
+.kpiInfo {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.kpiTitle {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.kpiDesc {
+  color: var(--text-secondary);
+}
+
 .kpiReward {
   font-family: var(--font-mono);
   color: var(--mode-accent);

@@ -478,7 +478,9 @@
   "mod": {
     "energy_low": "low energy",
     "energy_empty": "out of energy",
-    "power_out": "power offline"
+    "power_out": "power offline",
+    "status_slow": "Cryo Slow",
+    "status_armor_shred": "Armor Shred"
   },
   "mod_scope": {
     "faction": "faction"
@@ -597,7 +599,8 @@
     "settlement_project_done": "Project Completed",
     "kpi_heading": "Contract KPI Audit",
     "kpi_met": "Met",
-    "kpi_missed": "Missed"
+    "kpi_missed": "Missed",
+    "kpi_ratio": "{{actual}} / {{threshold}}"
   },
   "hub": {
     "kicker": "Command Hub",
@@ -675,7 +678,7 @@
       },
       "sector_recon": {
         "title": "Outpost Recon & Audit",
-        "desc": "Single-sector contract: stabilize the outpost and survey neutral ruins."
+        "desc": "Single-sector contract: stabilize the outpost and capture hostile outposts or ruins."
       },
       "sector_skywall": {
         "title": "Skywall Air Defense Trial",
@@ -694,59 +697,59 @@
       "red_ridge": {
         "zero_blackout": {
           "title": "Grid Resilience",
-          "desc": "Keep cumulative power-out entity ticks at or below 500."
+          "desc": "Keep cumulative power-out entity ticks at or below {{threshold}}."
         },
         "supply_integrity": {
           "title": "Supply Integrity",
-          "desc": "Keep intercepted logistics cycles at or below 12."
+          "desc": "Keep intercepted logistics cycles at or below {{threshold}}."
         },
         "rapid_clearance": {
           "title": "Rapid Clearance",
-          "desc": "Complete the battle within 18,000 ticks."
+          "desc": "Complete the battle within {{threshold}} ticks."
         }
       },
       "recon": {
         "ruin_survey": {
           "title": "Ruin Survey",
-          "desc": "Capture at least 1 neutral ruin."
+          "desc": "Capture at least {{threshold}} hostile outpost(s) or ruin(s)."
         },
         "force_projection": {
           "title": "Force Projection",
-          "desc": "Reach a peak force of at least 32 units."
+          "desc": "Reach a peak force of at least {{threshold}} units."
         }
       },
       "skywall": {
         "grid_stability": {
           "title": "Grid Stability",
-          "desc": "Keep power-out entity ticks at or below 300."
+          "desc": "Keep power-out entity ticks at or below {{threshold}}."
         },
         "convoy_guard": {
           "title": "Convoy Guard",
-          "desc": "Keep intercepted logistics cycles at or below 10."
+          "desc": "Keep intercepted logistics cycles at or below {{threshold}}."
         }
       },
       "citadel": {
         "ruin_sweep": {
           "title": "Citadel Ruin Sweep",
-          "desc": "Capture at least 2 ruins or hostile outposts."
+          "desc": "Capture at least {{threshold}} ruins or hostile outposts."
         },
         "power_hold": {
           "title": "Sustained Power Hold",
-          "desc": "Keep power-out entity ticks at or below 400."
+          "desc": "Keep power-out entity ticks at or below {{threshold}}."
         }
       },
       "star_belt": {
         "ruin_network": {
           "title": "Cross-Sea Relay Network",
-          "desc": "Capture at least 2 ruins or outposts per sector."
+          "desc": "Capture at least {{threshold}} ruins or outposts per sector."
         },
         "grid_lock": {
           "title": "Main Grid Stability",
-          "desc": "Keep power-out entity ticks at or below 400."
+          "desc": "Keep power-out entity ticks at or below {{threshold}}."
         },
         "supply_shield": {
           "title": "Causeway Supply Shield",
-          "desc": "Keep intercepted logistics cycles at or below 12."
+          "desc": "Keep intercepted logistics cycles at or below {{threshold}}."
         }
       }
     },
@@ -953,13 +956,13 @@
       "mark_read": "Mark Read",
       "items": {
         "onboarding": {
-          "subject": "Red Ridge Charter: Initial Deployment Clearance",
-          "body": "Outpost Ridge 01 is cleared for deployment. Conquer linked sectors to unlock border bonuses and Board directives.",
+          "subject": "Frontier Charter: Initial Deployment Clearance",
+          "body": "Your contract is active and starting sector(s) are cleared for deployment. Conquer linked sectors to unlock border bonuses and Board directives.",
           "sender": "Frontier Audit Bureau"
         },
         "sector_cleared": {
           "subject": "After-Action Audit: {{scenario}} Secured",
-          "body": "Hostile defenses collapsed in {{scenario}}. {{credits}} credits and combat telemetry have been recorded to your ledger.",
+          "body": "Hostile defenses collapsed in {{scenario}}. {{credits}} credits, {{research}} research, and {{practice}} practice have been recorded to your ledger.",
           "sender": "Field Inspectorate"
         },
         "sector_failed": {
@@ -974,7 +977,7 @@
         },
         "project_complete": {
           "subject": "Completion Audit: {{project}} Secured",
-          "body": "All sectors in {{project}} are conquered, and the {{credits}}-credit completion bonus has been credited. You may start a new project anytime.",
+          "body": "All sectors in {{project}} are conquered, and the completion bonus ({{credits}} credits, {{research}} research, {{practice}} practice) has been credited. You may start a new project anytime.",
           "sender": "Frontier Audit Bureau"
         }
       }

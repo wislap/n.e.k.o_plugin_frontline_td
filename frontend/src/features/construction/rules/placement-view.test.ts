@@ -569,4 +569,112 @@ describe('evaluatePlacement', () => {
     });
     expect(farBp.code).toBe('ok');
   });
+
+  it('ignores hovering air units (ignoresBlockers) while still flagging ground units as units_in_way', () => {
+    const drone = db.units.byId('frontline_td:interceptor_drone');
+    const robot = db.units.byId('frontline_td:robot');
+    if (drone === undefined || robot === undefined) {
+      throw new Error('units missing');
+    }
+    const baseChannel = structures({
+      kind: [BASE.index],
+      x: [10],
+      y: [52],
+      faction: [OBSERVER],
+      state: [STATE_OPERATIONAL],
+    });
+    const service = new Uint8Array(W * H);
+    service[52 * W + 18] = 1;
+    service[52 * W + 19] = 1;
+    service[53 * W + 18] = 1;
+    service[53 * W + 19] = 1;
+
+    const airUnits: DenseUnits = {
+      handles: Float64Array.from([101]),
+      x: Float32Array.from([18.5]),
+      y: Float32Array.from([52.5]),
+      kind: Uint16Array.from([drone.index]),
+      faction: Uint16Array.from([OBSERVER]),
+      moving: Uint8Array.from([0]),
+      hpBp: Uint16Array.from([10000]),
+      energyBp: Uint16Array.from([10000]),
+    };
+    const airSnap = snapshotWith({
+      channels: {
+        [StructuresChannel.id]: baseChannel,
+        [DenseUnitsChannel.id]: airUnits,
+      },
+      layers: { [`${SERVICE_LAYER_ID}#${OBSERVER}`]: service },
+    });
+
+    expect(hasUnitsInFootprint(airSnap, 18, 52, 2, 2, db)).toBe(false);
+    const airEval = evaluatePlacement({
+      db,
+      map,
+      snapshot: airSnap,
+      observer: OBSERVER,
+      kind: DEPOT,
+      x: 18,
+      y: 52,
+      blueprint: false,
+    });
+    expect(airEval.unitsBlocking).toBe(false);
+    expect(airEval.code).toBe('ok');
+
+    const airOut = new Uint8Array(4);
+    evaluateFootprintCells(
+      airEval.rule,
+      18,
+      52,
+      airEval.view,
+      airSnap,
+      { blueprint: false, unlocked: true, rangeOk: true },
+      airOut,
+    );
+    expect([...airOut]).toEqual([1, 1, 1, 1]);
+
+    const groundUnits: DenseUnits = {
+      handles: Float64Array.from([102]),
+      x: Float32Array.from([18.5]),
+      y: Float32Array.from([52.5]),
+      kind: Uint16Array.from([robot.index]),
+      faction: Uint16Array.from([OBSERVER]),
+      moving: Uint8Array.from([0]),
+      hpBp: Uint16Array.from([10000]),
+      energyBp: Uint16Array.from([10000]),
+    };
+    const groundSnap = snapshotWith({
+      channels: {
+        [StructuresChannel.id]: baseChannel,
+        [DenseUnitsChannel.id]: groundUnits,
+      },
+      layers: { [`${SERVICE_LAYER_ID}#${OBSERVER}`]: service },
+    });
+
+    expect(hasUnitsInFootprint(groundSnap, 18, 52, 2, 2, db)).toBe(true);
+    const groundEval = evaluatePlacement({
+      db,
+      map,
+      snapshot: groundSnap,
+      observer: OBSERVER,
+      kind: DEPOT,
+      x: 18,
+      y: 52,
+      blueprint: false,
+    });
+    expect(groundEval.unitsBlocking).toBe(true);
+    expect(groundEval.code).toBe('units_in_way');
+
+    const groundOut = new Uint8Array(4);
+    evaluateFootprintCells(
+      groundEval.rule,
+      18,
+      52,
+      groundEval.view,
+      groundSnap,
+      { blueprint: false, unlocked: true, rangeOk: true },
+      groundOut,
+    );
+    expect([...groundOut]).toEqual([2, 1, 1, 1]);
+  });
 });

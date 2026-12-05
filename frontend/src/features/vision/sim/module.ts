@@ -15,6 +15,7 @@ import { Faction, InWorld, UnderConstruction } from '../../../kernel/index';
 import type { ResolvedUnit } from '../../../content/index';
 import { structureStateOf, Structure } from '../../construction/sim/index';
 import type { StructurePartsFn } from '../../construction/sim/index';
+import { PowerOutModifier } from '../../logistics/sim/index';
 import { Position } from '../../movement/sim/index';
 import { VISION_STATE_LAYER_ID, VisionMemoryChannel, VisionRange } from '../protocol';
 import type { VisionMemory } from '../protocol';
@@ -26,6 +27,9 @@ export const VisionLayer = defineGridLayer(VISION_STATE_LAYER_ID, 'u8', {
 
 // Recompute cadence: 5 ticks = 250 ms of fog latency.
 const RECOMPUTE_TICKS = 5;
+// Minimum fallback sight radius for blacked-out weaponless powered facilities
+// (e.g. tactical_radar); armed structures such as turrets keep normal sight.
+const POWER_OUT_FACILITY_VISION_RADIUS = 2;
 
 // A remembered non-own structure, recorded while its footprint was
 // visible and kept until the footprint is seen empty/changed.
@@ -238,21 +242,26 @@ export function createVisionModule(
           const pos = ctx.read(Position);
           const fac = ctx.read(Faction);
           const vis = ctx.read(Vision);
+          const st = ctx.read(Structure);
           const factions = ctx.factions();
           const sources: { f: number; cx: number; cy: number; r: number }[] = [];
           for (const id of ctx.query([Vision, Faction, InWorld])) {
-            if (
-              ctx.has(UnderConstruction, id as EntityId) ||
-              ctx.isPendingDespawn(id as EntityId)
-            ) {
+            const eid = id as EntityId;
+            if (ctx.has(UnderConstruction, eid) || ctx.isPendingDespawn(eid)) {
               continue;
             }
-            const baseRadius = vis.radius[id] ?? 0;
+            let baseRadius = vis.radius[id] ?? 0;
             if (baseRadius <= 0) {
               continue;
             }
-            const cx = ctx.has(Position, id as EntityId) ? (pos.x[id] ?? 0) : (vis.x[id] ?? 0);
-            const cy = ctx.has(Position, id as EntityId) ? (pos.y[id] ?? 0) : (vis.y[id] ?? 0);
+            if (ctx.has(Structure, eid) && ctx.has(PowerOutModifier, eid)) {
+              const kind = db.structures.byIndex(st.kind[id] ?? -1);
+              if (kind !== undefined && kind.weapon === undefined) {
+                baseRadius = Math.min(baseRadius, POWER_OUT_FACILITY_VISION_RADIUS);
+              }
+            }
+            const cx = ctx.has(Position, eid) ? (pos.x[id] ?? 0) : (vis.x[id] ?? 0);
+            const cy = ctx.has(Position, eid) ? (pos.y[id] ?? 0) : (vis.y[id] ?? 0);
             const hx = Math.floor(cx);
             const hy = Math.floor(cy);
             const cellH =
@@ -261,7 +270,7 @@ export function createVisionModule(
                 : 0;
             const heightBonus = Math.min(2, Math.floor(cellH / 2));
             const r = Math.min(
-              ctx.stat(VisionRange, id as EntityId, baseRadius + heightBonus),
+              ctx.stat(VisionRange, eid, baseRadius) + heightBonus,
               grid.width + grid.height,
             );
             sources.push({

@@ -251,6 +251,7 @@ export function visibleOrKnownOccupied(
 }
 
 function visibleMoverInside(
+  env: ConstructionEnv,
   ctx: SystemContext,
   observer: FactionId,
   kind: ResolvedStructure,
@@ -259,11 +260,15 @@ function visibleMoverInside(
   visible: VisibilityQuery,
 ): boolean {
   const pos = ctx.read(Position);
+  const mover = ctx.read(Mover);
   const fac = ctx.read(Faction);
   const x1 = x + kind.footprint.w;
   const y1 = y + kind.footprint.h;
   for (const id of ctx.query([Mover, Position])) {
     if (ctx.isPendingDespawn(id as EntityId)) {
+      continue;
+    }
+    if (env.terrain.ignoresBlockers(mover.cls[id] ?? 0)) {
       continue;
     }
     const px = pos.x[id] ?? 0;
@@ -308,7 +313,7 @@ export function sanitizeWaitingReason(
   if (
     rawReason === 'units_in_way' &&
     !allVisibleRect(visible, ctx, observer, x, y, kind.footprint.w, kind.footprint.h) &&
-    !visibleMoverInside(ctx, observer, kind, x, y, visible)
+    !visibleMoverInside(env, ctx, observer, kind, x, y, visible)
   ) {
     return 'no_vision';
   }

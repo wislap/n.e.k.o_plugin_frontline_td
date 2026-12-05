@@ -1,7 +1,7 @@
 // Audit Mail drawer showing dispatch logs with unread dot and mark-read action.
 import { useRef } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useOverlayStore } from '../../client/overlay-store';
+import { isOverlayTopMost, overlayZIndex, useOverlayStore } from '../../client/overlay-store';
 import { IconClose } from '../icons';
 import { ActionButton, cx } from '../kit/index';
 import { useModalFocusTrap } from '../use-modal-focus-trap';
@@ -39,6 +39,10 @@ function resolveMailParams(
       typeof legacyProject === 'string' ? legacyProject : projectTitleKey,
     );
   }
+  if (rawParams !== undefined && 'credits' in rawParams) {
+    if (params['research'] === undefined) params['research'] = 0;
+    if (params['practice'] === undefined) params['practice'] = 0;
+  }
   return params;
 }
 
@@ -54,11 +58,10 @@ export function MailDrawer({
   const { t } = useTranslation();
   const drawerRef = useRef<HTMLElement>(null);
   const stack = useOverlayStore((s) => s.stack);
-  const stackIdx = stack.findIndex((e) => e.id === 'hub-mail');
-  const zIndex = zIndexProp ?? (stackIdx >= 0 ? 1000 + stackIdx * 10 : 1000);
+  const inStack = stack.some((e) => e.id === 'hub-mail');
+  const zIndex = zIndexProp ?? overlayZIndex(stack, 'hub-mail');
   const isTopMost =
-    isTopMostProp ??
-    (stackIdx >= 0 ? stack[stack.length - 1]?.id === 'hub-mail' : stack.length === 0);
+    isTopMostProp ?? (inStack ? isOverlayTopMost(stack, 'hub-mail') : stack.length === 0);
   const isInert = inertProp ?? !isTopMost;
 
   useModalFocusTrap({ containerRef: drawerRef, active: true, isTopMost });

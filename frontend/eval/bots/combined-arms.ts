@@ -3,7 +3,7 @@
 // mortar battery) before robot factory, guards the approach, and launches combined pushes.
 import type { Serializable } from '../../src/core/index';
 import type { Controller } from '../../src/kernel/index';
-import { STATE_BLUEPRINT } from '../../src/features/construction/protocol';
+import { STATE_BLUEPRINT, STATE_OPERATIONAL } from '../../src/features/construction/protocol';
 import {
   canBuildStructure,
   DECIDE_PERIOD,
@@ -31,7 +31,6 @@ const MORTAR_BATTERY = 'frontline_td:mortar_battery';
 const FACTORY = 'frontline_td:robot_factory';
 const ORE = 'frontline_td:ore';
 
-const OPERATIONAL = 3;
 const GUARD_SIZE = 8;
 const SQUAD_SIZE = 8;
 const MINERS_WANTED = 2;
@@ -79,7 +78,7 @@ export function createCombinedArmsBot(options: BotOptions): Controller {
       };
       const snapshot = input.snapshot;
       const own = structures(snapshot, db, (f) => f === Number(faction));
-      const base = own.find((s) => s.state === OPERATIONAL) ?? own[0];
+      const base = own.find((s) => s.state === STATE_OPERATIONAL) ?? own[0];
       if (base === undefined) {
         return;
       }
@@ -91,7 +90,9 @@ export function createCombinedArmsBot(options: BotOptions): Controller {
           ? { x: base.x + ((hive.x - base.x) / d) * 7, y: base.y + ((hive.y - base.y) / d) * 7 }
           : base;
 
-      const miners = own.filter((s) => s.kind === minerKind && s.state === OPERATIONAL).length;
+      const miners = own.filter(
+        (s) => s.kind === minerKind && s.state === STATE_OPERATIONAL,
+      ).length;
       const powerPlants = own.filter(
         (s) => s.kind === powerKind && s.state !== STATE_BLUEPRINT,
       ).length;
@@ -132,31 +133,26 @@ export function createCombinedArmsBot(options: BotOptions): Controller {
           tryBuild(issue, db, map, snapshot, faction, STATION, mid, 8);
         }
       } else {
-        let issuedBuild = false;
-        for (const step of earlyTechChain) {
-          if (
-            canBuildStructure(db, step.id, unlockedIds) &&
-            !hasStructure(snapshot, db, faction, step.id)
-          ) {
-            tryBuild(issue, db, map, snapshot, faction, step.id, step.anchor, step.radius);
-            issuedBuild = true;
-            break;
-          }
-        }
-        if (!issuedBuild && powerPlants < 2) {
-          tryBuild(issue, db, map, snapshot, faction, POWER, base, 10);
-          issuedBuild = true;
-        }
-        if (!issuedBuild) {
-          for (const step of lateTechChain) {
+        const tryBuildChain = (
+          chain: readonly { id: string; anchor: { x: number; y: number }; radius: number }[],
+        ): boolean => {
+          for (const step of chain) {
             if (
               canBuildStructure(db, step.id, unlockedIds) &&
-              !hasStructure(snapshot, db, faction, step.id)
+              !hasStructure(snapshot, db, faction, step.id) &&
+              tryBuild(issue, db, map, snapshot, faction, step.id, step.anchor, step.radius)
             ) {
-              tryBuild(issue, db, map, snapshot, faction, step.id, step.anchor, step.radius);
-              break;
+              return true;
             }
           }
+          return false;
+        };
+        let issuedBuild = tryBuildChain(earlyTechChain);
+        if (!issuedBuild && powerPlants < 2) {
+          issuedBuild = tryBuild(issue, db, map, snapshot, faction, POWER, base, 10);
+        }
+        if (!issuedBuild) {
+          tryBuildChain(lateTechChain);
         }
       }
 

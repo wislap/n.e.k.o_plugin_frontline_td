@@ -209,12 +209,22 @@ export function EndScreen({
                 key={kpi.kpiId}
                 className={cx(styles['kpiRow'], kpi.met ? styles['kpiMet'] : styles['kpiMissed'])}
               >
-                <span className={styles['kpiTitle']}>
-                  {t(kpi.titleKey, { defaultValue: kpi.titleKey })}
-                </span>
-                <span className={styles['kpiStatus']}>
-                  {kpi.met ? t('end.kpi_met') : t('end.kpi_missed')}
-                </span>
+                <div>
+                  <div className={styles['kpiTitle']}>
+                    {t(kpi.titleKey, { defaultValue: kpi.titleKey })}
+                  </div>
+                  <div className={styles['duration']}>
+                    {t(kpi.descKey, { threshold: kpi.threshold, defaultValue: kpi.descKey })}
+                  </div>
+                </div>
+                <div>
+                  <div className={styles['kpiStatus']}>
+                    {kpi.met ? t('end.kpi_met') : t('end.kpi_missed')}
+                  </div>
+                  <div className={styles['duration']}>
+                    {t('end.kpi_ratio', { actual: kpi.actual, threshold: kpi.threshold })}
+                  </div>
+                </div>
               </div>
             ))}
           </div>

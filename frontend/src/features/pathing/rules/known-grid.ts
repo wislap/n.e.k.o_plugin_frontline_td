@@ -20,8 +20,15 @@ import {
 import { VISION_STATE_LAYER_ID, VisionMemoryChannel } from '../../vision/protocol';
 
 const COST_INF = 1e9;
+const BASE_STEP_COST = 10;
 const GOAL_SNAP_RING = 6;
 const FORMATION_PROJECT_RING = 10;
+
+interface KnownMovementClassCaps {
+  readonly ignoresBlockers: boolean;
+  readonly ignoresHeight: boolean;
+  readonly ignoresSurfaceSlow: boolean;
+}
 
 export interface KnownGrid {
   readonly width: number;
@@ -30,6 +37,7 @@ export interface KnownGrid {
   readonly surfaces: ArrayLike<number>;
   readonly ramps: ArrayLike<number>;
   readonly surfaceList: readonly ResolvedSurface[];
+  readonly movementClasses?: readonly KnownMovementClassCaps[];
   readonly blocked: Uint8Array;
   readonly fogLayer: ArrayLike<number> | null;
 }
@@ -143,6 +151,7 @@ export function buildKnownBlockerGrid(
     surfaces,
     ramps,
     surfaceList: db.surfaces.list,
+    movementClasses: db.movementClasses.list,
     blocked,
     fogLayer,
   };
@@ -152,9 +161,25 @@ export function inGridBounds(grid: KnownGrid, x: number, y: number): boolean {
   return x >= 0 && y >= 0 && x < grid.width && y < grid.height;
 }
 
+function clsIgnoresBlockers(grid: KnownGrid, cls: number): boolean {
+  return grid.movementClasses?.[cls]?.ignoresBlockers === true;
+}
+
+function clsIgnoresHeight(grid: KnownGrid, cls: number): boolean {
+  return grid.movementClasses?.[cls]?.ignoresHeight === true;
+}
+
+export function clsIgnoresSurfaceSlow(grid: KnownGrid, cls: number): boolean {
+  return grid.movementClasses?.[cls]?.ignoresSurfaceSlow === true;
+}
+
 function cellCost(grid: KnownGrid, x: number, y: number, cls: number): number {
   const sIdx = grid.surfaces[y * grid.width + x] ?? 0;
-  return grid.surfaceList[sIdx]?.costs[cls] ?? -1;
+  const raw = grid.surfaceList[sIdx]?.costs[cls] ?? -1;
+  if (raw < 0) {
+    return -1;
+  }
+  return clsIgnoresSurfaceSlow(grid, cls) ? BASE_STEP_COST : raw;
 }
 
 export function isExplored(grid: KnownGrid, x: number, y: number): boolean {
@@ -175,6 +200,9 @@ function staticEdgeOk(
   if (cellCost(grid, ax, ay, cls) < 0 || cellCost(grid, bx, by, cls) < 0) {
     return false;
   }
+  if (clsIgnoresHeight(grid, cls)) {
+    return true;
+  }
   const ai = ay * grid.width + ax;
   const bi = by * grid.width + bx;
   return heightStepPassable(
@@ -193,10 +221,11 @@ function knownEdgeOk(
   by: number,
   cls: number,
 ): boolean {
-  if ((grid.blocked[ay * grid.width + ax] ?? 0) !== 0) {
-    return false;
-  }
-  if ((grid.blocked[by * grid.width + bx] ?? 0) !== 0) {
+  if (
+    !clsIgnoresBlockers(grid, cls) &&
+    ((grid.blocked[ay * grid.width + ax] ?? 0) !== 0 ||
+      (grid.blocked[by * grid.width + bx] ?? 0) !== 0)
+  ) {
     return false;
   }
   return staticEdgeOk(grid, ax, ay, bx, by, cls);
@@ -222,7 +251,7 @@ export function knownPassable(
   }
   return (
     inGridBounds(grid, x, y) &&
-    (grid.blocked[y * grid.width + x] ?? 0) === 0 &&
+    (clsIgnoresBlockers(grid, cls) || (grid.blocked[y * grid.width + x] ?? 0) === 0) &&
     cellCost(grid, x, y, cls) >= 0
   );
 }

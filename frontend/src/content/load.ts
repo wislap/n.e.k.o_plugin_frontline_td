@@ -328,6 +328,7 @@ export function loadContent(source: ContentSource = BASE_PACK_CONTENT): ContentD
 
   const resolvedUnits: ResolvedUnit[] = unitEntries.map((entry, index) => {
     const movementClass = classIndex.get(entry.movementClass);
+    const resolvedClass = movementClass !== undefined ? resolvedClasses[movementClass] : undefined;
     if (movementClass === undefined) {
       errors.push(
         `units: '${entry.id}' references unknown movement class '${entry.movementClass}'`,
@@ -335,7 +336,17 @@ export function loadContent(source: ContentSource = BASE_PACK_CONTENT): ContentD
     }
     const stores = resolveStores(`units: '${entry.id}'`, entry.stores);
     const weapon = resolveWeapon(`units: '${entry.id}'`, entry.weapon, cargoIndex, errors);
-    const domain = entry.domain ?? 'ground';
+    const derivedDomain = resolvedClass?.layer ?? 'ground';
+    if (
+      resolvedClass !== undefined &&
+      entry.domain !== undefined &&
+      entry.domain !== resolvedClass.layer
+    ) {
+      errors.push(
+        `units: '${entry.id}' domain '${entry.domain}' conflicts with movement class '${entry.movementClass}' layer '${resolvedClass.layer}'`,
+      );
+    }
+    const domain = entry.domain ?? derivedDomain;
     const tags = canonicalTags([
       entry.id,
       TAG_KIND_UNIT,

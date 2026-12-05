@@ -16,9 +16,10 @@ export interface HubPackView {
   readonly exclusiveGroup?: ContentId | undefined;
   readonly unlockCostPractice?: number | undefined;
   readonly unlocked?: boolean | undefined;
+  readonly canUnlock?: boolean | undefined;
 }
 
-export type FoundryBranch = 'air_defense' | 'fire_support' | 'heavy_recon';
+export type FoundryBranch = 'air_defense' | 'fire_support' | 'heavy_recon' | (string & {});
 type FoundryNodeStatus = 'unlocked' | 'available' | 'insufficient_research' | 'locked_prereq';
 
 export interface HubFoundryNodeView {
@@ -38,6 +39,7 @@ interface HubKpiView {
   readonly id: ContentId;
   readonly titleKey: string;
   readonly descKey: string;
+  readonly threshold: number;
   readonly rewardCredits: number;
   readonly rewardResearch: number;
   readonly rewardPractice: number;
@@ -58,6 +60,9 @@ export interface HubProjectOptionView {
   readonly completionRewardCredits: number;
   readonly completionRewardResearch: number;
   readonly completionRewardPractice: number;
+  readonly totalBaseCredits: number;
+  readonly totalBaseResearch: number;
+  readonly totalBasePractice: number;
   readonly active: boolean;
 }
 
@@ -65,10 +70,9 @@ interface EndKpiResultView {
   readonly kpiId: ContentId;
   readonly titleKey: string;
   readonly descKey: string;
+  readonly threshold: number;
+  readonly actual: number;
   readonly met: boolean;
-  readonly rewardCredits: number;
-  readonly rewardResearch: number;
-  readonly rewardPractice: number;
 }
 
 export interface HubDoctrineGroupView {

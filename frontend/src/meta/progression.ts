@@ -72,11 +72,12 @@ export function evaluateContractKpis(
   kpis: readonly ContractKpiDef[],
   summary: MatchSummary,
   localFactionId: number,
-  grantRewards = true,
+  matchWon = true,
+  grantRewards = matchWon,
 ): KpiEvaluationResult[] {
   return kpis.map((kpi) => {
     const actual = readKpiActual(kpi.metric, summary, localFactionId);
-    const met = isKpiThresholdMet(kpi.metric, actual, kpi.threshold);
+    const met = matchWon && isKpiThresholdMet(kpi.metric, actual, kpi.threshold);
     const rewardFactor = met && grantRewards ? 1 : 0;
     return {
       kpiId: kpi.id,

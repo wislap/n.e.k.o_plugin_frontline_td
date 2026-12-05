@@ -1,12 +1,18 @@
 // Operational structure faction grants (ADR 0074): aggregates
-// factionGrant unlocks and modifiers from all operational structures
-// (excluding UnderConstruction and pending-despawn entities) into single-
-// writer kernel domains. Runs only when structuralRevision() advances.
+// factionGrant unlocks and modifiers from all powered, operational structures
+// (excluding UnderConstruction, PowerOutModifier, and pending-despawn entities)
+// into single-writer kernel domains. Runs only when structuralRevision() advances.
+// Design decision (同型设施唯一光环 / unique aura per structure kind):
+// factionGrant.modifiers are deduplicated by (faction, kind.id) so stacking
+// multiple identical facilities (e.g. multiple tactical_radar) provides
+// redundancy and wider local sight coverage rather than unbounded global
+// range/vision modifier stacking.
 import type { ContentDb } from '../../../content/index';
 import type { EntityId, FactionModifierInput } from '../../../core/index';
 import { getStatDef } from '../../../core/index';
 import type { SimBuilder, SystemContext } from '../../../kernel/index';
 import { Faction, InWorld, OPERATIONAL_EXCLUDE } from '../../../kernel/index';
+import { PowerOutModifier } from '../../logistics/sim/index';
 import { Structure } from './components';
 
 export function registerStructureGrants(
@@ -25,15 +31,19 @@ export function registerStructureGrants(
     const factions = ctx.factions();
     const unlocksByFaction = new Map<number, Set<string>>();
     const modsByFaction = new Map<number, FactionModifierInput[]>();
+    const seenModKindsByFaction = new Map<number, Set<string>>();
     for (const f of factions) {
-      unlocksByFaction.set(Number(f), new Set());
-      modsByFaction.set(Number(f), []);
+      const fNum = Number(f);
+      unlocksByFaction.set(fNum, new Set());
+      modsByFaction.set(fNum, []);
+      seenModKindsByFaction.set(fNum, new Set());
     }
 
     const st = ctx.read(Structure);
     const fac = ctx.read(Faction);
     for (const id of ctx.query([Structure, Faction, InWorld], OPERATIONAL_EXCLUDE)) {
-      if (ctx.isPendingDespawn(id as EntityId)) {
+      const eid = id as EntityId;
+      if (ctx.isPendingDespawn(eid) || ctx.has(PowerOutModifier, eid)) {
         continue;
       }
       const kind = db.structures.byIndex(st.kind[id] ?? 0);
@@ -44,24 +54,28 @@ export function registerStructureGrants(
       const fNum = fac.id[id] ?? 0;
       const uSet = unlocksByFaction.get(fNum);
       const mList = modsByFaction.get(fNum);
-      if (uSet === undefined || mList === undefined) {
+      const seenKinds = seenModKindsByFaction.get(fNum);
+      if (uSet === undefined || mList === undefined || seenKinds === undefined) {
         continue;
       }
       for (const u of grant.unlocks) {
         uSet.add(u);
       }
-      for (const mod of grant.modifiers) {
-        if (getStatDef(mod.stat) === undefined) {
-          continue;
+      if (!seenKinds.has(kind.id)) {
+        seenKinds.add(kind.id);
+        for (const mod of grant.modifiers) {
+          if (getStatDef(mod.stat) === undefined) {
+            continue;
+          }
+          mList.push({
+            stat: mod.stat,
+            op: mod.op,
+            value: mod.value,
+            source: kind.id,
+            ...(mod.tags !== undefined ? { tags: [...mod.tags] } : {}),
+            ...(mod.visibility !== undefined ? { visibility: mod.visibility } : {}),
+          });
         }
-        mList.push({
-          stat: mod.stat,
-          op: mod.op,
-          value: mod.value,
-          source: kind.id,
-          ...(mod.tags !== undefined ? { tags: [...mod.tags] } : {}),
-          ...(mod.visibility !== undefined ? { visibility: mod.visibility } : {}),
-        });
       }
     }
 

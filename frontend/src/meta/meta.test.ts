@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { contentId, toFactionId } from '../core/index';
+import { contentId, evaluateStat, getStatDef, toFactionId } from '../core/index';
+import type { StatDef } from '../core/index';
 import { loadContent } from '../content/index';
 import type { ContentDb, ResolvedMap } from '../content/index';
 import { loadMetaCatalog } from '../content/meta';
@@ -799,6 +800,15 @@ describe('meta/progression (Foundry, Academy, Contract KPIs)', () => {
     );
     expect(redEval.every((k) => k.met)).toBe(true);
 
+    // M3: defeat/draw (matchWon=false) must never mark max_* KPIs as met or grant rewards.
+    const lossEval = evaluateContractKpis(redRidge.kpis ?? [], passSummary, 1, false);
+    expect(lossEval.every((k) => !k.met)).toBe(true);
+    expect(
+      lossEval.every(
+        (k) => k.rewardCredits === 0 && k.rewardResearch === 0 && k.rewardPractice === 0,
+      ),
+    ).toBe(true);
+
     const failSummary: MatchSummary = {
       ...passSummary,
       tick: 25000 as MatchSummary['tick'],
@@ -826,6 +836,22 @@ describe('meta/progression (Foundry, Academy, Contract KPIs)', () => {
       seed: 11,
       startedAt: 't0',
     });
+
+    // Defeat in campaign settlement also reports every KPI as unmet with zero rewards.
+    const defeatSummary: MatchSummary = { ...passSummary, winner: 2 };
+    const defeatSettled = settleMatch(profile, meta, {
+      scenarioId: contentId('frontline_td:sector_proto_01'),
+      summary: defeatSummary,
+      nowIso: 't0.5',
+      offerSeed: 11,
+    });
+    expect(defeatSettled.outcome).toBe('defeat');
+    expect(defeatSettled.kpiResults.length).toBeGreaterThan(0);
+    expect(defeatSettled.kpiResults.every((k) => !k.met)).toBe(true);
+    expect(defeatSettled.rewardCredits).toBe(0);
+    expect(defeatSettled.rewardResearch).toBe(0);
+    expect(defeatSettled.rewardPractice).toBe(0);
+
     const settled = settleMatch(profile, meta, {
       scenarioId: contentId('frontline_td:sector_proto_01'),
       summary: passSummary,
@@ -839,6 +865,14 @@ describe('meta/progression (Foundry, Academy, Contract KPIs)', () => {
     expect(settled.rewardResearch).toBe(70);
     expect(settled.rewardPractice).toBe(60);
 
+    // M4: sectorCleared mail includes KPI bonuses; projectComplete mail carries completion bonuses.
+    const clearedMail = profile.permanent.mailInbox.at(-2);
+    const completeMail = profile.permanent.mailInbox.at(-1);
+    expect(clearedMail?.mailId).toBe(reconProject.mails.sectorCleared);
+    expect(clearedMail?.params).toMatchObject({ credits: 140, research: 45, practice: 40 });
+    expect(completeMail?.mailId).toBe(reconProject.mails.projectComplete);
+    expect(completeMail?.params).toMatchObject({ credits: 100, research: 25, practice: 20 });
+
     const replay = settleMatch(profile, meta, {
       scenarioId: contentId('frontline_td:sector_proto_01'),
       summary: passSummary,
@@ -848,5 +882,89 @@ describe('meta/progression (Foundry, Academy, Contract KPIs)', () => {
     expect(replay.rewardCredits).toBe(0);
     expect(replay.rewardResearch).toBe(0);
     expect(replay.rewardPractice).toBe(0);
+    expect(replay.kpiResults.every((k) => k.rewardCredits === 0)).toBe(true);
+  });
+
+  it('sends sectorCleared audit mail when credits are 0 but research or practice is awarded (M4)', () => {
+    const { meta } = loadFixtures();
+    const recon = meta.projects.byId('frontline_td:project_sector_recon');
+    if (!recon) throw new Error('missing recon project');
+    const reconSectorId = recon.sectors[0]?.scenarioId;
+    if (!reconSectorId) throw new Error('missing recon sector');
+    const researchOnlyProject: CampaignProjectDef = {
+      ...recon,
+      id: contentId('frontline_td:project_research_only'),
+      sectorRewardCredits: 0,
+      sectorRewardResearch: 30,
+      sectorRewardPractice: 0,
+      completionRewardCredits: 0,
+      completionRewardResearch: 20,
+      completionRewardPractice: 10,
+      kpis: [],
+    };
+    const testMeta: MetaCatalog = {
+      ...meta,
+      projects: makeRegistry([researchOnlyProject]),
+    };
+    const profile = startCampaign(createDefaultProfile(), testMeta, {
+      projectId: researchOnlyProject.id,
+      campaignId: 'r_only',
+      seed: 1,
+      startedAt: 't0',
+    });
+    const res = settleMatch(profile, testMeta, {
+      scenarioId: reconSectorId,
+      summary: makeSummary(1, 500),
+      nowIso: 't1',
+      offerSeed: 2,
+    });
+    const clearedMail = res.profile.permanent.mailInbox.at(-2);
+    expect(clearedMail?.mailId).toBe(researchOnlyProject.mails.sectorCleared);
+    expect(clearedMail?.params).toMatchObject({ credits: 0, research: 30, practice: 0 });
+  });
+
+  it('calibrates nonlinear rate_bp modifiers within 0.1% of advertised percentages (Mt1)', () => {
+    const { simDb, meta } = loadFixtures();
+    const weaponRange = getStatDef('frontline_td:combat.weapon_range');
+    const visionRange = getStatDef('frontline_td:vision.range');
+    const buildCost = getStatDef('frontline_td:construction.build_cost');
+    if (weaponRange === undefined || visionRange === undefined || buildCost === undefined) {
+      throw new Error('missing registered stat defs');
+    }
+    const effectiveMulBp = (stat: StatDef, rateBp: number): number =>
+      evaluateStat({ ...stat, max: 1_000_000, quantize: 'none' }, 10000, 0, rateBp, []);
+    const findMod = (packId: string, statId: string): number => {
+      const pack = meta.modifierPacks.byId(packId);
+      const eff = pack?.effects.find(
+        (e): e is Extract<(typeof pack.effects)[number], { kind: 'modifier' }> =>
+          e.kind === 'modifier' && e.stat === statId,
+      );
+      if (eff === undefined) throw new Error(`missing modifier ${statId} in ${packId}`);
+      return eff.value;
+    };
+
+    const armorPierceRange = findMod('frontline_td:doctrine_armor_pierce', weaponRange.id);
+    expect(Math.abs(effectiveMulBp(weaponRange, armorPierceRange) - 11500)).toBeLessThanOrEqual(10);
+
+    const skyShieldRange = findMod('frontline_td:doctrine_sky_shield', weaponRange.id);
+    expect(Math.abs(effectiveMulBp(weaponRange, skyShieldRange) - 12500)).toBeLessThanOrEqual(10);
+
+    const skyShieldCost = findMod('frontline_td:doctrine_sky_shield', buildCost.id);
+    expect(Math.abs(effectiveMulBp(buildCost, skyShieldCost) - 10500)).toBeLessThanOrEqual(10);
+
+    const archRange = findMod('frontline_td:bonus_citadel_to_archipelago', weaponRange.id);
+    expect(Math.abs(effectiveMulBp(weaponRange, archRange) - 11500)).toBeLessThanOrEqual(10);
+
+    const radar = simDb.structures.byId('frontline_td:tactical_radar');
+    const radarVision = radar?.factionGrant?.modifiers.find(
+      (m) => m.stat === visionRange.id,
+    )?.value;
+    const radarRange = radar?.factionGrant?.modifiers.find((m) => m.stat === weaponRange.id)?.value;
+    expect(radarVision).toBeDefined();
+    expect(radarRange).toBeDefined();
+    if (radarVision !== undefined && radarRange !== undefined) {
+      expect(Math.abs(effectiveMulBp(visionRange, radarVision) - 11500)).toBeLessThanOrEqual(10);
+      expect(Math.abs(effectiveMulBp(weaponRange, radarRange) - 11000)).toBeLessThanOrEqual(10);
+    }
   });
 });

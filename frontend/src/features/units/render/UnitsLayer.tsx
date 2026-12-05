@@ -16,7 +16,7 @@ import { DenseUnitsChannel, type DenseUnits } from '../protocol';
 import { InstanceWriter } from '../../../render/instance-writer';
 import { OVERLAY_Y } from '../../../render/overlay-elevation';
 import { bindGeometry, useGpuResource } from '../../../render/use-gpu-resource';
-import { terrainY } from '../../../client/world';
+import { airHoverOffset, terrainY } from '../../../client/world';
 import { factionColorHex } from '../../../render/faction-colors';
 import { buildDroneGeometry } from './drone-geometry';
 import { buildRobotGeometry } from './robot-geometry';
@@ -26,7 +26,6 @@ import { renderNowMs } from '../../../client/capture-mode';
 const ATTACH_MATERIAL = 'material';
 const SELECTED_BRIGHTEN = 1.7;
 const UNIT_HEIGHT = 0.6;
-const AIR_HOVER_Y = 2.6;
 const RING_SCALE_THEMED = 1.15;
 const SHADOW_RING_SCALE = 1.05;
 const EMPTY_ENERGY_DIM = 0.42;
@@ -39,6 +38,7 @@ interface UnitsCache {
   prev: Snapshot | null;
   alpha: number;
   selected: ReadonlySet<number> | null;
+  info2d: number;
   info2dOn: boolean;
   localFaction: number | null;
   heights: ArrayLike<number> | null;
@@ -58,6 +58,7 @@ function makeUnitsCache(): UnitsCache {
     prev: null,
     alpha: -1,
     selected: null,
+    info2d: -1,
     info2dOn: false,
     localFaction: null,
     heights: null,
@@ -165,7 +166,7 @@ function updateUnitsFrame(
   syncOpacity(ring, 0.5 * (1 - info2d));
   syncOpacity(shadowDisc, 0.32 * (1 - info2d));
   const info2dOn = info2d >= 0.98;
-  const hoverScale = 1 - info2d * 0.85;
+  const airHoverY = airHoverOffset(info2d);
 
   const latest = interp.update(pair);
   if (latest === null) {
@@ -182,6 +183,7 @@ function updateUnitsFrame(
     cache.latest = null;
     cache.prev = null;
     cache.alpha = -1;
+    cache.info2d = -1;
     cache.groundCount = 0;
     cache.airCount = 0;
     cache.ringCount = 0;
@@ -234,6 +236,7 @@ function updateUnitsFrame(
     cache.prev = pair.previous;
     cache.alpha = 1;
     cache.selected = selected;
+    cache.info2d = info2d;
     cache.info2dOn = info2dOn;
     cache.localFaction = localFaction;
     cache.heights = heights;
@@ -255,6 +258,7 @@ function updateUnitsFrame(
     cache.alpha === 1 &&
     alpha === 1 &&
     cache.selected === selected &&
+    cache.info2d === info2d &&
     cache.info2dOn === info2dOn &&
     cache.localFaction === localFaction &&
     cache.heights === heights &&
@@ -284,7 +288,7 @@ function updateUnitsFrame(
     const radius = radii[kind] ?? 0.35;
     const scale = scales[kind] ?? 1;
     const isAir = isAirByKind[kind] === true;
-    const hoverY = isAir ? AIR_HOVER_Y * hoverScale : 0;
+    const hoverY = isAir ? airHoverY : 0;
 
     const faction = latest.faction[i] ?? 0;
     color.set(factionColorHex(faction, localFaction));
@@ -357,6 +361,7 @@ function updateUnitsFrame(
   cache.prev = pair.previous;
   cache.alpha = alpha;
   cache.selected = selected;
+  cache.info2d = info2d;
   cache.info2dOn = info2dOn;
   cache.localFaction = localFaction;
   cache.heights = heights;

@@ -41,6 +41,8 @@ export interface ResolveStatusScratch {
   removedSlow: Set<number>;
   removedShred: Set<number>;
   pendingTimers: Map<number, PendingTimerState>;
+  pendingSlow: Map<number, number>;
+  pendingShred: Map<number, number>;
 }
 
 export function createResolveStatusScratch(): ResolveStatusScratch {
@@ -48,6 +50,8 @@ export function createResolveStatusScratch(): ResolveStatusScratch {
     removedSlow: new Set(),
     removedShred: new Set(),
     pendingTimers: new Map(),
+    pendingSlow: new Map(),
+    pendingShred: new Map(),
   };
 }
 
@@ -78,17 +82,25 @@ export function applyHitStatus(
     slowUntil = Math.max(slowUntil, until);
     const modVal = -Math.min(10000, Math.max(0, valueBp));
     if (ctx.has(StatusSlowModifier, id) && !scratch.removedSlow.has(id)) {
-      ctx.write(writers.slow).value[id] = modVal;
+      const prevVal = ctx.read(StatusSlowModifier).value[id] ?? 0;
+      ctx.write(writers.slow).value[id] = Math.min(prevVal, modVal);
     } else {
-      ctx.addComponent(writers.slow, handle, { value: modVal });
+      const prevPendingVal = scratch.pendingSlow.get(id);
+      const nextVal = prevPendingVal !== undefined ? Math.min(prevPendingVal, modVal) : modVal;
+      scratch.pendingSlow.set(id, nextVal);
+      ctx.addComponent(writers.slow, handle, { value: nextVal });
     }
   } else {
     shredUntil = Math.max(shredUntil, until);
     const modVal = Math.max(0, valueBp);
     if (ctx.has(StatusArmorShredModifier, id) && !scratch.removedShred.has(id)) {
-      ctx.write(writers.shred).value[id] = modVal;
+      const prevVal = ctx.read(StatusArmorShredModifier).value[id] ?? 0;
+      ctx.write(writers.shred).value[id] = Math.max(prevVal, modVal);
     } else {
-      ctx.addComponent(writers.shred, handle, { value: modVal });
+      const prevPendingVal = scratch.pendingShred.get(id);
+      const nextVal = prevPendingVal !== undefined ? Math.max(prevPendingVal, modVal) : modVal;
+      scratch.pendingShred.set(id, nextVal);
+      ctx.addComponent(writers.shred, handle, { value: nextVal });
     }
   }
 

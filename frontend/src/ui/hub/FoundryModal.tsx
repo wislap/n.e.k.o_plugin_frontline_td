@@ -37,6 +37,13 @@ export function FoundryModal({
 
   useModalFocusTrap({ containerRef: dialogRef, active: true, isTopMost });
 
+  const orderedBranches: string[] = [
+    ...BRANCH_ORDER,
+    ...Array.from(new Set(nodes.map((n) => n.branch))).filter(
+      (branch) => !(BRANCH_ORDER as readonly string[]).includes(branch),
+    ),
+  ];
+
   return (
     <div
       className={styles['backdrop']}
@@ -76,12 +83,14 @@ export function FoundryModal({
         <div className={styles['body']}>
           <p className={styles['subtitle']}>{t('hub.foundry.subtitle')}</p>
           <div className={styles['branchGrid']}>
-            {BRANCH_ORDER.map((branch) => {
+            {orderedBranches.map((branch) => {
               const branchNodes = nodes.filter((n) => n.branch === branch);
               if (branchNodes.length === 0) return null;
               return (
                 <section key={branch} className={styles['branchCard']}>
-                  <h3 className={styles['branchTitle']}>{t(`hub.foundry.branch.${branch}`)}</h3>
+                  <h3 className={styles['branchTitle']}>
+                    {t(`hub.foundry.branch.${branch}`, { defaultValue: branch })}
+                  </h3>
                   <div className={styles['nodeList']}>
                     {branchNodes.map((node) => {
                       const canUnlock = !readOnly && node.status === 'available';

@@ -335,7 +335,14 @@ export function installSquadCommands(
     const liveIds = memberIds(ctx, squad);
     const mover = ctx.read(Mover);
     const first = liveIds[0];
-    const cls = first === undefined ? 0 : (mover.cls[first] ?? 0);
+    let cls = first === undefined ? 0 : (mover.cls[first] ?? 0);
+    for (const id of liveIds) {
+      const mCls = mover.cls[id] ?? 0;
+      if (!deps.terrain.ignoresBlockers(mCls)) {
+        cls = mCls;
+        break;
+      }
+    }
     let tier: ClearanceTier = CLEARANCE_STANDARD;
     for (const id of liveIds) {
       if (clearanceTierForRadius(mover.radius[id] ?? 0) === CLEARANCE_HEAVY) {

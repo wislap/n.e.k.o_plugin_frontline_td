@@ -2,6 +2,14 @@
 import { describe, expect, it } from 'vitest';
 import { toFactionId, toTick, type Snapshot } from '../../../core/index';
 import { loadContent } from '../../../content/index';
+import { useCameraStore } from '../../../client/camera-store';
+import type { CanvasInputEnv } from '../../../client/canvas-input';
+import { useInspectorStore } from '../../../client/inspector-store';
+import { useInteractionStore } from '../../../client/interaction-store';
+import { useSelectionStore } from '../../../client/selection-store';
+import type { SimClient } from '../../../client/sim-client';
+import { useUiStore } from '../../../client/ui-store';
+import { AIR_HOVER_Y, airHoverOffset } from '../../../client/world';
 import {
   RoadWorksChannel,
   SalvageChannel,
@@ -12,7 +20,9 @@ import {
   type ConstructionStructures,
   type RoadWorks,
 } from '../../construction/protocol';
+import { DenseUnitsChannel, type DenseUnits } from '../../units/protocol';
 import { VisionMemoryChannel, type VisionMemory } from '../../vision/protocol';
+import { selectionCanvasIntents } from './canvas-intents';
 import { pickAt, pickSubjectAt } from './pick';
 import { pickSubjectByRay } from './pick-ray';
 
@@ -443,5 +453,201 @@ describe('3D ray-volume picking', () => {
       ownHandle: null,
       subject: { kind: 'paused_placement', draftId: 9 },
     });
+  });
+
+  it('picks hovering air units at airHoverOffset altitude in 3D and compresses altitude in 2D', () => {
+    const heights = new Uint8Array(MAP_DIMS.width * MAP_DIMS.height);
+    const drone = db.units.byId('frontline_td:interceptor_drone');
+    const wasp = db.units.byId('frontline_td:wasp');
+    if (drone === undefined || wasp === undefined) {
+      throw new Error('air units missing');
+    }
+    const denseUnits: DenseUnits = {
+      handles: Float64Array.from([301, 302]),
+      x: Float32Array.from([20, 26]),
+      y: Float32Array.from([20, 20]),
+      kind: Uint16Array.from([drone.index, wasp.index]),
+      faction: Uint16Array.from([OBSERVER, 2]),
+      moving: Uint8Array.from([0, 0]),
+      hpBp: Uint16Array.from([10000, 10000]),
+      energyBp: Uint16Array.from([10000, 10000]),
+    };
+    const snap = snapshot({ [DenseUnitsChannel.id]: denseUnits });
+    const units = new Map([
+      [301, { x: 20, y: 20, faction: OBSERVER }],
+      [302, { x: 26, y: 20, faction: 2 }],
+    ]);
+
+    // 3D ray aimed at hovering drone hull (y = AIR_HOVER_Y + 0.3 = 2.9 at z = 20),
+    // hitting flat ground far behind at z = 14.2 (outside 0.6 ground fallback radius).
+    const airRay = {
+      origin: { x: 20, y: AIR_HOVER_Y + 2.8, z: 25 },
+      dir: { x: 0, y: -2.5, z: -5 },
+    };
+    expect(
+      pickSubjectByRay(
+        db,
+        MAP_DIMS,
+        heights,
+        0.5,
+        airRay,
+        { x: 20, y: 14.2 },
+        snap,
+        OBSERVER,
+        units,
+        0.6,
+        undefined,
+        undefined,
+        0,
+      ),
+    ).toEqual({ ownHandle: 301, subject: { kind: 'own_unit', handle: 301 } });
+
+    // Hostile wasp hovering at x=26 is also picked by its elevated 3D cylinder.
+    const waspRay = {
+      origin: { x: 26, y: AIR_HOVER_Y + 2.8, z: 25 },
+      dir: { x: 0, y: -2.5, z: -5 },
+    };
+    expect(
+      pickSubjectByRay(
+        db,
+        MAP_DIMS,
+        heights,
+        0.5,
+        waspRay,
+        { x: 26, y: 14.2 },
+        snap,
+        OBSERVER,
+        units,
+        0.6,
+        undefined,
+        undefined,
+        0,
+      ),
+    ).toEqual({ ownHandle: null, subject: { kind: 'hostile_unit', handle: 302 } });
+
+    // Same 3D high ray misses when info2d = 1 compresses hover altitude toward the ground.
+    expect(
+      pickSubjectByRay(
+        db,
+        MAP_DIMS,
+        heights,
+        0.5,
+        airRay,
+        { x: 20, y: 14.2 },
+        snap,
+        OBSERVER,
+        units,
+        0.6,
+        undefined,
+        undefined,
+        1,
+      ),
+    ).toEqual({ ownHandle: null, subject: { kind: 'cell', x: 20, y: 14 } });
+
+    // A ray aimed at the compressed info2d=1 altitude hits the drone.
+    const compressedRay = {
+      origin: { x: 20, y: airHoverOffset(1) + 2.8, z: 25 },
+      dir: { x: 0, y: -2.5, z: -5 },
+    };
+    expect(
+      pickSubjectByRay(
+        db,
+        MAP_DIMS,
+        heights,
+        0.5,
+        compressedRay,
+        { x: 20, y: 18.6 },
+        snap,
+        OBSERVER,
+        units,
+        0.6,
+        undefined,
+        undefined,
+        1,
+      ),
+    ).toEqual({ ownHandle: 301, subject: { kind: 'own_unit', handle: 301 } });
+  });
+
+  it('marquee select.box elevates air unit projection by airHoverOffset in 3D and compresses in 2D', () => {
+    const drone = db.units.byId('frontline_td:interceptor_drone');
+    const robot = db.units.byId('frontline_td:robot');
+    if (drone === undefined || robot === undefined) {
+      throw new Error('units missing');
+    }
+    const denseUnits: DenseUnits = {
+      handles: Float64Array.from([401, 402]),
+      x: Float32Array.from([10, 12]),
+      y: Float32Array.from([10, 10]),
+      kind: Uint16Array.from([drone.index, robot.index]),
+      faction: Uint16Array.from([OBSERVER, OBSERVER]),
+      moving: Uint8Array.from([0, 0]),
+      hpBp: Uint16Array.from([10000, 10000]),
+      energyBp: Uint16Array.from([10000, 10000]),
+    };
+    const snap = snapshot({ [DenseUnitsChannel.id]: denseUnits });
+    const selectBoxHandler = selectionCanvasIntents.find((h) => h.kind === 'select.box');
+    if (selectBoxHandler === undefined) {
+      throw new Error('select.box handler missing');
+    }
+
+    const projectedOffsets: { x: number; elevOffset: number }[] = [];
+    const env: CanvasInputEnv = {
+      client: {
+        snapshots: () => ({ latest: snap, previous: null, receivedAt: 0, intervalMs: 50 }),
+      } as unknown as SimClient,
+      db,
+      map: {
+        grid: {
+          width: MAP_DIMS.width,
+          height: MAP_DIMS.height,
+          heights: new Uint8Array(MAP_DIMS.width * MAP_DIMS.height),
+          surfaces: new Uint16Array(MAP_DIMS.width * MAP_DIMS.height),
+          ramps: new Uint8Array(MAP_DIMS.width * MAP_DIMS.height),
+        },
+      } as unknown as CanvasInputEnv['map'],
+      heights: new Uint8Array(MAP_DIMS.width * MAP_DIMS.height),
+      rayAt: () => ({ origin: { x: 0, y: 10, z: 0 }, dir: { x: 0, y: -1, z: 0 } }),
+      groundAt: () => null,
+      // Simulate pitched 3D projection: higher elevation shifts screen Y upward (-20px per unit).
+      project: (x, y, elevOffset = 0) => {
+        projectedOffsets.push({ x, elevOffset });
+        return { x: x * 10, y: y * 10 - elevOffset * 20, inFront: true };
+      },
+    };
+
+    useSelectionStore.getState().clear();
+    useInspectorStore.getState().unpin();
+    useInteractionStore.getState().setMode('command');
+    useCameraStore.getState().reset();
+    useUiStore.getState().setInfo2d(true);
+
+    // Drag marquee over elevated drone screen Y (~42), excluding ground Y (~94).
+    selectBoxHandler.handle(
+      { kind: 'select.box', x0: 90, y0: 30, x1: 130, y1: 60, additive: false },
+      env,
+      100,
+    );
+    expect([...useSelectionStore.getState().selected]).toEqual([401]);
+    expect(projectedOffsets).toEqual([
+      { x: 10, elevOffset: 0.3 + airHoverOffset(0) },
+      { x: 12, elevOffset: 0.3 },
+    ]);
+
+    // In tactical 2D with info2d enabled, air unit projection uses compressed airHoverOffset(1).
+    projectedOffsets.length = 0;
+    useCameraStore.getState().setMode('tactical', false);
+    selectBoxHandler.handle(
+      { kind: 'select.box', x0: 90, y0: 80, x1: 130, y1: 100, additive: false },
+      env,
+      100,
+    );
+    expect([...useSelectionStore.getState().selected]).toEqual([401, 402]);
+    expect(projectedOffsets).toEqual([
+      { x: 10, elevOffset: 0.3 + airHoverOffset(1) },
+      { x: 12, elevOffset: 0.3 },
+    ]);
+
+    useCameraStore.getState().reset();
+    useSelectionStore.getState().clear();
   });
 });
