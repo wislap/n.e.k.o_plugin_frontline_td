@@ -283,6 +283,16 @@ function populateSilhouette(b: MeshBuilder, silhouette: StructureSilhouette): vo
       b.pushCylinderPrism(0.28, 0.16, -0.32, 0.1, 0.08, 0.84, 8, 1.12, 0, 1);
       return;
 
+    case 'refinery_kiln':
+      b.pushBox(0, 0, 0, 0.98, 0.14, 0.94, 0.64, 1);
+      b.pushCylinderPrism(-0.28, 0.14, -0.22, 0.18, 0.15, 0.58, 10, 0.9);
+      b.pushCylinderPrism(0.28, 0.14, -0.22, 0.18, 0.15, 0.58, 10, 0.9);
+      b.pushBox(0, 0.14, 0.16, 0.84, 0.42, 0.44, 0.96);
+      b.pushBox(0, 0.56, 0.16, 0.52, 0.16, 0.28, 1.1, 2);
+      b.pushBox(0, 0.72, 0.16, 0.26, 0.08, 0.16, 1.15, 3);
+      b.pushCylinderPrism(0, 0.14, -0.32, 0.11, 0.08, 0.84, 8, 1.12, 0, 1);
+      return;
+
     case 'turret_mount':
       b.pushCylinderPrism(0, 0, 0, 0.48, 0.42, 0.22, 8, 0.66, Math.PI / 8, 1);
       b.pushCylinderPrism(0, 0.22, 0, 0.34, 0.3, 0.36, 10, 0.94);

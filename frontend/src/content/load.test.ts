@@ -110,6 +110,9 @@ describe('loadContent', () => {
     expect(db.structures.byId('frontline_td:miner')?.build?.category).toBe('production');
     expect(db.structures.byId('frontline_td:power_plant')?.build?.category).toBe('production');
     expect(db.structures.byId('frontline_td:ammo_factory')?.build?.category).toBe('production');
+    const refinery = db.structures.byId('frontline_td:refinery');
+    expect(refinery?.build?.category).toBe('production');
+    expect(refinery?.requiresUnlock).toBeUndefined();
     expect(db.structures.byId('frontline_td:turret')?.build?.category).toBe('military');
     expect(db.structures.byId('frontline_td:robot_factory')?.build?.category).toBe('military');
 

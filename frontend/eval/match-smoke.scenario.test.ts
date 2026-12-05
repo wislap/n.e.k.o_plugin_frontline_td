@@ -24,10 +24,10 @@ const TICKS = 6000; // 5 minutes
 const SAMPLE_EVERY = 20; // 1 s
 const RESUPPLY_LIMIT = 120 * TPS; // continuous resupplying budget
 
-// Golden hash (updated: ADR 0074 + ADR 0075 — air movement class index shift,
-// base-pack unit/structure registry expansion, and turret.targetDomains = 'ground'):
+// Golden hash (updated for frontline_td:refinery base-pack structure registry
+// expansion, which shifts alphabetically indexed structure kind IDs):
 // rule/content changes may legitimately change it — update with reason.
-const GOLDEN_HASH = 'b332c75ab4a127e1';
+const GOLDEN_HASH = '603b1986293d87e1';
 
 describe('match smoke (proto_01, balanced bot vs director)', () => {
   it('plays 5 minutes: hash golden, waves launch, sane unit state', () => {

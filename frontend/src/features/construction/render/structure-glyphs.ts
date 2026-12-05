@@ -158,6 +158,29 @@ function drawGlyphSymbol(ctx: CanvasRenderingContext2D, glyph: ActiveGlyph): voi
       return;
     }
 
+    case 'ingot_hex': {
+      ctx.lineWidth = 3.2;
+      ctx.beginPath();
+      for (let i = 0; i < 6; i++) {
+        const angle = (Math.PI / 3) * i;
+        const px = CENTER + Math.cos(angle) * 14;
+        const py = CENTER + Math.sin(angle) * 14;
+        if (i === 0) {
+          ctx.moveTo(px, py);
+        } else {
+          ctx.lineTo(px, py);
+        }
+      }
+      ctx.closePath();
+      ctx.stroke();
+      ctx.lineWidth = 4.2;
+      ctx.beginPath();
+      ctx.moveTo(24, CENTER);
+      ctx.lineTo(40, CENTER);
+      ctx.stroke();
+      return;
+    }
+
     case 'reticle': {
       ctx.lineWidth = 3.2;
       ctx.beginPath();

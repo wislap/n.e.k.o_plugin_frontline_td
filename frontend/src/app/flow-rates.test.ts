@@ -247,4 +247,37 @@ describe('sim-side economic flow rates (full assault match)', () => {
     }
     expect(maxEnergyCons).toBeGreaterThanOrEqual(2000); // 1200 robots + 833 factory = 2033
   });
+
+  it('counts an operational material refinery toward material production and ore/energy consumption', () => {
+    const ctx = openSector(contentId('frontline_td:sector_proto_01'), false);
+    const { sim, db, map, ore, material, energy, net } = ctx;
+    const startPt = must(map.points['player_start'], 'player_start');
+    const refineryKind = must(db.structures.byId('frontline_td:refinery'), 'refinery').index;
+
+    sim.step();
+    expect(placeNearStart(ctx, 'frontline_td:refinery', startPt.x, startPt.y)).toBe(true);
+
+    let refineryDone = false;
+    for (let t = 0; t < 1000 && !refineryDone; t++) {
+      sim.step();
+      const structs = readChannel(sim.snapshot(PLAYER), StructuresChannel);
+      refineryDone = [...(structs?.kind ?? [])].some(
+        (k, i) => k === refineryKind && structs?.state[i] === STATE_OPERATIONAL,
+      );
+    }
+    expect(refineryDone).toBe(true);
+
+    let sawRefining = false;
+    for (let t = 0; t < 120; t++) {
+      sim.step();
+      const n = net();
+      if ((n.prodRate[material] ?? 0) === 1500) {
+        sawRefining = true;
+        expect(n.consRate[ore]).toBe(1500); // main_base (1000) + refinery (500)
+        expect(n.consRate[energy]).toBe(1450); // 24 robots (1200) + refinery (250)
+        break;
+      }
+    }
+    expect(sawRefining).toBe(true);
+  });
 });

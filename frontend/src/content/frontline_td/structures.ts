@@ -561,4 +561,42 @@ export const structures = [
       ],
     },
   },
+  {
+    id: contentId('frontline_td:refinery'),
+    vision: 4,
+    footprint: { w: 3, h: 3 },
+    visual: { height: 1.35, silhouette: 'refinery_kiln', glyph: 'ingot_hex' },
+    hp: 250,
+    build: {
+      cost: { 'frontline_td:material': 35 },
+      time: 9,
+      demolishTime: 3,
+      salvageBp: 5000,
+      category: 'production',
+    },
+    stores: [
+      {
+        cargo: contentId('frontline_td:ore'),
+        capacity: 12,
+        class: 'production',
+      },
+      {
+        cargo: contentId('frontline_td:energy'),
+        capacity: 10,
+        class: 'production',
+      },
+      {
+        cargo: contentId('frontline_td:material'),
+        capacity: 20,
+        class: 'production',
+        export: true,
+      },
+    ],
+    // 1 ore + 0.5 energy -> 1 material every 2 s (+0.5 material/s).
+    producer: {
+      inputs: { 'frontline_td:ore': 1, 'frontline_td:energy': 0.5 },
+      outputs: { 'frontline_td:material': 1 },
+      time: 2,
+    },
+  },
 ] as const;
