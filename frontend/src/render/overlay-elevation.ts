@@ -9,8 +9,12 @@ export const OVERLAY_Y = {
   // Unit selection rings & logistics overlay links.
   unitRing: 0.095,
   logisticsLink: 0.095,
-  // Move command ripple marker.
+  // Move command click confirmation ripple marker.
   moveMarker: 0.095,
+  // Squad & loose-unit command prediction overlays (swath -> ribbon -> nodes/ghosts).
+  commandSwath: 0.098,
+  commandRibbon: 0.112,
+  commandNode: 0.122,
   // Ghost placement preview rings (disc -> service -> connect/links -> weapon)
   // separated by >= 0.015 to avoid telephoto depth fighting.
   ghostServiceDisc: 0.095,
