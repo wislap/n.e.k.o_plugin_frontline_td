@@ -138,10 +138,11 @@
 /* Anchored from top so expanding inline confirm drawers never shifts the header upward. */
 .pauseFloat {
   position: fixed;
-  left: 44px;
-  top: max(28px, calc(50vh - 172px));
-  width: min(300px, calc(100vw - 88px));
-  max-height: calc(100vh - 56px);
+  left: 38px;
+  top: max(22px, calc(50vh - 178px));
+  width: min(312px, calc(100vw - 76px));
+  max-height: calc(100vh - 44px);
+  padding: 6px;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
