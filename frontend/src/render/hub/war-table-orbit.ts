@@ -71,9 +71,6 @@ export function stepWarTableOrbit(
       azimuth += clampDelta(velocity * safeDt, WT_MAX_DRAG_STEP_RAD);
       velocity *= Math.exp(-safeDt * 6.5);
       if (Math.abs(velocity) <= 0.002) velocity = 0;
-    } else if (input.mode === 'galaxy' && !input.hasHover) {
-      // Gentle living orrery drift when inspecting the star system hands-off
-      azimuth += safeDt * 0.055;
     }
   }
 

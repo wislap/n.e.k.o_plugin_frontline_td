@@ -36,7 +36,7 @@ describe('war-table-orbit', () => {
     expect(Math.abs(pose0.position[1] - pose180.position[1])).toBeLessThan(1e-6);
   });
 
-  it('rotates gently hands-off in galaxy mode and turns via shortest arc to targetAzimuth', () => {
+  it('keeps camera steady hands-off in galaxy mode and turns via shortest arc to targetAzimuth', () => {
     const idle = stepWarTableOrbit(
       {
         mode: 'galaxy',
@@ -50,7 +50,7 @@ describe('war-table-orbit', () => {
       },
       1.0,
     );
-    expect(idle.azimuth).toBeGreaterThan(0.04);
+    expect(idle.azimuth).toBe(0);
 
     const aimed = stepWarTableOrbit(
       {

@@ -872,19 +872,28 @@ test('War Table hierarchy: Roam hides right briefing, Contracts Esc/Close stays 
   await expect(contractsModal).toHaveCount(0);
   await expect(page.getByTestId('wt-mode-galaxy')).toBeVisible();
 
-  // Switching to Tactical mode, selecting POI + exiting to Roam, and pressing E remembers Tactical mode.
+  // Switching to Tactical mode, exiting via button to Roam, and pressing E remembers Tactical mode.
   await page.getByTestId('wt-mode-tactical').click();
   await expect(page.getByTestId('wt-mode-tactical')).toHaveAttribute('aria-pressed', 'true');
   await page.getByTestId('wt-layer-threat').click();
   await expect(page.getByTestId('wt-layer-threat')).toHaveAttribute('aria-pressed', 'true');
 
-  await page.keyboard.press('Escape');
+  await page.getByTestId('hub-exit-focus-btn').click();
   await expect(page.getByTestId('wt-mode-tactical')).toHaveCount(0);
   await expect(page.getByTestId('hub-interact-prompt')).toBeVisible();
 
   await page.keyboard.press('KeyE');
   await expect(page.getByTestId('wt-mode-tactical')).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByTestId('wt-layer-threat')).toHaveAttribute('aria-pressed', 'true');
+
+  // Escape steps back strictly 1 level at a time: Tactical -> Galaxy -> Free Roam.
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('wt-mode-galaxy')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByTestId('war-table-focus-hud')).toBeVisible();
+
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('war-table-focus-hud')).toHaveCount(0);
+  await expect(page.getByTestId('hub-interact-prompt')).toBeVisible();
 
   expect(failures).toEqual([]);
 });

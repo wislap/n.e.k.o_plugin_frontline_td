@@ -119,7 +119,7 @@ export function stepWarTableFrame(
     timeSec,
     dt,
     wt.orbitAzimuth,
-    inFocus,
+    inFocus && isTactical,
     canDeploy,
     wt.deployHovered,
     wt.deployPressedAtMs,
@@ -149,9 +149,10 @@ export function bindWarTablePointerHandlers(
     raycaster.setFromCamera(ndc, cam);
 
     const wt = useWarTableStore.getState();
-    const targets: THREE.Object3D[] = [systems.deployPad.getHitMesh()];
-    if (wt.mode === 'galaxy') targets.push(...systems.galaxy.getRaycastTargets());
-    else targets.push(...systems.holo.getRaycastTargets());
+    const targets: THREE.Object3D[] =
+      wt.mode === 'galaxy'
+        ? [...systems.galaxy.getRaycastTargets()]
+        : [systems.deployPad.getHitMesh(), ...systems.holo.getRaycastTargets()];
 
     const hits = raycaster.intersectObjects(targets, false);
     const first = hits[0];

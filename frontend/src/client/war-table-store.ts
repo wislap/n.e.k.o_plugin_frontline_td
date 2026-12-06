@@ -7,14 +7,18 @@ import type { ContentId } from '../core/index';
 interface WarTableKpiBrief {
   readonly id: ContentId;
   readonly titleKey: string;
+  readonly descKey: string;
+  readonly threshold: number;
   readonly rewardCredits: number;
   readonly rewardResearch: number;
+  readonly rewardPractice: number;
 }
 
 export interface WarTableProjectBrief {
   readonly projectId: ContentId;
   readonly titleKey: string;
   readonly conqueredCount: number;
+  readonly totalSectors: number;
   readonly kpis: readonly WarTableKpiBrief[];
 }
 

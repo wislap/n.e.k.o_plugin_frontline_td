@@ -271,6 +271,10 @@ export function useStationOverlaySync(
         wt.selectPoi(null);
         return true;
       }
+      if (wt.mode === 'tactical') {
+        wt.setMode('galaxy');
+        return true;
+      }
       useHubStageStore.getState().setActiveStation(null);
       return true;
     });
