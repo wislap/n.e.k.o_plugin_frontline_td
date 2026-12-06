@@ -11,15 +11,28 @@
 }
 
 .dialog {
-  width: min(720px, 100%);
+  --radius-panel: var(--radius-fui);
+  --radius-btn: var(--radius-fui);
+  --mode-accent: var(--hub-cyan-accent);
+  --mode-accent-dim: var(--hub-cyan-dim);
+  --mode-accent-glow: var(--hub-cyan-glow);
+  --border-subtle: var(--hub-hud-border);
+  --border-strong: var(--hub-hud-border-strong);
+  --surface-elevated: var(--hub-fui-surface-strong);
+  --surface-panel: var(--hub-fui-surface);
+  --surface-inset: var(--hub-fui-inset);
+  width: min(740px, 100%);
   max-height: calc(100vh - 32px);
   display: flex;
   flex-direction: column;
-  border-radius: var(--radius-panel);
-  border: 1px solid var(--border-strong);
-  background: var(--surface-elevated);
+  border-radius: var(--radius-fui);
+  border: 1px solid var(--hub-hud-border-strong);
+  border-left: 4px solid var(--hub-cyan-accent);
+  background: var(--hub-fui-surface-strong);
   box-shadow: var(--shadow-elevated);
+  clip-path: polygon(0 0, calc(100% - 16px) 0, 100% 16px, 100% 100%, 0 100%);
   color: var(--text-primary);
+  font-family: var(--font-sans);
   overflow: hidden;
 }
 
@@ -28,8 +41,8 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--space-2);
-  padding: 16px 20px;
-  border-bottom: 1px solid var(--border-subtle);
+  padding: 15px 20px;
+  border-bottom: 1px solid var(--hub-hud-border);
 }
 
 .titleGroup {
@@ -40,17 +53,20 @@
 
 .title {
   margin: 0;
-  font-size: 17px;
+  font-family: var(--font-sans);
+  font-size: var(--hub-text-lg);
   font-weight: 700;
+  letter-spacing: 0.03em;
+  color: var(--title-ink);
 }
 
 .noopBadge {
   padding: 2px 8px;
-  border-radius: var(--radius-btn);
+  border-radius: var(--radius-fui);
   background: var(--semantic-warn-dim);
   border: 1px solid var(--semantic-warn-glow);
   color: var(--semantic-warn-text);
-  font-size: var(--text-xs);
+  font-size: var(--hub-text-xs);
   font-weight: 600;
 }
 
@@ -59,38 +75,38 @@
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
-  padding: 14px 20px;
-  border-bottom: 1px solid var(--border-subtle);
-  background: var(--surface-inset);
+  padding: 13px 20px;
+  border-bottom: 1px solid var(--hub-hud-border);
+  background: var(--hub-fui-inset);
 }
 
 .input {
   flex: 1 1 200px;
   min-width: 0;
-  height: 32px;
+  height: 34px;
   padding: 0 10px;
-  border-radius: var(--radius-panel);
-  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-fui);
+  border: 1px solid var(--hub-hud-border);
   background: var(--surface-bg);
   color: var(--text-primary);
   font-family: var(--font-sans);
-  font-size: var(--text-base);
+  font-size: var(--hub-text-sm);
 }
 
 .input:focus {
-  outline: 2px solid var(--mode-accent);
+  outline: 2px solid var(--hub-cyan-accent);
   outline-offset: 1px;
 }
 
 .sandboxBtn {
-  height: 32px;
-  padding: 0 12px;
-  border-radius: var(--radius-btn);
-  border: 1px solid var(--mode-accent);
-  background: var(--mode-accent-dim);
-  color: var(--mode-accent);
+  height: 34px;
+  padding: 0 13px;
+  border-radius: var(--radius-fui);
+  border: 1px solid var(--hub-cyan-accent);
+  background: var(--hub-cyan-dim);
+  color: var(--hub-cyan-accent);
   font-family: var(--font-sans);
-  font-size: var(--text-sm);
+  font-size: var(--hub-text-sm);
   font-weight: 700;
   cursor: pointer;
 }
@@ -103,7 +119,7 @@
 .errorText {
   width: 100%;
   margin: 0;
-  font-size: var(--text-sm);
+  font-size: var(--hub-text-sm);
   color: var(--semantic-danger-text);
 }
 
@@ -120,15 +136,15 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
-  padding: var(--space-3);
-  border-radius: var(--radius-panel);
-  border: 1px solid var(--border-subtle);
-  background: var(--surface-inset);
+  padding: 12px 14px;
+  border-radius: var(--radius-fui);
+  border: 1px solid var(--hub-hud-border);
+  background: var(--hub-fui-inset);
 }
 
 .slotCardActive {
-  border-color: var(--mode-accent);
-  background: var(--surface-panel);
+  border-color: var(--hub-cyan-accent);
+  background: var(--hub-fui-surface);
 }
 
 .slotTop {
@@ -142,7 +158,7 @@
 .slotMeta {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
   min-width: 0;
 }
 
@@ -154,20 +170,20 @@
 }
 
 .slotName {
-  font-size: var(--text-md);
+  font-size: var(--hub-text-md);
   font-weight: 700;
-  color: var(--text-primary);
+  color: var(--title-ink);
   overflow-wrap: anywhere;
 }
 
 .corruptedTag,
 .readonlyTag {
-  padding: 1px 7px;
-  border-radius: var(--radius-btn);
+  padding: 2px 7px;
+  border-radius: var(--radius-fui);
   background: var(--semantic-danger-dim);
   border: 1px solid var(--semantic-danger-glow);
   color: var(--semantic-danger-text);
-  font-size: var(--text-xs);
+  font-size: var(--hub-text-xs);
   font-weight: 700;
 }
 
@@ -176,19 +192,20 @@
 }
 
 .activeTag {
-  padding: 1px 7px;
-  border-radius: var(--radius-btn);
-  background: var(--mode-accent-dim);
-  border: 1px solid var(--mode-accent);
-  color: var(--mode-accent);
-  font-size: var(--text-xs);
+  padding: 2px 8px;
+  border-radius: var(--radius-fui);
+  background: var(--hub-cyan-dim);
+  border: 1px solid var(--hub-cyan-accent);
+  color: var(--hub-cyan-accent);
+  font-size: var(--hub-text-xs);
   font-weight: 700;
 }
 
 .slotSub {
-  font-family: var(--font-mono);
-  font-size: var(--text-xs);
-  color: var(--text-muted);
+  font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--hub-text-xs);
+  color: var(--hub-label-muted);
 }
 
 .slotActions {
@@ -204,21 +221,21 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--space-2);
-  padding: 8px 10px;
-  border-radius: var(--radius-panel);
+  padding: 9px 11px;
+  border-radius: var(--radius-fui);
   border: 1px solid var(--semantic-danger-glow);
   background: var(--semantic-danger-dim);
-  font-size: var(--text-sm);
+  font-size: var(--hub-text-sm);
   color: var(--semantic-danger-text);
 }
 
 .storageErrorAlert {
   margin: 12px 20px 0;
-  padding: 8px 12px;
-  border-radius: var(--radius-panel);
+  padding: 9px 12px;
+  border-radius: var(--radius-fui);
   border: 1px solid var(--semantic-danger-glow);
   background: var(--semantic-danger-dim);
-  font-size: var(--text-sm);
+  font-size: var(--hub-text-sm);
   font-weight: 600;
   color: var(--semantic-danger-text);
 }
@@ -242,7 +259,7 @@
   gap: var(--space-2);
   margin-top: var(--space-1);
   padding-top: var(--space-2);
-  border-top: 1px solid var(--border-subtle);
+  border-top: 1px solid var(--hub-hud-border);
 }
 
 .backupRow {
@@ -251,10 +268,10 @@
   justify-content: space-between;
   gap: var(--space-2);
   flex-wrap: wrap;
-  padding: 6px 8px;
-  border-radius: var(--radius-panel);
+  padding: 7px 10px;
+  border-radius: var(--radius-fui);
   background: var(--surface-bg);
-  font-size: var(--text-sm);
+  font-size: var(--hub-text-sm);
 }
 
 .backupInfo {
@@ -262,21 +279,22 @@
   align-items: center;
   gap: var(--space-2);
   flex-wrap: wrap;
-  font-family: var(--font-mono);
-  font-size: var(--text-xs);
+  font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--hub-text-xs);
   color: var(--text-secondary);
 }
 
 .reasonBadge {
-  padding: 1px 6px;
-  border-radius: var(--radius-btn);
-  border: 1px solid var(--border-subtle);
-  background: var(--surface-elevated);
+  padding: 1px 7px;
+  border-radius: var(--radius-fui);
+  border: 1px solid var(--hub-hud-border);
+  background: var(--hub-fui-surface);
   color: var(--text-primary);
 }
 
 .empty {
   margin: 0;
-  color: var(--text-muted);
-  font-size: var(--text-sm);
+  color: var(--hub-label-muted);
+  font-size: var(--hub-text-sm);
 }

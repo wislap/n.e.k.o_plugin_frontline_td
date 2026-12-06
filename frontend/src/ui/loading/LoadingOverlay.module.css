@@ -1,0 +1,261 @@
+/* Full-screen U1 Aerospace Swiss-FUI Loading Overlay for Cold Boot & Battle Deploy. */
+@keyframes loadingPulse {
+  0%,
+  100% {
+    opacity: 0.72;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes loadingOverlayEnter {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.overlay {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-loading);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background-color: var(--loading-backdrop);
+  background-image:
+    radial-gradient(circle at 50% 42%, var(--loading-backdrop-radial) 0%, transparent 66%),
+    linear-gradient(var(--hub-grid-line) 1px, transparent 1px),
+    linear-gradient(90deg, var(--hub-grid-line) 1px, transparent 1px);
+  background-size:
+    100% 100%,
+    56px 56px,
+    56px 56px;
+  color: var(--title-ink);
+  font-family: var(--font-sans);
+  pointer-events: auto;
+  opacity: 1;
+  transition: opacity 220ms var(--ease-snap);
+}
+
+.overlay::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: repeating-linear-gradient(
+    to bottom,
+    transparent 0px,
+    transparent 3px,
+    var(--loading-scanline) 3px,
+    var(--loading-scanline) 4px
+  );
+}
+
+.exiting {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.deferredEnter {
+  animation: loadingOverlayEnter 180ms var(--ease-snap) both;
+}
+
+.fastExiting {
+  opacity: 0;
+  pointer-events: none;
+  transition: none;
+}
+
+.card {
+  position: relative;
+  z-index: 1;
+  width: min(560px, 100%);
+  padding: 28px 30px 24px;
+  border-radius: var(--radius-fui);
+  border: 1px solid var(--hub-hud-border);
+  border-left: 4px solid var(--hub-cyan-accent);
+  background: var(--hub-fui-surface-strong);
+  box-shadow:
+    inset 0 0 0 1px var(--hub-fui-cta-inset),
+    var(--shadow-elevated);
+  clip-path: polygon(0 0, calc(100% - 18px) 0, 100% 18px, 100% 100%, 0 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.kickerRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.kickerDot {
+  width: 7px;
+  height: 7px;
+  flex-shrink: 0;
+  background: var(--hub-cyan-accent);
+  box-shadow: 0 0 10px var(--hub-cyan-accent);
+  animation: loadingPulse 1.4s ease-in-out infinite;
+}
+
+.kicker {
+  font-family: var(--font-mono);
+  font-size: var(--hub-text-xs);
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  color: var(--hub-kicker-ink);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.badge {
+  margin-left: auto;
+  flex-shrink: 0;
+  padding: 2px 8px;
+  border-radius: var(--radius-fui);
+  background: var(--title-cta-chip-bg);
+  color: var(--title-cta-chip-ink);
+  font-family: var(--font-mono);
+  font-size: var(--hub-text-2xs);
+  font-weight: 700;
+  letter-spacing: 0.12em;
+}
+
+.title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: clamp(22px, 3vw, 28px);
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  line-height: 1.15;
+  color: var(--title-ink);
+}
+
+.progressSection {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.stageRow {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.stageText {
+  margin: 0;
+  font-size: var(--hub-text-sm);
+  font-weight: 500;
+  color: var(--hub-desc-ink);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pctText {
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-size: var(--hub-text-md);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.08em;
+  color: var(--hub-cyan-accent);
+}
+
+.track {
+  position: relative;
+  width: 100%;
+  height: 10px;
+  border-radius: var(--radius-fui);
+  border: 1px solid var(--loading-track-border);
+  background: var(--loading-track-bg);
+  overflow: hidden;
+}
+
+.fill {
+  position: relative;
+  height: 100%;
+  background: linear-gradient(90deg, var(--loading-fill-start) 0%, var(--loading-fill-end) 100%);
+  box-shadow: 0 0 12px var(--loading-fill-glow);
+  transition: width 140ms var(--ease-snap);
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 4px;
+  border-top: 1px solid var(--hub-hud-border);
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: var(--radius-fui);
+  border: 1px solid var(--hub-hud-border);
+  background: var(--hub-fui-inset);
+  font-family: var(--font-mono);
+  font-size: var(--hub-text-2xs);
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: var(--hub-label-muted);
+}
+
+.chipDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--hub-label-muted);
+}
+
+.chipActive {
+  border-color: var(--hub-hud-border-strong);
+  color: var(--hub-kicker-ink);
+}
+
+.chipActive .chipDot {
+  background: var(--hub-cyan-accent);
+  box-shadow: 0 0 8px var(--hub-cyan-accent);
+}
+
+.chipDone {
+  border-color: var(--semantic-ok-glow);
+  color: var(--text-primary);
+}
+
+.chipDone .chipDot {
+  background: var(--semantic-ok);
+}
+
+.chipDegraded {
+  border-color: var(--semantic-warn-glow);
+  color: var(--semantic-warn-text);
+}
+
+.chipDegraded .chipDot {
+  background: var(--semantic-warn);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .overlay,
+  .fill {
+    transition: none;
+  }
+  .deferredEnter,
+  .kickerDot {
+    animation: none;
+  }
+}

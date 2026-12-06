@@ -587,6 +587,14 @@ export function buildHubTerrainData(
   readonly height: number;
   readonly positions: Float32Array;
   readonly indices: Uint32Array;
+  readonly heights: Uint8Array;
+  readonly ramps: Uint8Array;
+  readonly surfaces: Uint8Array;
+  readonly markers: readonly {
+    readonly x: number;
+    readonly y: number;
+    readonly kind: 'hq' | 'enemy' | 'outpost' | 'rally' | 'ruin';
+  }[];
 } | null {
   const scenarioId = selectedScenarioId ?? fallbackScenarioId;
   const scenario =
@@ -594,9 +602,50 @@ export function buildHubTerrainData(
     metaCatalog.scenarios.list[0];
   const map = scenario !== undefined ? simDb.maps.byId(scenario.mapId) : undefined;
   if (map === undefined) return null;
-  const { width, height, heights, ramps } = map.grid;
+  const { width, height, heights, ramps, surfaces: rawSurfaces } = map.grid;
   const geo = buildTerrainGeometry(width, height, heights, ramps);
-  return { width, height, positions: geo.positions, indices: geo.indices };
+
+  const surfaces = new Uint8Array(width * height);
+  for (let i = 0; i < rawSurfaces.length; i += 1) {
+    const surfaceDef = simDb.surfaces.byIndex(rawSurfaces[i] ?? 0);
+    const visual = surfaceDef?.visual;
+    if (visual === 'deep_water') surfaces[i] = 1;
+    else if (visual === 'shallow_water') surfaces[i] = 2;
+    else if (visual === 'forest') surfaces[i] = 3;
+    else if (visual === 'rock') surfaces[i] = 4;
+    else if (visual === 'ore' || surfaceDef?.deposit !== undefined) surfaces[i] = 5;
+    else surfaces[i] = 0;
+  }
+
+  const markers: {
+    readonly x: number;
+    readonly y: number;
+    readonly kind: 'hq' | 'enemy' | 'outpost' | 'rally' | 'ruin';
+  }[] = [];
+  for (const [name, pt] of Object.entries(map.points)) {
+    if (name === 'player_start') {
+      markers.push({ x: pt.x, y: pt.y, kind: 'hq' });
+    } else if (name === 'enemy_rally') {
+      markers.push({ x: pt.x, y: pt.y, kind: 'rally' });
+    } else if (name.startsWith('enemy_')) {
+      markers.push({ x: pt.x, y: pt.y, kind: 'enemy' });
+    } else if (name.startsWith('outpost_')) {
+      markers.push({ x: pt.x, y: pt.y, kind: 'outpost' });
+    } else if (name.startsWith('ruin_')) {
+      markers.push({ x: pt.x, y: pt.y, kind: 'ruin' });
+    }
+  }
+
+  return {
+    width,
+    height,
+    positions: geo.positions,
+    indices: geo.indices,
+    heights,
+    ramps,
+    surfaces,
+    markers,
+  };
 }
 
 export function countEquippedCorps(groups: readonly HubDoctrineGroupView[]): {

@@ -18,13 +18,13 @@ function allFinite(vec: readonly [number, number, number]): boolean {
 }
 
 describe('room-layout', () => {
-  it('defines the 16m x 12m x 4.6m command bridge bounds', () => {
-    expect(ROOM_WIDTH).toBe(16);
-    expect(ROOM_DEPTH).toBe(12);
-    expect(ROOM_HEIGHT).toBe(4.6);
-    expect(ROOM_BOUNDS.maxX - ROOM_BOUNDS.minX).toBe(16);
-    expect(ROOM_BOUNDS.maxZ - ROOM_BOUNDS.minZ).toBe(12);
-    expect(WAR_TABLE_CENTER).toEqual([0, 1.05, 0]);
+  it('defines the 22m x 16m x 5.6m orbital command bridge bounds', () => {
+    expect(ROOM_WIDTH).toBe(22);
+    expect(ROOM_DEPTH).toBe(16);
+    expect(ROOM_HEIGHT).toBe(5.6);
+    expect(ROOM_BOUNDS.maxX - ROOM_BOUNDS.minX).toBe(22);
+    expect(ROOM_BOUNDS.maxZ - ROOM_BOUNDS.minZ).toBe(16);
+    expect(WAR_TABLE_CENTER).toEqual([0, 1.04, -1.1]);
   });
 
   it('places DEFAULT_AVATAR_SPAWN inside ROOM_BOUNDS and clear of ROOM_OBSTACLES', () => {

@@ -35,6 +35,7 @@ const VRMA_CLIP_URLS = {
 const VRM_UPDATE_MAX_DELTA_SEC = 0.05;
 const MTOON_OUTLINE_SCREEN_FACTOR = 0.004;
 const SPRING_COLLIDER_RADIUS_SCALE = 0.5;
+const V1_BRIDGE_RIM_COLOR = new THREE.Color('#ffbf75');
 
 const compensatedColliders = new WeakSet();
 
@@ -52,14 +53,16 @@ function normalizeMaterialOutline(material: unknown): void {
   if (!(material instanceof MToonMaterial)) {
     return;
   }
+  material.parametricRimColorFactor.copy(V1_BRIDGE_RIM_COLOR);
+  material.parametricRimFresnelPowerFactor = 4.4;
+  material.parametricRimLiftFactor = 0.018;
   const hasOutline =
     material.outlineWidthFactor > 0 &&
     material.outlineWidthMode !== MToonMaterialOutlineWidthMode.None;
-  if (!hasOutline) {
-    return;
+  if (hasOutline) {
+    material.outlineWidthMode = MToonMaterialOutlineWidthMode.ScreenCoordinates;
+    material.outlineWidthFactor = MTOON_OUTLINE_SCREEN_FACTOR;
   }
-  material.outlineWidthMode = MToonMaterialOutlineWidthMode.ScreenCoordinates;
-  material.outlineWidthFactor = MTOON_OUTLINE_SCREEN_FACTOR;
   material.needsUpdate = true;
 }
 

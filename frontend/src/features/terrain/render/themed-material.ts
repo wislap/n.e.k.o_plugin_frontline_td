@@ -42,6 +42,7 @@ export interface ThemedTerrainUniforms {
   gridOverlayOpacity: { value: number };
   depositHighlight: { value: number };
   materialize: { value: number };
+  materializeOrigin: { value: THREE.Vector2 };
 }
 
 export function createThemedTerrainMaterial(
@@ -54,6 +55,7 @@ export function createThemedTerrainMaterial(
     gridOverlayOpacity: { value: 0 },
     depositHighlight: { value: 0 },
     materialize: { value: 1 },
+    materializeOrigin: { value: new THREE.Vector2(params.mapWidth * 0.5, params.mapHeight * 0.5) },
   };
   const haze = params.hazeFade;
   const mat = new THREE.MeshStandardMaterial({
@@ -97,6 +99,7 @@ export function createThemedTerrainMaterial(
     shader.uniforms['uDepositOn'] = { value: params.depositMap === undefined ? 0 : 1 };
     shader.uniforms['uDepositHighlight'] = uniforms.depositHighlight;
     shader.uniforms['uMaterialize'] = uniforms.materialize;
+    shader.uniforms['uMaterializeOrigin'] = uniforms.materializeOrigin;
     shader.uniforms['uOreApronColor'] = { value: new THREE.Color('#7b7966') };
     shader.uniforms['uOreBedColor'] = { value: new THREE.Color('#585548') };
     shader.uniforms['uOreVeinColor'] = { value: new THREE.Color('#b87828') };
@@ -151,6 +154,7 @@ export function createThemedTerrainMaterial(
         uniform float uDepositOn;
         uniform float uDepositHighlight;
         uniform float uMaterialize;
+        uniform vec2 uMaterializeOrigin;
         uniform vec3 uOreApronColor;
         uniform vec3 uOreBedColor;
         uniform vec3 uOreVeinColor;
@@ -364,19 +368,27 @@ export function createThemedTerrainMaterial(
           gl_FragColor.rgb = mix(gl_FragColor.rgb, vec3(0.55, 0.78, 0.96), gridAlpha);
         }
         if (uMaterialize < 0.999) {
-          vec2 matCenter = uMapSize * 0.5;
+          vec2 matCenter = uMaterializeOrigin;
           float matDist = length(vTerWorld.xz - matCenter);
-          float matMaxR = length(uMapSize) * 0.72;
+          float matMaxR = max(44.0, length(uMapSize) * 0.68);
           float matFront = uMaterialize * matMaxR;
-          float matBand = max(2.8, matMaxR * 0.065);
-          float matReveal = 1.0 - smoothstep(matFront - matBand * 0.4, matFront + matBand * 0.2, matDist);
-          float matRingArg = (matDist - matFront) / (matBand * 0.45);
+          float matBand = max(2.4, matMaxR * 0.055);
+          float matReveal = 1.0 - smoothstep(matFront - matBand * 0.35, matFront + matBand * 0.18, matDist);
+          float matRingArg = (matDist - matFront) / (matBand * 0.34);
           float matRing = exp(-(matRingArg * matRingArg));
+          float matTrailArg = max(0.0, matFront - matDist) / (matBand * 1.45);
+          float matTrail = step(matDist, matFront) * exp(-(matTrailArg * matTrailArg));
           float matGrid = ftdGridLine(vTerWorld.xz);
-          vec3 matPreCol = mix(vec3(0.03, 0.08, 0.13), vec3(0.12, 0.52, 0.70), matGrid * 0.45);
+          float matRelief = clamp(vTerWorld.y * 0.06, 0.0, 0.22);
+          vec3 matPreCol = mix(
+            vec3(0.02 + matRelief * 0.14, 0.06 + matRelief * 0.45, 0.11 + matRelief * 0.65),
+            vec3(0.16, 0.62, 0.84),
+            matGrid * 0.56
+          );
           float matFade = 1.0 - smoothstep(0.92, 0.999, uMaterialize);
           gl_FragColor.rgb = mix(matPreCol, gl_FragColor.rgb, mix(1.0, matReveal, matFade));
-          gl_FragColor.rgb += vec3(0.22, 0.85, 1.0) * (matRing * 0.75 * matFade);
+          gl_FragColor.rgb += vec3(0.28, 0.9, 1.0) * (matRing * 0.85 * matFade);
+          gl_FragColor.rgb += vec3(0.1, 0.5, 0.72) * (matTrail * 0.18 * matFade);
         }
         // Both scene.fog and ftdFogApply run in Linear working space
         // (EffectComposer's offscreen HalfFloatType target makes
@@ -384,6 +396,6 @@ export function createThemedTerrainMaterial(
         gl_FragColor.rgb = ftdFogApply(gl_FragColor.rgb, vTerWorld.xz, vFtdFogDist);`,
       );
   };
-  mat.customProgramCacheKey = () => 'themed-terrain-fog-cover-surface-v9';
+  mat.customProgramCacheKey = () => 'themed-terrain-fog-cover-surface-v10';
   return { material: mat, uniforms };
 }

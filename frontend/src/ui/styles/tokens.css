@@ -44,9 +44,12 @@
   --semantic-danger-text: #ffd4d4;
 
   /* Offline industrial font stacks & scale */
+  --font-display:
+    'Bahnschrift', 'DIN Alternate', 'Segoe UI Variable Display', 'Noto Sans SC',
+    'HarmonyOS Sans SC', 'PingFang SC', 'Microsoft YaHei UI', sans-serif;
   --font-sans:
-    'Bahnschrift', 'DIN Alternate', 'Segoe UI Variable Text', 'PingFang SC', 'Microsoft YaHei UI',
-    system-ui, sans-serif;
+    'Noto Sans SC', 'HarmonyOS Sans SC', 'MiSans', 'PingFang SC', 'Segoe UI Variable Text',
+    'Microsoft YaHei UI', system-ui, sans-serif;
   --font-mono: 'Cascadia Mono', 'JetBrains Mono', 'Consolas', monospace;
   --text-xs: 10px;
   --text-sm: 11px;
@@ -72,6 +75,7 @@
   --z-hud: 900;
   --z-modal: 1000;
   --z-tooltip: 1050;
+  --z-loading: 1200;
   --ease-snap: cubic-bezier(0.2, 0.85, 0.25, 1);
 
   /* Component surfaces & resource colours */
@@ -154,27 +158,77 @@
   --hub-cta-ink: #141715;
   --hub-cta-hover: #ffffff;
 
-  /* 3-Tier Editorial Title & Diegetic Command Room HUD */
-  --title-scrim-start: rgba(11, 14, 16, 0.84);
-  --title-scrim-mid: rgba(11, 14, 16, 0.48);
-  --title-scrim-fade: rgba(11, 14, 16, 0.08);
-  --title-kicker: rgba(243, 245, 240, 0.8);
-  --title-ink: #f7f8f4;
-  --title-sub-ink: rgba(230, 233, 226, 0.84);
-  --title-cta-bg: #ffe600;
-  --title-cta-hover: #fff05a;
-  --title-cta-ink: #141715;
-  --title-action-bg: rgba(18, 22, 26, 0.56);
-  --title-action-hover: rgba(30, 36, 42, 0.78);
-  --hub-hud-glass: rgba(16, 20, 24, 0.68);
-  --hub-hud-glass-strong: rgba(16, 20, 24, 0.84);
-  --hub-hud-border: rgba(240, 244, 238, 0.16);
-  --hub-hud-border-strong: rgba(240, 244, 238, 0.34);
-  --hub-deploy-bg: #ffe600;
-  --hub-deploy-hover: #fff05a;
-  --hub-deploy-ink: #141715;
-  --hub-prompt-bg: rgba(14, 18, 22, 0.82);
+  /* 3-Tier Editorial Title & Orbital Bridge Swiss-Grid FUI */
+  --radius-fui: 2px;
+  --title-scrim-start: rgba(4, 7, 13, 0.84);
+  --title-scrim-mid: rgba(5, 9, 16, 0.44);
+  --title-scrim-fade: rgba(5, 9, 16, 0.06);
+  --title-kicker: #5ce1ff;
+  --title-ink: #f4f8fd;
+  --title-sub-ink: rgba(212, 228, 246, 0.8);
+  --title-cta-bg: rgba(9, 15, 25, 0.78);
+  --title-cta-hover: rgba(16, 26, 42, 0.9);
+  --title-cta-ink: #f4f8fd;
+  --title-cta-border: rgba(190, 222, 250, 0.24);
+  --title-cta-chip-bg: rgba(92, 225, 255, 0.14);
+  --title-cta-chip-ink: #bceeff;
+  --title-action-bg: rgba(8, 13, 22, 0.56);
+  --title-action-hover: rgba(16, 26, 40, 0.78);
+  --hub-hud-glass: rgba(7, 11, 18, 0.62);
+  --hub-hud-glass-strong: rgba(7, 11, 18, 0.8);
+  --hub-hud-border: rgba(190, 220, 250, 0.14);
+  --hub-hud-border-strong: rgba(92, 225, 255, 0.46);
+  --hub-deploy-bg: #5ce1ff;
+  --hub-deploy-hover: #8aebff;
+  --hub-deploy-ink: #050911;
+  --hub-prompt-bg: rgba(7, 11, 18, 0.74);
   --hub-cyan-accent: #5ce1ff;
-  --hub-cyan-dim: rgba(92, 225, 255, 0.16);
-  --hub-cyan-glow: rgba(92, 225, 255, 0.4);
+  --hub-cyan-dim: rgba(92, 225, 255, 0.14);
+  --hub-cyan-glow: rgba(92, 225, 255, 0.44);
+  --hub-amber-accent: #ffb347;
+  --hub-amber-dim: rgba(255, 179, 71, 0.14);
+  --hub-amber-glow: rgba(255, 179, 71, 0.44);
+
+  /* U1 Aerospace Swiss-FUI typography & chamfered glass palette */
+  --hub-text-2xs: 10.5px;
+  --hub-text-xs: 11.5px;
+  --hub-text-sm: 12.5px;
+  --hub-text-base: 13.5px;
+  --hub-text-md: 15px;
+  --hub-text-lg: 18px;
+  --hub-grid-line: rgba(92, 225, 255, 0.04);
+  --hub-fui-surface: rgba(8, 14, 24, 0.84);
+  --hub-fui-surface-strong: rgba(7, 12, 20, 0.94);
+  --hub-fui-inset: rgba(5, 9, 16, 0.9);
+  --hub-fui-cta-grad-start: rgba(11, 23, 38, 0.94);
+  --hub-fui-cta-grad-end: rgba(14, 36, 58, 0.9);
+  --hub-fui-cta-hover-start: rgba(16, 33, 54, 0.96);
+  --hub-fui-cta-hover-end: rgba(20, 48, 76, 0.94);
+  --hub-fui-cta-inset: rgba(92, 225, 255, 0.38);
+  --hub-fui-deploy-start: #4ad7ff;
+  --hub-fui-deploy-end: #80ebff;
+  --hub-fui-deploy-hover-start: #6ae2ff;
+  --hub-fui-deploy-hover-end: #a3f2ff;
+  --hub-kicker-ink: #9deaff;
+  --hub-code-muted: rgba(157, 234, 255, 0.54);
+  --hub-label-muted: #8da6bf;
+  --hub-desc-ink: #c6d8ea;
+  --hub-cyan-shadow: rgba(92, 225, 255, 0.35);
+  --hub-anime-ribbon-start: rgba(9, 18, 32, 0.88);
+  --hub-anime-ribbon-mid: rgba(12, 26, 46, 0.64);
+  --hub-anime-ribbon-hover: rgba(16, 38, 66, 0.94);
+  --hub-anime-diamond-bg: linear-gradient(135deg, #0f2740 0%, #071322 100%);
+  --hub-anime-diamond-glow: rgba(92, 225, 255, 0.6);
+  --hub-anime-accent-gold: #ffd479;
+  --hub-anime-gold-glow: rgba(255, 212, 121, 0.52);
+
+  /* Aerospace Preload Overlay */
+  --loading-backdrop: #04070d;
+  --loading-backdrop-radial: rgba(14, 36, 58, 0.42);
+  --loading-track-bg: rgba(92, 225, 255, 0.12);
+  --loading-track-border: rgba(92, 225, 255, 0.28);
+  --loading-fill-start: #38b6de;
+  --loading-fill-end: #8aebff;
+  --loading-fill-glow: rgba(92, 225, 255, 0.52);
+  --loading-scanline: rgba(92, 225, 255, 0.035);
 }

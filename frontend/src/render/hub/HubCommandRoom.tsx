@@ -1,29 +1,38 @@
-// Bright anime-industrial indoor command bridge (16m x 12m x 4.6m) with
-// panoramic -Z glass overlooking the morning sea of clouds, plus the 5
-// interactive hub stations (War Table, Foundry, Academy, Contracts, Wardrobe).
-import { useMemo, useRef } from 'react';
+// V1 Golden-Blue Low-Orbit Command Bridge (22m x 16m x 5.6m):
+// composes the deep-space terminator planet vista, swappable Route-A/Route-B
+// bridge architectural shell, sculpted octagonal War Table hologram, 4 backlit
+// aerospace consoles, Foundry showcase bay, Academy doctrine columns, Contracts
+// orbital comms beacon, and Wardrobe dais.
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { isCaptureMode, renderNowMs } from '../../client/capture-mode';
+import { useHubStageStore } from '../../client/hub-stage-store';
+import { useOverlayStore } from '../../client/overlay-store';
+import { usePreloadStore } from '../../client/preload-store';
 import { isSoftwareRenderer } from '../theme/software-gl';
 import { useGpuResource } from '../use-gpu-resource';
-import { createMorningCloudSea } from './morning-cloud-sea';
 import {
-  HUB_STATION_IDS,
-  HUB_STATIONS,
-  ROOM_DEPTH,
-  ROOM_HEIGHT,
-  ROOM_WIDTH,
-  WAR_TABLE_CENTER,
-  type HubStationId,
-} from './room-layout';
+  buildBridgeConsole,
+  buildStationArchitectureAssembly,
+  buildStationRingsAssembly,
+  buildWarTableFallbackChassis,
+  buildWardrobeDais,
+} from './orbital-bridge-furniture';
+import { createProceduralBridgeShell } from './orbital-bridge-shell';
+import { createOrbitalSpaceVista } from './orbital-space-vista';
+import { loadHoloPropsGlb, type HoloPropsLibrary } from './holo-props-glb';
+import { WAR_TABLE_CENTER, type HubStationId } from './room-layout';
+import { loadWarTableGlb, type LoadedWarTableModel } from './war-table-glb';
+import { createWarTableDeployPad } from './war-table-deploy-pad';
+import { createWarTableGalaxySystem } from './war-table-galaxy';
+import { createWarTableHologramSystem } from './war-table-hologram';
+import type { HubTerrainData } from './war-table-hologram-geo';
+import { bindWarTablePointerHandlers, stepWarTableFrame } from './war-table-interaction';
+import { createWarTableSpatialHudSystem } from './war-table-spatial-hud';
 
-export interface HubTerrainData {
-  readonly width: number;
-  readonly height: number;
-  readonly positions: Float32Array;
-  readonly indices: Uint32Array;
-}
+export type { HubTerrainData } from './war-table-hologram-geo';
 
 export interface FoundryShowcaseItem {
   readonly id: string;
@@ -38,6 +47,7 @@ export interface EquippedCorpsCounts {
 }
 
 export interface HubCommandRoomProps {
+  readonly active?: boolean | undefined;
   readonly terrainData: HubTerrainData | null;
   readonly foundryShowcase: readonly FoundryShowcaseItem[];
   readonly equippedCorpsCounts?: EquippedCorpsCounts | undefined;
@@ -47,87 +57,87 @@ export interface HubCommandRoomProps {
   readonly nearbyStation?: HubStationId | null | undefined;
 }
 
-const HEMI_ARGS: [string, string, number] = ['#f5f9ff', '#d6cfc2', 1.18];
-const SUN_COLOR = '#ffefd4';
-const BOUNCE_COLOR = '#d8e9fb';
-const TABLE_LIGHT_COLOR = '#8ef3ff';
-const FOUNDRY_LIGHT_COLOR = '#fff0d4';
-const ARCH_Z_POSITIONS = [-4.2, -1.8, 0.6, 3.0, 5.2] as const;
-const MULLION_X_POSITIONS = [-7.8, -4.6, -1.6, 1.6, 4.6, 7.8] as const;
-const PILLAR_Z_OFFSETS = [-0.84, 0, 0.84] as const;
+const C = {
+  hull: '#1b2433',
+  accent: '#5ce1ff',
+  hazard: '#ffb347',
+  holo: '#54f0ff',
+  sun: '#ffcca0',
+  foundry: '#ffaa58',
+  academy: '#68c8ff',
+  wardrobe: '#ffe3c2',
+  aftCenter: '#a8d2ff',
+  aftWarm: '#ffc57a',
+} as const;
+const HEMI_ARGS: [string, string, number] = ['#6080b0', '#242b38', 0.72];
+const BRIDGE_LIGHTS: readonly (readonly [
+  readonly [number, number, number],
+  number,
+  number,
+  number,
+  string,
+])[] = [
+  [[WAR_TABLE_CENTER[0], 1.56, WAR_TABLE_CENTER[2]], 0.68, 5.8, 1.6, C.holo],
+  [[WAR_TABLE_CENTER[0] - 2.2, 1.85, WAR_TABLE_CENTER[2] + 2.1], 0.55, 6.2, 1.7, C.sun],
+  [[-6.8, 2.7, -1.1], 0.88, 9.5, 2, C.foundry],
+  [[6.8, 2.7, -1.1], 0.82, 9.5, 2, C.academy],
+  [[-6.8, 2.9, 4.8], 0.85, 8.5, 2, C.wardrobe],
+  [[0, 3.9, 6.2], 1.15, 15, 1.5, C.aftCenter],
+  [[-6.8, 3.2, 6.5], 0.9, 12, 1.5, C.aftWarm],
+  [[6.8, 3.2, 6.5], 0.9, 12, 1.5, C.aftWarm],
+];
 
-const stdMat = (
+const makePillarMat = (color: string, active: boolean): THREE.MeshStandardMaterial =>
+  new THREE.MeshStandardMaterial({
+    color,
+    emissive: color,
+    emissiveIntensity: active ? 1.35 : 0.26,
+    transparent: true,
+    opacity: active ? 0.92 : 0.42,
+    roughness: 0.22,
+  });
+
+const makeStdMat = (
   color: string,
   roughness: number,
   metalness: number,
   emissive?: string,
-  emissiveIntensity?: number,
-) =>
-  new THREE.MeshStandardMaterial({
-    color,
-    roughness,
-    metalness,
-    ...(emissive !== undefined ? { emissive, emissiveIntensity: emissiveIntensity ?? 1 } : {}),
-  });
+  emissiveIntensity = 0,
+): THREE.MeshStandardMaterial =>
+  new THREE.MeshStandardMaterial(
+    emissive !== undefined
+      ? { color, roughness, metalness, emissive, emissiveIntensity }
+      : { color, roughness, metalness },
+  );
 
-const makePillarMat = (color: string, active: boolean) =>
-  new THREE.MeshStandardMaterial({
+const makeBasicMat = (color: string, opacity: number, wireframe = false): THREE.MeshBasicMaterial =>
+  new THREE.MeshBasicMaterial({
     color,
-    emissive: color,
-    emissiveIntensity: active ? 1.25 : 0.28,
     transparent: true,
-    opacity: active ? 0.9 : 0.45,
+    opacity,
+    depthWrite: false,
+    wireframe,
+    blending: wireframe ? THREE.NormalBlending : THREE.AdditiveBlending,
   });
 
-const basicMat = (color: string, opacity: number, wireframe = false) =>
-  new THREE.MeshBasicMaterial({ color, transparent: true, opacity, depthWrite: false, wireframe });
-
-function createRoomMaterials() {
+function createStationAccentMaterials() {
   const mats = {
-    stoneWall: stdMat('#eceee8', 0.72, 0.04),
-    stoneTrim: stdMat('#dce0d7', 0.62, 0.06),
-    deckSlate: stdMat('#5b6673', 0.62, 0.08),
-    darkMetal: stdMat('#4d5763', 0.5, 0.14),
-    warmOak: stdMat('#c49560', 0.52, 0.06),
-    brushedBrass: stdMat('#d4b16a', 0.38, 0.15),
-    yellowStrip: stdMat('#f2d43a', 0.35, 0.08, '#f2d43a', 0.52),
-    whiteStrip: stdMat('#f7f3e8', 0.35, 0.05, '#fff4dc', 0.55),
-    mirrorSurface: stdMat('#d8e8f8', 0.12, 0.78, '#9dc6e8', 0.25),
-    screenSurface: stdMat('#123140', 0.22, 0.2, '#38c8ea', 0.85),
-    foundryUnlocked: stdMat('#e2e4dc', 0.44, 0.24),
-    hqMarker: stdMat('#4ef5be', 0.3, 0.1, '#4ef5be', 1.4),
-    enemyMarker: stdMat('#ff6e52', 0.3, 0.1, '#ff6e52', 1.4),
-    beaconUnread: stdMat('#ffe600', 0.3, 0.2, '#ffe600', 1.6),
-    beaconIdle: stdMat('#65d9f5', 0.3, 0.2, '#35a9c9', 0.5),
-    glass: new THREE.MeshPhysicalMaterial({
-      color: '#d4ecff',
-      transparent: true,
-      opacity: 0.11,
-      roughness: 0.08,
-      metalness: 0.12,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-    }),
-    cyanGlass: new THREE.MeshStandardMaterial({
-      color: '#5be4ff',
-      emissive: '#2cb8d8',
-      emissiveIntensity: 0.7,
-      transparent: true,
-      opacity: 0.42,
-      depthWrite: false,
-      roughness: 0.15,
-    }),
-    foundryLocked: basicMat('#58e0ff', 0.68, true),
-    ringActive: basicMat('#ffe600', 0.85),
-    ringIdle: basicMat('#7ec6de', 0.36),
+    pedestalMetal: makeStdMat('#202a38', 0.42, 0.72),
+    brushedBrass: makeStdMat('#c99b52', 0.36, 0.68),
+    foundryUnlocked: makeStdMat('#d4dce6', 0.42, 0.35),
+    foundryLocked: makeBasicMat('#5ce1ff', 0.65, true),
+    beaconUnread: makeStdMat('#ffb347', 0.22, 0, '#ffb347', 1.65),
+    beaconIdle: makeStdMat('#5ce1ff', 0.25, 0, '#38b6de', 0.75),
+    ringActive: makeBasicMat('#ffb347', 0.88),
+    ringIdle: makeBasicMat('#5ce1ff', 0.34),
     pillarActive: [
-      makePillarMat('#5ee4ff', true),
-      makePillarMat('#ffe600', true),
+      makePillarMat('#5ce1ff', true),
+      makePillarMat('#ffb347', true),
       makePillarMat('#5ef0b4', true),
     ] as const,
     pillarDim: [
-      makePillarMat('#5ee4ff', false),
-      makePillarMat('#ffe600', false),
+      makePillarMat('#5ce1ff', false),
+      makePillarMat('#ffb347', false),
       makePillarMat('#5ef0b4', false),
     ] as const,
   };
@@ -147,177 +157,8 @@ function createRoomMaterials() {
   };
 }
 
-type RoomMatKey =
-  | 'stoneWall'
-  | 'stoneTrim'
-  | 'deckSlate'
-  | 'darkMetal'
-  | 'warmOak'
-  | 'brushedBrass'
-  | 'yellowStrip'
-  | 'whiteStrip'
-  | 'cyanGlass'
-  | 'screenSurface'
-  | 'mirrorSurface';
-
-interface RoomBoxSpec {
-  readonly pos: readonly [number, number, number];
-  readonly size: readonly [number, number, number];
-  readonly mat: RoomMatKey;
-  readonly rot?: readonly [number, number, number];
-  readonly cast?: boolean;
-  readonly receive?: boolean;
-}
-
-const b = (
-  x: number,
-  y: number,
-  z: number,
-  sx: number,
-  sy: number,
-  sz: number,
-  mat: RoomMatKey,
-  options?: {
-    readonly rot?: readonly [number, number, number];
-    readonly cast?: boolean;
-    readonly receive?: boolean;
-  },
-): RoomBoxSpec => ({ pos: [x, y, z], size: [sx, sy, sz], mat, ...options });
-
-const hw = ROOM_WIDTH / 2;
-const hd = ROOM_DEPTH / 2;
-const ZERO_ROT: readonly [number, number, number] = [0, 0, 0];
-
-const ROOM_BOXES: readonly RoomBoxSpec[] = [
-  b(0, -0.05, 0, ROOM_WIDTH, 0.1, ROOM_DEPTH, 'deckSlate', { receive: true }),
-  b(0, 0.005, 0, 3.9, 0.01, 3.0, 'stoneTrim', { receive: true }),
-  b(0, 0.012, -2.5, 0.07, 0.008, 3.4, 'whiteStrip'),
-  b(0, 0.012, 3.2, 0.07, 0.008, 4.2, 'whiteStrip'),
-  b(-2.9, 0.012, 0, 2.1, 0.008, 0.08, 'yellowStrip'),
-  b(2.9, 0.012, 0, 2.1, 0.008, 0.08, 'yellowStrip'),
-  b(0, 0.34, -hd, ROOM_WIDTH, 0.68, 0.24, 'stoneWall', { receive: true }),
-  b(0, 0.7, -hd + 0.06, ROOM_WIDTH - 0.3, 0.07, 0.28, 'warmOak'),
-  b(0, 0.74, -hd + 0.17, ROOM_WIDTH - 0.3, 0.03, 0.04, 'brushedBrass'),
-  b(-hw - 0.1, ROOM_HEIGHT / 2, 0, 0.2, ROOM_HEIGHT, ROOM_DEPTH, 'stoneWall', { receive: true }),
-  b(hw + 0.1, ROOM_HEIGHT / 2, 0, 0.2, ROOM_HEIGHT, ROOM_DEPTH, 'stoneWall', { receive: true }),
-  b(0, ROOM_HEIGHT / 2, hd + 0.1, ROOM_WIDTH, ROOM_HEIGHT, 0.2, 'stoneWall', { receive: true }),
-  b(-hw + 0.08, 1.05, 0, 0.1, 0.08, ROOM_DEPTH - 0.6, 'warmOak'),
-  b(hw - 0.08, 1.05, 0, 0.1, 0.08, ROOM_DEPTH - 0.6, 'warmOak'),
-  b(0, 1.4, hd - 0.06, 2.8, 2.8, 0.18, 'darkMetal'),
-  b(0, 1.35, hd - 0.11, 2.2, 2.5, 0.1, 'stoneTrim'),
-  b(0, 2.68, hd - 0.14, 1.6, 0.06, 0.04, 'cyanGlass'),
-  b(0, ROOM_HEIGHT + 0.1, 0, ROOM_WIDTH + 0.4, 0.2, ROOM_DEPTH + 0.4, 'stoneWall'),
-  b(-2.2, ROOM_HEIGHT - 0.04, 0, 0.18, 0.04, ROOM_DEPTH - 1.2, 'whiteStrip'),
-  b(2.2, ROOM_HEIGHT - 0.04, 0, 0.18, 0.04, ROOM_DEPTH - 1.2, 'whiteStrip'),
-  b(0, 0.46, 0, 2.75, 0.92, 1.95, 'darkMetal', { cast: true, receive: true }),
-  b(0, 0.96, 0, 3.05, 0.12, 2.22, 'stoneWall', { cast: true, receive: true }),
-  b(0, 1.025, 0, 2.84, 0.025, 2.0, 'darkMetal'),
-  b(0, 1.04, -0.99, 2.84, 0.012, 0.03, 'brushedBrass'),
-  b(0, 1.04, 0.99, 2.84, 0.012, 0.03, 'brushedBrass'),
-  b(0, 1.055, 0, 2.45, 0.06, 1.72, 'cyanGlass'),
-  b(-5.9, 0.18, -0.5, 2.2, 0.36, 3.5, 'darkMetal', { cast: true, receive: true }),
-  b(-5.9, 0.38, -0.5, 2.0, 0.08, 3.3, 'stoneWall', { receive: true }),
-  b(-6.85, 1.55, -0.5, 0.18, 2.4, 3.4, 'stoneTrim'),
-  b(-6.1, 2.75, -0.5, 1.6, 0.12, 3.4, 'darkMetal'),
-  b(-5.8, 2.68, -0.5, 0.16, 0.04, 3.0, 'whiteStrip'),
-  b(5.9, 0.48, -0.5, 2.1, 0.96, 3.2, 'darkMetal', { cast: true, receive: true }),
-  b(5.55, 0.98, -0.5, 1.15, 0.08, 3.0, 'stoneWall', { rot: [0, 0, 0.18] }),
-  b(5.45, 1.05, -0.5, 0.72, 0.03, 2.5, 'screenSurface', { rot: [0, 0, 0.18] }),
-  b(3.2, 0.42, -4.35, 2.35, 0.84, 1.15, 'darkMetal', { cast: true, receive: true }),
-  b(3.2, 0.86, -4.35, 2.45, 0.07, 1.25, 'warmOak'),
-  b(2.75, 1.2, -4.55, 0.92, 0.52, 0.05, 'screenSurface', { rot: [0.28, 0.15, 0] }),
-  b(3.75, 1.18, -4.55, 0.78, 0.48, 0.05, 'screenSurface', { rot: [0.28, -0.15, 0] }),
-  b(-5.65, 1.38, 4.65, 1.25, 2.35, 0.1, 'darkMetal', { rot: [0, 0.48, 0] }),
-  b(-5.62, 1.38, 4.6, 1.05, 2.1, 0.04, 'mirrorSurface', { rot: [0, 0.48, 0] }),
-  ...ARCH_Z_POSITIONS.flatMap((az) => [
-    b(0, ROOM_HEIGHT - 0.14, az, ROOM_WIDTH, 0.28, 0.3, 'stoneTrim'),
-    b(-hw + 0.18, ROOM_HEIGHT / 2, az, 0.32, ROOM_HEIGHT, 0.3, 'stoneTrim'),
-    b(hw - 0.18, ROOM_HEIGHT / 2, az, 0.32, ROOM_HEIGHT, 0.3, 'stoneTrim'),
-  ]),
-];
-
-function createWarTableHoloMaterial(): THREE.ShaderMaterial {
-  return new THREE.ShaderMaterial({
-    transparent: true,
-    depthWrite: true,
-    uniforms: {
-      uTime: { value: 0 },
-      uLow: { value: new THREE.Color('#134f5c') },
-      uMid: { value: new THREE.Color('#27d4a2') },
-      uHigh: { value: new THREE.Color('#8bf7ff') },
-    },
-    vertexShader: `
-      varying float vHeight;
-      varying vec3 vNormal;
-      varying vec3 vView;
-      varying vec3 vLocal;
-      void main() {
-        vHeight = position.y;
-        vLocal = position;
-        vNormal = normalize(normalMatrix * normal);
-        vec4 mv = modelViewMatrix * vec4(position, 1.0);
-        vView = normalize(-mv.xyz);
-        gl_Position = projectionMatrix * mv;
-      }
-    `,
-    fragmentShader: `
-      uniform float uTime;
-      uniform vec3 uLow;
-      uniform vec3 uMid;
-      uniform vec3 uHigh;
-      varying float vHeight;
-      varying vec3 vNormal;
-      varying vec3 vView;
-      varying vec3 vLocal;
-      void main() {
-        float h = clamp(vHeight * 0.45, 0.0, 1.0);
-        vec3 base = mix(uLow, uMid, smoothstep(0.0, 0.45, h));
-        base = mix(base, uHigh, smoothstep(0.45, 1.0, h));
-        float gx = smoothstep(0.92, 0.99, abs(cos(vLocal.x * 3.14159)));
-        float gz = smoothstep(0.92, 0.99, abs(cos(vLocal.z * 3.14159)));
-        float cliff = 1.0 - abs(normalize(vNormal).y);
-        float fres = pow(1.0 - abs(dot(normalize(vNormal), normalize(vView))), 2.1);
-        float scan = 0.92 + 0.08 * sin(vLocal.z * 2.2 - uTime * 2.6);
-        vec3 col = (base + vec3(0.32, 0.85, 0.92) * (max(gx, gz) * 0.28 + cliff * 0.48 + fres * 0.55)) * scan;
-        gl_FragColor = vec4(col, 0.94);
-      }
-    `,
-  });
-}
-
-function animateRoomFrame(
-  timeSec: number,
-  cloudSea: ReturnType<typeof createMorningCloudSea>,
-  holoMat: THREE.ShaderMaterial,
-  lockedMeshes: readonly (THREE.Mesh | null)[],
-  beaconMesh: THREE.Mesh | null,
-  hqMarker: THREE.Mesh | null,
-  enemyMarker: THREE.Mesh | null,
-): void {
-  cloudSea.update(timeSec);
-  const uTime = holoMat.uniforms['uTime'] as { value: number } | undefined;
-  if (uTime !== undefined) {
-    uTime.value = timeSec;
-  }
-  for (let i = 0; i < lockedMeshes.length; i++) {
-    const mesh = lockedMeshes[i];
-    if (mesh !== null && mesh !== undefined) {
-      mesh.rotation.y = timeSec * 0.65 + i * 0.9;
-    }
-  }
-  if (beaconMesh !== null) {
-    beaconMesh.rotation.y = timeSec * 1.4;
-    beaconMesh.scale.setScalar(1 + 0.14 * Math.sin(timeSec * 3.4));
-  }
-  if (hqMarker !== null) {
-    hqMarker.scale.set(1, 0.85 + 0.22 * Math.sin(timeSec * 2.8), 1);
-  }
-  if (enemyMarker !== null) {
-    enemyMarker.scale.set(1, 0.85 + 0.22 * Math.cos(timeSec * 3.1), 1);
-  }
-}
-
 export function HubCommandRoom({
+  active = true,
   terrainData,
   foundryShowcase,
   equippedCorpsCounts,
@@ -326,223 +167,405 @@ export function HubCommandRoom({
   activeStation = null,
   nearbyStation = null,
 }: HubCommandRoomProps) {
+  const { t } = useTranslation();
+  const translate = t as unknown as (
+    key: string,
+    params?: Readonly<Record<string, string | number>>,
+  ) => string;
   const gl = useThree((s) => s.gl);
+  const scene = useThree((s) => s.scene);
+  const size = useThree((s) => s.size);
+  const cameraRef = useRef<THREE.Camera | null>(null);
+  const lastFrameSecRef = useRef<number | null>(null);
   const software = useMemo(() => !isCaptureMode() && isSoftwareRenderer(gl.getContext()), [gl]);
 
-  const materials = useMemo(() => createRoomMaterials(), []);
-  const cloudSea = useMemo(() => createMorningCloudSea(), []);
-  const holoMat = useMemo(() => createWarTableHoloMaterial(), []);
+  const vista = useMemo(() => createOrbitalSpaceVista(software), [software]);
+  const bridgeShell = useMemo(
+    () =>
+      createProceduralBridgeShell(
+        { hullHex: C.hull, accentHex: C.accent, hazardHex: C.hazard },
+        software,
+      ),
+    [software],
+  );
+  const warTableFallback = useMemo(
+    () => buildWarTableFallbackChassis(bridgeShell.darkMetalMat, bridgeShell.hullMat, software),
+    [bridgeShell, software],
+  );
+  const warTableHolo = useMemo(() => createWarTableHologramSystem(software), [software]);
+  const warTableGalaxy = useMemo(() => createWarTableGalaxySystem(software), [software]);
+  const warTableSpatialHud = useMemo(() => createWarTableSpatialHudSystem(), []);
+  const warTableDeployPad = useMemo(() => createWarTableDeployPad(), []);
+  const [warTableGlb, setWarTableGlb] = useState<LoadedWarTableModel | null>(null);
 
-  useGpuResource(materials);
-  useGpuResource(cloudSea);
-  useGpuResource(holoMat);
-
-  const warTableGeo = useMemo(() => {
-    if (terrainData === null || terrainData.positions.length === 0) {
-      return null;
+  useEffect(() => {
+    let cancelled = false;
+    let loadedModel: LoadedWarTableModel | null = null;
+    const preload = usePreloadStore.getState();
+    const bootSessionId =
+      preload.mode === 'boot' && preload.phase === 'loading' ? preload.sessionId : null;
+    if (bootSessionId !== null) {
+      preload.setTaskProgress('war_table_glb', 0.15, bootSessionId);
     }
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(terrainData.positions, 3));
-    geo.setIndex(new THREE.BufferAttribute(terrainData.indices, 1));
-    geo.computeVertexNormals();
-    return geo;
-  }, [terrainData]);
-  useGpuResource(warTableGeo);
+    void loadWarTableGlb(software)
+      .then((model) => {
+        if (cancelled) {
+          model.dispose();
+          return;
+        }
+        loadedModel = model;
+        setWarTableGlb(model);
+        if (bootSessionId !== null) {
+          usePreloadStore.getState().completeTask('war_table_glb', false, bootSessionId);
+        }
+      })
+      .catch(() => {
+        // Retain procedural fallback chassis if GLB fails to decode in constrained environments.
+        if (bootSessionId !== null) {
+          usePreloadStore.getState().completeTask('war_table_glb', true, bootSessionId);
+        }
+      });
+    return () => {
+      cancelled = true;
+      setWarTableGlb(null);
+      if (loadedModel !== null) {
+        loadedModel.dispose();
+      }
+    };
+  }, [software]);
+
+  useEffect(() => {
+    let cancelled = false;
+    let loadedProps: HoloPropsLibrary | null = null;
+    const preload = usePreloadStore.getState();
+    const bootSessionId =
+      preload.mode === 'boot' && preload.phase === 'loading' ? preload.sessionId : null;
+    if (bootSessionId !== null) {
+      preload.setTaskProgress('holo_props_glb', 0.15, bootSessionId);
+    }
+    void loadHoloPropsGlb()
+      .then((lib) => {
+        if (cancelled) {
+          lib.dispose();
+          return;
+        }
+        loadedProps = lib;
+        warTableHolo.setPropsLibrary(lib);
+        if (bootSessionId !== null) {
+          usePreloadStore.getState().completeTask('holo_props_glb', false, bootSessionId);
+        }
+      })
+      .catch(() => {
+        // Fallback procedural spire markers remain active if holo-props.glb is unavailable.
+        if (bootSessionId !== null) {
+          usePreloadStore.getState().completeTask('holo_props_glb', true, bootSessionId);
+        }
+      });
+    return () => {
+      cancelled = true;
+      warTableHolo.setPropsLibrary(null);
+      if (loadedProps !== null) {
+        loadedProps.dispose();
+      }
+    };
+  }, [warTableHolo]);
+
+  useEffect(() => {
+    warTableHolo.setTerrainData(terrainData);
+    const preload = usePreloadStore.getState();
+    if (preload.mode === 'boot' && preload.phase === 'loading') {
+      preload.completeTask('bridge_scene', false, preload.sessionId);
+    }
+  }, [terrainData, warTableHolo]);
+  const portConsole = useMemo(
+    () =>
+      buildBridgeConsole(
+        -1,
+        'fleet-radar',
+        'sector-brief',
+        C.accent,
+        C.hazard,
+        C.holo,
+        bridgeShell.darkMetalMat,
+        bridgeShell.hullMat,
+        bridgeShell.coolAccentMat,
+        software,
+      ),
+    [bridgeShell, software],
+  );
+  const starboardConsole = useMemo(
+    () =>
+      buildBridgeConsole(
+        1,
+        'orbital-telemetry',
+        'sector-brief',
+        C.accent,
+        C.hazard,
+        C.holo,
+        bridgeShell.darkMetalMat,
+        bridgeShell.hullMat,
+        bridgeShell.coolAccentMat,
+        software,
+      ),
+    [bridgeShell, software],
+  );
+  const contractsConsole = useMemo(
+    () =>
+      buildBridgeConsole(
+        1,
+        'sector-brief',
+        'orbital-telemetry',
+        C.accent,
+        C.hazard,
+        C.holo,
+        bridgeShell.darkMetalMat,
+        bridgeShell.hullMat,
+        bridgeShell.warmAccentMat,
+        software,
+      ),
+    [bridgeShell, software],
+  );
+  const navConsole = useMemo(
+    () =>
+      buildBridgeConsole(
+        -1,
+        'orbital-telemetry',
+        'fleet-radar',
+        C.accent,
+        C.hazard,
+        C.holo,
+        bridgeShell.darkMetalMat,
+        bridgeShell.hullMat,
+        bridgeShell.coolAccentMat,
+        software,
+      ),
+    [bridgeShell, software],
+  );
+  const wardrobeDais = useMemo(
+    () =>
+      buildWardrobeDais(
+        C.accent,
+        bridgeShell.darkMetalMat,
+        bridgeShell.hullMat,
+        bridgeShell.coolAccentMat,
+        software,
+      ),
+    [bridgeShell, software],
+  );
+  const stationMats = useMemo(() => createStationAccentMaterials(), []);
+  const aeroCount = equippedCorpsCounts?.aero ?? (doctrinesEquippedCount > 0 ? 1 : 0);
+  const combatCount = equippedCorpsCounts?.combat ?? (doctrinesEquippedCount > 1 ? 1 : 0);
+  const logisticsCount = equippedCorpsCounts?.logistics ?? (doctrinesEquippedCount > 2 ? 1 : 0);
+  const visibleShowcase = useMemo(() => foundryShowcase.slice(0, 6), [foundryShowcase]);
+  const stationArch = useMemo(
+    () =>
+      buildStationArchitectureAssembly(
+        visibleShowcase,
+        [aeroCount, combatCount, logisticsCount],
+        {
+          darkMetalMat: bridgeShell.darkMetalMat,
+          warmAccentMat: bridgeShell.warmAccentMat,
+          pedestalMetal: stationMats.pedestalMetal,
+          brushedBrass: stationMats.brushedBrass,
+          foundryUnlocked: stationMats.foundryUnlocked,
+          pillarActive: stationMats.pillarActive,
+          pillarDim: stationMats.pillarDim,
+        },
+        software,
+      ),
+    [visibleShowcase, aeroCount, combatCount, logisticsCount, bridgeShell, stationMats, software],
+  );
+  const stationRings = useMemo(
+    () =>
+      buildStationRingsAssembly(
+        stationMats.ringActive,
+        stationMats.ringIdle,
+        activeStation,
+        nearbyStation,
+      ),
+    [stationMats, activeStation, nearbyStation],
+  );
+
+  useGpuResource(vista);
+  useGpuResource(bridgeShell);
+  useGpuResource(warTableFallback);
+  useGpuResource(warTableHolo);
+  useGpuResource(warTableGalaxy);
+  useGpuResource(warTableSpatialHud);
+  useGpuResource(warTableDeployPad);
+
+  useEffect(() => {
+    const systems = {
+      galaxy: warTableGalaxy,
+      holo: warTableHolo,
+      deployPad: warTableDeployPad,
+      spatialHud: warTableSpatialHud,
+    };
+    const isFocusActive = (): boolean => {
+      const s = useHubStageStore.getState();
+      return (
+        active &&
+        s.screen === 'hub' &&
+        s.transition.kind === 'idle' &&
+        s.activeStation === 'war-table' &&
+        !useOverlayStore.getState().hasInputBlocker()
+      );
+    };
+    return bindWarTablePointerHandlers(gl.domElement, cameraRef, systems, isFocusActive);
+  }, [active, gl.domElement, warTableDeployPad, warTableGalaxy, warTableHolo, warTableSpatialHud]);
+  useGpuResource(portConsole);
+  useGpuResource(starboardConsole);
+  useGpuResource(contractsConsole);
+  useGpuResource(navConsole);
+  useGpuResource(wardrobeDais);
+  useGpuResource(stationMats);
+  useGpuResource(stationArch);
+  useGpuResource(stationRings);
 
   const lockedRefs = useRef<(THREE.Mesh | null)[]>([]);
   const beaconRef = useRef<THREE.Mesh>(null);
-  const hqMarkerRef = useRef<THREE.Mesh>(null);
-  const enemyMarkerRef = useRef<THREE.Mesh>(null);
 
-  useFrame(() => {
-    animateRoomFrame(
-      renderNowMs() / 1000,
-      cloudSea,
-      holoMat,
-      lockedRefs.current,
-      beaconRef.current,
-      hqMarkerRef.current,
-      enemyMarkerRef.current,
+  useFrame((state) => {
+    if (!active) {
+      return;
+    }
+    cameraRef.current = state.camera;
+    const timeSec = renderNowMs() * 0.001;
+    const dt =
+      lastFrameSecRef.current === null
+        ? 0.016
+        : Math.min(0.05, Math.max(0.001, timeSec - lastFrameSecRef.current));
+    lastFrameSecRef.current = timeSec;
+
+    vista.update(timeSec);
+    stepWarTableFrame(
+      {
+        galaxy: warTableGalaxy,
+        holo: warTableHolo,
+        deployPad: warTableDeployPad,
+        spatialHud: warTableSpatialHud,
+      },
+      state.camera,
+      size.width,
+      size.height,
+      timeSec,
+      dt,
+      translate,
     );
+
+    for (let i = 0; i < lockedRefs.current.length; i += 1) {
+      const mesh = lockedRefs.current[i];
+      if (mesh !== null && mesh !== undefined) {
+        mesh.rotation.y = timeSec * 0.65 + i * 0.9;
+      }
+    }
+    if (beaconRef.current !== null) {
+      beaconRef.current.rotation.y = timeSec * 1.4;
+      beaconRef.current.scale.setScalar(1 + 0.14 * Math.sin(timeSec * 3.4));
+    }
+    if (!software && state.camera instanceof THREE.PerspectiveCamera) {
+      bridgeShell.renderReflection(gl, scene, state.camera);
+    }
   });
 
-  const terrainW = terrainData?.width ?? 24;
-  const terrainH = terrainData?.height ?? 18;
-  const mapFitScale = Math.min(2.1 / Math.max(1, terrainW), 1.48 / Math.max(1, terrainH));
-
-  const doctrineCounts = [
-    equippedCorpsCounts?.aero ?? (doctrinesEquippedCount > 0 ? 1 : 0),
-    equippedCorpsCounts?.combat ?? (doctrinesEquippedCount > 1 ? 1 : 0),
-    equippedCorpsCounts?.logistics ?? (doctrinesEquippedCount > 2 ? 1 : 0),
-  ] as const;
-
-  const visibleShowcase = foundryShowcase.slice(0, 6);
   const hasUnread = unreadMailCount > 0;
 
   return (
-    <group>
-      <primitive object={cloudSea.group} />
+    <group visible={active}>
+      {/* Exterior deep-space terminator planet & escort frigates */}
+      <primitive object={vista.group} />
+
+      {/* Swappable static architectural shell slot (Route A procedural now; Route B .glb later) */}
+      <primitive object={bridgeShell.shell.group} />
+
+      {/* V1 Golden-Blue Terminator lighting rig (calibrated for NoToneMapping) */}
       <hemisphereLight args={HEMI_ARGS} />
       <directionalLight
-        position={[11, 10, -14]}
-        intensity={1.38}
-        color={SUN_COLOR}
+        position={[13, 6.2, -16]}
+        intensity={0.8}
+        color={C.sun}
         castShadow={!software}
-        shadow-mapSize={[1024, 1024]}
-        shadow-bias={-0.0005}
+        shadow-mapSize={[software ? 512 : 2048, software ? 512 : 2048]}
+        shadow-bias={-0.0004}
         shadow-normalBias={0.02}
-        shadow-camera-left={-11}
-        shadow-camera-right={11}
+        shadow-camera-left={-13}
+        shadow-camera-right={13}
         shadow-camera-top={11}
         shadow-camera-bottom={-11}
         shadow-camera-near={1}
-        shadow-camera-far={36}
+        shadow-camera-far={40}
       />
-      <directionalLight position={[-9, 6, 10]} intensity={0.62} color={BOUNCE_COLOR} />
-      <directionalLight position={[0, 7, 7]} intensity={0.42} color={BOUNCE_COLOR} />
-      <pointLight position={[0, 2.5, 0]} intensity={0.7} distance={6.5} color={TABLE_LIGHT_COLOR} />
-      <pointLight
-        position={[-5.6, 2.8, -0.5]}
-        intensity={0.55}
-        distance={6}
-        color={FOUNDRY_LIGHT_COLOR}
-      />
-
-      {ROOM_BOXES.map((box, idx) => (
-        <mesh
+      {BRIDGE_LIGHTS.map(([pos, intensity, distance, decay, color], idx) => (
+        <pointLight
           key={idx}
-          position={box.pos}
-          rotation={box.rot ?? ZERO_ROT}
-          castShadow={box.cast ?? false}
-          receiveShadow={box.receive ?? false}
-          material={materials[box.mat]}
-        >
-          <boxGeometry args={box.size} />
-        </mesh>
+          position={pos}
+          intensity={intensity}
+          distance={distance}
+          decay={decay}
+          color={color}
+        />
       ))}
 
-      {/* Angled panoramic -Z glass wall & mullions */}
-      <group position={[0, 2.52, -hd - 0.18]} rotation={[-0.1, 0, 0]}>
-        <mesh material={materials.glass}>
-          <planeGeometry args={[ROOM_WIDTH - 0.2, 3.55]} />
-        </mesh>
-        {MULLION_X_POSITIONS.map((mx) => (
-          <mesh key={mx} position={[mx, 0, 0]} material={materials.darkMetal}>
-            <boxGeometry args={[0.14, 3.65, 0.22]} />
-          </mesh>
-        ))}
-        <mesh position={[0, 1.75, 0]} material={materials.stoneWall}>
-          <boxGeometry args={[ROOM_WIDTH, 0.35, 0.35]} />
-        </mesh>
+      {/* Cycles-baked Blender Hero War Table (.glb) + 3D Galaxy Orrery + Spatial Holo-HUD + Deploy Pad */}
+      <group position={[WAR_TABLE_CENTER[0], 0, WAR_TABLE_CENTER[2]]}>
+        <primitive object={warTableGlb !== null ? warTableGlb.group : warTableFallback.group} />
+        <primitive object={warTableHolo.group} />
       </group>
+      <primitive object={warTableGalaxy.group} />
+      <primitive object={warTableSpatialHud.group} />
+      <primitive object={warTableDeployPad.group} />
 
-      {/* War Table 3D holographic miniature */}
-      <group position={WAR_TABLE_CENTER} scale={[mapFitScale, mapFitScale * 2.1, mapFitScale]}>
-        {warTableGeo !== null ? (
-          <mesh
-            geometry={warTableGeo}
-            material={holoMat}
-            position={[-terrainW / 2, 0.05, -terrainH / 2]}
-          />
-        ) : (
-          <mesh position={[0, 0.12, 0]} material={holoMat}>
-            <boxGeometry args={[terrainW * 0.85, 0.25, terrainH * 0.85]} />
-          </mesh>
-        )}
-        <mesh
-          ref={hqMarkerRef}
-          position={[-terrainW * 0.34, 1.35, terrainH * 0.3]}
-          material={materials.hqMarker}
-        >
-          <octahedronGeometry args={[1.05, 0]} />
-        </mesh>
-        <mesh
-          ref={enemyMarkerRef}
-          position={[terrainW * 0.34, 1.35, -terrainH * 0.3]}
-          material={materials.enemyMarker}
-        >
-          <octahedronGeometry args={[1.05, 0]} />
-        </mesh>
-      </group>
+      {/* Merged Foundry & Academy pedestals, gantry, brass bases, doctrine pillars & unlocked models */}
+      <primitive object={stationArch.group} />
 
-      {/* Foundry showcase pedestals */}
-      <group position={[-5.9, 0, -0.5]}>
-        {visibleShowcase.map((item, idx) => (
-          <group
-            key={item.id}
-            position={[idx % 2 === 0 ? -0.46 : 0.44, 0.44, (Math.floor(idx / 2) - 1) * 1.08]}
-          >
-            <mesh position={[0, 0.14, 0]} material={materials.brushedBrass}>
-              <cylinderGeometry args={[0.32, 0.36, 0.28, 12]} />
-            </mesh>
+      {/* Port Engineering Foundry Bay console + animated locked holograms */}
+      <group position={[-7.8, 0, -1.1]}>
+        <primitive object={portConsole.group} position={[0.95, 0, 0]} />
+        {visibleShowcase.map((item, idx) =>
+          item.unlocked ? null : (
             <mesh
+              key={item.id}
               ref={(el) => {
-                lockedRefs.current[idx] = item.unlocked ? null : el;
+                lockedRefs.current[idx] = el;
               }}
               geometry={item.geometry}
-              material={item.unlocked ? materials.foundryUnlocked : materials.foundryLocked}
-              position={[0, item.unlocked ? 0.3 : 0.36, 0]}
+              material={stationMats.foundryLocked}
+              position={[-0.8 + (idx % 2) * 0.85, 0.7, (Math.floor(idx / 2) - 1) * 1.28]}
               scale={0.22}
-              castShadow={item.unlocked}
             />
-          </group>
-        ))}
+          ),
+        )}
       </group>
 
-      {/* Academy 3 doctrine pillars */}
-      <group position={[5.9, 0, -0.5]}>
-        {PILLAR_Z_OFFSETS.map((pz, idx) => {
-          const count = doctrineCounts[idx] ?? 0;
-          const active = count > 0;
-          const pillarH = active ? 0.85 + Math.min(3, count) * 0.22 : 0.52;
-          const pillarMat =
-            (active ? materials.pillarActive[idx] : materials.pillarDim[idx]) ??
-            materials.darkMetal;
-          return (
-            <group key={pz} position={[0.42, 0.96, pz]}>
-              <mesh position={[0, 0.06, 0]} material={materials.brushedBrass}>
-                <cylinderGeometry args={[0.24, 0.28, 0.12, 16]} />
-              </mesh>
-              <mesh position={[0, 0.12 + pillarH / 2, 0]} material={pillarMat}>
-                <cylinderGeometry args={[0.16, 0.18, pillarH, 16]} />
-              </mesh>
-            </group>
-          );
-        })}
+      {/* Starboard Command Academy console */}
+      <group position={[7.8, 0, -1.1]}>
+        <primitive object={starboardConsole.group} position={[-0.88, 0, 0]} />
       </group>
 
-      {/* Contracts unread beacon & Wardrobe platform */}
+      {/* Forward-Starboard Orbital Comms & Contracts Terminal + unread beacon */}
+      <group position={[4.5, 0, -5.7]} rotation={[0, Math.PI / 2 - 0.24, 0]}>
+        <primitive object={contractsConsole.group} />
+      </group>
       <mesh
         ref={beaconRef}
-        position={[3.2, 1.72, -4.35]}
-        material={hasUnread ? materials.beaconUnread : materials.beaconIdle}
+        position={[4.5, 1.88, -5.7]}
+        material={hasUnread ? stationMats.beaconUnread : stationMats.beaconIdle}
       >
-        <octahedronGeometry args={[0.16, 0]} />
+        <octahedronGeometry args={[0.17, 0]} />
       </mesh>
-      <group position={[-5.3, 0, 4.0]}>
-        <mesh position={[0, 0.08, 0]} receiveShadow material={materials.stoneWall}>
-          <cylinderGeometry args={[1.3, 1.4, 0.16, 24]} />
-        </mesh>
-        <mesh position={[0, 0.17, 0]} material={materials.cyanGlass}>
-          <cylinderGeometry args={[1.18, 1.18, 0.02, 24]} />
-        </mesh>
+
+      {/* Forward-Port Orbital Navigation Console (faces inward toward bridge) */}
+      <group position={[-4.5, 0, -5.7]} rotation={[0, -Math.PI / 2 + 0.24, 0]}>
+        <primitive object={navConsole.group} />
       </group>
 
-      {/* Station interaction floor rings */}
-      {HUB_STATION_IDS.map((id) => {
-        const station = HUB_STATIONS[id];
-        const highlighted = activeStation === id || nearbyStation === id;
-        return (
-          <mesh
-            key={id}
-            position={[station.position[0], 0.018, station.position[2]]}
-            rotation={[-Math.PI / 2, 0, 0]}
-            material={highlighted ? materials.ringActive : materials.ringIdle}
-          >
-            <ringGeometry args={[0.42, 0.52, 24]} />
-          </mesh>
-        );
-      })}
+      {/* Aft-Port Commander Wardrobe Dais & Holographic Mirror */}
+      <group position={[-7.2, 0, 5.0]}>
+        <primitive object={wardrobeDais.group} />
+      </group>
+
+      {/* Merged diegetic hairline floor station interaction rings */}
+      <primitive object={stationRings.group} />
     </group>
   );
 }

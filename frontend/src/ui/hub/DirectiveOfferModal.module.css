@@ -11,18 +11,31 @@
 }
 
 .dialog {
-  width: min(780px, 100%);
+  --radius-panel: var(--radius-fui);
+  --radius-btn: var(--radius-fui);
+  --mode-accent: var(--hub-cyan-accent);
+  --mode-accent-dim: var(--hub-cyan-dim);
+  --mode-accent-glow: var(--hub-cyan-glow);
+  --border-subtle: var(--hub-hud-border);
+  --border-strong: var(--hub-hud-border-strong);
+  --surface-elevated: var(--hub-fui-surface-strong);
+  --surface-panel: var(--hub-fui-surface);
+  --surface-inset: var(--hub-fui-inset);
+  width: min(800px, 100%);
   max-height: calc(100vh - 32px);
   overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
   padding: 22px 24px;
-  border-radius: var(--radius-panel);
-  border: 1px solid var(--border-strong);
-  background: var(--surface-elevated);
+  border-radius: var(--radius-fui);
+  border: 1px solid var(--hub-hud-border-strong);
+  border-left: 4px solid var(--hub-cyan-accent);
+  background: var(--hub-fui-surface-strong);
   box-shadow: var(--shadow-elevated);
+  clip-path: polygon(0 0, calc(100% - 16px) 0, 100% 16px, 100% 100%, 0 100%);
   color: var(--text-primary);
+  font-family: var(--font-sans);
 }
 
 .header {
@@ -32,25 +45,26 @@
 }
 
 .kicker {
-  font-family: var(--font-mono);
-  font-size: var(--text-xs);
-  font-weight: 600;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--mode-accent);
+  font-family: var(--font-sans);
+  font-size: var(--hub-text-xs);
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  color: var(--hub-cyan-accent);
 }
 
 .title {
   margin: 0;
+  font-family: var(--font-sans);
   font-size: 20px;
   font-weight: 700;
-  color: var(--text-primary);
+  color: var(--title-ink);
 }
 
 .subtitle {
   margin: 0;
-  font-size: var(--text-base);
-  color: var(--text-secondary);
+  font-size: var(--hub-text-base);
+  line-height: 1.5;
+  color: var(--hub-desc-ink);
 }
 
 .grid {
@@ -65,31 +79,31 @@
   justify-content: space-between;
   gap: var(--space-3);
   padding: var(--space-4);
-  border-radius: var(--radius-panel);
-  border: 1px solid var(--border-subtle);
-  background: var(--surface-inset);
+  border-radius: var(--radius-fui);
+  border: 1px solid var(--hub-hud-border);
+  background: var(--hub-fui-inset);
   transition:
     border-color 140ms var(--ease-snap),
     background-color 140ms var(--ease-snap);
 }
 
 .card:hover {
-  border-color: var(--mode-accent);
-  background: var(--surface-panel);
+  border-color: var(--hub-cyan-accent);
+  background: var(--hub-fui-surface);
 }
 
 .cardTitle {
   margin: 0 0 var(--space-1);
-  font-size: var(--text-md);
+  font-size: var(--hub-text-md);
   font-weight: 700;
-  color: var(--text-primary);
+  color: var(--title-ink);
 }
 
 .cardDesc {
   margin: 0;
-  font-size: var(--text-base);
-  line-height: 1.45;
-  color: var(--text-secondary);
+  font-size: var(--hub-text-sm);
+  line-height: 1.5;
+  color: var(--hub-desc-ink);
 }
 
 .chooseBtn {

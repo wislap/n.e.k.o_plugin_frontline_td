@@ -62,6 +62,10 @@ export function HubSaveButton({
   className,
   labelClassName,
   chipClassName,
+  tagLabel,
+  tagClassName,
+  prefixLabel,
+  prefixClassName,
 }: {
   readonly saveDisplayName: string;
   readonly storageBackend: StorageBackendKind;
@@ -70,16 +74,24 @@ export function HubSaveButton({
   readonly className: string | undefined;
   readonly labelClassName: string | undefined;
   readonly chipClassName: string | undefined;
+  readonly tagLabel?: string | undefined;
+  readonly tagClassName?: string | undefined;
+  readonly prefixLabel?: string | undefined;
+  readonly prefixClassName?: string | undefined;
 }) {
   const { t } = useTranslation();
   return (
     <button type="button" className={className} data-testid="hub-save-btn" onClick={onClick}>
-      <span className={labelClassName}>{t('hub.save.badge_label', { name: saveDisplayName })}</span>
+      <span className={labelClassName}>
+        {prefixLabel !== undefined && <span className={prefixClassName}>{prefixLabel}</span>}
+        {t('hub.save.badge_label', { name: saveDisplayName })}
+      </span>
       {isEphemeralBackend && (
         <span className={chipClassName}>
           {t(storageBackend === 'noop' ? 'hub.save.noop_badge' : 'hub.save.ephemeral_badge')}
         </span>
       )}
+      {tagLabel !== undefined && <span className={tagClassName}>{tagLabel}</span>}
     </button>
   );
 }
@@ -226,6 +238,11 @@ export function TitleOverlay(props: TitleOverlayProps) {
       ? t('title.progress_chip', { conquered: props.conqueredCount, total: props.totalSectors })
       : t('title.no_project_chip');
 
+  const rawTitle = t('title.display_title').trim();
+  const lastSpace = rawTitle.lastIndexOf(' ');
+  const titleMain = lastSpace > 0 ? rawTitle.slice(0, lastSpace + 1) : rawTitle;
+  const titleAccent = lastSpace > 0 ? rawTitle.slice(lastSpace + 1) : '';
+
   return (
     <>
       <div
@@ -237,11 +254,24 @@ export function TitleOverlay(props: TitleOverlayProps) {
         aria-hidden={anyOverlayOpen || undefined}
       >
         <div className={styles['scrim']} aria-hidden="true" />
+        <div className={styles['gridOverlay']} aria-hidden="true" />
         <div className={styles['editorial']}>
           <header className={styles['brandBlock']}>
-            <span className={styles['kicker']}>{t('title.kicker')}</span>
-            <h1 className={styles['displayTitle']}>{t('title.display_title')}</h1>
-            <p className={styles['subtitle']}>{t('title.subtitle')}</p>
+            <div className={styles['kickerRow']}>
+              <span className={styles['kickerDot']} aria-hidden="true" />
+              <span className={styles['kicker']}>{t('title.kicker')}</span>
+              <span className={styles['kickerCode']}>{t('title.deck_code')}</span>
+            </div>
+            <h1 className={styles['displayTitle']}>
+              <span>{titleMain}</span>
+              {titleAccent.length > 0 && (
+                <span className={styles['titleAccent']}>{titleAccent}</span>
+              )}
+            </h1>
+            <div className={styles['subtitleRow']}>
+              <span className={styles['subtitleBar']} aria-hidden="true" />
+              <p className={styles['subtitle']}>{t('title.subtitle')}</p>
+            </div>
           </header>
 
           <HubRecoveryBanners
@@ -261,8 +291,14 @@ export function TitleOverlay(props: TitleOverlayProps) {
               disabled={isReadOnly}
               onClick={props.onEnterHub}
             >
-              <span className={styles['enterLabel']}>{t('title.enter_btn')}</span>
+              <span className={styles['enterHeader']}>
+                <span className={styles['enterLabel']}>{t('title.enter_btn')}</span>
+                <span className={styles['enterArrow']} aria-hidden="true">
+                  {t('title.launch_tag')}
+                </span>
+              </span>
               <span className={styles['enterMeta']}>
+                <span className={styles['statusPip']} aria-hidden="true" />
                 <span className={styles['saveChip']}>
                   {t('title.active_save', { name: props.saveDisplayName })}
                 </span>
@@ -280,6 +316,8 @@ export function TitleOverlay(props: TitleOverlayProps) {
               className={styles['secondaryBtn']}
               labelClassName={styles['secondaryBtnLabel']}
               chipClassName={styles['noopChip']}
+              tagLabel={t('title.slots_tag')}
+              tagClassName={styles['secondaryTag']}
             />
 
             <button
@@ -289,8 +327,15 @@ export function TitleOverlay(props: TitleOverlayProps) {
               onClick={props.onOpenSettings}
             >
               <span className={styles['secondaryBtnLabel']}>{t('menu.settings')}</span>
+              <span className={styles['secondaryTag']} aria-hidden="true">
+                {t('title.settings_tag')}
+              </span>
             </button>
           </nav>
+
+          <p className={styles['footStatus']} aria-hidden="true">
+            {t('title.foot_status')}
+          </p>
         </div>
       </div>
 

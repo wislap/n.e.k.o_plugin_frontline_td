@@ -12,6 +12,7 @@ import { useKeybindingStore } from '../client/keybinding-store';
 import { clearTransientInput, installOverlayPauseBridge } from '../client/overlay-pause';
 import { useOverlayStore } from '../client/overlay-store';
 import { applyBootstrapPreferences, flushPreferencesOnPageHide } from '../client/preferences';
+import { usePreloadStore } from '../client/preload-store';
 import { useRuntimeStore } from '../client/runtime-store';
 import { createSimClient } from '../client/sim-client';
 import { loadContent, type ResolvedMap } from '../content/index';
@@ -24,6 +25,7 @@ import { installKeyboard } from '../input/keyboard';
 import { createPanTracker, installPanTracking } from '../input/pan';
 import { createDefaultProfile } from '../meta/index';
 import { defaultSetup } from '../modes/assault/index';
+import { LoadingOverlay } from '../ui/loading/index';
 import { AppRoot, type InitialHubState } from './AppRoot';
 import { createIntentRouter } from './dispatch';
 import { createDefaultSaveSlot } from './hub-save-controller';
@@ -125,6 +127,16 @@ function resolveMapOrThrow(db: ReturnType<typeof loadContent>, mapId: string): R
 
 async function boot(): Promise<void> {
   const capture = getCapture();
+  const container = document.getElementById('root');
+  if (container === null) {
+    throw new Error('missing #root element');
+  }
+  const root = createRoot(container);
+  const bootSessionId = capture === null ? usePreloadStore.getState().beginBoot() : 0;
+  if (capture === null) {
+    root.render(<LoadingOverlay />);
+  }
+
   const db = loadContent();
   const metaCatalog = loadMetaCatalog(db);
   const storage = capture !== null ? createNoopSaveStorage() : createLocalSaveStorage();
@@ -199,12 +211,6 @@ async function boot(): Promise<void> {
       client.setSpeedIndex(0);
     }
   });
-
-  const container = document.getElementById('root');
-  if (container === null) {
-    throw new Error('missing #root element');
-  }
-  const root = createRoot(container);
 
   if (capture !== null) {
     useHubStageStore.getState().finishDeployDive();
@@ -342,27 +348,32 @@ async function boot(): Promise<void> {
 
   useHubStageStore.getState().returnToTitle();
   useHubStageStore.getState().setAvatarPref(loadVrmAvatarPref());
+  usePreloadStore.getState().completeTask('storage', false, bootSessionId);
 
   // Why Not <StrictMode>: React 19 dev double-mount re-runs useEffect cleanups
   // without re-running useMemo, disposing live Three.js GPU objects (see render/use-gpu-resource.ts).
   root.render(
-    <AppRoot
-      db={db}
-      metaCatalog={metaCatalog}
-      client={client}
-      storage={storage}
-      storageBackend={bootState.backend}
-      panTracker={panTracker}
-      router={router}
-      pauseBridge={pauseBridge}
-      bridge={bridge}
-      isInputBlocked={isInputBlocked}
-      captureMode={false}
-      initialHub={initialHub}
-    />,
+    <>
+      <AppRoot
+        db={db}
+        metaCatalog={metaCatalog}
+        client={client}
+        storage={storage}
+        storageBackend={bootState.backend}
+        panTracker={panTracker}
+        router={router}
+        pauseBridge={pauseBridge}
+        bridge={bridge}
+        isInputBlocked={isInputBlocked}
+        captureMode={false}
+        initialHub={initialHub}
+      />
+      <LoadingOverlay />
+    </>,
   );
 }
 
 void boot().catch((err: unknown) => {
+  usePreloadStore.getState().dismiss();
   renderBootFailure(err);
 });

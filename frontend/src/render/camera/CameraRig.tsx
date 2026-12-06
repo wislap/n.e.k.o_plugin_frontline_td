@@ -6,6 +6,8 @@ import { useEffect, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { useCameraStore } from '../../client/camera-store';
+import { isCaptureMode } from '../../client/capture-mode';
+import { useHubStageStore } from '../../client/hub-stage-store';
 import { useUiStore } from '../../client/ui-store';
 import type { PanTracker } from '../../input/pan';
 import type { SceneLayerProps } from '../scene';
@@ -34,6 +36,7 @@ import {
 import { getCameraElevationField, sampleCameraElevation } from '../../client/world';
 import { writeCameraTransitionState } from '../camera-transition';
 import { getSceneCameras, syncActiveSceneCamera } from '../composer-ref';
+import { computeDeployArrivalOffsets, stageDiveState } from '../stage-transition-state';
 import { DOME_RADIUS } from '../theme/ThemeBackground';
 
 const ORTHO_HEIGHT = 200;
@@ -196,11 +199,14 @@ export function CameraRig({ ctx, panTracker }: SceneLayerProps & { panTracker: P
   }, [gl, size.width, size.height]);
 
   useFrame((_, delta) => {
+    const s = smoothed.current;
+    if (s.initialized && useHubStageStore.getState().transition.kind === 'exit-rise') {
+      return;
+    }
     const { persp, ortho } = getSceneCameras(gl);
     const cam = useCameraStore.getState();
     const aspect = size.height > 0 ? size.width / size.height : 16 / 9;
-    const dt = Math.min(0.1, Math.max(0, delta));
-    const s = smoothed.current;
+    const dt = Math.min(0.05, Math.max(0, delta));
     const wasInitialized = s.initialized;
 
     const activate = (camera: THREE.PerspectiveCamera | THREE.OrthographicCamera): void => {
@@ -320,17 +326,29 @@ export function CameraRig({ ctx, panTracker }: SceneLayerProps & { panTracker: P
     }
     info2dRef.current = info2d;
 
+    const inDeployDive =
+      !isCaptureMode() && useHubStageStore.getState().transition.kind === 'deploy-dive';
+    const arrival = inDeployDive ? computeDeployArrivalOffsets(stageDiveState.progress) : null;
+
     if (blend >= 1) {
-      applyOrthoPose(ortho, s.orthoHeight, aspect, s.x, s.y, s.centerY, s.yaw);
+      const effOrthoH = arrival?.active ? s.orthoHeight * arrival.orthoScale : s.orthoHeight;
+      const effYaw = arrival?.active ? s.yaw + arrival.yawAddRad : s.yaw;
+      applyOrthoPose(ortho, effOrthoH, aspect, s.x, s.y, s.centerY, effYaw);
       resetPerspFov(persp);
       syncPerspAspect(persp, aspect);
       writeCameraTransitionState(1, 0, 90, info2d);
       activate(ortho);
     } else if (blend <= 0) {
-      const clip = perspectiveClipPlanes(s.dist, mapWidth, mapHeight);
-      syncPerspProjection(persp, SPECTATE_FOV_DEG, aspect, clip.near, clip.far);
-      applyPerspOrbitalPose(persp, s.x, s.y, s.centerY, s.dist, s.yaw, s.pitchDeg);
-      writeCameraTransitionState(0, 0, s.pitchDeg, info2d);
+      const effDist = arrival?.active ? s.dist * arrival.distScale : s.dist;
+      const effPitch = arrival?.active
+        ? Math.min(78, s.pitchDeg + arrival.pitchAddDeg)
+        : s.pitchDeg;
+      const effYaw = arrival?.active ? s.yaw + arrival.yawAddRad : s.yaw;
+      const effFov = arrival?.active ? SPECTATE_FOV_DEG + arrival.fovAddDeg : SPECTATE_FOV_DEG;
+      const clip = perspectiveClipPlanes(effDist, mapWidth, mapHeight);
+      syncPerspProjection(persp, effFov, aspect, clip.near, clip.far);
+      applyPerspOrbitalPose(persp, s.x, s.y, s.centerY, effDist, effYaw, effPitch);
+      writeCameraTransitionState(0, 0, effPitch, info2d);
       activate(persp);
     } else {
       const extent3d =

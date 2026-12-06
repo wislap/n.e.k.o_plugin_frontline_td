@@ -77,9 +77,11 @@ test('app boots into Title, enters Hub, deploys proto_01, sim ticks, canvas rend
   await expect(page.locator('canvas:not([role="img"])')).toHaveCount(1);
   await enterHubFromTitle(page);
 
-  // Fresh boot enters Hub with both proto_01 and canyon_02 available as starting sectors.
+  // Fresh boot enters clean Free Roam; opening War Table shows 3D galaxy by default.
   await expect(page.getByTestId('hub-screen')).toBeVisible();
-  await page.getByTestId('hub-sector-canyon_02').click();
+  await page.getByTestId('hub-wartable-btn').click();
+  await expect(page.getByTestId('wt-mode-galaxy')).toBeVisible();
+  await page.getByTestId('wt-planet-canyon_02').click();
   await expect(page.getByTestId('hub-deploy-btn')).toBeEnabled();
 
   await deployFromHub(page, 'proto_01');

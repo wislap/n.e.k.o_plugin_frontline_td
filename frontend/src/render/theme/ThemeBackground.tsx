@@ -5,6 +5,7 @@ import { useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import { useFrame } from '@react-three/fiber';
 import { cameraTransitionState } from '../camera-transition';
+import { stageMaterializeState } from '../stage-transition-state';
 import type { SceneLayerProps } from '../scene';
 import { useGpuResource } from '../use-gpu-resource';
 import { VISUAL } from './visual';
@@ -12,6 +13,7 @@ import type { RenderVisual } from './visual';
 
 export const DOME_RADIUS = 380;
 export const TACTICAL_BG = '#0c0f11';
+const HOLO_BG_HEX = '#04070d';
 
 function buildDomeMaterial(theme: RenderVisual): THREE.ShaderMaterial {
   const bg = theme.background;
@@ -24,7 +26,9 @@ function buildDomeMaterial(theme: RenderVisual): THREE.ShaderMaterial {
       uHorizon: { value: new THREE.Color(bg.horizon) },
       uBottom: { value: new THREE.Color(bg.bottom) },
       uTacticalBg: { value: new THREE.Color(TACTICAL_BG) },
+      uHoloBg: { value: new THREE.Color(HOLO_BG_HEX) },
       uInfo2D: { value: 0 },
+      uMaterialize: { value: 1 },
     },
     vertexShader: `
       varying vec3 vDir;
@@ -38,7 +42,9 @@ function buildDomeMaterial(theme: RenderVisual): THREE.ShaderMaterial {
       uniform vec3 uHorizon;
       uniform vec3 uBottom;
       uniform vec3 uTacticalBg;
+      uniform vec3 uHoloBg;
       uniform float uInfo2D;
+      uniform float uMaterialize;
       varying vec3 vDir;
       void main() {
         float h = vDir.y;
@@ -49,6 +55,7 @@ function buildDomeMaterial(theme: RenderVisual): THREE.ShaderMaterial {
         vec3 col = mix(uBottom, uTop, smoothstep(-0.55, 0.8, h));
         col = mix(col, uHorizon, exp(-h * h * 5.0) * 0.42);
         col = mix(col, uTacticalBg, uInfo2D);
+        col = mix(uHoloBg, col, smoothstep(0.18, 0.82, uMaterialize));
         gl_FragColor = vec4(col, 1.0);
       }
     `,
@@ -73,7 +80,9 @@ function buildPlatformMaterial(
       uMapSize: { value: new THREE.Vector2(mapWidth, mapHeight) },
       uSkirtCells: { value: theme.terrain.skirtCells },
       uTacticalBg: { value: new THREE.Color(TACTICAL_BG) },
+      uHoloBg: { value: new THREE.Color(HOLO_BG_HEX) },
       uInfo2D: { value: 0 },
+      uMaterialize: { value: 1 },
     },
     vertexShader: `
       varying vec3 vWorld;
@@ -92,7 +101,9 @@ function buildPlatformMaterial(
       uniform vec2 uMapSize;
       uniform float uSkirtCells;
       uniform vec3 uTacticalBg;
+      uniform vec3 uHoloBg;
       uniform float uInfo2D;
+      uniform float uMaterialize;
       varying vec3 vWorld;
       void main() {
         // The outskirts skirt mesh covers the whole ring within uSkirtCells
@@ -107,6 +118,7 @@ function buildPlatformMaterial(
         float d = length(vWorld.xz - uCenter) / uRadius;
         float alpha = 1.0 - smoothstep(uFadeStart, uFadeEnd, d);
         vec3 col = mix(uColor, uTacticalBg, uInfo2D);
+        col = mix(uHoloBg, col, smoothstep(0.18, 0.82, uMaterialize));
         gl_FragColor = vec4(col, alpha * (1.0 - uInfo2D));
       }
     `,
@@ -120,12 +132,16 @@ function syncBackgroundTransition(
 ): void {
   const uDome = domeMat.uniforms['uInfo2D'] as { value: number } | undefined;
   const uPlatform = platformMat.uniforms['uInfo2D'] as { value: number } | undefined;
+  const uDomeMat = domeMat.uniforms['uMaterialize'] as { value: number } | undefined;
+  const uPlatformMat = platformMat.uniforms['uMaterialize'] as { value: number } | undefined;
   if (uDome === undefined || uPlatform === undefined) {
     return;
   }
   const info = themeInfo ? cameraTransitionState.info2d : 0;
   uDome.value = info;
   uPlatform.value = info;
+  if (uDomeMat !== undefined) uDomeMat.value = stageMaterializeState.value;
+  if (uPlatformMat !== undefined) uPlatformMat.value = stageMaterializeState.value;
 }
 
 export function ThemeBackground({ ctx }: SceneLayerProps) {

@@ -7,6 +7,7 @@ import { clearTransientInput, type OverlayPauseBridge } from '../client/overlay-
 import { useOverlayStore } from '../client/overlay-store';
 import { resetClientState } from '../client/session';
 import type { SimClient } from '../client/sim-client';
+import { useWarTableStore } from '../client/war-table-store';
 import { localName, type ContentDb, type ResolvedMap } from '../content/index';
 import type { MetaCatalog } from '../content/meta';
 import type { ContentId } from '../core/index';
@@ -39,6 +40,7 @@ import { ErrorBoundary } from '../ui/ErrorBoundary';
 import { HubOverlay, TitleOverlay, type EndSettlementSummary } from '../ui/hub/index';
 import { SystemMenu } from '../ui/system-menu/SystemMenu';
 import { App } from './App';
+import { buildWarTableIntel } from './war-table-intel';
 import { CANVAS_INTENTS } from './canvas-intents';
 import type { AppIntentRouter } from './dispatch';
 import { createHubSaveController } from './hub-save-controller';
@@ -572,6 +574,22 @@ export function AppRoot({
       ),
     [db, hubModel.sectors, hubModel.selectedScenarioId, metaCatalog],
   );
+
+  const warTableIntel = useMemo(
+    () =>
+      buildWarTableIntel(
+        db,
+        metaCatalog,
+        hub.profile,
+        hubModel.activeProject,
+        hubModel.sectors,
+        hubModel.selectedScenarioId,
+      ),
+    [db, hub.profile, hubModel, metaCatalog],
+  );
+  useEffect(() => {
+    useWarTableStore.getState().setIntel(warTableIntel);
+  }, [warTableIntel]);
 
   const foundryShowcase = useMemo((): readonly FoundryShowcaseItem[] => {
     return hubModel.foundryNodes.map((node) => {

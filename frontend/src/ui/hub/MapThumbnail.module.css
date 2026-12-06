@@ -1,8 +1,8 @@
 .frame {
   position: relative;
   width: 100%;
-  border-radius: var(--radius-panel);
-  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-fui);
+  border: 1px solid var(--hub-hud-border);
   background: var(--surface-minimap);
   overflow: hidden;
   flex-shrink: 0;

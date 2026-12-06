@@ -5,6 +5,8 @@ import { useEffect, useRef } from 'react';
 import { create } from 'zustand';
 import type { ContentId } from '../core/index';
 import { isOverlayTopMost, useOverlayStore, type HubOverlayId } from './overlay-store';
+import { usePreloadStore } from './preload-store';
+import { useWarTableStore } from './war-table-store';
 
 type AppScreen = 'title' | 'hub' | 'match';
 
@@ -31,7 +33,7 @@ export type VrmAvatarStatus = 'idle' | 'loading' | 'loaded' | 'fallback';
 
 const TITLE_TO_HUB_DURATION_MS = 750;
 const TITLE_TO_HUB_FAST_MS = 120;
-const DEPLOY_DIVE_DURATION_MS = 1000;
+const DEPLOY_DIVE_DURATION_MS = 1400;
 const DEPLOY_DIVE_FAST_MS = 160;
 const EXIT_RISE_DURATION_MS = 700;
 const EXIT_RISE_FAST_MS = 140;
@@ -178,6 +180,7 @@ export const useHubStageStore = create<HubStageState>()((set, get) => ({
     set((s) => ({ avatarVersion: s.avatarVersion + 1 }));
   },
   reset: () => {
+    usePreloadStore.getState().reset();
     set({
       screen: 'title',
       transition: IDLE_TRANSITION,
@@ -263,6 +266,11 @@ export function useStationOverlaySync(
   useEffect(() => {
     if (activeStation !== 'war-table' || stackLen > 0) return;
     return useOverlayStore.getState().registerEscapeInterceptor(() => {
+      const wt = useWarTableStore.getState();
+      if (wt.mode === 'tactical' && wt.selectedPoiId !== null) {
+        wt.selectPoi(null);
+        return true;
+      }
       useHubStageStore.getState().setActiveStation(null);
       return true;
     });

@@ -9,10 +9,12 @@ import { useBoxStore } from '../client/box-store';
 import { isCaptureMode, renderNowMs } from '../client/capture-mode';
 import type { CanvasIntentHandlerDef } from '../client/canvas-input';
 import { useInteractionStore } from '../client/interaction-store';
+import { useHubStageStore } from '../client/hub-stage-store';
 import { useIntentRouter, type IntentRouter } from '../client/intent';
 import { useOverlayStore } from '../client/overlay-store';
+import { usePreloadStore } from '../client/preload-store';
 import { useRuntimeStore } from '../client/runtime-store';
-import type { SimClient } from '../client/sim-client';
+import type { SimClient, SnapshotPair } from '../client/sim-client';
 import { useSelectionStore } from '../client/selection-store';
 import { useUiStore } from '../client/ui-store';
 import { terrainY } from '../client/world';
@@ -34,6 +36,27 @@ import { markStageBattleCompiled } from './stage-transition-state';
 import { isSoftwareRenderer, SceneLighting, ThemeBackground, VISUAL } from './theme/index';
 
 const MARKER_COLOR = VISUAL.markers.move;
+const lastSnapshotsByClient = new WeakMap<SimClient, SnapshotPair>();
+
+function wrapExitFrozenClient(client: SimClient): SimClient {
+  return {
+    ...client,
+    snapshots: () => {
+      const live = client.snapshots();
+      if (live.latest !== null) {
+        lastSnapshotsByClient.set(client, live);
+        return live;
+      }
+      if (useHubStageStore.getState().transition.kind === 'exit-rise') {
+        const cached = lastSnapshotsByClient.get(client);
+        if (cached !== undefined && cached.latest !== null) {
+          return cached;
+        }
+      }
+      return live;
+    },
+  };
+}
 
 export interface BattleSceneProps {
   readonly client: SimClient;
@@ -337,6 +360,7 @@ export function BattleSceneContent({
 }: BattleSceneProps) {
   const gl = useThree((s) => s.gl);
   const shadowToggle = useUiStore((s) => s.renderCost.shadows);
+  const runtimeError = useRuntimeStore((s) => s.error);
   const software = useMemo(() => !isCaptureMode() && isSoftwareRenderer(gl.getContext()), [gl]);
   const battleGroupRef = useRef<THREE.Group>(null);
   const router = useIntentRouter();
@@ -373,6 +397,15 @@ export function BattleSceneContent({
     );
   }, [isInputBlocked]);
 
+  useEffect(() => {
+    if (runtimeError !== null) {
+      const preload = usePreloadStore.getState();
+      if (preload.mode === 'battle' && preload.phase === 'loading') {
+        preload.forceComplete('worker_error');
+      }
+    }
+  }, [runtimeError]);
+
   // Wait for the first snapshot (terrain layers + observer) before
   // mounting the scene content.
   const [ready, setReady] = useState(() => {
@@ -380,8 +413,15 @@ export function BattleSceneContent({
     return latest !== null && readHeights(latest) !== null;
   });
   useEffect(() => {
+    const preload = usePreloadStore.getState();
     if (ready) {
+      if (preload.mode === 'battle' && preload.phase === 'loading') {
+        preload.completeTask('worker_snapshot', false);
+      }
       return;
+    }
+    if (preload.mode === 'battle' && preload.phase === 'loading') {
+      preload.setTaskProgress('worker_snapshot', 0.25);
     }
     let cancelled = false;
     let unsub: (() => void) | null = null;
@@ -393,6 +433,7 @@ export function BattleSceneContent({
       if (latest !== null && readHeights(latest) !== null) {
         unsub?.();
         unsub = null;
+        usePreloadStore.getState().completeTask('worker_snapshot', false);
         setReady(true);
       }
     };
@@ -406,14 +447,33 @@ export function BattleSceneContent({
   }, [client, ready, readHeights]);
 
   const grid = map.grid;
-  const snapshot = ready ? client.snapshots().latest : null;
+  useEffect(() => {
+    const captureLive = (): void => {
+      const live = client.snapshots();
+      if (live.latest !== null) {
+        lastSnapshotsByClient.set(client, live);
+      }
+    };
+    captureLive();
+    return client.subscribe(captureLive);
+  }, [client]);
+  const ctxClient = useMemo(() => wrapExitFrozenClient(client), [client]);
+  const snapshot = ready ? ctxClient.snapshots().latest : null;
   const heights = readHeights(snapshot) ?? grid.heights;
   const fogUniforms = useMemo(() => createFogUniforms(), []);
   const coverUniforms = useMemo(() => createCoverUniforms(), []);
   const hiddenLayers = useUiStore((s) => s.hiddenSceneLayers);
   const ctx = useMemo<SceneContext>(
-    () => ({ client, db, map, heights, isHostile, fog: fogUniforms, cover: coverUniforms }),
-    [client, db, map, heights, isHostile, fogUniforms, coverUniforms],
+    () => ({
+      client: ctxClient,
+      db,
+      map,
+      heights,
+      isHostile,
+      fog: fogUniforms,
+      cover: coverUniforms,
+    }),
+    [ctxClient, db, map, heights, isHostile, fogUniforms, coverUniforms],
   );
 
   const [mountedLayerCount, setMountedLayerCount] = useState(() =>
@@ -429,21 +489,31 @@ export function BattleSceneContent({
   // Stagger hidden Battle layer mounts across frames during Deploy Dive so
   // initial React/geometry construction stays well under a 16ms frame budget.
   useEffect(() => {
-    if (!ready || visible || isCaptureMode() || mountedLayerCount >= layers.length) {
+    if (!ready) {
+      return;
+    }
+    const preload = usePreloadStore.getState();
+    if (preload.mode === 'battle' && preload.phase === 'loading') {
+      preload.setTaskProgress(
+        'battle_layers',
+        layers.length > 0 ? activeLayerCount / layers.length : 1,
+      );
+    }
+    if (visible || isCaptureMode() || mountedLayerCount >= layers.length) {
       return;
     }
     const rafId = requestAnimationFrame(() => {
       setMountedLayerCount((prev) => {
         if (prev >= layers.length) return prev;
-        // First two heavy layers (terrain + scatter) mount solo; remaining layers batch 3 per frame.
-        const step = prev < 2 ? 1 : 3;
-        return Math.min(layers.length, prev + step);
+        // Mount TerrainMesh first so ANGLE begins compiling terrain shaders immediately,
+        // then batch the remaining layers together on the very next frame.
+        return prev === 0 ? 1 : layers.length;
       });
     });
     return () => {
       cancelAnimationFrame(rafId);
     };
-  }, [ready, visible, mountedLayerCount, layers.length]);
+  }, [ready, visible, mountedLayerCount, activeLayerCount, layers.length]);
 
   // Kick off early async compile as soon as TerrainMesh (index 0) mounts so
   // ANGLE's background shader compiler starts immediately while lighter layers mount.
@@ -473,38 +543,59 @@ export function BattleSceneContent({
     if (!ready || activeLayerCount < layers.length || contextLost) {
       return;
     }
-    if (visible || isCaptureMode() || software) {
+    if (visible || isCaptureMode()) {
+      usePreloadStore.getState().completeTask('battle_layers', false);
+      usePreloadStore.getState().completeTask('battle_shaders', false);
       markStageBattleCompiled(matchKey);
       return;
     }
     const group = battleGroupRef.current;
     if (group === null) {
+      usePreloadStore.getState().completeTask('battle_layers', false);
+      usePreloadStore.getState().completeTask('battle_shaders', true);
       markStageBattleCompiled(matchKey);
       return;
     }
     const abort = new AbortController();
     let raf1 = 0;
-    let raf2 = 0;
     raf1 = requestAnimationFrame(() => {
-      raf2 = requestAnimationFrame(() => {
-        if (abort.signal.aborted) return;
-        const { persp } = getSceneCameras(gl);
-        void prewarmBattleGroupAsync(gl, group, persp, {
-          theme: VISUAL,
-          shadows: shadowToggle,
-          software,
-          signal: abort.signal,
-        }).finally(() => {
+      if (abort.signal.aborted) return;
+      const preload = usePreloadStore.getState();
+      preload.completeTask('battle_layers', false);
+      if (software) {
+        preload.completeTask('battle_shaders', false);
+        markStageBattleCompiled(matchKey);
+        return;
+      }
+      preload.setTaskProgress('battle_shaders', 0.2);
+      const { persp } = getSceneCameras(gl);
+      void prewarmBattleGroupAsync(gl, group, persp, {
+        theme: VISUAL,
+        shadows: shadowToggle,
+        software,
+        signal: abort.signal,
+      })
+        .then(
+          () => {
+            if (!abort.signal.aborted) {
+              usePreloadStore.getState().completeTask('battle_shaders', false);
+            }
+          },
+          () => {
+            if (!abort.signal.aborted) {
+              usePreloadStore.getState().completeTask('battle_shaders', true);
+            }
+          },
+        )
+        .finally(() => {
           if (!abort.signal.aborted) {
             markStageBattleCompiled(matchKey);
           }
         });
-      });
     });
     return () => {
       abort.abort();
       cancelAnimationFrame(raf1);
-      cancelAnimationFrame(raf2);
     };
   }, [
     ready,

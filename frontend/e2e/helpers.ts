@@ -17,13 +17,26 @@ export async function deployFromHub(
   sectorLocalName: string = 'proto_01',
 ): Promise<void> {
   await enterHubFromTitle(page);
-  const sectorCard = page.getByTestId(`hub-sector-${sectorLocalName}`);
-  await expect(sectorCard).toBeVisible({ timeout: 15_000 });
-  await sectorCard.click();
+  const modeGalaxy = page.getByTestId('wt-mode-galaxy');
+  if (!(await modeGalaxy.isVisible())) {
+    await page.getByTestId('hub-wartable-btn').click();
+    await expect(modeGalaxy).toBeVisible({ timeout: 15_000 });
+  }
+  const planetBtn = page.getByTestId(`wt-planet-${sectorLocalName}`);
+  const sectorBtn = page.getByTestId(`hub-sector-${sectorLocalName}`);
+  if (await planetBtn.isVisible()) {
+    await planetBtn.click();
+  } else {
+    await expect(sectorBtn).toBeVisible({ timeout: 15_000 });
+    await sectorBtn.click();
+  }
 
   const deployBtn = page.getByTestId('hub-deploy-btn');
+  await expect(deployBtn).toBeVisible({ timeout: 15_000 });
   await expect(deployBtn).toBeEnabled();
   await deployBtn.click();
+  // Move pointer back to canvas center so stale hover does not overlap battle bottomCenter BuildMenu.
+  await page.mouse.move(640, 360);
 
   await expect(page.getByTestId('hub-screen')).toHaveCount(0, { timeout: 15_000 });
   await expect(page.locator('[data-sim-tick]')).toBeAttached({ timeout: 15_000 });

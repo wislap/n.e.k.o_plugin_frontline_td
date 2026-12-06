@@ -10,24 +10,25 @@ import {
   ROOM_BOUNDS,
   ROOM_HEIGHT,
   ROOM_OBSTACLES,
+  isPointOutsideObstacles,
   type HubStationId,
   type RoomBounds,
   type RoomObstacle,
 } from './room-layout';
 
 export const AVATAR_RADIUS = 0.36;
-const AVATAR_EYE_HEIGHT = 1.38;
-export const AVATAR_MAX_SPEED = 4.2;
-const AVATAR_ACCEL = 18;
-const AVATAR_DECEL = 22;
+const AVATAR_EYE_HEIGHT = 1.42;
+export const AVATAR_MAX_SPEED = 4.8;
+const AVATAR_ACCEL = 20;
+const AVATAR_DECEL = 24;
 const AVATAR_TURN_RATE = 12;
 
 export const CAM_MIN_DIST = 2.4;
-export const CAM_MAX_DIST = 5.5;
-const CAM_DEFAULT_DIST = 3.6;
-const CAM_MIN_PITCH = 0.14;
+export const CAM_MAX_DIST = 6.8;
+const CAM_DEFAULT_DIST = 4.1;
+const CAM_MIN_PITCH = 0.12;
 const CAM_MAX_PITCH = 0.92;
-const CAM_DEFAULT_PITCH = 0.34;
+const CAM_DEFAULT_PITCH = 0.28;
 export const CAM_WALL_MARGIN = 0.25;
 const CAM_MIN_Y = 0.35;
 
@@ -249,14 +250,18 @@ export function zoomThirdPersonCamera(
 }
 
 const OBSTACLE_HEIGHTS: Readonly<Record<string, number>> = {
-  'war-table': 1.12,
-  foundry: 2.8,
-  academy: 2.7,
-  contracts: 1.55,
-  wardrobe: 2.65,
+  'war-table': 1.15,
+  foundry: 2.9,
+  academy: 2.8,
+  contracts: 1.65,
+  'nav-console': 1.65,
+  wardrobe: 2.75,
 };
 const DEFAULT_OBSTACLE_HEIGHT = 2.5;
-const MIN_SPRING_ARM_DIST = 0.52;
+const MIN_SPRING_ARM_DIST = 0.92;
+export const MIN_CAMERA_AVATAR_CLEARANCE = 0.82;
+export const MAX_HUB_ORBIT_STEP_RAD = 0.28;
+const MIN_WALL_HORIZ_CLEARANCE = 0.36;
 
 function rayLimit(origin: number, offset: number, minBound: number, maxBound: number): number {
   if (offset < -1e-6) {
@@ -364,9 +369,50 @@ export function computeThirdPersonCameraPose(
     t = minT;
   }
 
-  const px = clamp(targetX + offsetX * t, innerMinX, innerMaxX);
-  const py = clamp(targetY + offsetY * t, innerMinY, innerMaxY);
-  const pz = clamp(targetZ + offsetZ * t, innerMinZ, innerMaxZ);
+  let px = clamp(targetX + offsetX * t, innerMinX, innerMaxX);
+  let py = clamp(targetY + offsetY * t, innerMinY, innerMaxY);
+  let pz = clamp(targetZ + offsetZ * t, innerMinZ, innerMaxZ);
+
+  // When wall/obstacle clamping compresses the spring arm inside MIN_SPRING_ARM_DIST,
+  // first ensure a small non-zero horizontal offset (avoiding lookAt gimbal lock and
+  // staying strictly inside room bounds & outside obstacles), then crane py upward so
+  // the camera never collapses into the avatar's head/near-plane.
+  const horizDist = Math.hypot(px - targetX, pz - targetZ);
+  if (Math.hypot(px - targetX, py - targetY, pz - targetZ) < MIN_SPRING_ARM_DIST) {
+    if (horizDist < MIN_WALL_HORIZ_CLEARANCE) {
+      const horizLen = Math.hypot(offsetX, offsetZ);
+      const dirX = horizLen > 1e-5 ? offsetX / horizLen : 0;
+      const dirZ = horizLen > 1e-5 ? offsetZ / horizLen : 1;
+      const midX = (bounds.minX + bounds.maxX) * 0.5;
+      const midZ = (bounds.minZ + bounds.maxZ) * 0.5;
+      const inwardX = targetX <= midX ? 1 : -1;
+      const inwardZ = targetZ <= midZ ? 1 : -1;
+      const invSqrt2 = Math.SQRT1_2;
+      const candidates: readonly (readonly [number, number])[] = [
+        [-dirZ, dirX],
+        [dirZ, -dirX],
+        [inwardX, 0],
+        [0, inwardZ],
+        [inwardX * invSqrt2, inwardZ * invSqrt2],
+      ];
+      for (const [cxDir, czDir] of candidates) {
+        const candX = clamp(targetX + cxDir * MIN_WALL_HORIZ_CLEARANCE, innerMinX, innerMaxX);
+        const candZ = clamp(targetZ + czDir * MIN_WALL_HORIZ_CLEARANCE, innerMinZ, innerMaxZ);
+        const candHoriz = Math.hypot(candX - targetX, candZ - targetZ);
+        if (
+          candHoriz > horizDist + 0.05 &&
+          isPointOutsideObstacles(candX, candZ, CAM_WALL_MARGIN * 0.5, obstacles)
+        ) {
+          px = candX;
+          pz = candZ;
+          break;
+        }
+      }
+    }
+    const horizSq = (px - targetX) ** 2 + (pz - targetZ) ** 2;
+    const reqDy = Math.sqrt(Math.max(0, MIN_SPRING_ARM_DIST * MIN_SPRING_ARM_DIST - horizSq));
+    py = clamp(Math.max(py, targetY + reqDy), innerMinY, innerMaxY);
+  }
 
   return {
     position: [px, py, pz],

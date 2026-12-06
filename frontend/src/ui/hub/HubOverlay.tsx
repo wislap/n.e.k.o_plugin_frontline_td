@@ -1,7 +1,7 @@
 // Level-2 Diegetic Hub Overlay floating over the live 3D Command Room:
-// keeps the room & avatar open in the center while surfacing telemetry,
-// 5-station quick jump, War Table sector briefing, Deploy CTA, and modals.
-import { useState } from 'react';
+// keeps Free Roam open with zero right briefing clutter, 5-station quick jump,
+// anime-style E interact prompt, and level-by-level modal stack.
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   WARDROBE_OVERLAY_ID,
@@ -12,8 +12,8 @@ import {
   useStationOverlaySync,
   type HubStationId,
 } from '../../client/hub-stage-store';
-import { formatClock } from '../../client/match-info';
 import { useOverlayStore, type HubOverlayId } from '../../client/overlay-store';
+import { useWarTableStore } from '../../client/war-table-store';
 import { cx } from '../kit/index';
 import { AcademyModal } from './AcademyModal';
 import { ContractsModal } from './ContractsModal';
@@ -21,7 +21,6 @@ import { DirectiveOfferModal } from './DirectiveOfferModal';
 import { FoundryModal } from './FoundryModal';
 import styles from './HubOverlay.module.css';
 import { MailDrawer } from './MailDrawer';
-import { MapThumbnail } from './MapThumbnail';
 import {
   HubRecoveryBanners,
   HubSaveButton,
@@ -29,7 +28,8 @@ import {
   resolveAllHubLayers,
 } from './TitleOverlay';
 import { WardrobeModal } from './WardrobeModal';
-import type { HubScreenProps, HubSectorView } from './types';
+import { WarTableFocusHud } from './WarTableFocusHud';
+import type { HubScreenProps } from './types';
 
 export interface HubOverlayProps extends HubScreenProps {
   readonly onBackToTitle?: (() => void) | undefined;
@@ -46,48 +46,78 @@ const STATIONS = [
   ['wardrobe', 'hub-wardrobe-btn', 'hub.station.wardrobe'],
 ] as const satisfies readonly (readonly [HubStationId, string, string])[];
 
-const stationLabel = (id: HubStationId) =>
-  STATIONS.find((s) => s[0] === id)?.[2] ?? 'hub.station.war_table';
+const INTERACT_KEYS: Readonly<Record<HubStationId, readonly [string, string]>> = {
+  'war-table': ['hub.interact.code_war_table', 'hub.interact.action_war_table'],
+  contracts: ['hub.interact.code_contracts', 'hub.interact.action_contracts'],
+  foundry: ['hub.interact.code_foundry', 'hub.interact.action_foundry'],
+  academy: ['hub.interact.code_academy', 'hub.interact.action_academy'],
+  wardrobe: ['hub.interact.code_wardrobe', 'hub.interact.action_wardrobe'],
+};
 const noopAsync = (): void => undefined;
 
-function SectorBriefingCard({
-  sector,
-  tr,
-}: {
-  readonly sector: HubSectorView;
-  readonly tr: (k: string) => string;
-}) {
-  const { t } = useTranslation();
-  const best = sector.record?.bestTicks;
-  const bestText =
-    best !== null && best !== undefined ? formatClock(best) : t('hub.sector.no_best_time');
+function StationInteractIcon({ station }: { readonly station: HubStationId }) {
+  if (station === 'war-table') {
+    return (
+      <svg viewBox="0 0 18 18" className={styles['interactIcon']} aria-hidden="true">
+        <circle cx="9" cy="9" r="3" fill="none" stroke="currentColor" strokeWidth="1.5" />
+        <ellipse
+          cx="9"
+          cy="9"
+          rx="7.5"
+          ry="3.2"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.2"
+          transform="rotate(-24 9 9)"
+        />
+        <circle cx="14.5" cy="6.2" r="1.3" fill="currentColor" />
+      </svg>
+    );
+  }
+  if (station === 'contracts') {
+    return (
+      <svg viewBox="0 0 18 18" className={styles['interactIcon']} aria-hidden="true">
+        <path d="M4 2.5h7.5L14 5v10.5H4V2.5z" fill="none" stroke="currentColor" strokeWidth="1.4" />
+        <path d="M6.5 8h5M6.5 11h5M6.5 13.5h3" stroke="currentColor" strokeWidth="1.3" />
+      </svg>
+    );
+  }
+  if (station === 'foundry') {
+    return (
+      <svg viewBox="0 0 18 18" className={styles['interactIcon']} aria-hidden="true">
+        <polygon
+          points="9,2 15,5.5 15,12.5 9,16 3,12.5 3,5.5"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.4"
+        />
+        <circle cx="9" cy="9" r="2.2" fill="none" stroke="currentColor" strokeWidth="1.3" />
+      </svg>
+    );
+  }
+  if (station === 'academy') {
+    return (
+      <svg viewBox="0 0 18 18" className={styles['interactIcon']} aria-hidden="true">
+        <path
+          d="M9 2.2l6 2.6v4.4c0 3.4-2.5 5.6-6 6.6-3.5-1-6-3.2-6-6.6V4.8l6-2.6z"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.4"
+        />
+        <path d="M9 6v5M6.8 8.5h4.4" stroke="currentColor" strokeWidth="1.3" />
+      </svg>
+    );
+  }
   return (
-    <div className={styles['briefingCard']}>
-      <div className={styles['briefingHeader']}>
-        <h3 className={styles['briefingTitle']}>{tr(sector.titleKey)}</h3>
-        <span className={styles['badge']}>{t(`hub.difficulty.${sector.difficulty}`)}</span>
-      </div>
-      <MapThumbnail
-        preview={sector.preview}
-        label={tr(sector.titleKey)}
-        className={styles['briefingThumb']}
+    <svg viewBox="0 0 18 18" className={styles['interactIcon']} aria-hidden="true">
+      <circle cx="9" cy="5.5" r="2.5" fill="none" stroke="currentColor" strokeWidth="1.4" />
+      <path
+        d="M4 15.5c.6-2.8 2.4-4.2 5-4.2s4.4 1.4 5 4.2"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.4"
       />
-      <p className={styles['briefingDesc']}>{tr(sector.descKey)}</p>
-      {sector.record !== undefined && (
-        <div className={styles['recordLine']}>
-          {t('hub.sector.record', {
-            attempts: sector.record.attempts,
-            wins: sector.record.wins,
-            best: bestText,
-          })}
-        </div>
-      )}
-      {sector.borderBonuses.map((b) => (
-        <div key={b.id} className={styles['bonusNote']}>
-          {tr(b.titleKey)}
-        </div>
-      ))}
-    </div>
+    </svg>
   );
 }
 
@@ -115,22 +145,42 @@ export function HubOverlay(props: HubOverlayProps) {
     stack.length,
   );
 
-  const tr = (key: string): string => t(key, { defaultValue: key });
   const isReadOnly =
     props.readOnlyReason === 'future_version' || props.readOnlyReason === 'corrupted';
   const selectedSector =
     props.sectors.find((s) => s.scenarioId === props.selectedScenarioId) ??
     props.sectors[0] ??
     null;
-  const canDeploy =
-    !isReadOnly &&
-    selectedSector !== null &&
-    selectedSector.unlocked &&
-    props.pendingOffer === null;
-  const selectedLockedText =
-    selectedSector?.lockedReasonKey !== undefined
-      ? tr(selectedSector.lockedReasonKey)
-      : t('hub.sector.locked');
+  const closeFoundry = (): void => {
+    closeOverlay('hub-foundry');
+  };
+  const closeAcademy = (): void => {
+    closeOverlay('hub-academy');
+  };
+  const closeContracts = (): void => {
+    closeOverlay('hub-contracts');
+  };
+  const selectedIdRef = useRef(selectedSector?.scenarioId ?? null);
+  useEffect(() => {
+    selectedIdRef.current = selectedSector?.scenarioId ?? null;
+  });
+
+  useEffect(() => {
+    if (activeStation === 'war-table') {
+      useWarTableStore.getState().enterFocus(selectedIdRef.current);
+    }
+  }, [activeStation]);
+
+  useEffect(() => {
+    useWarTableStore.getState().registerActions({
+      onSelectSector: props.onSelectSector,
+      onDeploy: props.onDeploy,
+      onSelectProject: props.onStartProjectById,
+    });
+    return () => {
+      useWarTableStore.getState().registerActions(null);
+    };
+  }, [props.onDeploy, props.onSelectSector, props.onStartProjectById]);
 
   const openOverlay = (id: HubOverlayId): void => {
     if (id === 'hub-save-manager') setConfirmSaveId(null);
@@ -138,7 +188,10 @@ export function HubOverlay(props: HubOverlayProps) {
   };
   const closeOverlay = (id: HubOverlayId): void => {
     useOverlayStore.getState().closeHubOverlay(id);
-    useHubStageStore.getState().setActiveStation(null);
+    const curStation = useHubStageStore.getState().activeStation;
+    if (curStation !== null && stationOverlayId(curStation) === id) {
+      useHubStageStore.getState().setActiveStation(null);
+    }
   };
   const activateStation = (station: HubStationId): void => {
     const stage = useHubStageStore.getState();
@@ -154,13 +207,8 @@ export function HubOverlay(props: HubOverlayProps) {
   };
 
   const proj = props.activeProject;
-  const doctrinePills = props.doctrineGroups.flatMap((g) =>
-    g.options
-      .filter((o) => o.unlocked !== false)
-      .map((o) => ({ opt: o, equipped: o.id === g.equippedId })),
-  );
-  const showWarTableExit = !anyOverlayOpen && activeStation === 'war-table';
-  const showNearbyPrompt = !anyOverlayOpen && nearbyStation !== null && activeStation === null;
+  const promptStation = !anyOverlayOpen && activeStation === null ? nearbyStation : null;
+  const promptKeys = promptStation !== null ? INTERACT_KEYS[promptStation] : null;
   const onSelectBuiltin = (builtinId: 'sensei' | 'sister'): void => {
     if (props.onSelectBuiltinVrm !== undefined) {
       props.onSelectBuiltinVrm(builtinId);
@@ -179,286 +227,243 @@ export function HubOverlay(props: HubOverlayProps) {
         inert={anyOverlayOpen}
         aria-hidden={anyOverlayOpen || undefined}
       >
-        <header className={c['topBar']}>
-          <div className={c['topLeft']}>
-            <button
-              type="button"
-              className={c['backTitleBtn']}
-              data-testid="hub-back-title-btn"
-              aria-label={t('hub.back_to_title_aria')}
-              onClick={() => {
-                if (props.onBackToTitle !== undefined) props.onBackToTitle();
-                else useHubStageStore.getState().returnToTitle();
-              }}
-            >
-              {t('hub.back_to_title')}
-            </button>
-            <div className={c['brandGroup']}>
-              <h1 className={c['title']}>{t('app.title')}</h1>
-              <span className={c['projectChip']}>
-                {proj !== null ? tr(proj.titleKey) : t('hub.project.empty_title')}
-              </span>
-            </div>
-            <div className={c['telemetryRow']}>
-              {proj !== null && (
-                <span className={c['statPill']}>
-                  {t('hub.project.progress', {
-                    conquered: proj.conqueredCount,
-                    total: proj.totalSectors,
-                  })}
-                </span>
-              )}
-              <span className={cx(c['statPill'], c['creditsPill'])}>
-                {t('hub.credits', { count: props.credits })}
-              </span>
-              <span
-                className={cx(c['statPill'], c['researchPill'])}
-                data-testid="hub-research-balance"
-              >
-                {t('hub.research_points', { count: props.researchPoints })}
-              </span>
-              <span
-                className={cx(c['statPill'], c['practicePill'])}
-                data-testid="hub-practice-balance"
-              >
-                {t('hub.practice_points', { count: props.practicePoints })}
-              </span>
-              {proj !== null && proj.kpis.length > 0 && (
-                <span className={c['statPill']} data-testid="hub-project-kpi-badge">
-                  {t('hub.project.kpi_count', { count: proj.kpis.length })}
-                </span>
-              )}
-              {proj?.completed === true && (
-                <span className={cx(c['statPill'], c['completedPill'])}>
-                  {t('hub.project.completed')}
-                </span>
-              )}
-              {proj === null ? (
+        {activeStation === 'war-table' ? (
+          <WarTableFocusHud
+            activeProject={proj}
+            sectors={props.sectors}
+            selectedSector={selectedSector}
+            activeDirectives={props.activeDirectives}
+            doctrineGroups={props.doctrineGroups}
+            isReadOnly={isReadOnly}
+            hasPendingOffer={props.pendingOffer !== null}
+            onExitFocus={() => {
+              useHubStageStore.getState().setActiveStation(null);
+            }}
+            onSelectSector={props.onSelectSector}
+            onSelectProjectById={props.onStartProjectById}
+            onEquipDoctrine={props.onEquipDoctrine}
+            onOpenContracts={() => {
+              openOverlay('hub-contracts');
+            }}
+            onDeploy={props.onDeploy}
+          />
+        ) : (
+          <>
+            <header className={c['topBar']}>
+              <div className={c['topLeft']}>
                 <button
                   type="button"
-                  className={c['projectActionBtn']}
-                  disabled={isReadOnly}
-                  onClick={props.onStartProject}
-                >
-                  {t('hub.project.start_btn')}
-                </button>
-              ) : !proj.completed && confirmAbandon ? (
-                <div className={c['confirmInline']} role="alert">
-                  <span>{t('hub.project.abandon_confirm')}</span>
-                  <button
-                    type="button"
-                    className={c['projectActionBtn']}
-                    onClick={() => {
-                      setConfirmSaveId(null);
-                    }}
-                  >
-                    {t('menu.cancel')}
-                  </button>
-                  <button
-                    type="button"
-                    className={c['projectActionBtn']}
-                    disabled={isReadOnly}
-                    onClick={() => {
-                      setConfirmSaveId(null);
-                      props.onAbandonProject();
-                    }}
-                  >
-                    {t('hub.project.abandon_confirm_btn')}
-                  </button>
-                </div>
-              ) : (
-                <button
-                  type="button"
-                  className={c['projectActionBtn']}
-                  disabled={isReadOnly}
+                  className={c['backTitleBtn']}
+                  data-testid="hub-back-title-btn"
+                  aria-label={t('hub.back_to_title_aria')}
                   onClick={() => {
-                    if (proj.completed) props.onStartNewProject();
-                    else setConfirmSaveId(activeSaveKey);
+                    if (props.onBackToTitle !== undefined) props.onBackToTitle();
+                    else useHubStageStore.getState().returnToTitle();
                   }}
                 >
-                  {t(proj.completed ? 'hub.project.new_project' : 'hub.project.abandon')}
+                  {t('hub.back_to_title')}
                 </button>
-              )}
-            </div>
-          </div>
-
-          <div className={c['topRight']}>
-            <HubSaveButton
-              saveDisplayName={props.saveDisplayName}
-              storageBackend={props.storageBackend}
-              isEphemeralBackend={props.isEphemeralBackend}
-              onClick={openSave}
-              className={cx(c['topBtn'], c['saveTopBtn'])}
-              labelClassName={c['saveBtnLabel']}
-              chipClassName={c['noopChip']}
-            />
-            <button
-              type="button"
-              className={c['topBtn']}
-              data-testid="hub-mail-btn"
-              onClick={() => {
-                openOverlay('hub-mail');
-              }}
-            >
-              <span>{t('hub.mail.button')}</span>
-              {props.unreadMailCount > 0 && (
-                <span className={c['mailBadge']}>{props.unreadMailCount}</span>
-              )}
-            </button>
-            <button
-              type="button"
-              className={c['topBtn']}
-              data-testid="hub-settings-btn"
-              onClick={props.onOpenSettings}
-            >
-              <span>{t('menu.settings')}</span>
-            </button>
-          </div>
-        </header>
-
-        <HubRecoveryBanners
-          activeSaveId={props.activeSaveId}
-          readOnlyReason={props.readOnlyReason}
-          incompatibleSaveWarning={props.incompatibleSaveWarning}
-          storageError={props.storageError}
-          onOpenRecovery={openSave}
-          classes={c}
-        />
-
-        <aside className={c['rightRail']} aria-label={t('hub.briefing.aria_label')}>
-          <h2 className={c['sectionHeading']}>{t('hub.briefing.heading')}</h2>
-          <div className={c['briefingScroll']}>
-            <div className={c['sectorChips']} aria-label={t('hub.sectors.aria_label')}>
-              {props.sectors.map((sec) => {
-                const isSel = selectedSector?.scenarioId === sec.scenarioId;
-                return (
-                  <button
-                    key={sec.scenarioId}
-                    type="button"
-                    data-testid={`hub-sector-${sec.localName}`}
-                    aria-pressed={isSel}
-                    className={cx(
-                      c['sectorChip'],
-                      isSel && c['sectorChipSelected'],
-                      !sec.unlocked && c['sectorChipLocked'],
-                    )}
-                    onClick={() => {
-                      props.onSelectSector(sec.scenarioId);
-                    }}
-                  >
-                    <span>{tr(sec.titleKey)}</span>
-                    {sec.conquered && (
-                      <span className={c['chipTagOk']}>{t('hub.sector.conquered')}</span>
-                    )}
-                    {!sec.unlocked && (
-                      <span className={c['chipTagWarn']}>{t('hub.sector.locked')}</span>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-            {selectedSector !== null ? (
-              <SectorBriefingCard sector={selectedSector} tr={tr} />
-            ) : (
-              <p className={c['briefingDesc']}>{t('hub.sector.none_selected')}</p>
-            )}
-            {props.activeDirectives.length > 0 && (
-              <div className={c['stripBlock']}>
-                <span className={c['sectionHeading']}>{t('hub.briefing.directives_label')}</span>
-                <div className={c['stripList']}>
-                  {props.activeDirectives.map((dir) => (
-                    <span key={dir.id} className={c['directivePill']} title={tr(dir.descKey)}>
-                      {tr(dir.titleKey)}
+                <div className={c['brandGroup']}>
+                  <h1 className={c['title']}>{t('app.title')}</h1>
+                  <span className={c['projectChip']}>
+                    {proj !== null
+                      ? t(proj.titleKey, { defaultValue: proj.titleKey })
+                      : t('hub.project.empty_title')}
+                  </span>
+                </div>
+                <div className={c['telemetryRow']}>
+                  {proj !== null && (
+                    <span className={c['statPill']}>
+                      {t('hub.project.progress', {
+                        conquered: proj.conqueredCount,
+                        total: proj.totalSectors,
+                      })}
                     </span>
-                  ))}
+                  )}
+                  <span className={cx(c['statPill'], c['creditsPill'])}>
+                    {t('hub.credits', { count: props.credits })}
+                  </span>
+                  <span
+                    className={cx(c['statPill'], c['researchPill'])}
+                    data-testid="hub-research-balance"
+                  >
+                    {t('hub.research_points', { count: props.researchPoints })}
+                  </span>
+                  <span
+                    className={cx(c['statPill'], c['practicePill'])}
+                    data-testid="hub-practice-balance"
+                  >
+                    {t('hub.practice_points', { count: props.practicePoints })}
+                  </span>
+                  {proj !== null && proj.kpis.length > 0 && (
+                    <span className={c['statPill']} data-testid="hub-project-kpi-badge">
+                      {t('hub.project.kpi_count', { count: proj.kpis.length })}
+                    </span>
+                  )}
+                  {proj?.completed === true && (
+                    <span className={cx(c['statPill'], c['completedPill'])}>
+                      {t('hub.project.completed')}
+                    </span>
+                  )}
+                  {proj === null ? (
+                    <button
+                      type="button"
+                      className={c['projectActionBtn']}
+                      disabled={isReadOnly}
+                      onClick={props.onStartProject}
+                    >
+                      {t('hub.project.start_btn')}
+                    </button>
+                  ) : !proj.completed && confirmAbandon ? (
+                    <div className={c['confirmInline']} role="alert">
+                      <span>{t('hub.project.abandon_confirm')}</span>
+                      <button
+                        type="button"
+                        className={c['projectActionBtn']}
+                        onClick={() => {
+                          setConfirmSaveId(null);
+                        }}
+                      >
+                        {t('menu.cancel')}
+                      </button>
+                      <button
+                        type="button"
+                        className={c['projectActionBtn']}
+                        disabled={isReadOnly}
+                        onClick={() => {
+                          setConfirmSaveId(null);
+                          props.onAbandonProject();
+                        }}
+                      >
+                        {t('hub.project.abandon_confirm_btn')}
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      className={c['projectActionBtn']}
+                      disabled={isReadOnly}
+                      onClick={() => {
+                        if (proj.completed) props.onStartNewProject();
+                        else setConfirmSaveId(activeSaveKey);
+                      }}
+                    >
+                      {t(proj.completed ? 'hub.project.new_project' : 'hub.project.abandon')}
+                    </button>
+                  )}
                 </div>
               </div>
-            )}
-            <div className={c['stripBlock']}>
-              <span className={c['sectionHeading']}>{t('hub.briefing.doctrines_label')}</span>
-              <div className={c['stripList']}>
-                {doctrinePills.map(({ opt, equipped }) => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    aria-pressed={equipped}
-                    disabled={isReadOnly}
-                    title={tr(opt.descKey)}
-                    className={cx(c['doctrinePill'], equipped && c['doctrinePillActive'])}
-                    onClick={() => {
-                      props.onEquipDoctrine(opt.id);
-                    }}
-                  >
-                    {tr(opt.titleKey)}
-                  </button>
-                ))}
-              </div>
-            </div>
-          </div>
-          <div className={c['deployBar']}>
-            {selectedSector !== null && !selectedSector.unlocked && (
-              <p className={c['lockedHint']}>{selectedLockedText}</p>
-            )}
-            <button
-              type="button"
-              data-testid="hub-deploy-btn"
-              className={c['deployBtn']}
-              disabled={!canDeploy}
-              onClick={() => {
-                if (selectedSector !== null) props.onDeploy(selectedSector.scenarioId);
-              }}
-            >
-              {t('hub.deploy_btn')}
-            </button>
-          </div>
-        </aside>
 
-        <div className={c['bottomDock']}>
-          {(showNearbyPrompt || showWarTableExit) && (
-            <button
-              type="button"
-              data-testid={showWarTableExit ? 'hub-exit-focus-btn' : 'hub-interact-prompt'}
-              className={c['interactPrompt']}
-              onClick={() => {
-                if (showWarTableExit) useHubStageStore.getState().setActiveStation(null);
-                else if (nearbyStation !== null) activateStation(nearbyStation);
-              }}
-            >
-              {showWarTableExit
-                ? t('hub.exit_focus')
-                : t('hub.interact_prompt', {
-                    station: t(
-                      nearbyStation !== null
-                        ? stationLabel(nearbyStation)
-                        : 'hub.station.war_table',
-                    ),
-                  })}
-            </button>
-          )}
-          <nav className={c['stationBar']} data-testid="hub-station-bar">
-            {STATIONS.map(([id, testId, labelKey]) => {
-              const isAct = activeStation === id;
-              return (
+              <div className={c['topRight']}>
+                <HubSaveButton
+                  saveDisplayName={props.saveDisplayName}
+                  storageBackend={props.storageBackend}
+                  isEphemeralBackend={props.isEphemeralBackend}
+                  onClick={openSave}
+                  className={cx(c['topBtn'], c['saveTopBtn'])}
+                  labelClassName={c['saveBtnLabel']}
+                  chipClassName={c['noopChip']}
+                  prefixLabel={t('hub.save_code')}
+                  prefixClassName={c['topBtnCode']}
+                />
                 <button
-                  key={id}
                   type="button"
-                  data-testid={testId}
-                  aria-pressed={isAct}
-                  className={cx(
-                    c['stationBtn'],
-                    isAct && c['stationBtnActive'],
-                    nearbyStation === id && !isAct && c['stationBtnNearby'],
-                  )}
+                  className={c['topBtn']}
+                  data-testid="hub-mail-btn"
                   onClick={() => {
-                    activateStation(id);
+                    openOverlay('hub-mail');
                   }}
                 >
-                  {t(labelKey)}
+                  <span>{t('hub.mail.button')}</span>
+                  {props.unreadMailCount > 0 && (
+                    <span className={c['mailBadge']}>{props.unreadMailCount}</span>
+                  )}
                 </button>
-              );
-            })}
-          </nav>
-        </div>
+                <button
+                  type="button"
+                  className={c['topBtn']}
+                  data-testid="hub-settings-btn"
+                  onClick={props.onOpenSettings}
+                >
+                  <span>{t('menu.settings')}</span>
+                </button>
+              </div>
+            </header>
+
+            <HubRecoveryBanners
+              activeSaveId={props.activeSaveId}
+              readOnlyReason={props.readOnlyReason}
+              incompatibleSaveWarning={props.incompatibleSaveWarning}
+              storageError={props.storageError}
+              onOpenRecovery={openSave}
+              classes={c}
+            />
+
+            {promptStation !== null && promptKeys !== null && (
+              <button
+                type="button"
+                data-testid="hub-interact-prompt"
+                className={c['interactPrompt']}
+                onClick={() => {
+                  activateStation(promptStation);
+                }}
+              >
+                <span className={c['interactKeyWrap']} aria-hidden="true">
+                  <span className={c['interactKeyHalo']} />
+                  <span className={c['interactKeyDiamond']}>
+                    <span className={c['interactKeyGlyph']}>{t('hub.interact.key_glyph')}</span>
+                  </span>
+                </span>
+                <span className={c['interactRibbon']}>
+                  <span className={c['interactBar']} aria-hidden="true" />
+                  <StationInteractIcon station={promptStation} />
+                  <span className={c['interactTextCol']}>
+                    <span className={c['interactCode']} aria-hidden="true">
+                      {t(promptKeys[0] as never)}
+                    </span>
+                    <span className={c['interactLabel']}>{t(promptKeys[1] as never)}</span>
+                  </span>
+                  <svg viewBox="0 0 16 14" className={c['interactChevrons']} aria-hidden="true">
+                    <path
+                      d="M2 2l4.5 5L2 12M8.5 2L13 7l-4.5 5"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.8"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  </svg>
+                </span>
+              </button>
+            )}
+
+            <div className={c['bottomDock']}>
+              <nav className={c['stationBar']} data-testid="hub-station-bar">
+                {STATIONS.map(([id, testId, labelKey]) => {
+                  const isAct = activeStation === id;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      data-testid={testId}
+                      aria-pressed={isAct}
+                      className={cx(
+                        c['stationBtn'],
+                        isAct && c['stationBtnActive'],
+                        nearbyStation === id && !isAct && c['stationBtnNearby'],
+                      )}
+                      onClick={() => {
+                        activateStation(id);
+                      }}
+                    >
+                      {t(labelKey)}
+                    </button>
+                  );
+                })}
+              </nav>
+            </div>
+          </>
+        )}
       </div>
 
       {props.pendingOffer !== null && (
@@ -494,9 +499,7 @@ export function HubOverlay(props: HubOverlayProps) {
           researchPoints={props.researchPoints}
           readOnly={isReadOnly}
           onUnlockNode={props.onUnlockFoundryNode}
-          onClose={() => {
-            closeOverlay('hub-foundry');
-          }}
+          onClose={closeFoundry}
           {...L.foundry.props}
         />
       )}
@@ -507,9 +510,7 @@ export function HubOverlay(props: HubOverlayProps) {
           readOnly={isReadOnly}
           onUnlockDoctrine={props.onUnlockDoctrine}
           onEquipDoctrine={props.onEquipDoctrine}
-          onClose={() => {
-            closeOverlay('hub-academy');
-          }}
+          onClose={closeAcademy}
           {...L.academy.props}
         />
       )}
@@ -522,9 +523,7 @@ export function HubOverlay(props: HubOverlayProps) {
             if (props.onStartProjectById !== undefined) props.onStartProjectById(id);
             else props.onStartProject();
           }}
-          onClose={() => {
-            closeOverlay('hub-contracts');
-          }}
+          onClose={closeContracts}
           {...L.contracts.props}
         />
       )}
@@ -537,7 +536,9 @@ export function HubOverlay(props: HubOverlayProps) {
           onClearCustomVrm={props.onClearCustomVrm ?? noopAsync}
           onClose={() => {
             closeWardrobeOverlay();
-            useHubStageStore.getState().setActiveStation(null);
+            if (useHubStageStore.getState().activeStation === 'wardrobe') {
+              useHubStageStore.getState().setActiveStation(null);
+            }
           }}
           {...L.wardrobe.props}
         />

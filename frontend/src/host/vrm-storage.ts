@@ -292,10 +292,46 @@ export function saveVrmAvatarPref(pref: StoredVrmAvatarPref): boolean {
   }
 }
 
-export async function fetchVrmAssetBytes(url: string, signal?: AbortSignal): Promise<ArrayBuffer> {
+export async function fetchVrmAssetBytes(
+  url: string,
+  signal?: AbortSignal,
+  onProgress?: (ratio: number) => void,
+): Promise<ArrayBuffer> {
   const response = await fetch(url, signal !== undefined ? { signal } : undefined);
   if (!response.ok) {
     throw new Error(`Failed to fetch VRM asset '${url}': HTTP ${response.status}`);
   }
-  return response.arrayBuffer();
+  if (onProgress === undefined) {
+    return response.arrayBuffer();
+  }
+  const headers = response.headers as Headers | undefined;
+  const headerLen =
+    headers !== undefined && typeof headers.get === 'function'
+      ? headers.get('content-length')
+      : null;
+  const total = headerLen !== null ? Number.parseInt(headerLen, 10) : 0;
+  const body = response.body as ReadableStream<Uint8Array> | null | undefined;
+  if (body === null || body === undefined || !Number.isFinite(total) || total <= 0) {
+    const buf = await response.arrayBuffer();
+    onProgress(1);
+    return buf;
+  }
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let loaded = 0;
+  for (;;) {
+    const step = await reader.read();
+    if (step.done) break;
+    chunks.push(step.value);
+    loaded += step.value.byteLength;
+    onProgress(Math.min(1, loaded / total));
+  }
+  const merged = new Uint8Array(loaded);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  onProgress(1);
+  return merged.buffer;
 }

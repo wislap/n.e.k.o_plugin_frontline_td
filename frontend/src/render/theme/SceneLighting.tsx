@@ -7,6 +7,7 @@ import * as THREE from 'three';
 import { isCaptureMode } from '../../client/capture-mode';
 import { useUiStore } from '../../client/ui-store';
 import { cameraTransitionState } from '../camera-transition';
+import { stageMaterializeState } from '../stage-transition-state';
 import type { SceneLayerProps } from '../scene';
 import { getBattleSkyEnvTexture } from './battle-env';
 import { isSoftwareRenderer } from './software-gl';
@@ -78,10 +79,17 @@ function applyPmremEnvironment(
 // Module-scope so the react-compiler immutability rule does not track the
 // hook-derived scene/renderer.
 const TACTICAL_SCENE_FOG_HEX = '#141a18';
+const HOLO_VOID_HEX = '#04070d';
 let tacticalSceneFogColor: THREE.Color | null = null;
 let baseSceneFogColor: THREE.Color | null = null;
 let tacticalSceneBgColor: THREE.Color | null = null;
 let baseSceneBgColor: THREE.Color | null = null;
+let holoVoidColor: THREE.Color | null = null;
+
+function dawnMixFactor(materialize: number): number {
+  const t = Math.max(0, Math.min(1, (materialize - 0.18) / (0.82 - 0.18)));
+  return t * t * (3 - 2 * t);
+}
 
 function updateSceneFog(
   scene: THREE.Scene,
@@ -95,11 +103,16 @@ function updateSceneFog(
   info2dActive: boolean,
   info2d: number,
 ): void {
+  const voidCol = (holoVoidColor ??= new THREE.Color(HOLO_VOID_HEX));
+  const dawn = dawnMixFactor(stageMaterializeState.value);
   if (scene.background instanceof THREE.Color) {
     const baseBg = (baseSceneBgColor ??= new THREE.Color());
     const tacticalBg = (tacticalSceneBgColor ??= new THREE.Color(TACTICAL_BG));
     baseBg.set(bottomBgColor);
     scene.background.copy(baseBg).lerp(tacticalBg, info2dActive ? info2d : 0);
+    if (dawn < 0.999) {
+      scene.background.lerp(voidCol, 1 - dawn);
+    }
   }
   const fog = scene.fog;
   if (fog === null || !(fog instanceof THREE.Fog)) {
@@ -118,6 +131,9 @@ function updateSceneFog(
     const tactical = (tacticalSceneFogColor ??= new THREE.Color(TACTICAL_SCENE_FOG_HEX));
     base.set(hazeColor);
     fog.color.copy(base).lerp(tactical, colorBlend);
+    if (dawn < 0.999) {
+      fog.color.lerp(voidCol, 1 - dawn);
+    }
   }
 }
 
@@ -150,9 +166,19 @@ function applySceneBackground(
 ): () => void {
   const prev = scene.background;
   const prevFog = scene.fog;
-  scene.background = new THREE.Color(bottomBg);
+  const dawn = dawnMixFactor(stageMaterializeState.value);
+  const voidCol = new THREE.Color(HOLO_VOID_HEX);
+  const bgColor = new THREE.Color(bottomBg);
+  if (dawn < 0.999) {
+    bgColor.lerp(voidCol, 1 - dawn);
+  }
+  scene.background = bgColor;
   if (haze !== '') {
-    scene.fog = new THREE.Fog(new THREE.Color(haze), extent * 0.9, extent * 2.6);
+    const fogColor = new THREE.Color(haze);
+    if (dawn < 0.999) {
+      fogColor.lerp(voidCol, 1 - dawn);
+    }
+    scene.fog = new THREE.Fog(fogColor, extent * 0.9, extent * 2.6);
   }
   return () => {
     scene.background = prev;

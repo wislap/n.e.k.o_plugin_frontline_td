@@ -1,0 +1,100 @@
+// Cycles-baked Blender hero War Table (.glb) loader & PBR calibration:
+// loads the 2K OptiX-baked aerospace War Table binary via src/host/hub-assets
+// and Three.js GLTFLoader, tunes PBR/AO/normal/emissive response for the
+// bridge's NoToneMapping + Bloom postprocessing chain, and disposes cleanly.
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { fetchCachedAssetBytes } from '../../host/hub-assets';
+import warTableGlbUrl from './assets/war-table.glb?url';
+
+export interface LoadedWarTableModel {
+  readonly group: THREE.Group;
+  dispose(): void;
+}
+
+const CONSOLE_SCREEN_MAT_NAME = 'WarTable_ConsoleScreenMat';
+
+function calibrateStandardMaterial(mat: THREE.MeshStandardMaterial): void {
+  if (mat.name === CONSOLE_SCREEN_MAT_NAME) {
+    // Anti-reflective aerospace glass coating prevents grazing sun glare blowouts under NoToneMapping
+    mat.emissiveIntensity = 0.92;
+    mat.roughness = 0.74;
+    mat.metalness = 0.04;
+    mat.envMapIntensity = 0.14;
+    mat.needsUpdate = true;
+    return;
+  }
+  // Calibrate single-pass AO + MikkTSpace Cycles-baked PBR for NoToneMapping + Bloom (threshold 0.9)
+  mat.envMapIntensity = 1.06;
+  mat.aoMapIntensity = 0.9;
+  mat.emissiveIntensity = 0.96;
+  if (mat.normalMap !== null) {
+    mat.normalScale.set(1.0, 1.0);
+  }
+  mat.needsUpdate = true;
+}
+
+function disposeStandardMaterial(mat: THREE.MeshStandardMaterial): void {
+  mat.map?.dispose();
+  mat.normalMap?.dispose();
+  mat.roughnessMap?.dispose();
+  mat.metalnessMap?.dispose();
+  mat.aoMap?.dispose();
+  mat.emissiveMap?.dispose();
+  mat.dispose();
+}
+
+export async function loadWarTableGlb(software: boolean): Promise<LoadedWarTableModel> {
+  const bytes = await fetchCachedAssetBytes(warTableGlbUrl);
+  const loader = new GLTFLoader();
+  const gltf = await loader.parseAsync(bytes, '');
+
+  const root = new THREE.Group();
+  root.name = 'HeroWarTableGlb';
+  root.add(gltf.scene);
+
+  const geometries = new Set<THREE.BufferGeometry>();
+  const stdMaterials = new Set<THREE.MeshStandardMaterial>();
+  const otherMaterials = new Set<{ dispose(): void }>();
+
+  const registerMat = (m: unknown): void => {
+    if (m instanceof THREE.MeshStandardMaterial) {
+      calibrateStandardMaterial(m);
+      stdMaterials.add(m);
+    } else if (m instanceof THREE.Material) {
+      otherMaterials.add(m);
+    }
+  };
+
+  gltf.scene.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh)) {
+      return;
+    }
+    obj.castShadow = !software;
+    obj.receiveShadow = true;
+    geometries.add(obj.geometry as THREE.BufferGeometry);
+    const rawMat: unknown = obj.material;
+    if (Array.isArray(rawMat)) {
+      for (const m of rawMat) {
+        registerMat(m);
+      }
+    } else {
+      registerMat(rawMat);
+    }
+  });
+
+  return {
+    group: root,
+    dispose: () => {
+      for (const g of geometries) {
+        g.dispose();
+      }
+      for (const m of stdMaterials) {
+        disposeStandardMaterial(m);
+      }
+      for (const m of otherMaterials) {
+        m.dispose();
+      }
+    },
+  };
+}

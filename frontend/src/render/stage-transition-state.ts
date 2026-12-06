@@ -1,8 +1,15 @@
-// Shared 3-tier deploy-dive progression & battle shader-compile readiness state:
-// keeps StageTransitionDirector (PersistentStage), HubAvatarRig, TerrainMesh,
-// and BattleSceneContent synchronized without introducing import cycles.
+// Shared 3-tier deploy-dive progression, scale-matched handoff kinematics,
+// dual-buffer GPU portal state, & battle shader-compile readiness state:
+// keeps StageTransitionDirector, HubAvatarRig, CameraRig, PostEffects,
+// TerrainMesh, and ThemeBackground synchronized without import cycles.
 
 export const DIVE_MIDPOINT_RATIO = 0.5;
+export const HANDOFF_DIST_SCALE = 1.48;
+export const HANDOFF_PITCH_ADD_DEG = 9;
+const DIORAMA_MAX_RADIUS = 0.9;
+const DIORAMA_BASE_Y = 0.995;
+const DIORAMA_PLATEAU_STEP_M = 0.062;
+
 const DIVE_MIDPOINT_HOLD_EPSILON = 0.001;
 const DIVE_COMPILE_SAFETY_CAP_MS = 2500;
 const FAST_TRANSITION_THRESHOLD_MS = 250;
@@ -15,6 +22,73 @@ export const stageDiveState = {
   matchKey: -1,
   compiledMatchKey: -1,
 };
+
+export const stagePortalState = {
+  captureRequested: false,
+  captured: false,
+  active: false,
+  progress: 0,
+  zoomRatio: 1,
+  originX: 0.5,
+  originY: 0.5,
+  timeSec: 0,
+};
+
+export function resetStagePortalState(): void {
+  stagePortalState.captureRequested = false;
+  stagePortalState.captured = false;
+  stagePortalState.active = false;
+  stagePortalState.progress = 0;
+  stagePortalState.zoomRatio = 1;
+  stagePortalState.originX = 0.5;
+  stagePortalState.originY = 0.5;
+  stagePortalState.timeSec = 0;
+}
+
+export interface StageDiveMatchTarget {
+  readonly mapWidth: number;
+  readonly mapHeight: number;
+  readonly hqX: number;
+  readonly hqZ: number;
+  readonly hqElevation: number;
+  readonly battleTargetDist: number;
+  readonly battleTargetPitchDeg: number;
+}
+
+export let stageDiveTarget: StageDiveMatchTarget | null = null;
+
+export function setStageDiveMatchTarget(target: StageDiveMatchTarget | null): void {
+  stageDiveTarget = target;
+}
+
+export interface HubDiveHandoffPose {
+  readonly target: readonly [number, number, number];
+  readonly hqWorldY: number;
+  readonly dist: number;
+  readonly pitchDeg: number;
+  readonly scale: number;
+}
+
+export function computeHubDiveHandoffPose(
+  target: StageDiveMatchTarget,
+  warTableCenter: readonly [number, number, number],
+): HubDiveHandoffPose {
+  const diag = Math.max(1, Math.hypot(target.mapWidth, target.mapHeight));
+  const scale = (DIORAMA_MAX_RADIUS * 2) / diag;
+  const hqWorldY = DIORAMA_BASE_Y + target.hqElevation * DIORAMA_PLATEAU_STEP_M;
+  const targetY = DIORAMA_BASE_Y + target.hqElevation * DIORAMA_PLATEAU_STEP_M * 0.65;
+  return {
+    target: [
+      warTableCenter[0] + (target.hqX - target.mapWidth * 0.5) * scale,
+      targetY,
+      warTableCenter[2] + (target.hqZ - target.mapHeight * 0.5) * scale,
+    ],
+    hqWorldY,
+    dist: target.battleTargetDist * HANDOFF_DIST_SCALE * scale,
+    pitchDeg: Math.min(78, target.battleTargetPitchDeg + HANDOFF_PITCH_ADD_DEG),
+    scale,
+  };
+}
 
 function clamp01(v: number): number {
   return v < 0 ? 0 : v > 1 ? 1 : v;
@@ -35,6 +109,42 @@ export interface DeployDiveStepResult {
   readonly progress: number;
   readonly reachedMidpoint: boolean;
   readonly completed: boolean;
+}
+
+export interface DeployArrivalOffsets {
+  readonly active: boolean;
+  readonly distScale: number;
+  readonly pitchAddDeg: number;
+  readonly yawAddRad: number;
+  readonly fovAddDeg: number;
+  readonly orthoScale: number;
+}
+
+const INACTIVE_ARRIVAL_OFFSETS: DeployArrivalOffsets = {
+  active: false,
+  distScale: 1,
+  pitchAddDeg: 0,
+  yawAddRad: 0,
+  fovAddDeg: 0,
+  orthoScale: 1,
+};
+
+// Continuous exponential zoom-in from midpoint (exact match to Hub plunge scale,
+// North azimuth, pitchDeg + HANDOFF_PITCH_ADD_DEG, and 45 deg FOV) down to the settled battle pose.
+export function computeDeployArrivalOffsets(progress: number): DeployArrivalOffsets {
+  if (progress < DIVE_MIDPOINT_RATIO || progress >= 1) {
+    return INACTIVE_ARRIVAL_OFFSETS;
+  }
+  const u = clamp01((progress - DIVE_MIDPOINT_RATIO) / (1 - DIVE_MIDPOINT_RATIO));
+  const rem = (1 - u) ** 3;
+  return {
+    active: true,
+    distScale: HANDOFF_DIST_SCALE ** rem,
+    pitchAddDeg: HANDOFF_PITCH_ADD_DEG * rem,
+    yawAddRad: 0,
+    fovAddDeg: 0,
+    orthoScale: 1.4 ** rem,
+  };
 }
 
 export function stepDeployDiveProgress(
@@ -58,7 +168,7 @@ export function stepDeployDiveProgress(
   const step = clampedDt / Math.max(0.001, durationMs / 1000);
   let next = currentProgress + step;
 
-  // Hold softly just before midpoint so the glowing optical veil bridges
+  // Hold softly just before midpoint so the War Table diorama bridges
   // any remaining background KHR_parallel_shader_compile work cleanly.
   if (
     currentProgress < DIVE_MIDPOINT_RATIO &&

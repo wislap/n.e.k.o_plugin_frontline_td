@@ -20,6 +20,7 @@ import { isCaptureMode } from '../../client/capture-mode';
 import { useUiStore } from '../../client/ui-store';
 import { cameraTransitionState } from '../camera-transition';
 import { getSceneCameras, resyncActiveSceneCamera, setEffectComposer } from '../composer-ref';
+import { DeployPortalPass } from './deploy-portal-pass';
 import { isSoftwareRenderer } from './software-gl';
 import { VISUAL } from './visual';
 
@@ -59,6 +60,21 @@ function AoPass({
     c.depthAwareUpsampling = true;
     c.denoiseIterations = 1;
     p.setQualityMode('Medium');
+    // RenderPass has already updated the directional shadow map for this frame;
+    // suppress shadowMap.autoUpdate inside N8AO's renderTransparency() sub-renders
+    // so Three.js does not render the shadow map a second time (and overwrite it
+    // with the cannotReceiveAO subset).
+    const origRender = p.render.bind(p);
+    p.render = (...args: Parameters<N8AOPostPass['render']>) => {
+      const [renderer] = args;
+      const prevAutoUpdate = renderer.shadowMap.autoUpdate;
+      renderer.shadowMap.autoUpdate = false;
+      try {
+        origRender(...args);
+      } finally {
+        renderer.shadowMap.autoUpdate = prevAutoUpdate;
+      }
+    };
     return p;
   }, [scene, camera, aoRadius, intensity]);
   useEffect(() => {
@@ -69,6 +85,16 @@ function AoPass({
   useFrame(() => {
     syncAoPassForTransition(pass, intensity, cameraTransitionState.blend);
   });
+  return <primitive object={pass} />;
+}
+
+function DeployPortalPassBridge() {
+  const pass = useMemo(() => new DeployPortalPass(), []);
+  useEffect(() => {
+    return () => {
+      pass.dispose();
+    };
+  }, [pass]);
   return <primitive object={pass} />;
 }
 
@@ -119,6 +145,7 @@ export function PostEffects() {
       <BrightnessContrast contrast={post.contrast - 1} />
       <HueSaturation saturation={post.saturation - 1} />
       {cost.smaa ? <SMAA /> : <></>}
+      <DeployPortalPassBridge />
     </EffectComposer>
   );
 }

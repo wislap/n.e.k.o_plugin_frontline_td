@@ -1,15 +1,22 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
   DIVE_MIDPOINT_RATIO,
+  HANDOFF_DIST_SCALE,
+  HANDOFF_PITCH_ADD_DEG,
+  computeDeployArrivalOffsets,
+  computeHubDiveHandoffPose,
   markStageBattleCompiled,
   resetStageDiveState,
+  resetStagePortalState,
   stageDiveState,
+  stagePortalState,
   stepDeployDiveProgress,
 } from './stage-transition-state';
 
 describe('stage-transition-state', () => {
   beforeEach(() => {
     resetStageDiveState(1);
+    resetStagePortalState();
     stageDiveState.compiledMatchKey = -1;
   });
 
@@ -48,5 +55,51 @@ describe('stage-transition-state', () => {
     expect(step.progress).toBeCloseTo(0.6, 5);
     expect(step.reachedMidpoint).toBe(true);
     expect(step.completed).toBe(false);
+  });
+
+  it('computes HQ-elevation-aware War Table handoff pose and portal reset cleanly', () => {
+    const handoff = computeHubDiveHandoffPose(
+      {
+        mapWidth: 96,
+        mapHeight: 64,
+        hqX: 24,
+        hqZ: 48,
+        hqElevation: 2,
+        battleTargetDist: 26,
+        battleTargetPitchDeg: 50,
+      },
+      [0, 1.04, -1.1],
+    );
+    expect(handoff.scale).toBeCloseTo(1.8 / Math.hypot(96, 64), 6);
+    expect(handoff.dist).toBeCloseTo(26 * HANDOFF_DIST_SCALE * handoff.scale, 6);
+    expect(handoff.pitchDeg).toBe(50 + HANDOFF_PITCH_ADD_DEG);
+    expect(handoff.hqWorldY).toBeCloseTo(0.995 + 2 * 0.062, 6);
+    expect(handoff.target[1]).toBeCloseTo(0.995 + 2 * 0.062 * 0.65, 6);
+
+    expect(computeDeployArrivalOffsets(0.3).active).toBe(false);
+    expect(computeDeployArrivalOffsets(1).active).toBe(false);
+    expect(computeDeployArrivalOffsets(1).distScale).toBe(1);
+    expect(computeDeployArrivalOffsets(1).pitchAddDeg).toBe(0);
+    expect(computeDeployArrivalOffsets(1).fovAddDeg).toBe(0);
+
+    const start = computeDeployArrivalOffsets(DIVE_MIDPOINT_RATIO);
+    const mid = computeDeployArrivalOffsets(0.75);
+    const end = computeDeployArrivalOffsets(0.95);
+    expect(start.active).toBe(true);
+    expect(start.distScale).toBeCloseTo(HANDOFF_DIST_SCALE, 5);
+    expect(start.pitchAddDeg).toBeCloseTo(HANDOFF_PITCH_ADD_DEG, 5);
+    expect(start.fovAddDeg).toBe(0);
+    expect(start.yawAddRad).toBe(0);
+    expect(mid.distScale).toBeLessThan(start.distScale);
+    expect(end.distScale).toBeLessThan(mid.distScale);
+    expect(end.pitchAddDeg).toBeLessThan(mid.pitchAddDeg);
+
+    stagePortalState.captured = true;
+    stagePortalState.active = true;
+    stagePortalState.progress = 0.72;
+    resetStagePortalState();
+    expect(stagePortalState.captured).toBe(false);
+    expect(stagePortalState.active).toBe(false);
+    expect(stagePortalState.progress).toBe(0);
   });
 });

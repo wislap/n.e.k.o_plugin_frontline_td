@@ -115,16 +115,30 @@ function collectShadowWarmupGroup(battleGroup: THREE.Object3D): {
   };
 }
 
+type RendererWithCompile = THREE.WebGLRenderer & {
+  compileAsync?: (
+    scene: THREE.Object3D,
+    camera: THREE.Camera,
+    targetScene?: THREE.Scene,
+  ) => Promise<THREE.Object3D>;
+  compile?: (scene: THREE.Object3D, camera: THREE.Camera, targetScene?: THREE.Scene) => void;
+};
+
 export async function prewarmBattleGroupAsync(
   gl: THREE.WebGLRenderer,
   battleGroup: THREE.Object3D,
   camera: THREE.Camera,
   options: PrewarmBattleOptions,
 ): Promise<void> {
+  const renderer = gl as RendererWithCompile;
+  const compileAsyncFn =
+    typeof renderer.compileAsync === 'function' ? renderer.compileAsync.bind(renderer) : null;
+  const compileSyncFn =
+    typeof renderer.compile === 'function' ? renderer.compile.bind(renderer) : null;
   if (
     options.software ||
     options.signal?.aborted === true ||
-    typeof gl.compileAsync !== 'function'
+    (compileAsyncFn === null && compileSyncFn === null)
   ) {
     return;
   }
@@ -141,18 +155,28 @@ export async function prewarmBattleGroupAsync(
     if (composerRt !== null) {
       gl.setRenderTarget(composerRt);
     }
-    promises.push(gl.compileAsync(battleGroup, camera, targetScene));
+    if (compileAsyncFn !== null) {
+      promises.push(compileAsyncFn(battleGroup, camera, targetScene));
+    } else if (compileSyncFn !== null) {
+      compileSyncFn(battleGroup, camera, targetScene);
+    }
     if (shadowWarmup !== null) {
       // Shadow depth renders to a dedicated WebGLRenderTarget (not composer inputBuffer).
       gl.setRenderTarget(prevRt);
-      promises.push(gl.compileAsync(shadowWarmup.group, camera, targetScene));
+      if (compileAsyncFn !== null) {
+        promises.push(compileAsyncFn(shadowWarmup.group, camera, targetScene));
+      } else if (compileSyncFn !== null) {
+        compileSyncFn(shadowWarmup.group, camera, targetScene);
+      }
     }
   } finally {
     gl.setRenderTarget(prevRt);
   }
 
   try {
-    await Promise.all(promises);
+    if (promises.length > 0) {
+      await Promise.all(promises);
+    }
   } finally {
     shadowWarmup?.dispose();
   }

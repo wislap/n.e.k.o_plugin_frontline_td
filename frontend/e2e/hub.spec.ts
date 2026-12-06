@@ -85,9 +85,43 @@ test('800x600 Title fits cleanly and Hub keeps deploy button visible above the f
   await expect(saveModal).toContainText(longSaveName);
   await page.keyboard.press('Escape');
   await expect(saveModal).toHaveCount(0);
+  await expect(page.getByTestId('hub-sector-proto_01')).toHaveCount(0);
+
+  await page.getByTestId('hub-wartable-btn').click();
+  await expect(page.getByTestId('wt-mode-galaxy')).toBeVisible();
 
   const metrics = await page.evaluate(() => {
     const deployBtn = document.querySelector('[data-testid="hub-deploy-btn"]');
+    const r = deployBtn?.getBoundingClientRect() ?? null;
+    return {
+      innerW: window.innerWidth,
+      innerH: window.innerHeight,
+      scrollW: document.documentElement.scrollWidth,
+      scrollH: document.documentElement.scrollHeight,
+      deploy: r
+        ? {
+            left: r.left,
+            top: r.top,
+            right: r.right,
+            bottom: r.bottom,
+            width: r.width,
+            height: r.height,
+          }
+        : null,
+    };
+  });
+
+  expect(metrics.scrollW).toBeLessThanOrEqual(metrics.innerW);
+  expect(metrics.scrollH).toBeLessThanOrEqual(metrics.innerH);
+  expect(metrics.deploy).not.toBeNull();
+  if (metrics.deploy !== null) {
+    expect(metrics.deploy.top).toBeGreaterThanOrEqual(0);
+    expect(metrics.deploy.bottom).toBeLessThanOrEqual(600);
+  }
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('wt-mode-galaxy')).toHaveCount(0);
+
+  const roamMetrics = await page.evaluate(() => {
     const saveBtn = document.querySelector('[data-testid="hub-save-btn"]');
     const mailBtn = document.querySelector('[data-testid="hub-mail-btn"]');
     const settingsBtn = document.querySelector('[data-testid="hub-settings-btn"]');
@@ -104,25 +138,12 @@ test('800x600 Title fits cleanly and Hub keeps deploy button visible above the f
       };
     };
     return {
-      innerW: window.innerWidth,
-      innerH: window.innerHeight,
-      scrollW: document.documentElement.scrollWidth,
-      scrollH: document.documentElement.scrollHeight,
-      deploy: rectOf(deployBtn),
       save: rectOf(saveBtn),
       mail: rectOf(mailBtn),
       settings: rectOf(settingsBtn),
     };
   });
-
-  expect(metrics.scrollW).toBeLessThanOrEqual(metrics.innerW);
-  expect(metrics.scrollH).toBeLessThanOrEqual(metrics.innerH);
-  expect(metrics.deploy).not.toBeNull();
-  if (metrics.deploy !== null) {
-    expect(metrics.deploy.top).toBeGreaterThanOrEqual(0);
-    expect(metrics.deploy.bottom).toBeLessThanOrEqual(600);
-  }
-  for (const btn of [metrics.save, metrics.mail, metrics.settings]) {
+  for (const btn of [roamMetrics.save, roamMetrics.mail, roamMetrics.settings]) {
     expect(btn).not.toBeNull();
     if (btn !== null) {
       expect(btn.left).toBeGreaterThanOrEqual(0);
@@ -375,10 +396,12 @@ test('DirectiveOfferModal traps Tab focus, ignores Escape, and resolves selectio
   });
   expect(insideAfterShift).toBe(true);
 
-  // Adopt first directive -> modal closes, Hub becomes interactive, directive appears active.
+  // Adopt first directive -> modal closes, Hub becomes interactive, directive appears active in War Table.
   await offerModal.getByRole('button', { name: '采纳指令' }).first().click();
   await expect(offerModal).toHaveCount(0);
   await expect(page.getByTestId('hub-screen')).not.toHaveAttribute('inert', '');
+  await page.getByTestId('hub-wartable-btn').click();
+  await page.getByTestId('wt-mode-tactical').click();
   await expect(page.getByTestId('hub-screen')).toContainText('紧急材料空投');
 
   expect(failures).toEqual([]);
@@ -494,7 +517,9 @@ test('corrupted-.meta save surfaces recovery row with backup list and restores c
   await enterHubFromTitle(page);
 
   await expect(page.getByTestId('hub-save-btn')).toContainText('Alpha Recovery');
+  await page.getByTestId('hub-wartable-btn').click();
   await expect(page.getByTestId('hub-deploy-btn')).toBeEnabled();
+  await page.keyboard.press('Escape');
 
   await page.reload();
   await enterHubFromTitle(page);
@@ -680,6 +705,7 @@ test.describe('en-US Hub layout', () => {
     await expect(hub).toBeVisible();
     await expect(hub.getByRole('heading', { level: 1 })).toHaveText('Frontline TD');
 
+    await page.getByTestId('hub-wartable-btn').click();
     const deployBtn = page.getByTestId('hub-deploy-btn');
     await expect(deployBtn).toBeVisible();
     await expect(deployBtn).toBeEnabled();
@@ -771,7 +797,7 @@ test('Level-2 Hub suppresses native contextmenu outside inputs without sticking 
 
   const ctxResult = await page.evaluate(() => {
     const canvas = document.querySelector('canvas');
-    const deployBtn = document.querySelector('[data-testid="hub-deploy-btn"]');
+    const stationBtn = document.querySelector('[data-testid="hub-wartable-btn"]');
     const dispatchCtx = (el: Element | null) => {
       if (el === null) return false;
       const ev = new MouseEvent('contextmenu', {
@@ -786,7 +812,7 @@ test('Level-2 Hub suppresses native contextmenu outside inputs without sticking 
     };
     return {
       canvasPrevented: dispatchCtx(canvas),
-      hudPrevented: dispatchCtx(deployBtn),
+      hudPrevented: dispatchCtx(stationBtn),
     };
   });
   expect(ctxResult.canvasPrevented).toBe(true);
@@ -812,6 +838,73 @@ test('Level-2 Hub suppresses native contextmenu outside inputs without sticking 
     return ev.defaultPrevented;
   });
   expect(inputPrevented).toBe(false);
+
+  expect(failures).toEqual([]);
+});
+
+test('War Table hierarchy: Roam hides right briefing, Contracts Esc/Close stays in E focus, and mode persists across exit/re-entry', async ({
+  page,
+}) => {
+  const failures = collectFailures(page);
+  await page.goto('/');
+  await enterHubFromTitle(page);
+
+  // Roam keeps right briefing hidden and shows anime E interact prompt near War Table.
+  await expect(page.getByTestId('hub-sector-proto_01')).toHaveCount(0);
+  const interactBtn = page.getByTestId('hub-interact-prompt');
+  await expect(interactBtn).toBeVisible();
+
+  // Default War Table focus mode is 3D Galaxy.
+  await interactBtn.click();
+  await expect(page.getByTestId('wt-mode-galaxy')).toHaveAttribute('aria-pressed', 'true');
+
+  // Opening Contracts from War Table and dismissing via Esc OR Close returns ONLY 1 level to War Table.
+  await page.getByTestId('wt-open-contracts-btn').click();
+  const contractsModal = page.getByTestId('hub-contracts-modal');
+  await expect(contractsModal).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(contractsModal).toHaveCount(0);
+  await expect(page.getByTestId('wt-mode-galaxy')).toBeVisible();
+
+  await page.getByTestId('wt-open-contracts-btn').click();
+  await expect(contractsModal).toBeVisible();
+  await page.getByTestId('contracts-close-btn').click();
+  await expect(contractsModal).toHaveCount(0);
+  await expect(page.getByTestId('wt-mode-galaxy')).toBeVisible();
+
+  // Switching to Tactical mode, selecting POI + exiting to Roam, and pressing E remembers Tactical mode.
+  await page.getByTestId('wt-mode-tactical').click();
+  await expect(page.getByTestId('wt-mode-tactical')).toHaveAttribute('aria-pressed', 'true');
+  await page.getByTestId('wt-layer-threat').click();
+  await expect(page.getByTestId('wt-layer-threat')).toHaveAttribute('aria-pressed', 'true');
+
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('wt-mode-tactical')).toHaveCount(0);
+  await expect(page.getByTestId('hub-interact-prompt')).toBeVisible();
+
+  await page.keyboard.press('KeyE');
+  await expect(page.getByTestId('wt-mode-tactical')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByTestId('wt-layer-threat')).toHaveAttribute('aria-pressed', 'true');
+
+  expect(failures).toEqual([]);
+});
+
+test('Returning to Title and re-entering Hub restores E interact prompt immediately while standing in War Table radius', async ({
+  page,
+}) => {
+  const failures = collectFailures(page);
+  await page.goto('/');
+  await enterHubFromTitle(page);
+
+  await expect(page.getByTestId('hub-interact-prompt')).toBeVisible();
+
+  await page.getByTestId('hub-back-title-btn').click();
+  await expect(page.getByTestId('title-screen')).toBeVisible();
+  await enterHubFromTitle(page);
+
+  await expect(page.getByTestId('hub-interact-prompt')).toBeVisible();
+  await page.keyboard.press('KeyE');
+  await expect(page.getByTestId('war-table-focus-hud')).toBeVisible();
 
   expect(failures).toEqual([]);
 });

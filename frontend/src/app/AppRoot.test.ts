@@ -537,13 +537,12 @@ describe('hub-view-model & AppRoot', () => {
     );
 
     expect(html).toContain('data-testid="hub-screen"');
-    expect(html).toContain('data-testid="hub-sector-proto_01"');
-    expect(html).toContain('data-testid="hub-sector-canyon_02"');
-    expect(html).toContain('data-testid="hub-deploy-btn"');
+    expect(html).not.toContain('data-testid="hub-deploy-btn"');
+    expect(html).toContain('data-testid="hub-wartable-btn"');
+    expect(html).toContain('data-testid="hub-contracts-btn"');
     expect(html).toContain('data-testid="hub-wardrobe-btn"');
     expect(html).toContain('data-testid="hub-back-title-btn"');
     expect(html).toContain('data-testid="hub-readonly-banner"');
-    expect(html).toContain('disabled=""');
 
     const terrainData = buildHubTerrainData(simDb, metaCatalog, SECTOR_PROTO, null);
     expect(terrainData).not.toBeNull();

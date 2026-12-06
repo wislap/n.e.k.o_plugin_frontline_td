@@ -53,11 +53,24 @@ function updateInfoUniform(uniforms: ThemedTerrainUniforms | null, themeInfo: bo
   uniforms.info2d.value = themeInfo ? cameraTransitionState.info2d : 0;
 }
 
-function updateMaterializeUniform(uniforms: ThemedTerrainUniforms | null): void {
+function updateMaterializeUniform(
+  uniforms: ThemedTerrainUniforms | null,
+  originLockedRef: { current: boolean },
+): void {
   if (uniforms === null) {
     return;
   }
-  uniforms.materialize.value = stageMaterializeState.value;
+  const value = stageMaterializeState.value;
+  if (value < 0.999) {
+    if (!originLockedRef.current) {
+      const center = useCameraStore.getState().center;
+      uniforms.materializeOrigin.value.set(center.x, center.y);
+      originLockedRef.current = true;
+    }
+  } else {
+    originLockedRef.current = false;
+  }
+  uniforms.materialize.value = value;
 }
 
 function updateDepositHighlightUniform(
@@ -94,6 +107,7 @@ export function TerrainMesh({ ctx }: SceneLayerProps) {
   const { width, height, ramps } = map.grid;
   const theme = VISUAL;
   const meshRef = useRef<THREE.Mesh>(null);
+  const materializeOriginLockedRef = useRef(false);
   const depositCacheRef = useRef<{ cargo: number | null; tex: THREE.DataTexture | null }>({
     cargo: null,
     tex: null,
@@ -187,7 +201,7 @@ export function TerrainMesh({ ctx }: SceneLayerProps) {
     const uniforms = themed?.uniforms ?? null;
     updateGridOverlayUniform(uniforms);
     updateInfoUniform(uniforms, theme.info2d);
-    updateMaterializeUniform(uniforms);
+    updateMaterializeUniform(uniforms, materializeOriginLockedRef);
     updateDepositHighlightUniform(
       uniforms,
       depositTex,
