@@ -45,7 +45,8 @@ export function createHoloMaterial(accent: string, invalid: string): HoloMateria
       varying vec3 vView;
       varying vec3 vLocal;
       void main() {
-        float fres = pow(1.0 - abs(dot(normalize(vNormal), normalize(vView))), 2.0);
+        float ndotv = clamp(abs(dot(normalize(vNormal), normalize(vView))), 0.0, 1.0);
+        float fres = pow(1.0 - ndotv, 2.0);
         float scan = 0.85 + 0.15 * sin(vLocal.y * 26.0 - uTime * 4.0);
         vec3 col = uColor * scan;
         float alpha = 0.18 + fres * 0.55;

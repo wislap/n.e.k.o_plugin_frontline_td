@@ -106,10 +106,21 @@ function writeHpBarInstances(
   }
   bg.count = count;
   fg.count = count;
-  bg.instanceMatrix.needsUpdate = true;
-  fg.instanceMatrix.needsUpdate = true;
-  if (fg.instanceColor !== null) {
-    fg.instanceColor.needsUpdate = true;
+  const visible = count > 0;
+  bg.visible = visible;
+  fg.visible = visible;
+  if (visible) {
+    bg.instanceMatrix.clearUpdateRanges();
+    bg.instanceMatrix.addUpdateRange(0, count * 16);
+    bg.instanceMatrix.needsUpdate = true;
+    fg.instanceMatrix.clearUpdateRanges();
+    fg.instanceMatrix.addUpdateRange(0, count * 16);
+    fg.instanceMatrix.needsUpdate = true;
+    if (fg.instanceColor !== null) {
+      fg.instanceColor.clearUpdateRanges();
+      fg.instanceColor.addUpdateRange(0, count * 3);
+      fg.instanceColor.needsUpdate = true;
+    }
   }
 }
 
@@ -178,6 +189,7 @@ export function HpBars({
         key={`bg-${capacity}`}
         ref={bgRef}
         args={[undefined, undefined, capacity]}
+        visible={false}
         frustumCulled={false}
       >
         <planeGeometry args={[1, BAR_HEIGHT]} />
@@ -193,6 +205,7 @@ export function HpBars({
         key={`fg-${capacity}`}
         ref={fgRef}
         args={[undefined, undefined, capacity]}
+        visible={false}
         frustumCulled={false}
       >
         <planeGeometry args={[1, BAR_HEIGHT * 0.7]} />

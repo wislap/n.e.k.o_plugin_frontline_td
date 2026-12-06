@@ -37,6 +37,8 @@ function updateRoadWorksMeshes(
   if (works === undefined) {
     cells.count = 0;
     segs.count = 0;
+    cells.visible = false;
+    segs.visible = false;
     return;
   }
   const prevCells = cells.count;
@@ -55,6 +57,7 @@ function updateRoadWorksMeshes(
     }
   }
   cells.count = n;
+  cells.visible = n > 0;
   if (n > 0) {
     cells.instanceMatrix.clearUpdateRanges();
     cells.instanceMatrix.addUpdateRange(0, n * 16);
@@ -71,6 +74,7 @@ function updateRoadWorksMeshes(
     m += 1;
   }
   segs.count = m;
+  segs.visible = m > 0;
   if (m > 0) {
     segs.instanceMatrix.clearUpdateRanges();
     segs.instanceMatrix.addUpdateRange(0, m * 16);
@@ -128,11 +132,21 @@ export function RoadWorksLayer({ ctx }: SceneLayerProps) {
 
   return (
     <>
-      <instancedMesh ref={cellsRef} args={[undefined, undefined, CAP]} frustumCulled={false}>
+      <instancedMesh
+        ref={cellsRef}
+        args={[undefined, undefined, CAP]}
+        visible={false}
+        frustumCulled={false}
+      >
         <planeGeometry args={[1, 1]} rotateX={-Math.PI / 2} />
         <primitive object={cellsMat} attach={ATTACH_MATERIAL} />
       </instancedMesh>
-      <instancedMesh ref={segsRef} args={[undefined, undefined, CAP]} frustumCulled={false}>
+      <instancedMesh
+        ref={segsRef}
+        args={[undefined, undefined, CAP]}
+        visible={false}
+        frustumCulled={false}
+      >
         <boxGeometry args={[1, 1, 1]} />
         <primitive object={segsMat} attach={ATTACH_MATERIAL} />
       </instancedMesh>

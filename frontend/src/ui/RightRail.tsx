@@ -4,7 +4,7 @@
 // the key guide (K). Re-houses the old TopLeftPod second row; no new
 // functionality. The .lbl captions are hidden in the legacy skin and
 // shown left of the button in the field skin.
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { compassHeadingDeg } from '../client/camera-math';
 import { useCameraStore } from '../client/camera-store';
@@ -33,19 +33,68 @@ import { cx, Kbd } from './kit/index';
 import styles from './RightRail.module.css';
 import { useToastStore } from './toast-store';
 
+function CompassButton({ onReset }: { readonly onReset: () => void }) {
+  const { t } = useTranslation();
+  const resolvedBindings = useKeybindingStore((s) => s.resolved);
+  const keyResetNorth = formatActionKeys(resolvedBindings, 'global.reset_north');
+  const resetNorthHint = t('hud.camera.reset_north_hint', { keys: keyResetNorth });
+  const btnRef = useRef<HTMLButtonElement>(null);
+  const needleRef = useRef<HTMLSpanElement>(null);
+  const initialDeg = compassHeadingDeg(useCameraStore.getState().yaw);
+
+  useEffect(() => {
+    const sync = (yaw: number): void => {
+      const deg = compassHeadingDeg(yaw);
+      btnRef.current?.setAttribute('data-compass-deg', String(deg));
+      if (needleRef.current !== null) {
+        needleRef.current.style.transform = `rotate(${-deg}deg)`;
+      }
+    };
+    let prevYaw = useCameraStore.getState().yaw;
+    sync(prevYaw);
+    return useCameraStore.subscribe((state) => {
+      if (state.yaw !== prevYaw) {
+        prevYaw = state.yaw;
+        sync(state.yaw);
+      }
+    });
+  }, []);
+
+  return (
+    <button
+      ref={btnRef}
+      type="button"
+      className={styles['itemBtn']}
+      data-testid="camera-compass"
+      data-compass-deg={initialDeg}
+      aria-label={t('hud.camera.reset_north')}
+      title={resetNorthHint}
+      onClick={onReset}
+    >
+      <span className={styles['lbl']}>{t('hud.camera.reset_north')}</span>
+      <span className={styles['btn']}>
+        <span
+          ref={needleRef}
+          style={{ transform: `rotate(${-initialDeg}deg)`, display: 'inline-flex' }}
+        >
+          <IconCompass />
+        </span>
+        <span className={styles['cap']}>{t('hud.camera.compass_n')}</span>
+      </span>
+    </button>
+  );
+}
+
 export function RightRail() {
   const { t } = useTranslation();
   const router = useIntentRouter();
   const cameraMode = useCameraStore((s) => s.mode);
   const cameraLocked = useCameraStore((s) => s.locked);
-  const yawDeg = useCameraStore((s) => compassHeadingDeg(s.yaw));
   const logisticsOverlay = useUiStore((s) => s.logisticsOverlay);
   const minimapOpen = useUiStore((s) => s.minimapOpen);
   const keymapOpen = useUiStore((s) => s.keymapHelpOpen);
   const resolvedBindings = useKeybindingStore((s) => s.resolved);
   const keyTab = primaryKeyForAction(resolvedBindings, 'global.camera_toggle');
-  const keyResetNorth = formatActionKeys(resolvedBindings, 'global.reset_north');
-  const resetNorthHint = t('hud.camera.reset_north_hint', { keys: keyResetNorth });
   const keyL = primaryKeyForAction(resolvedBindings, 'global.logistics_overlay');
   const keyK = primaryKeyForAction(resolvedBindings, 'global.keymap_help');
   const [display, setDisplay] = useState<DisplayState>(() => displayState());
@@ -102,25 +151,11 @@ export function RightRail() {
           <IconLock locked={cameraLocked} />
         </span>
       </button>
-      <button
-        type="button"
-        className={styles['itemBtn']}
-        data-testid="camera-compass"
-        data-compass-deg={yawDeg}
-        aria-label={t('hud.camera.reset_north')}
-        title={resetNorthHint}
-        onClick={() => {
+      <CompassButton
+        onReset={() => {
           router.dispatch({ kind: 'camera.reset_orientation' });
         }}
-      >
-        <span className={styles['lbl']}>{t('hud.camera.reset_north')}</span>
-        <span className={styles['btn']}>
-          <span style={{ transform: `rotate(${-yawDeg}deg)`, display: 'inline-flex' }}>
-            <IconCompass />
-          </span>
-          <span className={styles['cap']}>{t('hud.camera.compass_n')}</span>
-        </span>
-      </button>
+      />
       <button
         type="button"
         className={styles['itemBtn']}

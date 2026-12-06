@@ -67,6 +67,21 @@ function getLineMaterial(ref: {
   return ref.current;
 }
 
+function sameNumberArray(a: readonly number[], b: readonly number[]): boolean {
+  if (a === b) {
+    return true;
+  }
+  if (a.length !== b.length) {
+    return false;
+  }
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export function ThreatsLayer({ ctx }: SceneLayerProps) {
   const { client, heights } = ctx;
   const { width: mapWidth, height: mapHeight } = ctx.map.grid;
@@ -74,7 +89,7 @@ export function ThreatsLayer({ ctx }: SceneLayerProps) {
   const markerRef = useRef<THREE.InstancedMesh>(null);
   const arrowRef = useRef<THREE.InstancedMesh>(null);
   const labels = useRef(new Map<number, LabelEntry>());
-  const lines = useRef(new Map<number, { line: THREE.Line; sig: string }>());
+  const lines = useRef(new Map<number, { line: THREE.Line; route: readonly number[] }>());
   const lineMatRef = useRef<THREE.LineBasicMaterial | null>(null);
   const writerRef = useRef(new InstanceWriter());
   const coneDirRef = useRef(new THREE.Vector3());
@@ -83,6 +98,7 @@ export function ThreatsLayer({ ctx }: SceneLayerProps) {
   const seenLabelsRef = useRef(new Set<number>());
   const seenLinesRef = useRef(new Set<number>());
   const routeCoordsRef = useRef<number[]>([]);
+  const lastHeightsRef = useRef<ArrayLike<number> | null>(null);
 
   useEffect(() => {
     const labelMap = labels.current;
@@ -122,6 +138,18 @@ export function ThreatsLayer({ ctx }: SceneLayerProps) {
     const tick = latest?.tick ?? 0;
     const gathers = gatheringThreats(squads, observer);
     const routed = routedThreats(squads, observer);
+    if (
+      gathers.length === 0 &&
+      routed.length === 0 &&
+      labels.current.size === 0 &&
+      lines.current.size === 0
+    ) {
+      markers.count = 0;
+      markers.visible = false;
+      arrows.count = 0;
+      arrows.visible = false;
+      return;
+    }
     const pulse = 1 + 0.3 * Math.sin((renderNowMs() / 1000) * Math.PI * 2);
 
     // Gather markers + labels.
@@ -162,22 +190,29 @@ export function ThreatsLayer({ ctx }: SceneLayerProps) {
       }
     }
     markers.count = m;
-    markers.instanceMatrix.needsUpdate = true;
+    markers.visible = m > 0;
+    if (m > 0) {
+      markers.instanceMatrix.clearUpdateRanges();
+      markers.instanceMatrix.addUpdateRange(0, m * 16);
+      markers.instanceMatrix.needsUpdate = true;
+    }
 
     // Route polylines + arrowheads.
     const seenLines = seenLinesRef.current;
     seenLines.clear();
     const positions = routeCoordsRef.current;
-    let a = 0;
+    const heightsChanged = heights !== lastHeightsRef.current;
+    lastHeightsRef.current = heights;
+    let arrowsDirty = heightsChanged;
     for (const squad of routed) {
       const route = squad.route;
       if (route === undefined) {
         continue;
       }
       seenLines.add(squad.id);
-      const sig = route.join(',');
       const entry = lines.current.get(squad.id);
-      if (entry === undefined || entry.sig !== sig) {
+      if (entry === undefined || heightsChanged || !sameNumberArray(entry.route, route)) {
+        arrowsDirty = true;
         positions.length = 0;
         for (let i = 0; i + 3 < route.length; i += 2) {
           positions.push(
@@ -191,41 +226,57 @@ export function ThreatsLayer({ ctx }: SceneLayerProps) {
         }
         const geometry = new THREE.BufferGeometry();
         geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+        const copiedRoute = route.slice();
         if (entry === undefined) {
           const line = new THREE.LineSegments(geometry, getLineMaterial(lineMatRef));
           line.frustumCulled = false;
-          lines.current.set(squad.id, { line, sig });
+          lines.current.set(squad.id, { line, route: copiedRoute });
           group.add(line);
         } else {
           entry.line.geometry.dispose();
           entry.line.geometry = geometry;
-          entry.sig = sig;
+          entry.route = copiedRoute;
         }
-      }
-      for (const spot of arrowSpots(route, ARROW_EVERY)) {
-        if (a >= ARROW_CAPACITY) {
-          break;
-        }
-        const len = Math.hypot(spot.dx, spot.dy);
-        if (len < 0.001) {
-          continue;
-        }
-        const gy = terrainY(heights, mapWidth, mapHeight, spot.x, spot.y);
-        coneGeometryDir.set(spot.dx / len, 0, spot.dy / len);
-        quat.setFromUnitVectors(up, coneGeometryDir);
-        writer.setQuat(arrows, a, spot.x, gy + 0.4, spot.y, quat);
-        a += 1;
       }
     }
     for (const [id, entry] of lines.current) {
       if (!seenLines.has(id)) {
+        arrowsDirty = true;
         group.remove(entry.line);
         entry.line.geometry.dispose();
         lines.current.delete(id);
       }
     }
-    arrows.count = a;
-    arrows.instanceMatrix.needsUpdate = true;
+    if (arrowsDirty || (routed.length === 0 && arrows.count > 0)) {
+      let a = 0;
+      for (const squad of routed) {
+        const route = squad.route;
+        if (route === undefined) {
+          continue;
+        }
+        for (const spot of arrowSpots(route, ARROW_EVERY)) {
+          if (a >= ARROW_CAPACITY) {
+            break;
+          }
+          const len = Math.hypot(spot.dx, spot.dy);
+          if (len < 0.001) {
+            continue;
+          }
+          const gy = terrainY(heights, mapWidth, mapHeight, spot.x, spot.y);
+          coneGeometryDir.set(spot.dx / len, 0, spot.dy / len);
+          quat.setFromUnitVectors(up, coneGeometryDir);
+          writer.setQuat(arrows, a, spot.x, gy + 0.4, spot.y, quat);
+          a += 1;
+        }
+      }
+      arrows.count = a;
+      arrows.visible = a > 0;
+      if (a > 0) {
+        arrows.instanceMatrix.clearUpdateRanges();
+        arrows.instanceMatrix.addUpdateRange(0, a * 16);
+        arrows.instanceMatrix.needsUpdate = true;
+      }
+    }
   });
 
   return (
@@ -233,6 +284,7 @@ export function ThreatsLayer({ ctx }: SceneLayerProps) {
       <instancedMesh
         ref={markerRef}
         args={[undefined, undefined, MARKER_CAPACITY]}
+        visible={false}
         frustumCulled={false}
       >
         <ringGeometry args={[0.6, 0.85, 24]} />
@@ -246,6 +298,7 @@ export function ThreatsLayer({ ctx }: SceneLayerProps) {
       <instancedMesh
         ref={arrowRef}
         args={[undefined, undefined, ARROW_CAPACITY]}
+        visible={false}
         frustumCulled={false}
       >
         <coneGeometry args={[0.3, 0.8, 6]} />
