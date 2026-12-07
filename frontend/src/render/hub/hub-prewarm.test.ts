@@ -68,6 +68,17 @@ describe('hub-prewarm', () => {
       software: false,
     });
     expect(gpuCompileAsync).not.toHaveBeenCalled();
+
+    const fallbackGpu = {
+      isWebGPURenderer: true,
+      backend: { isWebGLBackend: true },
+      hasInitialized: () => true,
+      compileAsync: gpuCompileAsync,
+    } as unknown as WebGPURenderer;
+    await prewarmHubSceneAsync(fallbackGpu, new THREE.Scene(), new THREE.PerspectiveCamera(), {
+      software: false,
+    });
+    expect(gpuCompileAsync).not.toHaveBeenCalled();
   });
 
   it('binds RenderPipeline scenePass renderTarget during legacy compileAsync and restores previous target', async () => {

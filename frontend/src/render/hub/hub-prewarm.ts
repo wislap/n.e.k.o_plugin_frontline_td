@@ -7,6 +7,7 @@ import * as THREE from 'three';
 import { getPrewarmPassNodes, renderPipelineRef } from '../composer-ref';
 import {
   compileWithPassNodeAsync,
+  getRendererBackendKind,
   isRendererInitialized,
   isWebGPURenderer,
   type StageRenderer,
@@ -28,7 +29,7 @@ export async function prewarmHubSceneAsync(
   }
 
   if (isWebGPURenderer(gl)) {
-    if (!isRendererInitialized(gl)) {
+    if (!isRendererInitialized(gl) || getRendererBackendKind(gl) === 'webgl-fallback') {
       return;
     }
     const passNodes = getPrewarmPassNodes();

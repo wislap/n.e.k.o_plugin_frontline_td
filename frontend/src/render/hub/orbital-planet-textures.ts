@@ -37,9 +37,35 @@ function detRand(seed: number): () => number {
   };
 }
 
-function hash3(x: number, y: number, z: number): number {
-  const h = Math.sin(x * 127.1 + y * 311.7 + z * 74.7) * 43758.5453123;
-  return h - Math.floor(h);
+const PERM = new Uint8Array(512);
+const HASH_LUT = new Float32Array(256);
+
+(() => {
+  let s = 2463534242 >>> 0;
+  const nextU32 = (): number => {
+    s = (s * 1664525 + 1013904223) >>> 0;
+    return s;
+  };
+  const base = new Uint8Array(256);
+  for (let i = 0; i < 256; i += 1) {
+    base[i] = i;
+    HASH_LUT[i] = nextU32() / 4294967296;
+  }
+  for (let i = 255; i > 0; i -= 1) {
+    const j = nextU32() % (i + 1);
+    const tmp = base[i] ?? 0;
+    base[i] = base[j] ?? 0;
+    base[j] = tmp;
+  }
+  for (let i = 0; i < 512; i += 1) {
+    PERM[i] = base[i & 255] ?? 0;
+  }
+})();
+
+function hash3(ix: number, iy: number, iz: number): number {
+  const px = PERM[ix & 255] ?? 0;
+  const pxy = PERM[(px + (iy & 255)) & 255] ?? 0;
+  return HASH_LUT[(pxy + (iz & 255)) & 255] ?? 0;
 }
 
 function noise3(x: number, y: number, z: number): number {
@@ -178,8 +204,8 @@ export function createPlanetTextureSuite(
   pal: PlanetTexturePalette,
   software = false,
 ): PlanetTextureSuite {
-  const w = software ? 384 : 1024;
-  const h = software ? 192 : 512;
+  const w = software ? 256 : 512;
+  const h = software ? 128 : 256;
   const [albedoCanvas, aCtx] = makeCanvas(w, h);
   const [nightCanvas, nCtx] = makeCanvas(w, h);
   const [cloudCanvas, cCtx] = makeCanvas(w, h);
@@ -196,10 +222,10 @@ export function createPlanetTextureSuite(
     sinTheta[px] = Math.sin(theta);
   }
 
-  const warpOct = software ? 2 : 3;
-  const contOct = software ? 4 : 5;
-  const fineOct = software ? 2 : 3;
-  const cloudOct = software ? 3 : 4;
+  const warpOct = 2;
+  const contOct = software ? 3 : 4;
+  const fineOct = 2;
+  const cloudOct = 3;
 
   for (let py = 0; py < h; py += 1) {
     const phi = (py / (h - 1) - 0.5) * Math.PI;

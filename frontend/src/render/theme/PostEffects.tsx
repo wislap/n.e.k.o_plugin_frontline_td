@@ -1,7 +1,7 @@
 // Native Three.js TSL RenderPipeline:
-//   ScenePass (+ optional aoMask MRT when GTAO is active; depth-reconstructed GTAO eliminates opaque pre-pass)
+//   ScenePass (single-target color + depth; shares pipeline variants with ReflectorNode)
 //   -> SMAA anti-aliasing (optional; avoids full-res velocity MRT bandwidth on iGPUs)
-//   -> Depth-only GTAONode (half-res, perspective-only, respects `cannotReceiveAO` + emissive guard)
+//   -> Depth-only GTAONode (half-res, perspective-only, linear emissive protection)
 //   -> BloomNode (HDR linear threshold >= 1.05, optional)
 //   -> Linear color grade (middle-gray 0.18 power-pivot contrast + saturation)
 //   -> DeployPortalNode (mid-dive dual-buffer transition)
@@ -13,14 +13,12 @@
 import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
-import { Node, RenderPipeline, type NodeBuilder, type WebGPURenderer } from 'three/webgpu';
+import { RenderPipeline, type Node, type WebGPURenderer } from 'three/webgpu';
 import {
   context,
   dot,
   float,
   mix,
-  mrt,
-  output,
   pass,
   saturation,
   screenUV,
@@ -49,19 +47,6 @@ import { isWebGPURenderer, type StageRenderer } from '../stage-renderer';
 import { deployPortal, type DeployPortalNode } from './deploy-portal-pass';
 import { isSoftwareRenderer } from './software-gl';
 import { VISUAL } from './visual';
-
-class AoMaskNode extends Node {
-  constructor() {
-    super('vec4');
-  }
-
-  override setup(builder: NodeBuilder): Node {
-    const skip =
-      builder.object.userData['cannotReceiveAO'] === true ||
-      (builder.material.transparent && builder.material.opacity > 0.35);
-    return skip ? vec4(0, 0, 0, 0) : vec4(1, 1, 1, 1);
-  }
-}
 
 interface PipelineBundle {
   readonly handle: StagePipelineHandle;
@@ -123,11 +108,6 @@ function createStagePipelineBundle(
   };
 
   const scenePass = pass(scene, initialCamera);
-  if (aoEnabled) {
-    const sceneMrt = mrt({ output, aoMask: new AoMaskNode() });
-    sceneMrt.setClearColor('aoMask', 0xffffff, 1);
-    scenePass.setMRT(sceneMrt);
-  }
 
   let aoPass: ReturnType<typeof ao> | null = null;
   if (aoEnabled) {
@@ -161,10 +141,9 @@ function createStagePipelineBundle(
   let aoLitNode: Node<'vec4'> = aaNode;
   if (aoPass !== null) {
     const aoSample = aoPass.getTextureNode().sample(screenUV).r;
-    const aoMaskSample = scenePass.getTextureNode('aoMask').sample(screenUV).r;
     const luma = dot(aaNode.rgb, vec3(0.2126, 0.7152, 0.0722));
-    const emissiveGuard = smoothstep(0.65, 1.35, luma).oneMinus();
-    const effectiveAo = mix(float(1.0), aoSample, uAoBlend.mul(aoMaskSample).mul(emissiveGuard));
+    const emissiveGuard = smoothstep(0.55, 1.25, luma).oneMinus();
+    const effectiveAo = mix(float(1.0), aoSample, uAoBlend.mul(emissiveGuard));
     aoLitNode = vec4(aaNode.rgb.mul(effectiveAo), aaNode.a);
   }
 

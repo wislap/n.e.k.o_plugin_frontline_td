@@ -37,6 +37,8 @@ import { OVERLAY_Y } from './overlay-elevation';
 import type { SceneContext, SceneLayerDef } from './scene';
 import { createFogUniforms } from './shaders';
 import {
+  compileWithPassNodeAsync,
+  getRendererBackendKind,
   getRendererDeviceLabel,
   isWebGPURenderer,
   readRendererPerfSnapshot,
@@ -637,6 +639,53 @@ export function BattleSceneContent({
     gl,
     shadowToggle,
     software,
+    matchKey,
+  ]);
+
+  const mountedScene = useThree((s) => s.scene);
+
+  // After Battle settles in 3D spectate mode, prewarm the orthographic camera variant in
+  // the background on native WebGPU so pressing Tab to enter 2D tactical mode is hitch-free.
+  useEffect(() => {
+    if (
+      !ready ||
+      !visible ||
+      software ||
+      contextLost ||
+      isCaptureMode() ||
+      activeLayerCount < layers.length ||
+      !isWebGPURenderer(gl) ||
+      getRendererBackendKind(gl) !== 'webgpu'
+    ) {
+      return;
+    }
+    const group = battleGroupRef.current;
+    if (group === null) return;
+    const abort = new AbortController();
+    const timer = window.setTimeout(() => {
+      if (abort.signal.aborted) return;
+      const { ortho } = getSceneCameras(gl);
+      void compileWithPassNodeAsync(
+        gl,
+        group,
+        ortho,
+        mountedScene,
+        renderPipelineRef.current?.scenePass ?? null,
+      );
+    }, 450);
+    return () => {
+      abort.abort();
+      window.clearTimeout(timer);
+    };
+  }, [
+    ready,
+    visible,
+    software,
+    contextLost,
+    activeLayerCount,
+    layers.length,
+    gl,
+    mountedScene,
     matchKey,
   ]);
 
