@@ -19,7 +19,6 @@ import { useInteractionStore } from '../client/interaction-store';
 import { useHubStageStore } from '../client/hub-stage-store';
 import { useIntentRouter, type IntentRouter } from '../client/intent';
 import { useOverlayStore } from '../client/overlay-store';
-import { useRuntimeStore } from '../client/runtime-store';
 import type { SimClient, SnapshotPair } from '../client/sim-client';
 import { useSelectionStore } from '../client/selection-store';
 import { useUiStore } from '../client/ui-store';
@@ -324,6 +323,16 @@ function MoveMarker({ ctx }: { ctx: SceneContext }) {
   );
 }
 
+// Unconditionally freeze an active match worker on renderer loss without
+// gating on stale runtime stats.paused (which lags behind async postMessage).
+export function pauseSimOnRendererLoss(
+  client: Pick<SimClient, 'isRunning' | 'setSpeedIndex'>,
+): void {
+  if (client.isRunning()) {
+    client.setSpeedIndex(0);
+  }
+}
+
 // Handles WebGPU device loss and WebGL context loss/restoration on the active
 // R3F canvas: pauses a running match on loss and triggers a clean Canvas remount
 // once restored or manually rebuilt.
@@ -340,9 +349,7 @@ export function ContextLossBridge({
   useEffect(() => {
     const unsubLoss = subscribeRendererLoss(gl, {
       onLost: () => {
-        if (client.isRunning() && useRuntimeStore.getState().stats?.paused !== true) {
-          client.setSpeedIndex(0);
-        }
+        pauseSimOnRendererLoss(client);
         onLost();
       },
       onRestored: () => {

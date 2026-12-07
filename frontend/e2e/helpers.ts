@@ -36,9 +36,9 @@ export function collectFailures(
     if (url.includes(SDK_404)) {
       return;
     }
-    // HubAvatarRig streams optional /static/vrm/* assets asynchronously after
+    // HubAvatarRig streams optional /assets/vrm/* assets asynchronously after
     // boot and intentionally aborts in-flight fetches on avatar switch or reload.
-    if (url.includes('/static/vrm/') && request.failure()?.errorText === 'net::ERR_ABORTED') {
+    if (url.includes('/assets/vrm/') && request.failure()?.errorText === 'net::ERR_ABORTED') {
       return;
     }
     failures.push(`requestfailed: ${url}`);

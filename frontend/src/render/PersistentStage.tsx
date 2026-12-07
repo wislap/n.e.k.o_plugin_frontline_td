@@ -394,6 +394,28 @@ function StagePreloadCoordinator({ contextLost }: { readonly contextLost: boolea
   return null;
 }
 
+export function dispatchStageContextLost({
+  transitionKind,
+  onContextLost,
+  onDeployDiveComplete,
+  onExitRiseComplete,
+}: {
+  readonly transitionKind: 'idle' | 'title-to-hub' | 'deploy-dive' | 'exit-rise';
+  readonly onContextLost?: (() => void) | undefined;
+  readonly onDeployDiveComplete: () => void;
+  readonly onExitRiseComplete: () => void;
+}): void {
+  // Notify lifecycle context-loss BEFORE settling any in-flight transition so
+  // bridge.isWebglContextLost(), pendingDiveAutoResume, and the 'context-lost'
+  // overlay lock are all armed before onDeployDiveComplete() checks them.
+  onContextLost?.();
+  if (transitionKind === 'deploy-dive') {
+    onDeployDiveComplete();
+  } else if (transitionKind === 'exit-rise') {
+    onExitRiseComplete();
+  }
+}
+
 export function PersistentStage({
   client,
   db,
@@ -469,13 +491,12 @@ export function PersistentStage({
     setFlashElementOpacity(curtainRef.current, 0);
     setDiveMidpointStartedAtMs(null);
     setExitMidpointStartedAtMs(null);
-    const activeTransition = useHubStageStore.getState().transition.kind;
-    if (activeTransition === 'deploy-dive') {
-      onDeployDiveComplete();
-    } else if (activeTransition === 'exit-rise') {
-      onExitRiseComplete();
-    }
-    onContextLost?.();
+    dispatchStageContextLost({
+      transitionKind: useHubStageStore.getState().transition.kind,
+      onContextLost,
+      onDeployDiveComplete,
+      onExitRiseComplete,
+    });
   }, [onContextLost, onDeployDiveComplete, onExitRiseComplete]);
 
   const handleContextRestored = useCallback((): void => {

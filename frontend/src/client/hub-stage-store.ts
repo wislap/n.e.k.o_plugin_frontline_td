@@ -4,6 +4,7 @@
 import { useEffect, useRef } from 'react';
 import { create } from 'zustand';
 import type { ContentId } from '../core/index';
+import type { BuiltinVrmId } from '../host/vrm-storage';
 import { useOverlayStore, type HubOverlayId } from './overlay-store';
 import { usePreloadStore } from './preload-store';
 import { useWarTableStore } from './war-table-store';
@@ -26,7 +27,7 @@ type StageTransition =
 
 export interface VrmAvatarPref {
   readonly source: 'builtin' | 'custom';
-  readonly builtinId: 'sensei' | 'sister';
+  readonly builtinId: BuiltinVrmId;
   readonly customName?: string | undefined;
 }
 
@@ -43,7 +44,7 @@ const IDLE_TRANSITION: StageTransition = { kind: 'idle' };
 
 const DEFAULT_AVATAR_PREF: VrmAvatarPref = {
   source: 'builtin',
-  builtinId: 'sister',
+  builtinId: 'sensei',
 };
 
 function nowMs(): number {

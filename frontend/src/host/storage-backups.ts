@@ -41,7 +41,8 @@ const V2_SAVES_KEY = 'frontline_td.v2.saves';
 export const V2_ACTIVE_SAVE_KEY = 'frontline_td.v2.active_save';
 const MAX_BACKUPS_PER_SAVE = 10;
 export const SAVE_ID_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
-const SLOT_KEY_RE = /^frontline_td\.v2\.save\.([a-z0-9][a-z0-9_-]{0,31})\.(?:meta|profile)$/;
+const SLOT_KEY_RE =
+  /^frontline_td\.v2\.save\.([a-z0-9][a-z0-9_-]{0,31})\.(?:meta|profile|backups)$/;
 const BACKUP_REASONS: ReadonlySet<string> = new Set<BackupReason>([
   'match_end',
   'campaign_end',
@@ -99,7 +100,8 @@ export const restoreKeyValue = (s: Storage, k: string, prev: string | null): voi
 
 export const safeStringify = (v: unknown): string | null => {
   try {
-    return JSON.stringify(v);
+    const encoded: unknown = JSON.stringify(v);
+    return typeof encoded === 'string' ? encoded : null;
   } catch {
     return null;
   }
@@ -113,6 +115,10 @@ export const safeParse = (raw: string | null): { ok: true; value: unknown } | { 
     return { ok: false };
   }
 };
+
+export function hasFutureStorageFormat(raw: unknown): boolean {
+  return isRecord(raw) && isFiniteNum(raw['storageFormat']) && raw['storageFormat'] > 1;
+}
 
 export function parseMeta(raw: unknown, expectedSaveId: string): SaveMetaRecord | null {
   if (!isRecord(raw) || raw['storageFormat'] !== 1 || raw['saveId'] !== expectedSaveId) {
@@ -211,6 +217,7 @@ export function readStoredBackups(store: Storage, saveId: string): StoredBackup[
     const meta = parseMeta(item['meta'], saveId);
     if (
       meta === null ||
+      !isRecord(item['profile']) ||
       typeof rec['backupId'] !== 'string' ||
       rec['saveId'] !== saveId ||
       typeof rec['createdAt'] !== 'string' ||
@@ -273,6 +280,7 @@ export function appendBackup(
   meta: SaveMetaRecord,
   profile: unknown,
 ): BackupRecord | null {
+  if (!isRecord(profile) || safeStringify(profile) === null) return null;
   const existing = readStoredBackups(store, saveId);
   const record: BackupRecord = {
     backupId: makeUniqueBackupId(saveId, createdAt, reason, existing),

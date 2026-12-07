@@ -2,7 +2,7 @@
 // stores custom .vrm binary payloads in IndexedDB, avatar selection preference
 // in localStorage, and isolates network fetch() calls inside src/host/.
 
-export type BuiltinVrmId = 'sensei' | 'sister';
+export type BuiltinVrmId = 'sensei';
 type VrmAvatarSource = 'builtin' | 'custom';
 
 interface StoredVrmAvatarPref {
@@ -39,7 +39,7 @@ export const MAX_CUSTOM_VRM_BYTES = 100 * 1024 * 1024;
 
 const DEFAULT_AVATAR_PREF: StoredVrmAvatarPref = {
   source: 'builtin',
-  builtinId: 'sister',
+  builtinId: 'sensei',
 };
 
 export function isValidGlbVrmBytes(bytes: ArrayBuffer | Uint8Array): boolean {
@@ -300,7 +300,8 @@ function sanitizeVrmAvatarPref(raw: unknown): StoredVrmAvatarPref {
     return DEFAULT_AVATAR_PREF;
   }
   const source: VrmAvatarSource = raw['source'] === 'custom' ? 'custom' : 'builtin';
-  const builtinId: BuiltinVrmId = raw['builtinId'] === 'sensei' ? 'sensei' : 'sister';
+  // Normalize legacy 'sister' or any unknown builtinId to the single bundled 'sensei' avatar.
+  const builtinId: BuiltinVrmId = 'sensei';
   const customName =
     typeof raw['customName'] === 'string' && raw['customName'].trim() !== ''
       ? raw['customName'].trim()
