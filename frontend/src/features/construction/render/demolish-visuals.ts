@@ -2,6 +2,7 @@
 // hover highlight, and salvage completion burst) for StructuresLayer.
 import * as THREE from 'three';
 import type { ContentDb } from '../../../content/index';
+import { commitInstancedMesh } from '../../../render/instanced-mesh';
 import type { InstanceWriter } from '../../../render/instance-writer';
 import { OVERLAY_Y } from '../../../render/overlay-elevation';
 import { VISUAL } from '../../../render/theme/index';
@@ -10,21 +11,6 @@ import { STATE_DEMOLISHING, type ConstructionStructures } from '../protocol';
 
 const BURST_LIFT = OVERLAY_Y.commandNode + 0.02;
 const QUAT_EPSILON = 1e-4;
-
-function commitOverlayMesh(mesh: THREE.InstancedMesh, count: number): void {
-  mesh.count = count;
-  mesh.visible = count > 0;
-  if (count > 0) {
-    mesh.instanceMatrix.clearUpdateRanges();
-    mesh.instanceMatrix.addUpdateRange(0, count * 16);
-    mesh.instanceMatrix.needsUpdate = true;
-    if (mesh.instanceColor !== null) {
-      mesh.instanceColor.clearUpdateRanges();
-      mesh.instanceColor.addUpdateRange(0, count * 3);
-      mesh.instanceColor.needsUpdate = true;
-    }
-  }
-}
 
 export const DEMOLISH_BURST_MS = 340;
 
@@ -299,16 +285,16 @@ export function updateDemolishOverlays(
     }
 
     if (boxMesh !== null && (boxCount > 0 || cache.boxCount > 0 || capacity !== cache.capacity)) {
-      commitOverlayMesh(boxMesh, boxCount);
+      commitInstancedMesh(boxMesh, boxCount);
     }
     if (barBgMesh !== null && (barCount > 0 || cache.barCount > 0 || capacity !== cache.capacity)) {
-      commitOverlayMesh(barBgMesh, barCount);
+      commitInstancedMesh(barBgMesh, barCount);
     }
     if (
       barFillMesh !== null &&
       (barCount > 0 || cache.barCount > 0 || capacity !== cache.capacity)
     ) {
-      commitOverlayMesh(barFillMesh, barCount);
+      commitInstancedMesh(barFillMesh, barCount);
     }
 
     cache.channel = channel;
@@ -348,7 +334,7 @@ export function updateDemolishOverlays(
       burstMesh.setColorAt(i, TEMP_BURST_COLOR);
     }
     if (burstCount > 0 || cache.burstCount > 0) {
-      commitOverlayMesh(burstMesh, burstCount);
+      commitInstancedMesh(burstMesh, burstCount);
     }
     cache.burstCount = burstCount;
   }

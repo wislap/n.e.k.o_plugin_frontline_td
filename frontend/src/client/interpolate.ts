@@ -5,7 +5,7 @@
 // channel without coupling client/ to features/*.
 import { readChannel, TICK_MS } from '../core/index';
 import type { Snapshot, SnapshotChannelDef } from '../core/index';
-import type { SnapshotPair } from './sim-client';
+import { MAX_INTERP_INTERVAL_MS, type SnapshotPair } from './sim-client';
 
 export function interpAlpha(
   now: number,
@@ -13,7 +13,7 @@ export function interpAlpha(
   intervalMs: number,
   fallbackMs: number = TICK_MS,
 ): number {
-  const interval = intervalMs > 0 ? intervalMs : fallbackMs;
+  const interval = intervalMs > 0 ? Math.min(intervalMs, MAX_INTERP_INTERVAL_MS) : fallbackMs;
   const alpha = (now - receivedAt) / interval;
   return alpha < 0 ? 0 : alpha > 1 ? 1 : alpha;
 }

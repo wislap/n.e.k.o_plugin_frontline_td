@@ -11,7 +11,9 @@ import { MeshBasicNodeMaterial, MeshLambertNodeMaterial } from 'three/webgpu';
 import type { SnapshotPair } from '../../../client/sim-client';
 import type { HpBarSink } from '../../../render/hp-bars';
 import { HpBars } from '../../../render/hp-bars';
+import { commitInstancedMesh } from '../../../render/instanced-mesh';
 import { InstanceWriter } from '../../../render/instance-writer';
+import { OVERLAY_Y } from '../../../render/overlay-elevation';
 import type { SceneLayerProps } from '../../../render/scene';
 import { applyFtdFog } from '../../../render/shaders';
 import { useGpuResource } from '../../../render/use-gpu-resource';
@@ -22,7 +24,7 @@ import { readChannel } from '../../../core/index';
 const PLANNED_COLOR = '#b59a6a';
 const PLANNED_OPACITY = 0.22;
 const MARKER_COLOR = '#c9a35f';
-const LIFT = 0.05;
+const LIFT = OVERLAY_Y.roadWorks;
 const CAP = 2048;
 const ATTACH_GEOMETRY = 'geometry';
 const ATTACH_MATERIAL = 'material';
@@ -38,14 +40,10 @@ function updateRoadWorksMeshes(
   writer: InstanceWriter,
 ): void {
   if (works === undefined) {
-    cells.count = 0;
-    segs.count = 0;
-    cells.visible = false;
-    segs.visible = false;
+    commitInstancedMesh(cells, 0);
+    commitInstancedMesh(segs, 0);
     return;
   }
-  const prevCells = cells.count;
-  const prevSegs = segs.count;
   let n = 0;
   for (let p = 0; p < works.projects.offsets.length - 1 && n < CAP; p++) {
     const from = works.projects.offsets[p] ?? 0;
@@ -59,15 +57,7 @@ function updateRoadWorksMeshes(
       n += 1;
     }
   }
-  cells.count = n;
-  cells.visible = n > 0;
-  if (n > 0) {
-    cells.instanceMatrix.clearUpdateRanges();
-    cells.instanceMatrix.addUpdateRange(0, n * 16);
-    cells.instanceMatrix.needsUpdate = true;
-  } else if (prevCells > 0) {
-    cells.instanceMatrix.needsUpdate = false;
-  }
+  commitInstancedMesh(cells, n);
   let m = 0;
   for (let i = 0; i < works.segments.handles.length && m < CAP; i++) {
     const x = works.segments.x[i] ?? 0;
@@ -85,15 +75,7 @@ function updateRoadWorksMeshes(
     );
     m += 1;
   }
-  segs.count = m;
-  segs.visible = m > 0;
-  if (m > 0) {
-    segs.instanceMatrix.clearUpdateRanges();
-    segs.instanceMatrix.addUpdateRange(0, m * 16);
-    segs.instanceMatrix.needsUpdate = true;
-  } else if (prevSegs > 0) {
-    segs.instanceMatrix.needsUpdate = false;
-  }
+  commitInstancedMesh(segs, m);
 }
 
 export function RoadWorksLayer({ ctx }: SceneLayerProps) {

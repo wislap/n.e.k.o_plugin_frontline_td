@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
+import * as THREE from 'three';
 import { makeIsHostile } from '../../../client/hostility';
+import { terrainY } from '../../../client/world';
+import { createLineBuffer } from '../../../render/line-buffer';
+import { OVERLAY_Y } from '../../../render/overlay-elevation';
 import { loadContent } from '../../../content/index';
 import {
   FactionModifiersChannel,
@@ -27,6 +31,7 @@ import {
   type VisionMemory,
 } from '../../vision/protocol';
 import { collectSelectionHighlights, type SelectionHighlightInput } from './selection-highlights';
+import { writeBrackets } from './SelectionHighlightLayer';
 
 const db = loadContent();
 const isHostile = makeIsHostile([{ a: toFactionId(1), b: toFactionId(2), relation: 'hostile' }]);
@@ -711,5 +716,51 @@ describe('collectSelectionHighlights', () => {
     expect(res.brackets[0]?.y).toBeCloseTo(2.5 - pad, 5);
     expect(res.brackets[0]?.w).toBeCloseTo(4 + pad * 2, 5);
     expect(res.brackets[0]?.h).toBeCloseTo(4 + pad * 2, 5);
+  });
+
+  it('samples terrainY independently at all four bracket corners on uneven terrain', () => {
+    const mapWidth = 16;
+    const mapHeight = 16;
+    const heights = new Uint8Array(mapWidth * mapHeight);
+    const ramps = new Uint8Array(mapWidth * mapHeight);
+    // Center (5, 5) sits in a valley (height 0) while the four corners sit at distinct elevations.
+    heights[2 * mapWidth + 2] = 1;
+    heights[2 * mapWidth + 8] = 2;
+    heights[8 * mapWidth + 2] = 3;
+    heights[8 * mapWidth + 8] = 4;
+
+    const segs = new THREE.LineSegments();
+    const buf = createLineBuffer(64, true);
+    const verts = writeBrackets(
+      segs,
+      buf,
+      [{ x: 2, y: 2, w: 6, h: 6, tone: 'selected' }],
+      heights,
+      ramps,
+      mapWidth,
+      mapHeight,
+      new THREE.Color(),
+      null,
+    );
+    expect(verts).toBe(16);
+    const pos = buf.positions;
+    // 4 corners × 2 segments × 2 vertices × 3 floats = 48 floats (12 floats per corner).
+    expect(pos[1]).toBeCloseTo(
+      terrainY(heights, mapWidth, mapHeight, 2, 2, ramps) + OVERLAY_Y.selectionBracket,
+      5,
+    );
+    expect(pos[13]).toBeCloseTo(
+      terrainY(heights, mapWidth, mapHeight, 8, 2, ramps) + OVERLAY_Y.selectionBracket,
+      5,
+    );
+    expect(pos[25]).toBeCloseTo(
+      terrainY(heights, mapWidth, mapHeight, 2, 8, ramps) + OVERLAY_Y.selectionBracket,
+      5,
+    );
+    expect(pos[37]).toBeCloseTo(
+      terrainY(heights, mapWidth, mapHeight, 8, 8, ramps) + OVERLAY_Y.selectionBracket,
+      5,
+    );
+    buf.geometry.dispose();
   });
 });

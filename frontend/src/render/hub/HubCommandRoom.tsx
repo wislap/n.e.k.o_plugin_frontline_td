@@ -26,6 +26,7 @@ import {
   buildWardrobeDais,
 } from './orbital-bridge-furniture';
 import {
+  createBridgeConsoleMaterials,
   createBridgeFurnitureMaterials,
   createStationAccentMaterials,
 } from './orbital-bridge-materials';
@@ -119,14 +120,6 @@ export function HubCommandRoom({
   const software = useMemo(() => !isCaptureMode() && isSoftwareRenderer(gl), [gl]);
 
   const vista = useMemo(() => createOrbitalSpaceVista(software), [software]);
-  const bridgeShell = useMemo(
-    () =>
-      createProceduralBridgeShell(
-        { hullHex: C.hull, accentHex: C.accent, hazardHex: C.hazard },
-        software,
-      ),
-    [software],
-  );
   const furnitureMats = useMemo(
     () =>
       createBridgeFurnitureMaterials({
@@ -135,6 +128,16 @@ export function HubCommandRoom({
         hazardHex: C.hazard,
       }),
     [],
+  );
+  const consoleMats = useMemo(() => createBridgeConsoleMaterials(C.accent, C.hazard), []);
+  const bridgeShell = useMemo(
+    () =>
+      createProceduralBridgeShell(
+        { hullHex: C.hull, accentHex: C.accent, hazardHex: C.hazard },
+        software,
+        furnitureMats,
+      ),
+    [furnitureMats, software],
   );
   const warTableFallback = useMemo(
     () => buildWarTableFallbackChassis(furnitureMats.darkMetalMat, furnitureMats.hullMat, software),
@@ -247,8 +250,9 @@ export function HubCommandRoom({
         furnitureMats.hullMat,
         furnitureMats.coolAccentMat,
         software,
+        consoleMats,
       ),
-    [furnitureMats, software],
+    [consoleMats, furnitureMats, software],
   );
   const starboardConsole = useMemo(
     () =>
@@ -263,8 +267,9 @@ export function HubCommandRoom({
         furnitureMats.hullMat,
         furnitureMats.coolAccentMat,
         software,
+        consoleMats,
       ),
-    [furnitureMats, software],
+    [consoleMats, furnitureMats, software],
   );
   const contractsConsole = useMemo(
     () =>
@@ -279,8 +284,9 @@ export function HubCommandRoom({
         furnitureMats.hullMat,
         furnitureMats.warmAccentMat,
         software,
+        consoleMats,
       ),
-    [furnitureMats, software],
+    [consoleMats, furnitureMats, software],
   );
   const navConsole = useMemo(
     () =>
@@ -295,8 +301,9 @@ export function HubCommandRoom({
         furnitureMats.hullMat,
         furnitureMats.coolAccentMat,
         software,
+        consoleMats,
       ),
-    [furnitureMats, software],
+    [consoleMats, furnitureMats, software],
   );
   const wardrobeDais = useMemo(
     () =>
@@ -343,6 +350,7 @@ export function HubCommandRoom({
   useGpuResource(vista);
   useGpuResource(bridgeShell);
   useGpuResource(furnitureMats);
+  useGpuResource(consoleMats);
   useGpuResource(warTableFallback);
   useGpuResource(warTableHolo);
   useGpuResource(warTableGalaxy);

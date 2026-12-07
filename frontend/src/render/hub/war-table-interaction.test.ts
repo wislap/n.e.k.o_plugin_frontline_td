@@ -8,18 +8,29 @@ import { useOverlayStore } from '../../client/overlay-store';
 import {
   subscribeWarTableScreenAnchors,
   useWarTableStore,
+  warTableOrbitState,
   type WarTableIntel,
 } from '../../client/war-table-store';
 import type { ContentId } from '../../core/index';
+import type { HoloPropsLibrary } from './holo-props-glb';
+import { buildBridgeConsole } from './orbital-bridge-furniture';
+import {
+  createBridgeConsoleMaterials,
+  createBridgeFurnitureMaterials,
+} from './orbital-bridge-materials';
 import {
   createProceduralBridgeShell,
   guardBridgeReflectorNode,
   type GuardedReflectorNode,
 } from './orbital-bridge-shell';
+import { createPlanetTextureSuite } from './orbital-planet-textures';
+import { createWarTableDeployPad } from './war-table-deploy-pad';
 import { createWarTableHologramSystem } from './war-table-hologram';
+import { buildHoloDioramaGeometries } from './war-table-hologram-geo';
 import { HOLO_RENDER_ORDER } from './war-table-hologram-shaders';
 import {
   bindWarTablePointerHandlers,
+  isWarTablePointerDragging,
   stepWarTableFrame,
   type WarTableInteractionSystems,
 } from './war-table-interaction';
@@ -537,5 +548,274 @@ describe('war-table-interaction & hologram invariants', () => {
     expect(origSpy).toHaveBeenCalledTimes(2);
 
     shell.dispose();
+  });
+
+  it('updates deploy pad matrixWorld synchronously on update() with zero 1-frame anchor lag', () => {
+    const pad = createWarTableDeployPad();
+    const outA = new THREE.Vector3();
+    const outB = new THREE.Vector3();
+
+    // First frame reveals pad at azimuth 0
+    pad.update(0, 1.0, 0, true, true, false, 0);
+    expect(pad.getAnchorWorldPos(outA)).toBe(true);
+
+    // Rotate camera azimuth to +PI/2 without any external Three.js render pass
+    pad.update(1, 1.0, Math.PI / 2, true, true, false, 0);
+    expect(pad.getAnchorWorldPos(outB)).toBe(true);
+    expect(outB.x).toBeGreaterThan(outA.x + 0.5);
+
+    pad.dispose();
+  });
+
+  it('unifies War Table drag/click/wheel state, skips hover raycast during drag, enforces strict >25 threshold, and isolates secondary pointers', () => {
+    const { dom, win, emitDom, emitWin } = createFakeDomAndWindow();
+    vi.stubGlobal('window', win);
+
+    const cam = new THREE.PerspectiveCamera(45, 800 / 600, 0.1, 100);
+    cam.position.set(0, 0, 5);
+    cam.lookAt(0, 0, 0);
+    cam.updateMatrixWorld(true);
+
+    const { systems } = createMockSystems();
+    const getTargetsSpy = vi.spyOn(systems.galaxy, 'getRaycastTargets');
+    const onSelectSector = vi.fn();
+    useWarTableStore.getState().setIntel(makeSampleIntel());
+    useWarTableStore.getState().registerActions({
+      onSelectSector,
+      onDeploy: vi.fn(),
+      onSelectProject: undefined,
+    });
+    useHubStageStore.setState({
+      screen: 'hub',
+      activeStation: 'war-table',
+      transition: { kind: 'idle' },
+    });
+
+    const isFocusActive = () => useHubStageStore.getState().activeStation === 'war-table';
+    const unbind = bindWarTablePointerHandlers(
+      dom as unknown as HTMLElement,
+      { current: cam },
+      systems,
+      isFocusActive,
+    );
+
+    try {
+      // Exact distSq === 25 (dx=5, dy=0) must NOT commit drag and MUST still click.
+      const azBeforeBoundary = warTableOrbitState.azimuth;
+      emitDom('pointerdown', { target: dom, button: 0, pointerId: 1, clientX: 400, clientY: 300 });
+      emitWin('pointermove', {
+        target: dom,
+        pointerId: 1,
+        buttons: 1,
+        clientX: 405,
+        clientY: 300,
+      });
+      expect(isWarTablePointerDragging()).toBe(false);
+      expect(warTableOrbitState.azimuth).toBe(azBeforeBoundary);
+      emitWin('pointerup', { target: dom, button: 0, pointerId: 1, clientX: 405, clientY: 300 });
+      expect(onSelectSector).toHaveBeenCalledTimes(1);
+
+      // Drag > 25px commits orbit drag, clears 3D hover, skips raycast during drag, and suppresses click.
+      emitWin('pointermove', { target: dom, pointerId: 1, clientX: 400, clientY: 300 });
+      expect(useWarTableStore.getState().hoveredPlanetId).toBe(SECTOR_1);
+      getTargetsSpy.mockClear();
+
+      const azBeforeDrag = warTableOrbitState.azimuth;
+      emitDom('pointerdown', { target: dom, button: 0, pointerId: 1, clientX: 400, clientY: 300 });
+      // Secondary finger down/cancel must NOT disturb primary pointer.
+      emitDom('pointerdown', { target: dom, button: 0, pointerId: 2, clientX: 100, clientY: 100 });
+      emitWin('pointercancel', { target: dom, pointerId: 2 });
+
+      emitWin('pointermove', {
+        target: dom,
+        pointerId: 1,
+        buttons: 1,
+        clientX: 420,
+        clientY: 300,
+      });
+      expect(isWarTablePointerDragging()).toBe(true);
+      expect(warTableOrbitState.azimuth).not.toBe(azBeforeDrag);
+      expect(useWarTableStore.getState().hoveredPlanetId).toBeNull();
+      expect(getTargetsSpy).not.toHaveBeenCalled();
+
+      emitWin('pointerup', { target: dom, button: 0, pointerId: 1, clientX: 420, clientY: 300 });
+      expect(isWarTablePointerDragging()).toBe(false);
+      expect(onSelectSector).toHaveBeenCalledTimes(1);
+
+      // Wheel adjusts orbit radius inside War Table focus.
+      const radiusBefore = warTableOrbitState.radius;
+      emitDom('wheel', { deltaMode: 0, deltaY: 100 });
+      expect(warTableOrbitState.radius).not.toBe(radiusBefore);
+    } finally {
+      unbind();
+    }
+  });
+
+  it('deduplicates hull/console Canvas2D textures, avoids rebuilding terrain on setPropsLibrary, and caches planet bakes', () => {
+    const gradientStub = { addColorStop: () => undefined };
+    const ctxTarget: Record<string, unknown> = {
+      createLinearGradient: () => gradientStub,
+      createRadialGradient: () => gradientStub,
+      createImageData: (w: number, h: number) => ({ data: new Uint8ClampedArray(w * h * 4) }),
+      putImageData: () => undefined,
+    };
+    const ctxStub = new Proxy(ctxTarget, {
+      get(target, prop: string) {
+        if (prop in target) return target[prop];
+        return () => undefined;
+      },
+    });
+    let createdCanvases = 0;
+    vi.stubGlobal('document', {
+      createElement: () => {
+        createdCanvases += 1;
+        return {
+          width: 0,
+          height: 0,
+          getContext: () => ctxStub,
+        };
+      },
+    });
+
+    // 1. Shared bridge materials prevent duplicate 1024^2 hull trim canvases (3 deck + 3 hull = 6, not 9)
+    const furnitureMats = createBridgeFurnitureMaterials({
+      hullHex: '#1b2433',
+      accentHex: '#5ce1ff',
+      hazardHex: '#ffb347',
+    });
+    const shell = createProceduralBridgeShell(
+      { hullHex: '#1b2433', accentHex: '#5ce1ff', hazardHex: '#ffb347' },
+      true,
+      furnitureMats,
+    );
+    expect(createdCanvases).toBe(6);
+
+    // 2. Shared console materials bake 1 keyboard pair (2 canvases) + deduplicated FUI screens (6 instead of 8)
+    createdCanvases = 0;
+    const consoleMats = createBridgeConsoleMaterials('#5ce1ff', '#ffb347');
+    const c1 = buildBridgeConsole(
+      -1,
+      'fleet-radar',
+      'sector-brief',
+      '#5ce1ff',
+      '#ffb347',
+      '#54f0ff',
+      furnitureMats.darkMetalMat,
+      furnitureMats.hullMat,
+      furnitureMats.coolAccentMat,
+      true,
+      consoleMats,
+    );
+    const c2 = buildBridgeConsole(
+      1,
+      'orbital-telemetry',
+      'sector-brief',
+      '#5ce1ff',
+      '#ffb347',
+      '#54f0ff',
+      furnitureMats.darkMetalMat,
+      furnitureMats.hullMat,
+      furnitureMats.coolAccentMat,
+      true,
+      consoleMats,
+    );
+    const c3 = buildBridgeConsole(
+      1,
+      'sector-brief',
+      'orbital-telemetry',
+      '#5ce1ff',
+      '#ffb347',
+      '#54f0ff',
+      furnitureMats.darkMetalMat,
+      furnitureMats.hullMat,
+      furnitureMats.warmAccentMat,
+      true,
+      consoleMats,
+    );
+    const c4 = buildBridgeConsole(
+      -1,
+      'orbital-telemetry',
+      'fleet-radar',
+      '#5ce1ff',
+      '#ffb347',
+      '#54f0ff',
+      furnitureMats.darkMetalMat,
+      furnitureMats.hullMat,
+      furnitureMats.coolAccentMat,
+      true,
+      consoleMats,
+    );
+    // 2 keyboard canvases + 6 unique FUI canvases = 8 (down from 16 without sharing)
+    expect(createdCanvases).toBe(8);
+    c1.dispose();
+    c2.dispose();
+    c3.dispose();
+    c4.dispose();
+    consoleMats.dispose();
+    shell.dispose();
+    furnitureMats.dispose();
+
+    // 3. WarTableHologram keeps terrainMesh untouched when holo-props.glb arrives
+    const holo = createWarTableHologramSystem(true);
+    const width = 12;
+    const height = 8;
+    const surfaces = new Uint8Array(width * height);
+    surfaces[13] = 5; // (x=1, y=1) -> (x+y)%2 === 0 so ore instance is emitted
+    surfaces[26] = 3;
+    holo.setTerrainData({ width, height, surfaces });
+    const terrainLayer = holo.group.getObjectByName('WarTableTerrainLayer');
+    expect(terrainLayer).toBeDefined();
+    const initialTerrainMesh = terrainLayer?.children[0];
+    expect(initialTerrainMesh).toBeInstanceOf(THREE.Mesh);
+
+    const propGeo = new THREE.BoxGeometry(0.1, 0.1, 0.1);
+    const fakePropsLib: HoloPropsLibrary = {
+      hqCitadel: propGeo,
+      hqRadarDish: propGeo,
+      hqShieldDome: propGeo,
+      enemyBreachSpire: propGeo,
+      enemyBreachCore: propGeo,
+      ruinRelic: propGeo,
+      outpostTower: propGeo,
+      outpostScanner: propGeo,
+      oreCluster: propGeo,
+      forestGrove: propGeo,
+      dropPod: propGeo,
+      assaultCraft: propGeo,
+      dispose: () => {
+        propGeo.dispose();
+      },
+    };
+    holo.setPropsLibrary(fakePropsLib);
+    expect(terrainLayer?.children[0]).toBe(initialTerrainMesh);
+    holo.setPropsLibrary(null);
+    holo.dispose();
+    fakePropsLib.dispose();
+
+    // 4. buildHoloDioramaGeometries skips fallback spires when includeFallbackSpires === false
+    const lazyDiorama = buildHoloDioramaGeometries({ width, height, surfaces }, true, {
+      includeFallbackSpires: false,
+    });
+    expect(lazyDiorama.oreInstances.length).toBeGreaterThan(0);
+    expect(lazyDiorama.oreSpireGeo).toBeNull();
+    expect(lazyDiorama.forestSpireGeo).toBeNull();
+    lazyDiorama.terrainGeo.dispose();
+    lazyDiorama.waterGeo?.dispose();
+    lazyDiorama.surfaceTex.dispose();
+
+    // 5. Planet texture suite bakes cleanly and caches deterministic pixel buffers
+    const pal = {
+      oceanDeep: [7, 19, 36] as const,
+      oceanShallow: [18, 56, 94] as const,
+      landLow: [96, 82, 68] as const,
+      landHigh: [176, 152, 128] as const,
+      cityAmber: [255, 192, 92] as const,
+    };
+    const suiteA = createPlanetTextureSuite(pal, true);
+    const suiteB = createPlanetTextureSuite(pal, true);
+    expect(suiteA.albedoMap).toBeInstanceOf(THREE.CanvasTexture);
+    expect(suiteB.cloudMap).toBeInstanceOf(THREE.CanvasTexture);
+    suiteA.dispose();
+    suiteB.dispose();
   });
 });

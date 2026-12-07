@@ -8,7 +8,11 @@ const resources = {
   en: { translation: en },
 } as const;
 
-const language = navigator.language.toLowerCase().startsWith('zh') ? 'zh-CN' : 'en';
+const navigatorLanguage =
+  typeof navigator !== 'undefined' && typeof navigator.language === 'string'
+    ? navigator.language
+    : '';
+const language = navigatorLanguage.toLowerCase().startsWith('zh') ? 'zh-CN' : 'en';
 
 void i18n.use(initReactI18next).init({
   resources,

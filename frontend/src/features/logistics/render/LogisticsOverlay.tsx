@@ -6,6 +6,8 @@
 import { useEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
+import { attribute, float, Fn, fract, select, uniform } from 'three/tsl';
+import { LineBasicNodeMaterial, type UniformNode } from 'three/webgpu';
 import { useInspectorStore } from '../../../client/inspector-store';
 import { useInteractionStore } from '../../../client/interaction-store';
 import { useSelectionStore } from '../../../client/selection-store';
@@ -15,6 +17,7 @@ import { readChannel, readLayer } from '../../../core/index';
 import type { Snapshot } from '../../../core/index';
 import type { CoverUniforms } from '../../../render/cover-uniforms';
 import { createDashRingMaterial, type DashRingMaterial } from '../../../render/dash-ring';
+import { commitInstancedMesh } from '../../../render/instanced-mesh';
 import {
   bindLineBuffer,
   commitLineBuffer,
@@ -85,6 +88,44 @@ function clearCoverUniforms(cover: CoverUniforms): void {
   cover.uFtdCoverMap.value = null;
 }
 
+const LINK_FLOW_PERIOD = 2.2;
+const LINK_FLOW_SPEED = 2;
+
+export interface LogisticsLinkMaterial extends LineBasicNodeMaterial {
+  readonly uniforms: {
+    readonly uTime: UniformNode<'float', number>;
+  };
+}
+
+export function createLogisticsLinkMaterial(): LogisticsLinkMaterial {
+  const uTime = uniform(0);
+  const vDist = attribute('lineDistance', 'float').toVarying('vLogisticsLinkDist');
+  const mat = new LineBasicNodeMaterial({
+    vertexColors: true,
+    transparent: true,
+    opacity: 0.9,
+    depthWrite: false,
+  }) as LogisticsLinkMaterial;
+  mat.opacityNode = Fn(() => {
+    const phase = fract(vDist.sub(uTime.mul(LINK_FLOW_SPEED)).div(LINK_FLOW_PERIOD));
+    return select(phase.lessThanEqual(0.5), float(0.9), float(0));
+  })();
+  Object.defineProperty(mat, 'uniforms', {
+    value: { uTime },
+    enumerable: true,
+    configurable: false,
+    writable: false,
+  });
+  return mat;
+}
+
+interface LinkCache {
+  latest: Snapshot | null;
+  network: LogisticsNetwork | undefined;
+  heights: ArrayLike<number> | null;
+  verts: number;
+}
+
 function updateLinks(
   linkLines: THREE.LineSegments,
   linkBuf: LineBuffer,
@@ -95,13 +136,18 @@ function updateLinks(
   heights: ArrayLike<number>,
   ramps: ArrayLike<number>,
   scratchColor: THREE.Color,
-  dashTime: number,
   linkColor: THREE.Color,
+  cache: LinkCache,
 ): void {
   bindLineBuffer(linkLines, linkBuf);
+  if (cache.latest === latest && cache.network === network && cache.heights === heights) {
+    linkLines.visible = cache.verts > 0;
+    return;
+  }
   const linkPos = linkBuf.positions;
   const linkCol = linkBuf.colors;
-  if (linkCol === null) {
+  const linkDist = linkBuf.lineDistances;
+  if (linkCol === null || linkDist === null) {
     return;
   }
   let verts = 0;
@@ -128,11 +174,6 @@ function updateLinks(
       const from = links.pathOffsets[i] ?? 0;
       const to = links.pathOffsets[i + 1] ?? 0;
       for (let c = from; c + 1 < to && verts < MAX_LINK_VERTS - 2; c++) {
-        // Flowing dashes: cells scroll toward the destination endpoint.
-        const phase = (((c - from - dashTime * 2) % 2.2) + 2.2) % 2.2;
-        if (phase > 1.1) {
-          continue;
-        }
         const ca = links.pathCells[c] ?? 0;
         const cb = links.pathCells[c + 1] ?? 0;
         const ax = (ca % width) + 0.5;
@@ -152,12 +193,29 @@ function updateLinks(
         linkCol[base + 3] = scratchColor.r;
         linkCol[base + 4] = scratchColor.g;
         linkCol[base + 5] = scratchColor.b;
+        // Cell index along the link feeds the shader's flowing-dash phase so
+        // animation advances via uTime without rebuilding geometry every frame.
+        const step = c - from;
+        linkDist[verts] = step;
+        linkDist[verts + 1] = step + 1;
         verts += 2;
       }
     }
   }
   commitLineBuffer(linkBuf, verts);
+  if (verts > 0) {
+    const distAttr = linkBuf.geometry.getAttribute('lineDistance');
+    if (distAttr instanceof THREE.BufferAttribute) {
+      distAttr.clearUpdateRanges();
+      distAttr.addUpdateRange(0, verts);
+      distAttr.needsUpdate = true;
+    }
+  }
   linkLines.visible = verts > 0;
+  cache.latest = latest;
+  cache.network = network;
+  cache.heights = heights;
+  cache.verts = verts;
 }
 
 function collectSelectionHighlightServiceHandles(
@@ -264,11 +322,7 @@ function updateRings(
       ringCount += 1;
     }
   }
-  rings.count = ringCount;
-  rings.visible = ringCount > 0;
-  if (ringCount > 0) {
-    rings.instanceMatrix.needsUpdate = true;
-  }
+  commitInstancedMesh(rings, ringCount);
   return ringCount;
 }
 
@@ -308,12 +362,21 @@ export function LogisticsOverlay({ ctx }: SceneLayerProps) {
   const writerRef = useRef<InstanceWriter | null>(null);
   const colorRef = useRef<THREE.Color | null>(null);
   const linkColorRef = useRef(new THREE.Color(theme.markers.link));
+  const linkMatRef = useRef<LogisticsLinkMaterial | null>(null);
+  const linkMat = useMemo(() => createLogisticsLinkMaterial(), []);
   const ringDashMatRef = useRef<DashRingMaterial | null>(null);
   const ringDashMat = useMemo(() => createDashRingMaterial(theme.markers.accent), [theme]);
   const focusSetRef = useRef(new Set<number>());
   const excludedSetRef = useRef(new Set<number>());
+  const linkCacheRef = useRef<LinkCache>({
+    latest: null,
+    network: undefined,
+    heights: null,
+    verts: 0,
+  });
   const ringCacheRef = useRef<{
     structures: ConstructionStructures | undefined;
+    observer: number;
     heights: ArrayLike<number> | null;
     selected: ReadonlySet<number> | null;
     hovered: unknown;
@@ -322,6 +385,7 @@ export function LogisticsOverlay({ ctx }: SceneLayerProps) {
     count: number;
   }>({
     structures: undefined,
+    observer: -1,
     heights: null,
     selected: null,
     hovered: null,
@@ -342,6 +406,10 @@ export function LogisticsOverlay({ ctx }: SceneLayerProps) {
     };
   }, [cover]);
   useEffect(() => {
+    linkMatRef.current = linkMat;
+  }, [linkMat]);
+  useGpuResource(linkMat);
+  useEffect(() => {
     ringDashMatRef.current = ringDashMat;
   }, [ringDashMat]);
   useGpuResource(ringDashMat);
@@ -352,21 +420,30 @@ export function LogisticsOverlay({ ctx }: SceneLayerProps) {
     if (linkLines === null || rings === null) {
       return;
     }
-    linkColorRef.current.set(theme.markers.link);
 
+    const timeSec = renderNowMs() / 1000;
     const ringDash = ringDashMatRef.current;
     if (ringDash !== null) {
-      ringDash.uniforms.uTime.value = renderNowMs() / 1000;
-      ringDash.uniforms.uColor.value.set(theme.markers.accent);
+      ringDash.uniforms.uTime.value = timeSec;
     }
-    linkBufRef.current ??= createLineBuffer(MAX_LINK_VERTS, true);
+    const flowMat = linkMatRef.current;
+    if (flowMat !== null) {
+      flowMat.uniforms.uTime.value = timeSec;
+    }
+    linkBufRef.current ??= createLineBuffer(MAX_LINK_VERTS, true, true);
     writerRef.current ??= new InstanceWriter();
     colorRef.current ??= new THREE.Color();
 
     const latest = client.snapshots().latest;
     if (!on || latest === null) {
       disableCoverUniforms(cover);
-      rings.count = 0;
+      if (latest === null) {
+        rings.count = 0;
+        ringCacheRef.current.structures = undefined;
+        ringCacheRef.current.count = 0;
+        linkCacheRef.current.latest = null;
+        linkCacheRef.current.verts = 0;
+      }
       rings.visible = false;
       linkLines.visible = false;
       return;
@@ -401,8 +478,8 @@ export function LogisticsOverlay({ ctx }: SceneLayerProps) {
       heights,
       ramps,
       colorRef.current,
-      renderNowMs() / 1000,
       linkColorRef.current,
+      linkCacheRef.current,
     );
     {
       const selected = useSelectionStore.getState().selected;
@@ -413,12 +490,14 @@ export function LogisticsOverlay({ ctx }: SceneLayerProps) {
       const rc = ringCacheRef.current;
       if (
         rc.structures === structures &&
+        rc.observer === observer &&
         rc.heights === heights &&
         rc.selected === selected &&
         rc.hovered === inspector.hovered &&
         rc.pinned === inspector.pinned &&
         rc.highlightsVisible === highlightsVisible
       ) {
+        rings.count = rc.count;
         rings.visible = rc.count > 0;
       } else {
         const focusSet = focusSetRef.current;
@@ -464,6 +543,7 @@ export function LogisticsOverlay({ ctx }: SceneLayerProps) {
           excluded,
         );
         rc.structures = structures;
+        rc.observer = observer;
         rc.heights = heights;
         rc.selected = selected;
         rc.hovered = inspector.hovered;
@@ -476,7 +556,7 @@ export function LogisticsOverlay({ ctx }: SceneLayerProps) {
   return (
     <group visible={on}>
       <lineSegments ref={linkRef} visible={false} frustumCulled={false}>
-        <lineBasicMaterial vertexColors transparent opacity={0.9} depthWrite={false} />
+        <primitive object={linkMat} attach={ATTACH_MATERIAL} />
       </lineSegments>
       <instancedMesh
         key={`rings`}

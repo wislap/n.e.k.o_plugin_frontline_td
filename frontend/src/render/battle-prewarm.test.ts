@@ -2,7 +2,11 @@ import * as THREE from 'three';
 import { context, mrt, output, velocity } from 'three/tsl';
 import type { MRTNode, PassNode, RenderPipeline, WebGPURenderer } from 'three/webgpu';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { buildBattlePrewarmTargetScene, prewarmBattleGroupAsync } from './battle-prewarm';
+import {
+  buildBattlePrewarmTargetScene,
+  disposeBattlePrewarmTargetScene,
+  prewarmBattleGroupAsync,
+} from './battle-prewarm';
 import { setRenderPipeline } from './composer-ref';
 import { VISUAL } from './theme/visual';
 
@@ -92,6 +96,35 @@ describe('battle-prewarm', () => {
 
     const rebuiltScene = buildBattlePrewarmTargetScene(gl, VISUAL, true);
     expect(rebuiltScene).not.toBe(firstScene);
+    disposeBattlePrewarmTargetScene(gl);
+  });
+
+  it('unsubscribes renderer loss listener and disposes cached lights in disposeBattlePrewarmTargetScene', () => {
+    const { gl } = makeMockWebGPURenderer(true);
+    const initialOnDeviceLost = gl.onDeviceLost;
+    const firstScene = buildBattlePrewarmTargetScene(gl, VISUAL, true);
+    const sun = firstScene.children.find(
+      (c): c is THREE.DirectionalLight => c instanceof THREE.DirectionalLight && c.castShadow,
+    );
+    expect(sun).toBeDefined();
+    if (sun === undefined) {
+      throw new Error('expected shadow-casting directional sun light');
+    }
+    const disposeSpy = vi.spyOn(sun, 'dispose');
+    expect(gl.onDeviceLost).not.toBe(initialOnDeviceLost);
+
+    disposeBattlePrewarmTargetScene(gl);
+    expect(disposeSpy).toHaveBeenCalledTimes(1);
+    expect(gl.onDeviceLost).toBe(initialOnDeviceLost);
+    expect(firstScene.environment).toBeNull();
+    expect(firstScene.children).toHaveLength(0);
+
+    // Rebuilding after dispose creates a fresh scene and re-binds loss subscription.
+    const nextScene = buildBattlePrewarmTargetScene(gl, VISUAL, true);
+    expect(nextScene).not.toBe(firstScene);
+    expect(gl.onDeviceLost).not.toBe(initialOnDeviceLost);
+    disposeBattlePrewarmTargetScene(gl);
+    expect(gl.onDeviceLost).toBe(initialOnDeviceLost);
   });
 
   it('returns immediately on software renderers, aborted signals, uninitialized or webgl-fallback WebGPURenderer', async () => {
@@ -194,8 +227,10 @@ describe('battle-prewarm', () => {
     await Promise.resolve();
 
     expect(observedVisibleDuringSyncProject).toBe(true);
-    // Visibility must already be restored to false while compileAsync awaits GPU completion.
+    // Visibility and RT/MRT must already be restored synchronously before GPU await finishes.
     expect(battleGroup.visible).toBe(false);
+    expect(gl.getRenderTarget()).toBeNull();
+    expect(gl.getMRT()).toBeNull();
 
     if (deferred.resolve === null) {
       throw new Error('expected deferred compileAsync resolver');
@@ -214,8 +249,72 @@ describe('battle-prewarm', () => {
     expect(gl.getMRT()).toBeNull();
     expect(gl.contextNode).toBe(initialContext);
 
+    disposeBattlePrewarmTargetScene(gl);
     geo.dispose();
     mat.dispose();
     passRt.dispose();
+  });
+
+  it('skips queued compileAsync when aborted while queued or when drawingBuffer is 0x0', async () => {
+    const { gl, compileAsync } = makeMockWebGPURenderer(true);
+    let releaseFirst!: () => void;
+    compileAsync.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          releaseFirst = resolve;
+        }),
+    );
+
+    const g1 = new THREE.Group();
+    const g2 = new THREE.Group();
+    const cam = new THREE.PerspectiveCamera();
+    const abort2 = new AbortController();
+
+    const p1 = prewarmBattleGroupAsync(gl, g1, cam, {
+      theme: VISUAL,
+      shadows: false,
+      software: false,
+    });
+    const p2 = prewarmBattleGroupAsync(gl, g2, cam, {
+      theme: VISUAL,
+      shadows: false,
+      software: false,
+      signal: abort2.signal,
+    });
+
+    await Promise.resolve();
+    await Promise.resolve();
+    abort2.abort();
+    releaseFirst();
+    await Promise.all([p1, p2]);
+    expect(compileAsync).toHaveBeenCalledTimes(1);
+
+    // 0x0 drawing buffer must skip compileAsync and never pass 0x0 to passNode.setSize.
+    gl.getDrawingBufferSize = (target: THREE.Vector2) => target.set(0, 0);
+    const setSize = vi.fn();
+    const zeroRt = new THREE.RenderTarget(16, 16);
+    setRenderPipeline({
+      pipeline: {} as unknown as RenderPipeline,
+      scenePass: {
+        camera: cam,
+        renderTarget: zeroRt,
+        options: {},
+        contextNode: null,
+        getMRT: () => null,
+        setSize,
+      } as unknown as PassNode,
+      passCount: 1,
+      setCamera: vi.fn(),
+    });
+    await prewarmBattleGroupAsync(gl, g2, cam, {
+      theme: VISUAL,
+      shadows: false,
+      software: false,
+    });
+    expect(compileAsync).toHaveBeenCalledTimes(1);
+    expect(setSize).not.toHaveBeenCalled();
+
+    disposeBattlePrewarmTargetScene(gl);
+    zeroRt.dispose();
   });
 });

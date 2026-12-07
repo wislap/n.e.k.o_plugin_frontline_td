@@ -3,6 +3,7 @@
 // members get the squad order, loose units get a plain MoveCommand.
 // Moved verbatim from render/input-dispatch.ts.
 import { cursorState } from '../../../client/cursor';
+import { useInteractionStore } from '../../../client/interaction-store';
 import { useSelectionStore } from '../../../client/selection-store';
 import {
   defineCanvasIntentHandler,
@@ -32,6 +33,10 @@ const commandMoveTo = defineCanvasIntentHandler({
   kind: 'command.move_to',
   handle(intent, env, nowMs) {
     cursorState.setFacingDrag(null);
+    const interaction = useInteractionStore.getState();
+    if (interaction.mode !== 'command' || interaction.tool.kind !== 'none') {
+      return;
+    }
     const ground = env.groundAt(intent.x, intent.y);
     if (ground === null) {
       return;
@@ -66,6 +71,11 @@ const commandMoveDragUpdate = defineCanvasIntentHandler({
   id: 'squads.command_move_drag_update',
   kind: 'command.move_drag_update',
   handle(intent, env) {
+    const interaction = useInteractionStore.getState();
+    if (interaction.mode !== 'command' || interaction.tool.kind !== 'none') {
+      cursorState.setFacingDrag(null);
+      return;
+    }
     const anchor = env.groundAt(intent.anchorX, intent.anchorY);
     const cur = env.groundAt(intent.curX, intent.curY);
     if (anchor === null || cur === null) {

@@ -3,7 +3,7 @@
 // to ground-point picking so shallow-pitch camera angles still click tall
 // silhouettes accurately while closer terrain occludes entities behind
 // cliffs. Ray math lives in render/picking.
-import type { ContentDb, ResolvedUnit } from '../../../content/index';
+import type { ContentDb } from '../../../content/index';
 import { readChannel, type Snapshot } from '../../../core/index';
 import {
   STATE_BLUEPRINT,
@@ -13,7 +13,7 @@ import {
   StructuresChannel,
 } from '../../construction/protocol';
 import type { PausedPlacement } from '../../construction/ui/index';
-import { DenseUnitsChannel } from '../../units/protocol';
+import { DenseUnitsChannel, type DenseUnits } from '../../units/protocol';
 import {
   groundMaxT,
   normalizeRay,
@@ -23,16 +23,38 @@ import {
   type Ray,
 } from '../../../client/picking';
 import { airHoverOffset } from '../../../client/world';
-import { pickSubjectAt, type PickResult } from './pick';
+import { isAirUnitDef, pickSubjectAt, type PickResult } from './pick';
 
-export function isAirUnitDef(db: ContentDb, unitDef: ResolvedUnit | undefined): boolean {
-  if (unitDef === undefined) {
-    return false;
+export { isAirUnitDef };
+
+// Reusable handle -> kindIndex lookup table keyed by DenseUnits channel
+// identity so 60-120Hz pointermove picking avoids per-event Map allocations.
+let cachedKindChannel: DenseUnits | null = null;
+const cachedUnitKindByHandle = new Map<number, number>();
+
+export function resolveUnitKindMap(snapshot: Snapshot | null): ReadonlyMap<number, number> {
+  const denseUnits = readChannel(snapshot, DenseUnitsChannel);
+  if (denseUnits === null) {
+    if (cachedKindChannel !== null || cachedUnitKindByHandle.size > 0) {
+      cachedKindChannel = null;
+      cachedUnitKindByHandle.clear();
+    }
+    return cachedUnitKindByHandle;
   }
-  return (
-    unitDef.domain === 'air' || db.movementClasses.byIndex(unitDef.movementClass)?.layer === 'air'
-  );
+  if (denseUnits !== cachedKindChannel) {
+    cachedKindChannel = denseUnits;
+    cachedUnitKindByHandle.clear();
+    for (let i = 0; i < denseUnits.handles.length; i++) {
+      cachedUnitKindByHandle.set(denseUnits.handles[i] ?? 0, denseUnits.kind[i] ?? 0);
+    }
+  }
+  return cachedUnitKindByHandle;
 }
+
+// In 3D spectate views, hovering air units float well above ground; if the 3D
+// ray passes underneath their elevated cylinder, do not let 2D ground fallback
+// "ghost-pick" them from their ground shadow.
+const SKIP_AIR_GROUND_FALLBACK_Y = 0.6;
 
 export function pickSubjectByRay(
   db: ContentDb,
@@ -50,22 +72,16 @@ export function pickSubjectByRay(
   info2d = 0,
 ): PickResult {
   const nRay = normalizeRay(ray);
+  const airHoverY = airHoverOffset(info2d);
+  const unitKindByHandle = resolveUnitKindMap(snapshot);
   if (nRay !== null) {
     const maxT = groundMaxT(nRay, groundHit, heights, mapDims, heightStep, ramps);
-    const unitKindByHandle = new Map<number, number>();
-    const denseUnits = readChannel(snapshot, DenseUnitsChannel);
-    if (denseUnits !== null) {
-      for (let i = 0; i < denseUnits.handles.length; i++) {
-        unitKindByHandle.set(denseUnits.handles[i] ?? 0, denseUnits.kind[i] ?? 0);
-      }
-    }
 
     let bestT = Infinity;
     let bestIsUnit = false;
     let bestIsAirUnit = false;
     let bestIsOwnUnit = false;
     let bestPick: PickResult | null = null;
-    const airHoverY = airHoverOffset(info2d);
 
     for (const [handle, u] of units) {
       const kindIdx = unitKindByHandle.get(handle);
@@ -221,6 +237,9 @@ export function pickSubjectByRay(
         groundHit.y,
         radius,
         pausedPlacements,
+        nRay !== null && airHoverY > SKIP_AIR_GROUND_FALLBACK_Y
+          ? { skipAirUnits: true, unitKindByHandle }
+          : undefined,
       )
     : { ownHandle: null, subject: null };
 }

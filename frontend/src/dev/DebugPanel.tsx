@@ -1,8 +1,9 @@
-// Flow debug telemetry panel (dev only, topLeft below ToastStack):
+// Flow debug telemetry panel (available in production, topLeft below ToastStack):
 // tick, speed, tick rate, entity count, top systems by avg time,
-// last worker error, and pause / speed step controls.
+// last worker error, temporary render overrides, and pause / speed step controls.
 import { useTranslation } from 'react-i18next';
 import { useIntentRouter } from '../client/intent';
+import { patchDebugGraphicsOverride } from '../client/preferences';
 import { useRuntimeStore } from '../client/runtime-store';
 import { useUiStore } from '../client/ui-store';
 import { localName } from '../content/index';
@@ -30,11 +31,8 @@ export function DebugPanel({
   const stats = useRuntimeStore((state) => state.stats);
   const error = useRuntimeStore((state) => state.error);
   const grassDensity = useUiStore((state) => state.grassDensity);
-  const setGrassDensity = useUiStore((state) => state.setGrassDensity);
   const info2d = useUiStore((state) => state.info2d);
-  const setInfo2d = useUiStore((state) => state.setInfo2d);
   const renderCost = useUiStore((state) => state.renderCost);
-  const setRenderCost = useUiStore((state) => state.setRenderCost);
   const renderStats = useUiStore((state) => state.renderStats);
   const gpuStats = useUiStore((state) => state.gpuStats);
   const gpuPerObject = useUiStore((state) => state.gpuPerObject);
@@ -232,7 +230,7 @@ export function DebugPanel({
               data-cost={key}
               checked={renderCost[key]}
               onChange={(e) => {
-                setRenderCost({ [key]: e.target.checked });
+                patchDebugGraphicsOverride({ renderCost: { [key]: e.target.checked } });
               }}
             />
           </div>
@@ -242,7 +240,7 @@ export function DebugPanel({
           <select
             value={renderCost.dprCap}
             onChange={(e) => {
-              setRenderCost({ dprCap: Number(e.target.value) });
+              patchDebugGraphicsOverride({ renderCost: { dprCap: Number(e.target.value) } });
             }}
           >
             <option value={0}>{t('dev.dpr_native')}</option>
@@ -281,7 +279,7 @@ export function DebugPanel({
           max={100}
           value={Math.round(grassDensity * 100)}
           onChange={(e) => {
-            setGrassDensity(Number(e.target.value) / 100);
+            patchDebugGraphicsOverride({ grassDensity: Number(e.target.value) / 100 });
           }}
         />
       </div>
@@ -292,7 +290,7 @@ export function DebugPanel({
           type="checkbox"
           checked={info2d}
           onChange={(e) => {
-            setInfo2d(e.target.checked);
+            patchDebugGraphicsOverride({ info2d: e.target.checked });
           }}
         />
       </div>
@@ -307,20 +305,22 @@ export function DebugPanel({
         >
           {stats?.paused === true ? t('dev.resume') : t('dev.pause')}
         </ActionButton>
-        {([1, 2, 3] as const).map((index) => (
-          <ActionButton
-            key={index}
-            size="sm"
-            variant={
-              stats !== null && !stats.paused && stats.speedIndex === index ? 'active' : 'default'
-            }
-            onClick={() => {
-              router.dispatch({ kind: 'runtime.set_speed', index });
-            }}
-          >
-            {t('dev.speed_value', { n: index })}
-          </ActionButton>
-        ))}
+        {SPEED_STEPS.map((speed, index) =>
+          speed > 0 ? (
+            <ActionButton
+              key={index}
+              size="sm"
+              variant={
+                stats !== null && !stats.paused && stats.speedIndex === index ? 'active' : 'default'
+              }
+              onClick={() => {
+                router.dispatch({ kind: 'runtime.set_speed', index });
+              }}
+            >
+              {t('dev.speed_value', { n: speed })}
+            </ActionButton>
+          ) : null,
+        )}
       </div>
     </TacticalPanel>
   );

@@ -6,6 +6,11 @@ import type { MainToWorker, MatchSetup, WorkerToMain } from '../protocol/index';
 import { getCapture } from './capture-mode';
 import { useRuntimeStore } from './runtime-store';
 
+// Upper bound for measured snapshot receipt intervals used as interpolation
+// denominators. Gaps above this (pause, tab backgrounding) reset intervalMs
+// to 0 so interpolation falls back to TICK_MS instead of drifting slowly.
+export const MAX_INTERP_INTERVAL_MS = 250;
+
 export interface WorkerLike {
   postMessage(message: MainToWorker): void;
   addEventListener(type: 'message', listener: (event: MessageEvent<WorkerToMain>) => void): void;
@@ -44,7 +49,7 @@ export interface SimClient {
   // multiple readers can't steal events from each other.
   eventsSince(cursor: number): { events: ClientEvent[]; cursor: number };
   // Notifies listeners after state updates on snapshot arrivals (normal
-  // and capture-mode first-pin) and restart().
+  // and capture-mode first-pin), start(), restart(), and stop().
   subscribe(listener: () => void): () => void;
 }
 
@@ -115,6 +120,7 @@ export function createSimClient(workerOrFactory: WorkerLike | (() => WorkerLike)
         return;
       }
       hardFailed = true;
+      running = false;
       report(event.message === '' ? 'sim worker threw an uncaught error' : event.message);
     };
     worker.onmessageerror = () => {
@@ -122,6 +128,7 @@ export function createSimClient(workerOrFactory: WorkerLike | (() => WorkerLike)
         return;
       }
       hardFailed = true;
+      running = false;
       report('sim worker posted an undeliverable message');
     };
 
@@ -167,7 +174,11 @@ export function createSimClient(workerOrFactory: WorkerLike | (() => WorkerLike)
         previous = latest;
         latest = completed;
         const now = performance.now();
-        intervalMs = receivedAt === 0 ? 0 : now - receivedAt;
+        const rawDelta = receivedAt === 0 ? 0 : now - receivedAt;
+        // Gaps larger than MAX_INTERP_INTERVAL_MS indicate pause or background-tab
+        // resume; reset intervalMs to 0 so interpolation falls back to TICK_MS
+        // instead of stretching one tick across seconds of wall time.
+        intervalMs = rawDelta > MAX_INTERP_INTERVAL_MS ? 0 : rawDelta;
         receivedAt = now;
         notify();
         return;
@@ -239,6 +250,7 @@ export function createSimClient(workerOrFactory: WorkerLike | (() => WorkerLike)
       running = true;
       const { worker } = ensureWorker();
       worker.postMessage({ kind: 'start', setup, sessionId: activeSessionId });
+      notify();
     },
     restart(setup: MatchSetup): void {
       activeSessionId += 1;
@@ -326,8 +338,16 @@ export function createSimClient(workerOrFactory: WorkerLike | (() => WorkerLike)
       return latestInspection;
     },
     eventsSince(cursor: number): { events: ClientEvent[]; cursor: number } {
-      const first = eventLog.findIndex((e) => e.seq > cursor);
-      const events = first === -1 ? [] : eventLog.slice(first);
+      if (cursor >= eventSeq || eventLog.length === 0) {
+        return { events: [], cursor: eventSeq };
+      }
+      // eventLog stores contiguous strictly increasing seq values (firstSeq + i).
+      const firstEntry = eventLog[0];
+      if (firstEntry === undefined) {
+        return { events: [], cursor: eventSeq };
+      }
+      const startIndex = Math.max(0, Math.floor(cursor) + 1 - firstEntry.seq);
+      const events = startIndex >= eventLog.length ? [] : eventLog.slice(startIndex);
       return { events, cursor: eventSeq };
     },
     subscribe(listener: () => void): () => void {

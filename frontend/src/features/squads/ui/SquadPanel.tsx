@@ -16,7 +16,7 @@ import type { HudPanelProps } from '../../../ui/hud-panels';
 import { digitForTag } from './squad-controls';
 import { useSnapshotValue } from '../../../client/use-snapshot';
 import { ActionButton, Kbd, TacticalPanel, cx } from '../../../ui/kit/index';
-import { DenseUnitsChannel, type DenseUnits } from '../../units/protocol';
+import { DenseUnitsChannel } from '../../units/protocol';
 import { SquadsChannel, SquadsDisband, SquadsSetStrength, type SquadView } from '../protocol';
 import styles from './SquadPanel.module.css';
 import { readChannel } from '../../../core/index';
@@ -27,18 +27,16 @@ const SQUAD_CREATE_ACTION_IDS: readonly string[] = [1, 2, 3, 4, 5, 6, 7, 8, 9].m
 );
 
 interface SquadSlice {
-  tick: number;
   observer: number;
   rawSquads: readonly SquadView[];
-  units: DenseUnits | null;
+  hasOwnUnitSelected: boolean;
 }
 
 function sameSquadSlice(a: SquadSlice, b: SquadSlice): boolean {
   return (
-    a.tick === b.tick &&
     a.observer === b.observer &&
     a.rawSquads === b.rawSquads &&
-    a.units === b.units
+    a.hasOwnUnitSelected === b.hasOwnUnitSelected
   );
 }
 
@@ -65,27 +63,40 @@ function selectUntaggedSquad(squad: SquadView): void {
   }
 }
 
-export function SquadPanel({ ctx }: HudPanelProps) {
+function SquadPanelConnected({ ctx }: HudPanelProps) {
   const { client } = ctx;
   const { t } = useTranslation();
   const router = useIntentRouter();
-  const mode = useInteractionStore((s) => s.mode);
   const selected = useSelectionStore((s) => s.selected);
 
-  const selectSquads = useCallback((pair: SnapshotPair): SquadSlice => {
-    const latest = pair.latest;
-    const observer = latest?.observer ?? -1;
-    const rawSquads = readChannel(latest, SquadsChannel)?.squads ?? EMPTY_SQUADS;
-    const units = readChannel(latest, DenseUnitsChannel);
-    return {
-      tick: latest?.tick ?? -1,
-      observer,
-      rawSquads,
-      units,
-    };
-  }, []);
+  const selectSquads = useCallback(
+    (pair: SnapshotPair): SquadSlice => {
+      const latest = pair.latest;
+      const observer = latest?.observer ?? -1;
+      const rawSquads = readChannel(latest, SquadsChannel)?.squads ?? EMPTY_SQUADS;
+      let hasOwnUnitSelected = false;
+      if (selected.size > 0) {
+        const units = readChannel(latest, DenseUnitsChannel);
+        if (units !== null) {
+          for (let i = 0; i < units.handles.length; i++) {
+            const h = units.handles[i];
+            if (h !== undefined && units.faction[i] === observer && selected.has(h)) {
+              hasOwnUnitSelected = true;
+              break;
+            }
+          }
+        }
+      }
+      return {
+        observer,
+        rawSquads,
+        hasOwnUnitSelected,
+      };
+    },
+    [selected],
+  );
 
-  const { observer, rawSquads, units } = useSnapshotValue(
+  const { observer, rawSquads, hasOwnUnitSelected } = useSnapshotValue(
     client,
     selectSquads,
     sameSquadSlice,
@@ -97,23 +108,6 @@ export function SquadPanel({ ctx }: HudPanelProps) {
     [rawSquads, observer],
   );
   const resolvedBindings = useKeybindingStore((s) => s.resolved);
-
-  const hasOwnUnitSelected = useMemo(() => {
-    if (units === null || selected.size === 0) {
-      return false;
-    }
-    for (let i = 0; i < units.handles.length; i++) {
-      const h = units.handles[i];
-      if (h !== undefined && units.faction[i] === observer && selected.has(h)) {
-        return true;
-      }
-    }
-    return false;
-  }, [units, observer, selected]);
-
-  if (mode !== 'command') {
-    return null;
-  }
 
   const usedDigits = new Set<number>();
   for (const squad of squads) {
@@ -265,4 +259,12 @@ export function SquadPanel({ ctx }: HudPanelProps) {
       <div className={styles['centerHint']}>{t('squad.center_hint')}</div>
     </TacticalPanel>
   );
+}
+
+export function SquadPanel({ ctx }: HudPanelProps) {
+  const mode = useInteractionStore((s) => s.mode);
+  if (mode !== 'command') {
+    return null;
+  }
+  return <SquadPanelConnected ctx={ctx} />;
 }

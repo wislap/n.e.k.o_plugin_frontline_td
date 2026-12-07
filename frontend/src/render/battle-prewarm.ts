@@ -26,11 +26,34 @@ export interface PrewarmBattleOptions {
 
 interface CachedTargetScene {
   readonly scene: THREE.Scene;
+  readonly hemi: THREE.HemisphereLight;
   readonly sun: THREE.DirectionalLight;
+  readonly rim: THREE.DirectionalLight;
 }
 
 const targetSceneByRenderer = new WeakMap<StageRenderer, CachedTargetScene>();
-const contextLossBound = new WeakSet<StageRenderer>();
+const lossUnsubByRenderer = new WeakMap<StageRenderer, () => void>();
+
+function disposeCachedTargetScene(cached: CachedTargetScene): void {
+  cached.hemi.dispose();
+  cached.sun.dispose();
+  cached.rim.dispose();
+  cached.scene.environment = null;
+  cached.scene.clear();
+}
+
+export function disposeBattlePrewarmTargetScene(gl: StageRenderer): void {
+  const cached = targetSceneByRenderer.get(gl);
+  if (cached !== undefined) {
+    disposeCachedTargetScene(cached);
+    targetSceneByRenderer.delete(gl);
+  }
+  const unsubLoss = lossUnsubByRenderer.get(gl);
+  if (unsubLoss !== undefined) {
+    lossUnsubByRenderer.delete(gl);
+    unsubLoss();
+  }
+}
 
 export function buildBattlePrewarmTargetScene(
   gl: StageRenderer,
@@ -67,19 +90,19 @@ export function buildBattlePrewarmTargetScene(
 
   scene.add(hemi, sun, rim);
 
-  targetSceneByRenderer.set(gl, { scene, sun });
+  targetSceneByRenderer.set(gl, { scene, hemi, sun, rim });
 
-  if (!contextLossBound.has(gl)) {
-    contextLossBound.add(gl);
-    subscribeRendererLoss(gl, {
+  if (!lossUnsubByRenderer.has(gl)) {
+    const unsubLoss = subscribeRendererLoss(gl, {
       onLost: () => {
         const cached = targetSceneByRenderer.get(gl);
         if (cached !== undefined) {
-          cached.sun.dispose();
+          disposeCachedTargetScene(cached);
           targetSceneByRenderer.delete(gl);
         }
       },
     });
+    lossUnsubByRenderer.set(gl, unsubLoss);
   }
 
   return scene;
@@ -111,5 +134,7 @@ export async function prewarmBattleGroupAsync(
   // compileWithPassNodeAsync serializes per-renderer calls and temporarily reveals
   // hidden subtrees synchronously during DrawingPipeline.project() without presenting.
   const scenePass = renderPipelineRef.current?.scenePass ?? null;
-  await compileWithPassNodeAsync(gl, battleGroup, camera, targetScene, scenePass);
+  await compileWithPassNodeAsync(gl, battleGroup, camera, targetScene, scenePass, {
+    signal: options.signal,
+  });
 }

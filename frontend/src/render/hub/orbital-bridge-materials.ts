@@ -2,13 +2,28 @@
 // station accents (decoupled from Route-A HubBridgeShellHandle so a future
 // Route-B .glb bridge shell swaps in without leaking Route-A materials).
 import * as THREE from 'three';
-import { createHullTrimTextures } from './orbital-bridge-textures';
+import {
+  createConsoleKeyboardTexture,
+  createFuiScreenTexture,
+  createHullTrimTextures,
+  type FuiScreenKind,
+} from './orbital-bridge-textures';
 
 export interface BridgeFurnitureMaterials {
   readonly darkMetalMat: THREE.MeshStandardMaterial;
   readonly hullMat: THREE.MeshStandardMaterial;
   readonly coolAccentMat: THREE.MeshStandardMaterial;
   readonly warmAccentMat: THREE.MeshStandardMaterial;
+  dispose(): void;
+}
+
+export interface BridgeConsoleMaterials {
+  readonly keyboardMat: THREE.MeshStandardMaterial;
+  getScreenMaterial(
+    kind: FuiScreenKind,
+    primaryHex: string,
+    secondaryHex: string,
+  ): THREE.MeshStandardMaterial;
   dispose(): void;
 }
 
@@ -68,6 +83,55 @@ export function createBridgeFurnitureMaterials(palette: {
       darkMetalMat.dispose();
       warmAccentMat.dispose();
       coolAccentMat.dispose();
+    },
+  };
+}
+
+export function createBridgeConsoleMaterials(
+  accentHex: string,
+  hazardHex: string,
+): BridgeConsoleMaterials {
+  const kbTex = createConsoleKeyboardTexture(accentHex, hazardHex);
+  const keyboardMat = new THREE.MeshStandardMaterial({
+    map: kbTex.map,
+    emissiveMap: kbTex.emissiveMap,
+    emissive: '#ffffff',
+    emissiveIntensity: 1.0,
+    roughness: 0.35,
+    metalness: 0.4,
+  });
+  const screenCache = new Map<
+    string,
+    { readonly tex: THREE.CanvasTexture; readonly mat: THREE.MeshStandardMaterial }
+  >();
+
+  return {
+    keyboardMat,
+    getScreenMaterial: (kind, primaryHex, secondaryHex) => {
+      const key = `${kind}|${primaryHex}|${secondaryHex}`;
+      const cached = screenCache.get(key);
+      if (cached !== undefined) {
+        return cached.mat;
+      }
+      const tex = createFuiScreenTexture(kind, primaryHex, secondaryHex);
+      const mat = new THREE.MeshStandardMaterial({
+        map: tex,
+        emissiveMap: tex,
+        emissive: '#ffffff',
+        emissiveIntensity: 1.05,
+        roughness: 0.16,
+      });
+      screenCache.set(key, { tex, mat });
+      return mat;
+    },
+    dispose: () => {
+      kbTex.dispose();
+      keyboardMat.dispose();
+      for (const entry of screenCache.values()) {
+        entry.tex.dispose();
+        entry.mat.dispose();
+      }
+      screenCache.clear();
     },
   };
 }

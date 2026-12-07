@@ -76,6 +76,16 @@ function sameDisplayState(a: DisplayState, b: DisplayState): boolean {
   );
 }
 
+function notifyListeners(next: DisplayState): void {
+  for (const listener of [...listeners]) {
+    try {
+      listener(next);
+    } catch {
+      // Isolate listener errors so sibling UI subscribers stay in sync.
+    }
+  }
+}
+
 function applyState(next: DisplayState, authoritative: boolean): void {
   if (authoritative) {
     stateVersion += 1;
@@ -85,13 +95,7 @@ function applyState(next: DisplayState, authoritative: boolean): void {
     return;
   }
   cachedState = next;
-  for (const listener of [...listeners]) {
-    try {
-      listener(next);
-    } catch {
-      // Isolate listener errors so sibling UI subscribers stay in sync.
-    }
-  }
+  notifyListeners(next);
 }
 
 function ensureSdkBinding(): NekoPluginDisplay | null {
@@ -106,6 +110,7 @@ function ensureSdkBinding(): NekoPluginDisplay | null {
   hydrated = false;
   initInFlight = null;
   boundApi = api;
+  const degraded = !sameDisplayState(cachedState, UNSUPPORTED);
   cachedState = UNSUPPORTED;
 
   if (api !== null) {
@@ -119,6 +124,9 @@ function ensureSdkBinding(): NekoPluginDisplay | null {
         applyState(parsed, true);
       }
     });
+  }
+  if (degraded) {
+    notifyListeners(UNSUPPORTED);
   }
   return boundApi;
 }
@@ -166,10 +174,11 @@ export function initDisplayState(): Promise<DisplayState> {
   return pending;
 }
 
+// Pure synchronous read of the cached display state (safe during React render).
+// Call initDisplayState() or onDisplayStateChange() from an effect to bind/hydrate.
 export function displayState(): DisplayState {
-  const api = ensureSdkBinding();
-  if (api !== null && !hydrated && initInFlight === null) {
-    void initDisplayState();
+  if ((sdk() ?? null) !== boundApi) {
+    return UNSUPPORTED;
   }
   return cachedState;
 }
@@ -180,9 +189,10 @@ export async function requestDisplayMode(mode: DisplayMode): Promise<DisplayResu
     return { status: 'unsupported', state: UNSUPPORTED };
   }
   const epoch = cacheEpoch;
+  const startVersion = stateVersion;
   try {
     const result = await api.requestMode(mode);
-    if (epoch === cacheEpoch && boundApi === api) {
+    if (epoch === cacheEpoch && boundApi === api && stateVersion === startVersion) {
       const parsed = normalizeDisplayState(result.state);
       if (parsed !== null) {
         applyState(parsed, true);
@@ -204,9 +214,10 @@ export async function exitDisplayMode(): Promise<DisplayResult> {
     return { status: 'unsupported', state: UNSUPPORTED };
   }
   const epoch = cacheEpoch;
+  const startVersion = stateVersion;
   try {
     const result = await api.exit();
-    if (epoch === cacheEpoch && boundApi === api) {
+    if (epoch === cacheEpoch && boundApi === api && stateVersion === startVersion) {
       const parsed = normalizeDisplayState(result.state);
       if (parsed !== null) {
         applyState(parsed, true);

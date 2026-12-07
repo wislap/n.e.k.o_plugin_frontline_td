@@ -233,22 +233,28 @@ export function installPointer(
     ) {
       boxing = true;
       onBox(normalizeBox(downX, downY, pos.x, pos.y));
-    } else if (
-      downButton === 2 &&
-      downContext.tool === 'none' &&
-      downContext.mode === 'command' &&
-      (facingDragging || dragExceeded(pos.x - downX, pos.y - downY, FACING_DRAG_THRESHOLD_PX))
-    ) {
-      facingDragging = true;
-      dispatch({
-        kind: 'command.move_drag_update',
-        anchorX: downX,
-        anchorY: downY,
-        curX: pos.x,
-        curY: pos.y,
-        guard: event.ctrlKey === true || event.metaKey === true,
-        append: event.shiftKey,
-      });
+    } else if (downButton === 2 && downContext.tool === 'none' && downContext.mode === 'command') {
+      const live = currentContext();
+      if (live.mode !== 'command' || live.tool !== 'none') {
+        if (facingDragging) {
+          facingDragging = false;
+          dispatch({ kind: 'command.move_drag_cancel' });
+        }
+      } else if (
+        facingDragging ||
+        dragExceeded(pos.x - downX, pos.y - downY, FACING_DRAG_THRESHOLD_PX)
+      ) {
+        facingDragging = true;
+        dispatch({
+          kind: 'command.move_drag_update',
+          anchorX: downX,
+          anchorY: downY,
+          curX: pos.x,
+          curY: pos.y,
+          guard: event.ctrlKey === true || event.metaKey === true,
+          append: event.shiftKey,
+        });
+      }
     }
   };
 
@@ -272,23 +278,30 @@ export function installPointer(
     const pos = getPos(event);
     const additive = event.shiftKey;
     const { mode, tool } = downContext;
+    const live = currentContext();
     if (tool === 'place') {
-      if (downButton === 0) {
-        dispatch({ kind: 'build.place', x: pos.x, y: pos.y, blueprint: additive });
-      } else if (downButton === 2) {
-        dispatch({ kind: 'tool.exit' });
+      if (live.tool === 'place') {
+        if (downButton === 0) {
+          dispatch({ kind: 'build.place', x: pos.x, y: pos.y, blueprint: additive });
+        } else if (downButton === 2) {
+          dispatch({ kind: 'tool.exit' });
+        }
       }
     } else if (tool === 'demolish') {
-      if (downButton === 0) {
-        dispatch({ kind: 'demolish.click', x: pos.x, y: pos.y });
-      } else if (downButton === 2) {
-        dispatch({ kind: 'tool.exit' });
+      if (live.tool === 'demolish') {
+        if (downButton === 0) {
+          dispatch({ kind: 'demolish.click', x: pos.x, y: pos.y });
+        } else if (downButton === 2) {
+          dispatch({ kind: 'tool.exit' });
+        }
       }
     } else if (tool === 'road') {
-      if (downButton === 0) {
-        dispatch({ kind: 'road.click', x: pos.x, y: pos.y, additive });
-      } else if (downButton === 2) {
-        dispatch({ kind: 'tool.exit' });
+      if (live.tool === 'road') {
+        if (downButton === 0) {
+          dispatch({ kind: 'road.click', x: pos.x, y: pos.y, additive });
+        } else if (downButton === 2) {
+          dispatch({ kind: 'tool.exit' });
+        }
       }
     } else if (downButton === 0) {
       if (boxing) {
@@ -297,16 +310,18 @@ export function installPointer(
         dispatch({ kind: 'select.click', x: pos.x, y: pos.y, additive });
       }
     } else if (downButton === 2 && mode === 'command') {
-      const dragCommit = facingDragging;
-      facingDragging = false;
-      dispatch({
-        kind: 'command.move_to',
-        x: dragCommit ? downX : pos.x,
-        y: dragCommit ? downY : pos.y,
-        ...(dragCommit ? { facingX: pos.x, facingY: pos.y } : {}),
-        guard: event.ctrlKey === true || event.metaKey === true,
-        append: additive,
-      });
+      if (live.mode === 'command' && live.tool === 'none') {
+        const dragCommit = facingDragging;
+        facingDragging = false;
+        dispatch({
+          kind: 'command.move_to',
+          x: dragCommit ? downX : pos.x,
+          y: dragCommit ? downY : pos.y,
+          ...(dragCommit ? { facingX: pos.x, facingY: pos.y } : {}),
+          guard: event.ctrlKey === true || event.metaKey === true,
+          append: additive,
+        });
+      }
     }
     resetDrag();
   };

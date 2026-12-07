@@ -51,12 +51,6 @@ function layersConflict(a: KeyLayer, b: KeyLayer): boolean {
   return a === b || a === 'global' || b === 'global';
 }
 
-// Hidden unimplemented placeholder actions (e.g. build.category.1..9) must not
-// participate in conflict detection, swap targets, or override sanitization.
-function isConflictParticipant(action: KeybindingAction): boolean {
-  return action.hiddenInSettings !== true;
-}
-
 // Held camera keys (WASD / Q / E) stay active while Shift is held, so a held
 // binding conflicts with both bare `code` and `Shift+code` intent bindings.
 function chordsConflict(
@@ -125,11 +119,7 @@ function findConflictWithOverrides(
     }
   }
   for (const other of KEY_ACTIONS) {
-    if (
-      other.id === action.id ||
-      !isConflictParticipant(other) ||
-      !layersConflict(other.layer, action.layer)
-    ) {
+    if (other.id === action.id || !layersConflict(other.layer, action.layer)) {
       continue;
     }
     const existingList = chordsFor(other, overrides);
@@ -335,11 +325,7 @@ export function evaluateResetAction(
   const forcedDraft: Record<string, readonly KeyChord[]> = { ...withoutAction };
   for (const defChord of action.chords) {
     for (const other of KEY_ACTIONS) {
-      if (
-        other.id === actionId ||
-        !isConflictParticipant(other) ||
-        !layersConflict(other.layer, action.layer)
-      ) {
+      if (other.id === actionId || !layersConflict(other.layer, action.layer)) {
         continue;
       }
       const list = forcedDraft[other.id];
@@ -458,7 +444,7 @@ export function sanitizeOverrides(raw: unknown): KeybindingOverrides {
     };
     const defaultHeldCodes = new Set<string>();
     for (const action of KEY_ACTIONS) {
-      if (released.has(action.id) || !isConflictParticipant(action)) {
+      if (released.has(action.id)) {
         continue;
       }
       for (const entry of action.chords) {
@@ -498,7 +484,7 @@ export function sanitizeOverrides(raw: unknown): KeybindingOverrides {
             return false;
           }
           for (const other of KEY_ACTIONS) {
-            if (other.id === action.id || released.has(other.id) || !isConflictParticipant(other)) {
+            if (other.id === action.id || released.has(other.id)) {
               continue;
             }
             if (

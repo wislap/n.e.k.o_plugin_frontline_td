@@ -12,7 +12,10 @@ const spyState = {
   rendererRender: vi.fn(),
   materialDispose: vi.fn(),
   geoDispose: vi.fn(),
+  lightDispose: vi.fn(),
   sceneRemove: vi.fn(),
+  meshScaleSet: vi.fn(),
+  cameraLookAt: vi.fn(),
 };
 
 vi.mock('three', async (importOriginal) => {
@@ -40,25 +43,27 @@ vi.mock('three', async (importOriginal) => {
   }
   class MockHemisphereLight {
     isHemisphereLight = true;
+    dispose = spyState.lightDispose;
   }
   class MockDirectionalLight {
     position = { set: vi.fn() };
+    dispose = spyState.lightDispose;
   }
   class MockPerspectiveCamera {
     fov = 30;
     position = { set: vi.fn() };
-    lookAt = vi.fn();
+    lookAt = spyState.cameraLookAt;
   }
   class MockMeshStandardMaterial {
     dispose = spyState.materialDispose;
   }
   class MockSphere {
-    center = { y: 0.5 };
+    center = { x: 0, y: 0.5, z: 0 };
     radius = 1;
   }
   class MockMesh {
     geometry: unknown;
-    scale = { setScalar: vi.fn() };
+    scale = { set: spyState.meshScaleSet, setScalar: vi.fn() };
     constructor(geometry: unknown) {
       this.geometry = geometry;
     }
@@ -81,7 +86,11 @@ vi.mock('./structure-geometries', async () => {
     await vi.importActual<typeof import('./structure-geometries')>('./structure-geometries');
   const makeGeo = () => ({
     computeBoundingBox: vi.fn(),
-    boundingBox: { getBoundingSphere: vi.fn() },
+    boundingBox: {
+      min: { x: -0.5, y: 0, z: -0.5 },
+      max: { x: 0.5, y: 1, z: 0.5 },
+      getBoundingSphere: vi.fn(),
+    },
     dispose: spyState.geoDispose,
   });
   return {
@@ -120,21 +129,38 @@ describe('renderStructureThumbnails', () => {
     vi.unstubAllGlobals();
   });
 
-  it('renders one thumbnail per buildable structure and disposes all GPU resources', () => {
+  it('renders one thumbnail per buildable structure, scales lookAt by height scale, and disposes all GPU resources', () => {
     const thumbs = renderStructureThumbnails(db);
     expect(thumbs.size).toBe(buildableCount);
     expect(spyState.rendererRender).toHaveBeenCalledTimes(buildableCount);
-    expect(spyState.sceneRemove).toHaveBeenCalledTimes(1);
+    // Mesh + HemisphereLight + DirectionalLight removed and lights disposed.
+    expect(spyState.sceneRemove).toHaveBeenCalledTimes(3);
+    expect(spyState.lightDispose).toHaveBeenCalledTimes(2);
     expect(spyState.geoDispose).toHaveBeenCalledTimes(STRUCTURE_SILHOUETTES.length);
     expect(spyState.materialDispose).toHaveBeenCalledTimes(1);
     expect(spyState.rendererDispose).toHaveBeenCalledTimes(1);
     expect(spyState.rendererForceContextLoss).toHaveBeenCalledTimes(1);
+
+    // Verify lookAt Y is multiplied by scaled height sy (not raw sphere.center.y * 0.4).
+    const buildables = db.structures.list.filter((s) => s.build !== undefined);
+    const largeIdx = buildables.findIndex(
+      (s) => Math.max(s.footprint.w, s.footprint.h) > s.visual.height,
+    );
+    expect(largeIdx).toBeGreaterThanOrEqual(0);
+    const large = buildables[largeIdx];
+    if (large !== undefined) {
+      const maxDim = Math.max(large.footprint.w, large.footprint.h, large.visual.height, 0.5);
+      const expectedSy = large.visual.height / maxDim;
+      const lookCall = spyState.cameraLookAt.mock.calls[largeIdx];
+      expect(lookCall?.[1]).toBeCloseTo(0.5 * expectedSy * 0.4, 5);
+    }
   });
 
   it('returns an empty map cleanly when WebGLRenderer creation throws', () => {
     spyState.throwInRenderer = true;
     const thumbs = renderStructureThumbnails(db);
     expect(thumbs.size).toBe(0);
+    expect(spyState.lightDispose).not.toHaveBeenCalled();
     expect(spyState.rendererDispose).not.toHaveBeenCalled();
     expect(spyState.rendererForceContextLoss).not.toHaveBeenCalled();
   });
@@ -143,18 +169,20 @@ describe('renderStructureThumbnails', () => {
     spyState.throwInRender = true;
     const thumbs = renderStructureThumbnails(db);
     expect(thumbs.size).toBe(0);
-    expect(spyState.sceneRemove).toHaveBeenCalledTimes(1);
+    expect(spyState.sceneRemove).toHaveBeenCalledTimes(3);
+    expect(spyState.lightDispose).toHaveBeenCalledTimes(2);
     expect(spyState.geoDispose).toHaveBeenCalledTimes(STRUCTURE_SILHOUETTES.length);
     expect(spyState.materialDispose).toHaveBeenCalledTimes(1);
     expect(spyState.rendererDispose).toHaveBeenCalledTimes(1);
     expect(spyState.rendererForceContextLoss).toHaveBeenCalledTimes(1);
   });
 
-  it('returns an empty map and disposes material and renderer cleanly when geometry creation throws', () => {
+  it('returns an empty map and disposes material, lights, and renderer cleanly when geometry creation throws', () => {
     spyState.throwInGeometries = true;
     const thumbs = renderStructureThumbnails(db);
     expect(thumbs.size).toBe(0);
-    expect(spyState.sceneRemove).not.toHaveBeenCalled();
+    expect(spyState.sceneRemove).toHaveBeenCalledTimes(2);
+    expect(spyState.lightDispose).toHaveBeenCalledTimes(2);
     expect(spyState.geoDispose).not.toHaveBeenCalled();
     expect(spyState.materialDispose).toHaveBeenCalledTimes(1);
     expect(spyState.rendererDispose).toHaveBeenCalledTimes(1);

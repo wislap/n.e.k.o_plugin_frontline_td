@@ -317,6 +317,61 @@ describe('hub-prewarm', () => {
     passRt.dispose();
   });
 
+  it('restores hidden War Table visibility synchronously before awaiting compileAsync so user selections are never clobbered', async () => {
+    const hubScene = new THREE.Scene();
+    const sectorDiorama = new THREE.Group();
+    sectorDiorama.name = 'WarTableSectorDiorama';
+    sectorDiorama.visible = false;
+    const focusRing = new THREE.Mesh();
+    focusRing.visible = false;
+    sectorDiorama.add(focusRing);
+    hubScene.add(sectorDiorama);
+
+    let releaseCompile!: () => void;
+    let visibleInsideSyncProject = false;
+    const gpu = {
+      isWebGPURenderer: true,
+      samples: 0,
+      contextNode: null,
+      hasInitialized: () => true,
+      getDrawingBufferSize: (target: THREE.Vector2) => target.set(800, 600),
+      getRenderTarget: () => null,
+      setRenderTarget: vi.fn(),
+      getMRT: () => null,
+      setMRT: vi.fn(),
+      compileAsync: vi.fn(() => {
+        visibleInsideSyncProject = sectorDiorama.visible && focusRing.visible;
+        return new Promise<void>((resolve) => {
+          releaseCompile = resolve;
+        });
+      }),
+    } as unknown as WebGPURenderer;
+
+    const promise = prewarmHubSceneAsync(gpu, hubScene, new THREE.PerspectiveCamera(), {
+      software: false,
+      includeHiddenWarTable: true,
+    });
+
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(visibleInsideSyncProject).toBe(true);
+    // Already restored BEFORE the async pipeline compilation resolves (no flash!).
+    expect(sectorDiorama.visible).toBe(false);
+    expect(focusRing.visible).toBe(false);
+
+    // User clicks into War Table and selects a POI while GPU pipelines are still compiling.
+    sectorDiorama.visible = true;
+    focusRing.visible = true;
+
+    releaseCompile();
+    await promise;
+
+    // Resolving compileAsync must NEVER clobber the user's newly selected visibility!
+    expect(sectorDiorama.visible).toBe(true);
+    expect(focusRing.visible).toBe(true);
+  });
+
   it('falls back to synchronous gl.compile when compileAsync is unavailable', async () => {
     const { gl, compile } = makeMockRenderer({ hasAsync: false, hasSync: true });
     await prewarmHubSceneAsync(gl, new THREE.Scene(), new THREE.PerspectiveCamera(), {

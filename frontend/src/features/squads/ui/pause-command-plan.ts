@@ -116,9 +116,11 @@ export const usePauseCommandStore = create<PauseCommandStore>((set, get) => ({
     let applied = false;
     let capped = false;
     set((s) => {
-      const nextSquads = s.squadPlans.filter((p) => !p.flushed);
+      const prevPendingSquads = s.squadPlans.filter((p) => !p.flushed);
+      const nextSquads = [...prevPendingSquads];
       const flushedSquads = s.squadPlans.filter((p) => p.flushed);
-      const nextUnits = s.unitPlans.filter((p) => !p.flushed);
+      const prevPendingUnits = s.unitPlans.filter((p) => !p.flushed);
+      const nextUnits = [...prevPendingUnits];
       const flushedUnits = s.unitPlans.filter((p) => p.flushed);
       let changed = false;
 
@@ -222,7 +224,7 @@ export const usePauseCommandStore = create<PauseCommandStore>((set, get) => ({
         revision: s.revision + 1,
         squadPlans: [...flushedSquads, ...nextSquads],
         unitPlans: [...flushedUnits, ...nextUnits],
-        history: pushHistory(s.history, s.squadPlans, s.unitPlans),
+        history: pushHistory(s.history, prevPendingSquads, prevPendingUnits),
       };
     });
     return { applied, capped };
@@ -239,10 +241,14 @@ export const usePauseCommandStore = create<PauseCommandStore>((set, get) => ({
     if (last === undefined) {
       return false;
     }
+    // Preserve only currently surviving flushed entries; history tracks
+    // unflushed drafts exclusively so pruneExecuted() entries never resurrect.
+    const flushedSquads = s.squadPlans.filter((p) => p.flushed);
+    const flushedUnits = s.unitPlans.filter((p) => p.flushed);
     set({
       revision: s.revision + 1,
-      squadPlans: last.prevSquads,
-      unitPlans: last.prevUnits,
+      squadPlans: [...flushedSquads, ...last.prevSquads],
+      unitPlans: [...flushedUnits, ...last.prevUnits],
       history: s.history.slice(0, -1),
     });
     return true;

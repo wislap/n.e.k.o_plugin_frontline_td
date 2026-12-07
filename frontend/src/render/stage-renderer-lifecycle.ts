@@ -144,27 +144,55 @@ function resolvePassContextNode(
   return merged;
 }
 
+export interface CompileWithPassNodeOptions {
+  readonly signal?: AbortSignal | undefined;
+  readonly beforeSyncCompile?: (() => void) | undefined;
+  readonly afterSyncCompile?: (() => void) | undefined;
+}
+
 async function runCompileWithPassNodeOnce(
   renderer: WebGPURenderer,
   scene: THREE.Object3D,
   camera: THREE.Camera,
   targetScene: THREE.Scene | null,
   passNode: PassNode | null,
+  options?: CompileWithPassNodeOptions,
 ): Promise<void> {
+  if (options?.signal?.aborted === true || isRendererContextLost(renderer)) {
+    return;
+  }
+
+  let hasValidSize = true;
+  if (typeof renderer.getDrawingBufferSize === 'function') {
+    renderer.getDrawingBufferSize(scratchSize);
+    if (scratchSize.x <= 0 || scratchSize.y <= 0) {
+      hasValidSize = false;
+    }
+  }
+  if (!hasValidSize) {
+    return;
+  }
+
   // Temporarily reveal a hidden subtree ONLY synchronously across the initial
   // `renderer.compileAsync(...)` call so `DrawingPipeline.project()` traverses it
-  // and queues every pipeline, while restoring `visible = false` before any await
-  // so no hidden Battle/Hub subtree is ever presented to the screen.
+  // and queues every pipeline, while restoring `visible = false` and running
+  // `afterSyncCompile` before any await so no hidden Battle/Hub subtree is ever
+  // presented to the screen or clobbers later user state.
   const startCompile = (): Promise<unknown> => {
     const prevVisible = scene.visible;
     if (!prevVisible) {
       scene.visible = true;
     }
     try {
+      options?.beforeSyncCompile?.();
       return renderer.compileAsync(scene, camera, targetScene);
     } finally {
-      if (!prevVisible) {
-        scene.visible = false;
+      try {
+        options?.afterSyncCompile?.();
+      } finally {
+        if (!prevVisible) {
+          scene.visible = false;
+        }
       }
     }
   };
@@ -178,10 +206,10 @@ async function runCompileWithPassNodeOnce(
   const prevMrt = typeof renderer.getMRT === 'function' ? renderer.getMRT() : null;
   const prevContextNode = renderer.contextNode;
 
-  const options: unknown = passNode.options;
+  const passOptions: unknown = passNode.options;
   const requestedSamples =
-    isObjectRecord(options) && typeof options['samples'] === 'number'
-      ? options['samples']
+    isObjectRecord(passOptions) && typeof passOptions['samples'] === 'number'
+      ? passOptions['samples']
       : renderer.samples;
   passNode.renderTarget.samples = requestedSamples;
 
@@ -190,24 +218,42 @@ async function runCompileWithPassNodeOnce(
   }
 
   if (typeof passNode.setSize === 'function') {
-    renderer.getDrawingBufferSize(scratchSize);
     passNode.setSize(scratchSize.x, scratchSize.y);
   }
 
-  renderer.setRenderTarget(passNode.renderTarget);
-  if (typeof renderer.setMRT === 'function') {
-    const passMrt = typeof passNode.getMRT === 'function' ? passNode.getMRT() : null;
-    renderer.setMRT(passMrt);
-  }
-  renderer.contextNode = resolvePassContextNode(renderer, passNode, prevContextNode);
-
-  try {
-    await startCompile();
-  } finally {
+  const restoreRtAndMrt = (): void => {
     renderer.setRenderTarget(prevRt);
     if (typeof renderer.setMRT === 'function') {
       renderer.setMRT(prevMrt);
     }
+  };
+
+  let compilePromise: Promise<unknown>;
+  try {
+    renderer.setRenderTarget(passNode.renderTarget);
+    if (typeof renderer.setMRT === 'function') {
+      const passMrt = typeof passNode.getMRT === 'function' ? passNode.getMRT() : null;
+      renderer.setMRT(passMrt);
+    }
+    renderer.contextNode = resolvePassContextNode(renderer, passNode, prevContextNode);
+    compilePromise = startCompile();
+  } catch (err) {
+    restoreRtAndMrt();
+    renderer.contextNode = prevContextNode;
+    throw err;
+  }
+
+  // Three.js Renderer.compileAsync snapshots `_renderTarget` and `_mrt`
+  // synchronously before yielding; restore RT/MRT before awaiting so live frames
+  // running between yields never draw into passNode.renderTarget. Keep
+  // `contextNode` active until `compilePromise` settles (read during async
+  // RenderObject cache-key/NodeBuilder evaluation) and always restore in finally.
+  restoreRtAndMrt();
+
+  try {
+    await compilePromise;
+  } finally {
+    restoreRtAndMrt();
     renderer.contextNode = prevContextNode;
   }
 }
@@ -218,13 +264,19 @@ export function compileWithPassNodeAsync(
   camera: THREE.Camera,
   targetScene: THREE.Scene | null,
   passNode: PassNode | null,
+  options?: CompileWithPassNodeOptions,
 ): Promise<void> {
+  if (options?.signal?.aborted === true || isRendererContextLost(renderer)) {
+    return Promise.resolve();
+  }
   // Serialize compileAsync per renderer so overlapping prewarms never clobber
   // shared RT/MRT/contextNode state or Three.js's non-reentrant _precompilationState.
   const prev = compileQueueByRenderer.get(renderer) ?? Promise.resolve();
   const next = prev
     .catch(() => {})
-    .then(() => runCompileWithPassNodeOnce(renderer, scene, camera, targetScene, passNode));
+    .then(() =>
+      runCompileWithPassNodeOnce(renderer, scene, camera, targetScene, passNode, options),
+    );
   compileQueueByRenderer.set(renderer, next);
   return next;
 }
@@ -301,26 +353,38 @@ export function subscribeRendererLoss(
         prevOnDeviceLost,
         dispatchOnDeviceLost(info) {
           createdHub.lost = true;
+          if (
+            typeof prevOnDeviceLost === 'function' &&
+            prevOnDeviceLost !== createdHub.dispatchOnDeviceLost
+          ) {
+            try {
+              prevOnDeviceLost.call(renderer, info);
+            } catch {
+              // Ensure renderer._isDeviceLost runs first without blocking stage listeners.
+            }
+          }
           const event: RendererDeviceLostEvent = {
             api: info.api,
             message: info.message,
             reason: info.reason,
           };
           for (const entry of Array.from(listeners)) {
-            entry.onLost(event);
-          }
-          if (
-            typeof prevOnDeviceLost === 'function' &&
-            prevOnDeviceLost !== createdHub.dispatchOnDeviceLost
-          ) {
-            prevOnDeviceLost.call(renderer, info);
+            try {
+              entry.onLost(event);
+            } catch {
+              // Isolate listener exceptions so remaining loss handlers always run.
+            }
           }
         },
         domElement,
         onCanvasRestored() {
           createdHub.lost = false;
           for (const entry of Array.from(listeners)) {
-            entry.onRestored?.();
+            try {
+              entry.onRestored?.();
+            } catch {
+              // Isolate listener exceptions so remaining restore handlers always run.
+            }
           }
         },
       };
@@ -398,7 +462,11 @@ export function subscribeRendererError(
       dispatchOnError(errorInfo) {
         const formatted = formatRendererError(errorInfo);
         for (const listener of Array.from(listeners)) {
-          listener(formatted);
+          try {
+            listener(formatted);
+          } catch {
+            // Isolate listener exceptions so remaining error handlers and prevOnError still run.
+          }
         }
         if (typeof prevOnError === 'function' && prevOnError !== createdHub.dispatchOnError) {
           prevOnError.call(renderer, errorInfo);

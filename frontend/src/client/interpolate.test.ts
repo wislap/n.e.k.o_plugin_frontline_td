@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { defineSnapshotChannel, TICK_MS, toFactionId, toTick, type Snapshot } from '../core/index';
-import type { SnapshotPair } from './sim-client';
+import { MAX_INTERP_INTERVAL_MS, type SnapshotPair } from './sim-client';
 import {
   ChannelPositionInterpolator,
   interpAlpha,
@@ -42,6 +42,11 @@ describe('interpAlpha', () => {
   it('falls back to TICK_MS when no interval has been measured', () => {
     expect(interpAlpha(100 + TICK_MS / 2, 100, 0)).toBeCloseTo(0.5, 6);
     expect(interpAlpha(110, 100, -5, 20)).toBeCloseTo(0.5, 6);
+  });
+
+  it('clamps huge intervalMs values to MAX_INTERP_INTERVAL_MS so resume never freezes interpolation', () => {
+    expect(interpAlpha(100 + MAX_INTERP_INTERVAL_MS / 2, 100, 10_000)).toBeCloseTo(0.5, 6);
+    expect(interpAlpha(100 + MAX_INTERP_INTERVAL_MS, 100, 10_000)).toBe(1);
   });
 });
 

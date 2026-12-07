@@ -1,0 +1,113 @@
+// Shared InstancedMesh GPU upload & attribute helpers: centralizes
+// count/visibility toggling, bounded addUpdateRange uploads (preventing
+// full-capacity uploads like 65k-instance 4 MB buffers), StaticDrawUsage
+// instanced attribute management (WebGPURenderer r187), and optional
+// bounding-sphere recomputation. Must never import features/*.
+import * as THREE from 'three';
+
+export interface CommitInstancedMeshOptions {
+  /** Upload instanceColor when allocated (default: true). */
+  color?: boolean;
+  /** Recompute mesh bounding sphere after matrix updates (default: false). */
+  computeBoundingSphere?: boolean;
+}
+
+export interface EnsureInstancedAttrOptions {
+  /** Components per instance (default: 1). */
+  itemSize?: number;
+  /** Initial scalar fill value for newly allocated buffers (default: 0). */
+  fill?: number;
+  /** Buffer usage hint (default: THREE.StaticDrawUsage for WebGPU r187). */
+  usage?: THREE.Usage;
+}
+
+/**
+ * Marks the active `[0, count * stride)` slice of an InstancedBufferAttribute
+ * dirty for GPU upload when `count > 0`.
+ */
+export function commitInstancedAttr(
+  attr: THREE.InstancedBufferAttribute,
+  count: number,
+  stride: number = attr.itemSize,
+): void {
+  const n = Math.max(0, Math.min(count, attr.count));
+  if (n <= 0) {
+    return;
+  }
+  attr.clearUpdateRanges();
+  attr.addUpdateRange(0, n * stride);
+  attr.needsUpdate = true;
+}
+
+/**
+ * Updates `mesh.count` and `mesh.visible`, and uploads only the active
+ * `[0, count)` slice of `instanceMatrix` (and `instanceColor` when present).
+ * When `count === 0`, hides the mesh without bumping buffer versions.
+ */
+export function commitInstancedMesh(
+  mesh: THREE.InstancedMesh,
+  count: number,
+  options?: CommitInstancedMeshOptions,
+): void {
+  const n = Math.max(0, Math.min(count, mesh.instanceMatrix.count));
+  mesh.count = n;
+  mesh.visible = n > 0;
+  if (n <= 0) {
+    return;
+  }
+  mesh.instanceMatrix.clearUpdateRanges();
+  mesh.instanceMatrix.addUpdateRange(0, n * 16);
+  mesh.instanceMatrix.needsUpdate = true;
+  if ((options?.color ?? true) && mesh.instanceColor !== null) {
+    mesh.instanceColor.clearUpdateRanges();
+    mesh.instanceColor.addUpdateRange(0, n * 3);
+    mesh.instanceColor.needsUpdate = true;
+  }
+  if (options?.computeBoundingSphere === true) {
+    mesh.computeBoundingSphere();
+  }
+}
+
+/**
+ * Ensures an InstancedBufferAttribute named `name` with `capacity` instances
+ * is attached to `mesh.geometry`, using `StaticDrawUsage` by default so
+ * WebGPURenderer r187 only uploads on explicit `needsUpdate` version bumps.
+ */
+export function ensureInstancedAttr(
+  mesh: THREE.InstancedMesh,
+  name: string,
+  capacity: number,
+  attrRef?: { current: THREE.InstancedBufferAttribute | null },
+  options?: EnsureInstancedAttrOptions,
+): THREE.InstancedBufferAttribute {
+  const itemSize = options?.itemSize ?? 1;
+  const fill = options?.fill ?? 0;
+  const usage = options?.usage ?? THREE.StaticDrawUsage;
+  const existingOnGeo = mesh.geometry.getAttribute(name);
+  let attr =
+    attrRef !== undefined
+      ? attrRef.current
+      : existingOnGeo instanceof THREE.InstancedBufferAttribute
+        ? existingOnGeo
+        : null;
+
+  if (attr === null || attr.count !== capacity || attr.itemSize !== itemSize) {
+    if (attr !== null && existingOnGeo === attr) {
+      // Release the overwritten GPU VBO before attaching the resized attribute.
+      mesh.geometry.dispose();
+    }
+    const data = new Float32Array(capacity * itemSize);
+    if (fill !== 0) {
+      data.fill(fill);
+    }
+    attr = new THREE.InstancedBufferAttribute(data, itemSize);
+    attr.setUsage(usage);
+    mesh.geometry.setAttribute(name, attr);
+    if (attrRef !== undefined) {
+      attrRef.current = attr;
+    }
+  } else if (existingOnGeo !== attr) {
+    mesh.geometry.setAttribute(name, attr);
+  }
+  return attr;
+}

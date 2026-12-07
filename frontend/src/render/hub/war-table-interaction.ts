@@ -15,8 +15,32 @@ import type { ContentId } from '../../core/index';
 import type { WarTableDeployPad } from './war-table-deploy-pad';
 import type { WarTableGalaxySystem } from './war-table-galaxy';
 import type { WarTableHologramSystem } from './war-table-hologram';
-import { azimuthFacingLocalPoint } from './war-table-orbit';
+import {
+  applyWarTableOrbitDrag,
+  applyWarTableOrbitWheel,
+  azimuthFacingLocalPoint,
+} from './war-table-orbit';
 import type { SpatialHudTranslateFn, WarTableSpatialHudSystem } from './war-table-spatial-hud';
+
+// Shared 5px click-vs-drag squared threshold (strict `> 25` commits drag and
+// suppresses click so drag commit and click are strictly mutually exclusive).
+const WAR_TABLE_DRAG_THRESHOLD_SQ = 25;
+
+let warTablePointerDragging = false;
+
+export function isWarTablePointerDragging(): boolean {
+  return warTablePointerDragging;
+}
+
+function normalizeWheelDeltaY(ev: WheelEvent): number {
+  if (ev.deltaMode === 1) return ev.deltaY * 16;
+  if (ev.deltaMode === 2) return ev.deltaY * 400;
+  return ev.deltaY;
+}
+
+function readPointerId(ev: PointerEvent): number {
+  return typeof ev.pointerId === 'number' ? ev.pointerId : 0;
+}
 
 type HitPayload =
   | { readonly kind: 'planet'; readonly id: ContentId }
@@ -141,11 +165,36 @@ export function bindWarTablePointerHandlers(
 ): () => void {
   const raycaster = new THREE.Raycaster();
   const ndc = new THREE.Vector2();
+  let activePointerId: number | null = null;
+  let activeButton = -1;
   let downX = 0;
   let downY = 0;
-  let pointerDownOnDom = false;
+  let lastX = 0;
+  let lastY = 0;
+  let dragCommitted = false;
   let cursorApplied = false;
   let canvasHoverOwned = false;
+
+  const setDragging = (dragging: boolean): void => {
+    dragCommitted = dragging;
+    warTablePointerDragging = dragging;
+  };
+
+  const releaseActivePointer = (releaseCapture: boolean): void => {
+    const pointerId = activePointerId;
+    activePointerId = null;
+    activeButton = -1;
+    setDragging(false);
+    if (releaseCapture && pointerId !== null) {
+      try {
+        if (typeof dom.hasPointerCapture === 'function' && dom.hasPointerCapture(pointerId)) {
+          dom.releasePointerCapture(pointerId);
+        }
+      } catch {
+        // Ignore synthetic or already-released captures.
+      }
+    }
+  };
 
   const clearHoverAndCursor = (force: boolean): void => {
     if (cursorApplied) {
@@ -186,18 +235,65 @@ export function bindWarTablePointerHandlers(
   };
 
   const onPointerDown = (ev: PointerEvent): void => {
-    if (ev.button !== 0 || ev.target !== dom || !isFocusActive()) {
-      pointerDownOnDom = false;
+    if (ev.target !== dom || !isFocusActive()) {
       return;
     }
-    pointerDownOnDom = true;
+    if (ev.button !== 0 && ev.button !== 2) {
+      return;
+    }
+    // Never allow a second finger or alternate button to hijack an active pointer.
+    if (activePointerId !== null) {
+      return;
+    }
+    if (ev.button === 2 && typeof ev.preventDefault === 'function') {
+      ev.preventDefault();
+    }
+    const pointerId = readPointerId(ev);
+    activePointerId = pointerId;
+    activeButton = ev.button;
     downX = ev.clientX;
     downY = ev.clientY;
+    lastX = ev.clientX;
+    lastY = ev.clientY;
+    setDragging(false);
+    try {
+      if (typeof dom.setPointerCapture === 'function') {
+        dom.setPointerCapture(pointerId);
+      }
+    } catch {
+      // Ignore synthetic pointer events without an active browser pointer ID.
+    }
   };
 
   const onPointerMove = (ev: PointerEvent): void => {
     if (!isFocusActive()) {
+      releaseActivePointer(true);
       clearHoverAndCursor(true);
+      return;
+    }
+    if (activePointerId !== null) {
+      const pointerId = readPointerId(ev);
+      if (pointerId !== activePointerId) {
+        return;
+      }
+      if (ev.buttons === 0) {
+        releaseActivePointer(true);
+        return;
+      }
+      const dx = ev.clientX - lastX;
+      const dy = ev.clientY - lastY;
+      lastX = ev.clientX;
+      lastY = ev.clientY;
+      const netDx = ev.clientX - downX;
+      const netDy = ev.clientY - downY;
+      if (!dragCommitted && netDx * netDx + netDy * netDy > WAR_TABLE_DRAG_THRESHOLD_SQ) {
+        setDragging(true);
+        clearHoverAndCursor(false);
+      }
+      if (dragCommitted) {
+        applyWarTableOrbitDrag(dx, dy);
+      }
+      // Skip hover raycasting while pointer is pressed or actively orbiting.
       return;
     }
     if (ev.target !== dom) {
@@ -220,11 +316,20 @@ export function bindWarTablePointerHandlers(
   };
 
   const onPointerUp = (ev: PointerEvent): void => {
-    const wasDownOnDom = pointerDownOnDom;
-    pointerDownOnDom = false;
-    if (!wasDownOnDom || ev.button !== 0 || ev.target !== dom || !isFocusActive()) return;
-    const distSq = (ev.clientX - downX) ** 2 + (ev.clientY - downY) ** 2;
-    if (distSq > 25) return;
+    const pointerId = readPointerId(ev);
+    if (activePointerId === null || pointerId !== activePointerId) {
+      return;
+    }
+    const wasCommitted = dragCommitted;
+    const button = activeButton;
+    const startX = downX;
+    const startY = downY;
+    releaseActivePointer(true);
+    if (wasCommitted || button !== 0 || ev.button !== 0 || ev.target !== dom || !isFocusActive()) {
+      return;
+    }
+    const distSq = (ev.clientX - startX) ** 2 + (ev.clientY - startY) ** 2;
+    if (distSq > WAR_TABLE_DRAG_THRESHOLD_SQ) return;
 
     const hit = pickHit(ev.clientX, ev.clientY);
     if (hit === null) return;
@@ -271,18 +376,48 @@ export function bindWarTablePointerHandlers(
     wt.selectPoi(wt.selectedPoiId === hit.id ? null : hit.id, aim);
   };
 
-  const onPointerCancel = (): void => {
-    pointerDownOnDom = false;
+  const onPointerCancel = (ev: PointerEvent): void => {
+    const pointerId = readPointerId(ev);
+    if (activePointerId !== null && pointerId !== activePointerId) {
+      return;
+    }
+    releaseActivePointer(true);
     clearHoverAndCursor(true);
   };
 
+  const onLostPointerCapture = (ev: PointerEvent): void => {
+    const pointerId = readPointerId(ev);
+    if (activePointerId === pointerId) {
+      releaseActivePointer(false);
+    }
+  };
+
   const onPointerLeave = (): void => {
-    clearHoverAndCursor(false);
+    if (activePointerId === null) {
+      clearHoverAndCursor(false);
+    }
+  };
+
+  const onWheel = (ev: WheelEvent): void => {
+    if (!isFocusActive()) return;
+    applyWarTableOrbitWheel(normalizeWheelDeltaY(ev));
+  };
+
+  const onBlur = (): void => {
+    releaseActivePointer(true);
+    clearHoverAndCursor(true);
+  };
+
+  const onVisibilityChange = (): void => {
+    if (typeof document !== 'undefined' && document.hidden) {
+      releaseActivePointer(true);
+      clearHoverAndCursor(true);
+    }
   };
 
   const onFocusGateChange = (): void => {
     if (!isFocusActive()) {
-      pointerDownOnDom = false;
+      releaseActivePointer(true);
       clearHoverAndCursor(true);
     }
   };
@@ -292,20 +427,34 @@ export function bindWarTablePointerHandlers(
 
   dom.addEventListener('pointerdown', onPointerDown);
   dom.addEventListener('pointerleave', onPointerLeave);
+  dom.addEventListener('lostpointercapture', onLostPointerCapture);
+  dom.addEventListener('wheel', onWheel, { passive: true });
   window.addEventListener('pointermove', onPointerMove);
   window.addEventListener('pointerup', onPointerUp);
   window.addEventListener('pointercancel', onPointerCancel);
+  window.addEventListener('blur', onBlur);
+  const hasDocListener =
+    typeof document !== 'undefined' && typeof document.addEventListener === 'function';
+  if (hasDocListener) {
+    document.addEventListener('visibilitychange', onVisibilityChange);
+  }
   return () => {
-    pointerDownOnDom = false;
+    releaseActivePointer(true);
     clearHoverAndCursor(true);
     dom.style.cursor = '';
     unsubStage();
     unsubOverlay();
     dom.removeEventListener('pointerdown', onPointerDown);
     dom.removeEventListener('pointerleave', onPointerLeave);
+    dom.removeEventListener('lostpointercapture', onLostPointerCapture);
+    dom.removeEventListener('wheel', onWheel);
     window.removeEventListener('pointermove', onPointerMove);
     window.removeEventListener('pointerup', onPointerUp);
     window.removeEventListener('pointercancel', onPointerCancel);
+    window.removeEventListener('blur', onBlur);
+    if (hasDocListener) {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    }
   };
 }
 

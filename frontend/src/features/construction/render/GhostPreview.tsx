@@ -66,6 +66,22 @@ interface GhostCellCache {
   cancels: readonly number[] | null;
 }
 
+interface GhostLinkCache {
+  snapshot: Snapshot | null;
+  heights: ArrayLike<number> | null;
+  kindId: string;
+  x: number;
+  y: number;
+  segs: number;
+}
+
+interface PendingMeshCache {
+  snapshotPresent: boolean;
+  placements: readonly { x: number; y: number; w: number; h: number }[] | null;
+  heights: ArrayLike<number> | null;
+  activeCount: number;
+}
+
 interface PauseMarkerCache {
   snapshot: Snapshot | null;
   heights: ArrayLike<number> | null;
@@ -92,6 +108,7 @@ interface GhostFrameTargets {
   color: THREE.Color;
   cellScratch: Uint8Array;
   cellCache: GhostCellCache;
+  linkCache: GhostLinkCache;
   client: SimClient;
   db: ContentDb;
   map: ResolvedMap;
@@ -119,6 +136,8 @@ function updateGhostFrame(t: GhostFrameTargets): void {
     t.box.visible = false;
     t.cellMesh.visible = false;
     t.cellCache.snapshot = null;
+    t.linkCache.snapshot = null;
+    t.linkCache.segs = 0;
     t.connectRing.visible = false;
     t.serviceRing.visible = false;
     t.serviceDisc.visible = false;
@@ -220,46 +239,66 @@ function updateGhostFrame(t: GhostFrameTargets): void {
     t.connectRing.position.set(cx, groundY + OVERLAY_Y.ghostConnectRing, cy);
     t.connectRing.scale.set(radius, radius, 1);
 
-    // Dashed predicted links to own completed nodes inside the radius.
-    const positions = t.linkBuf.positions;
-    const channel = readChannel(snapshot, StructuresChannel) ?? undefined;
-    let segs = 0;
-    if (channel !== undefined) {
-      for (let i = 0; i < channel.handles.length && segs < MAX_LINK_SEGS; i++) {
-        if (
-          (channel.faction[i] ?? 0) !== snapshot.observer ||
-          (channel.state[i] ?? 0) !== STATE_OPERATIONAL
-        ) {
-          continue;
+    // Dirty-gated dashed predicted links to own completed nodes inside the radius.
+    const lc = t.linkCache;
+    if (
+      lc.snapshot !== snapshot ||
+      lc.heights !== t.heights ||
+      lc.kindId !== kind.id ||
+      lc.x !== tx ||
+      lc.y !== ty
+    ) {
+      const positions = t.linkBuf.positions;
+      const channel = readChannel(snapshot, StructuresChannel) ?? undefined;
+      let segs = 0;
+      if (channel !== undefined) {
+        for (let i = 0; i < channel.handles.length && segs < MAX_LINK_SEGS; i++) {
+          if (
+            (channel.faction[i] ?? 0) !== snapshot.observer ||
+            (channel.state[i] ?? 0) !== STATE_OPERATIONAL
+          ) {
+            continue;
+          }
+          const other = t.db.structures.byIndex(channel.kind[i] ?? 0);
+          if (other?.node === undefined) {
+            continue;
+          }
+          const ox = (channel.x[i] ?? 0) + other.footprint.w / 2;
+          const oy = (channel.y[i] ?? 0) + other.footprint.h / 2;
+          const d = Math.hypot(ox - cx, oy - cy);
+          if (d * 10 > Math.min(kind.node.connect, other.node.connect)) {
+            continue;
+          }
+          const base = segs * 6;
+          positions[base] = cx;
+          positions[base + 1] = groundY + OVERLAY_Y.ghostLink;
+          positions[base + 2] = cy;
+          positions[base + 3] = ox;
+          positions[base + 4] =
+            terrainY(t.heights, mapWidth, mapHeight, ox, oy, t.map.grid.ramps) +
+            OVERLAY_Y.ghostLink;
+          positions[base + 5] = oy;
+          segs += 1;
         }
-        const other = t.db.structures.byIndex(channel.kind[i] ?? 0);
-        if (other?.node === undefined) {
-          continue;
-        }
-        const ox = (channel.x[i] ?? 0) + other.footprint.w / 2;
-        const oy = (channel.y[i] ?? 0) + other.footprint.h / 2;
-        const d = Math.hypot(ox - cx, oy - cy);
-        if (d * 10 > Math.min(kind.node.connect, other.node.connect)) {
-          continue;
-        }
-        const base = segs * 6;
-        positions[base] = cx;
-        positions[base + 1] = groundY + OVERLAY_Y.ghostLink;
-        positions[base + 2] = cy;
-        positions[base + 3] = ox;
-        positions[base + 4] =
-          terrainY(t.heights, mapWidth, mapHeight, ox, oy, t.map.grid.ramps) + OVERLAY_Y.ghostLink;
-        positions[base + 5] = oy;
-        segs += 1;
       }
+      const vertCount = segs * 2;
+      commitLineBuffer(t.linkBuf, vertCount);
+      if (vertCount > 0) {
+        commitLineDistances(t.linkBuf, vertCount);
+      }
+      lc.snapshot = snapshot;
+      lc.heights = t.heights;
+      lc.kindId = kind.id;
+      lc.x = tx;
+      lc.y = ty;
+      lc.segs = segs;
+      t.links.visible = segs > 0;
+    } else {
+      t.links.visible = lc.segs > 0;
     }
-    const vertCount = segs * 2;
-    commitLineBuffer(t.linkBuf, vertCount);
-    if (vertCount > 0) {
-      commitLineDistances(t.linkBuf, vertCount);
-    }
-    t.links.visible = segs > 0;
   } else {
+    t.linkCache.snapshot = null;
+    t.linkCache.segs = 0;
     t.links.visible = false;
   }
 
@@ -291,6 +330,7 @@ function updatePendingGhosts(
   siteHoloMat: HoloMaterial,
   blueprintHoloMat: HoloMaterial,
   markerMesh: THREE.InstancedMesh,
+  pendingCache: PendingMeshCache,
   markerCache: PauseMarkerCache,
   writer: InstanceWriter,
   color: THREE.Color,
@@ -301,6 +341,7 @@ function updatePendingGhosts(
   db: ContentDb,
   geos: SilhouetteGeometries,
   heights: ArrayLike<number>,
+  ramps: ArrayLike<number> | undefined,
   mapWidth: number,
   mapHeight: number,
   timeSec: number,
@@ -310,42 +351,66 @@ function updatePendingGhosts(
   blueprintHoloMat.uniforms.uTime.value = timeSec;
   blueprintHoloMat.uniforms.uBad.value = 0;
   if (snapshot === null) {
-    for (const m of meshes) {
-      if (m !== null) {
-        m.visible = false;
+    if (pendingCache.snapshotPresent || pendingCache.activeCount > 0) {
+      const limit = Math.min(meshes.length, pendingCache.activeCount);
+      for (let i = 0; i < limit; i++) {
+        const m = meshes[i];
+        if (m !== null && m !== undefined) {
+          m.visible = false;
+        }
       }
+      pendingCache.snapshotPresent = false;
+      pendingCache.placements = null;
+      pendingCache.activeCount = 0;
     }
-    markerMesh.visible = false;
-    markerMesh.count = 0;
-    markerCache.snapshot = null;
+    if (markerCache.snapshot !== null) {
+      markerMesh.visible = false;
+      markerMesh.count = 0;
+      markerCache.snapshot = null;
+    }
     return;
   }
   const plan = usePausePlanStore.getState();
   const items = plan.placements;
-  for (let i = 0; i < meshes.length; i++) {
-    const mesh = meshes[i];
-    if (mesh === null || mesh === undefined) {
-      continue;
+  if (
+    !pendingCache.snapshotPresent ||
+    pendingCache.placements !== items ||
+    pendingCache.heights !== heights
+  ) {
+    const prevActive = pendingCache.activeCount;
+    const nextLimit = Math.min(items.length, meshes.length);
+    const scanEnd = Math.max(prevActive, nextLimit);
+    let activeCount = 0;
+    for (let i = 0; i < scanEnd; i++) {
+      const mesh = meshes[i];
+      if (mesh === null || mesh === undefined) {
+        continue;
+      }
+      const item = items[i];
+      if (item === undefined) {
+        mesh.visible = false;
+        continue;
+      }
+      const kind = db.structures.byId(item.kindId);
+      if (kind === undefined) {
+        mesh.visible = false;
+        continue;
+      }
+      const cx = item.x + item.w / 2;
+      const cy = item.y + item.h / 2;
+      const groundY = terrainY(heights, mapWidth, mapHeight, cx, cy, ramps);
+      const height = structureKindHeight(db, kind.index);
+      bindGeometry(mesh, geos[kind.visual.silhouette]);
+      mesh.material = item.blueprint ? blueprintHoloMat : siteHoloMat;
+      mesh.position.set(cx, groundY, cy);
+      mesh.scale.set(item.w * 0.92, height, item.h * 0.92);
+      mesh.visible = true;
+      activeCount = i + 1;
     }
-    const item = items[i];
-    if (item === undefined) {
-      mesh.visible = false;
-      continue;
-    }
-    const kind = db.structures.byId(item.kindId);
-    if (kind === undefined) {
-      mesh.visible = false;
-      continue;
-    }
-    const cx = item.x + item.w / 2;
-    const cy = item.y + item.h / 2;
-    const groundY = terrainY(heights, mapWidth, mapHeight, cx, cy);
-    const height = structureKindHeight(db, kind.index);
-    bindGeometry(mesh, geos[kind.visual.silhouette]);
-    mesh.material = item.blueprint ? blueprintHoloMat : siteHoloMat;
-    mesh.position.set(cx, groundY, cy);
-    mesh.scale.set(item.w * 0.92, height, item.h * 0.92);
-    mesh.visible = true;
+    pendingCache.snapshotPresent = true;
+    pendingCache.placements = items;
+    pendingCache.heights = heights;
+    pendingCache.activeCount = activeCount;
   }
 
   if (
@@ -384,7 +449,7 @@ function updatePendingGhosts(
         const cx = (structures.x[i] ?? 0) + kind.footprint.w / 2;
         const cy = (structures.y[i] ?? 0) + kind.footprint.h / 2;
         // Sit above foundation pads (top at groundY + 0.08) so markers stay clearly visible.
-        const my = terrainY(heights, mapWidth, mapHeight, cx, cy) + OVERLAY_Y.pauseMarker;
+        const my = terrainY(heights, mapWidth, mapHeight, cx, cy, ramps) + OVERLAY_Y.pauseMarker;
         writer.setFlat(markerMesh, markerIdx, cx, my, cy, kind.footprint.w, kind.footprint.h);
         color.set(hex);
         markerMesh.setColorAt(markerIdx, color);
@@ -418,6 +483,8 @@ export function GhostPreview({ ctx }: SceneLayerProps) {
   const colorRef = useRef<THREE.Color | null>(null);
   const cellScratchRef = useRef<Uint8Array | null>(null);
   const cellCacheRef = useRef<GhostCellCache | null>(null);
+  const linkCacheRef = useRef<GhostLinkCache | null>(null);
+  const pendingCacheRef = useRef<PendingMeshCache | null>(null);
   const markerCacheRef = useRef<PauseMarkerCache | null>(null);
 
   const cellGeo = useMemo(() => new THREE.PlaneGeometry(0.94, 0.94), []);
@@ -525,6 +592,20 @@ export function GhostPreview({ ctx }: SceneLayerProps) {
       pending: null,
       cancels: null,
     };
+    linkCacheRef.current ??= {
+      snapshot: null,
+      heights: null,
+      kindId: '',
+      x: 0,
+      y: 0,
+      segs: 0,
+    };
+    pendingCacheRef.current ??= {
+      snapshotPresent: false,
+      placements: null,
+      heights: null,
+      activeCount: 0,
+    };
     markerCacheRef.current ??= {
       snapshot: null,
       heights: null,
@@ -550,6 +631,7 @@ export function GhostPreview({ ctx }: SceneLayerProps) {
       color: colorRef.current,
       cellScratch: cellScratchRef.current,
       cellCache: cellCacheRef.current,
+      linkCache: linkCacheRef.current,
       client,
       db,
       map,
@@ -565,6 +647,7 @@ export function GhostPreview({ ctx }: SceneLayerProps) {
       pendingHoloMat,
       pendingBlueprintHoloMat,
       markerMesh,
+      pendingCacheRef.current,
       markerCacheRef.current,
       writerRef.current,
       colorRef.current,
@@ -575,6 +658,7 @@ export function GhostPreview({ ctx }: SceneLayerProps) {
       db,
       geos,
       heights,
+      map.grid.ramps,
       map.grid.width,
       map.grid.height,
       renderNowMs() / 1000,

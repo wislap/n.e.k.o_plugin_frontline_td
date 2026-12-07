@@ -62,13 +62,11 @@ export function clampTooltipPosition(
       : Math.max(TOOLTIP_MARGIN, Math.min(maxTop, y - TOOLTIP_EST_H - TOOLTIP_OFFSET_Y));
   return { left, top };
 }
-const NOOP_SUBSCRIBE = () => () => undefined;
 const subscribeCursorScreen = (listener: () => void): (() => void) =>
   cursorState.subscribeScreen(listener);
 const getCursorScreen = () => cursorState.screen();
 
 interface RoadSnapshotSlice {
-  tick: number;
   observer: number;
   snapshot: Snapshot | null;
   modifiers: FactionModifiersSnapshot | null;
@@ -79,7 +77,6 @@ interface RoadSnapshotSlice {
 
 function sameRoadSlice(a: RoadSnapshotSlice, b: RoadSnapshotSlice): boolean {
   return (
-    a.tick === b.tick &&
     a.observer === b.observer &&
     a.modifiers === b.modifiers &&
     a.modifiersEpoch === b.modifiersEpoch &&
@@ -93,21 +90,43 @@ function formatCargoUnits(milli: number): string {
   return milli % MILLI === 0 ? String(milli / MILLI) : String(Number((milli / MILLI).toFixed(2)));
 }
 
-function RoadPanelConnected({ ctx }: HudPanelProps) {
+function RoadInterceptTooltip({ intercept }: { readonly intercept: number }) {
+  const { t } = useTranslation();
+  const screen = useSyncExternalStore(subscribeCursorScreen, getCursorScreen, getCursorScreen);
+  return (
+    <div
+      className={styles['tooltip']}
+      style={clampTooltipPosition(
+        screen.x,
+        screen.y,
+        typeof window !== 'undefined' ? window.innerWidth : 1280,
+        typeof window !== 'undefined' ? window.innerHeight : 720,
+      )}
+    >
+      {t('road.intercept', { pct: (intercept / 100).toFixed(0) })}
+    </div>
+  );
+}
+
+interface RoadToolbarKeys {
+  readonly roadToggleKey: string | undefined;
+  readonly roadButtonHint: string;
+  readonly roadConfirmKey: string | undefined;
+  readonly roadHint: string;
+}
+
+function RoadPanelToolActive({
+  ctx,
+  keys,
+}: {
+  readonly ctx: HudPanelProps['ctx'];
+  readonly keys: RoadToolbarKeys;
+}) {
   const { client, db } = ctx;
   const { t } = useTranslation();
   const router = useIntentRouter();
-  const resolvedBindings = useKeybindingStore((s) => s.resolved);
-  const roadToggleKey = primaryKeyForAction(resolvedBindings, 'logistics.road_toggle');
-  const roadToggleKeys = formatActionKeys(resolvedBindings, 'logistics.road_toggle');
-  const roadButtonHint = t('road.button_hint', { keys: roadToggleKeys });
-  const roadConfirmKey = primaryKeyForAction(resolvedBindings, 'logistics.road_confirm');
-  const roadConfirmKeys = formatActionKeys(resolvedBindings, 'logistics.road_confirm');
-  const roadHint = t('road.hint', { keys: roadConfirmKeys });
-  const tool = useInteractionStore((s) => s.tool);
   const selected = useRoadToolStore((s) => s.roadSel);
   const hovered = useRoadToolStore((s) => s.roadHover);
-  const roadMode = tool.kind === 'road';
 
   const levelIndex = lowestBuildableRoadLevel(db.logistics.roadLevels);
   const level = db.logistics.roadLevels[levelIndex];
@@ -121,6 +140,7 @@ function RoadPanelConnected({ ctx }: HudPanelProps) {
   if (cargo === undefined) {
     throw new Error('logistics: road level cost references an unknown cargo');
   }
+  const cargoId = cargo.id;
   const levelMult = useMemo(
     () => db.logistics.roadLevels.map((l) => l.multiplierBp),
     [db.logistics.roadLevels],
@@ -132,7 +152,6 @@ function RoadPanelConnected({ ctx }: HudPanelProps) {
     const network = readChannel(latest, LogisticsNetworkChannel);
     const road = readLayer(latest, ROAD_LAYER_ID);
     return {
-      tick: latest?.tick ?? -1,
       observer: latest?.observer ?? 0,
       snapshot: latest,
       modifiers,
@@ -143,27 +162,16 @@ function RoadPanelConnected({ ctx }: HudPanelProps) {
   }, []);
 
   const snap = useSnapshotValue(client, selectRoadSlice, sameRoadSlice, 200);
-  const trackScreen = roadMode && hovered >= 0;
-  const screen = useSyncExternalStore(
-    trackScreen ? subscribeCursorScreen : NOOP_SUBSCRIBE,
-    getCursorScreen,
-    getCursorScreen,
-  );
-
   const network = snap.network;
   const road = snap.road;
 
-  const tip =
-    roadMode && network !== null && hovered >= 0 && hovered < network.links.a.length
-      ? {
-          intercept: network.links.intercept[hovered] ?? 0,
-          x: screen.x,
-          y: screen.y,
-        }
-      : null;
+  const hoverIntercept =
+    network !== null && hovered >= 0 && hovered < network.links.a.length
+      ? (network.links.intercept[hovered] ?? 0)
+      : 0;
 
-  const preview = (() => {
-    if (!roadMode || network === null || road === null || selected.length === 0) {
+  const preview = useMemo(() => {
+    if (network === null || road === null || selected.length === 0) {
       return null;
     }
     const links: RoadPreviewLink[] = [];
@@ -208,9 +216,20 @@ function RoadPanelConnected({ ctx }: HudPanelProps) {
         speedMilli <= 0
           ? null
           : (p.cellsToPave * ticksPerCell * MILLI) / speedMilli / TICKS_PER_SECOND,
-      cargoName: localName(cargo.id),
+      cargoName: localName(cargoId),
     };
-  })();
+  }, [
+    cargoId,
+    levelIndex,
+    levelMult,
+    materialPerCell,
+    network,
+    road,
+    selected,
+    snap.observer,
+    snap.snapshot,
+    ticksPerCell,
+  ]);
 
   return (
     <>
@@ -219,10 +238,10 @@ function RoadPanelConnected({ ctx }: HudPanelProps) {
           <div className={styles['toolbarLeft']}>
             <ActionButton
               size="sm"
-              kbd={roadToggleKey}
-              variant={roadMode ? 'active' : 'default'}
-              aria-pressed={roadMode}
-              title={roadButtonHint}
+              kbd={keys.roadToggleKey}
+              variant="active"
+              aria-pressed={true}
+              title={keys.roadButtonHint}
               onClick={() => {
                 router.dispatch({ kind: 'road.toggle' });
               }}
@@ -235,7 +254,7 @@ function RoadPanelConnected({ ctx }: HudPanelProps) {
           </div>
           <ActionButton
             size="sm"
-            kbd={roadConfirmKey}
+            kbd={keys.roadConfirmKey}
             variant="primary"
             disabled={selected.length === 0}
             onClick={() => {
@@ -280,27 +299,69 @@ function RoadPanelConnected({ ctx }: HudPanelProps) {
                 inn: Math.floor(preview.volIn / 1000),
               })}
             </div>
-            <div className={styles['hint']}>{roadHint}</div>
+            <div className={styles['hint']}>{keys.roadHint}</div>
           </div>
         ) : (
-          roadMode && <div className={styles['hint']}>{roadHint}</div>
+          <div className={styles['hint']}>{keys.roadHint}</div>
         )}
       </TacticalPanel>
 
-      {tip !== null && tip.intercept > 0 && (
-        <div
-          className={styles['tooltip']}
-          style={clampTooltipPosition(
-            tip.x,
-            tip.y,
-            typeof window !== 'undefined' ? window.innerWidth : 1280,
-            typeof window !== 'undefined' ? window.innerHeight : 720,
-          )}
-        >
-          {t('road.intercept', { pct: (tip.intercept / 100).toFixed(0) })}
-        </div>
-      )}
+      {hoverIntercept > 0 && <RoadInterceptTooltip intercept={hoverIntercept} />}
     </>
+  );
+}
+
+function RoadPanelConnected({ ctx }: HudPanelProps) {
+  const { t } = useTranslation();
+  const router = useIntentRouter();
+  const resolvedBindings = useKeybindingStore((s) => s.resolved);
+  const roadToggleKey = primaryKeyForAction(resolvedBindings, 'logistics.road_toggle');
+  const roadToggleKeys = formatActionKeys(resolvedBindings, 'logistics.road_toggle');
+  const roadButtonHint = t('road.button_hint', { keys: roadToggleKeys });
+  const roadConfirmKey = primaryKeyForAction(resolvedBindings, 'logistics.road_confirm');
+  const roadConfirmKeys = formatActionKeys(resolvedBindings, 'logistics.road_confirm');
+  const roadHint = t('road.hint', { keys: roadConfirmKeys });
+  const roadMode = useInteractionStore((s) => s.tool.kind === 'road');
+
+  if (roadMode) {
+    return (
+      <RoadPanelToolActive
+        ctx={ctx}
+        keys={{ roadToggleKey, roadButtonHint, roadConfirmKey, roadHint }}
+      />
+    );
+  }
+
+  return (
+    <TacticalPanel tone="mode" compact className={styles['panel']}>
+      <div className={styles['toolbar']}>
+        <div className={styles['toolbarLeft']}>
+          <ActionButton
+            size="sm"
+            kbd={roadToggleKey}
+            variant="default"
+            aria-pressed={false}
+            title={roadButtonHint}
+            onClick={() => {
+              router.dispatch({ kind: 'road.toggle' });
+            }}
+          >
+            {t('road.tool_btn')}
+          </ActionButton>
+        </div>
+        <ActionButton
+          size="sm"
+          kbd={roadConfirmKey}
+          variant="primary"
+          disabled={true}
+          onClick={() => {
+            router.dispatch({ kind: 'road.confirm' });
+          }}
+        >
+          {t('road.confirm_btn')}
+        </ActionButton>
+      </div>
+    </TacticalPanel>
   );
 }
 

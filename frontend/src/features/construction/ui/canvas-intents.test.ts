@@ -192,8 +192,13 @@ describe('constructionCanvasIntents unlock gating', () => {
       }),
     ]);
 
-    // Demolish click on the buffered paused draft removes it locally without touching the sim.
+    // Stale demolish.click after exiting demolish tool is ignored by downstream guard.
     const demolishClick = constructionCanvasIntents.find((h) => h.kind === 'demolish.click');
+    demolishClick?.handle({ kind: 'demolish.click', x: 100, y: 100 }, env, 1025);
+    expect(usePausePlanStore.getState().placements).toHaveLength(1);
+
+    // Demolish click while demolish tool is active removes the buffered paused draft locally without touching the sim.
+    useInteractionStore.getState().enterDemolish();
     demolishClick?.handle({ kind: 'demolish.click', x: 100, y: 100 }, env, 1050);
     expect(usePausePlanStore.getState().placements).toHaveLength(0);
     expect(submit).not.toHaveBeenCalled();

@@ -7,6 +7,7 @@ import {
   defineCanvasIntentHandler,
   type CanvasIntentHandlerDef,
 } from '../../../client/canvas-input';
+import { useInteractionStore } from '../../../client/interaction-store';
 import { LogisticsNetworkChannel, type LogisticsNetwork } from '../protocol';
 import { submitRoadOrder } from './road-order';
 import { useRoadToolStore } from './road-tool-store';
@@ -16,6 +17,9 @@ const roadClick = defineCanvasIntentHandler({
   id: 'logistics.road_click',
   kind: 'road.click',
   handle(intent, env) {
+    if (useInteractionStore.getState().tool.kind !== 'road') {
+      return;
+    }
     const ground = env.groundAt(intent.x, intent.y);
     if (ground === null) {
       return;

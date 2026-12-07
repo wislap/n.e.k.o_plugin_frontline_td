@@ -4,7 +4,7 @@
 // terrain cell); `pickAt` remains for own-entity compatibility. The
 // candidate finders live with construction's demolishable picking.
 import { readChannel, type Snapshot } from '../../../core/index';
-import type { ContentDb } from '../../../content/index';
+import type { ContentDb, ResolvedUnit } from '../../../content/index';
 import {
   RoadWorksChannel,
   SalvageChannel,
@@ -16,12 +16,27 @@ import {
   findPausedPlacementAt,
   type PausedPlacement,
 } from '../../construction/ui/index';
+import { DenseUnitsChannel } from '../../units/protocol';
 import { VisionMemoryChannel } from '../../vision/protocol';
 import type { HoverSubject, PinnableSubject } from '../../../client/inspector-store';
 
 export interface PickResult {
   ownHandle: number | null;
   subject: HoverSubject | null;
+}
+
+export interface PickSubjectAtOptions {
+  skipAirUnits?: boolean;
+  unitKindByHandle?: ReadonlyMap<number, number>;
+}
+
+export function isAirUnitDef(db: ContentDb, unitDef: ResolvedUnit | undefined): boolean {
+  if (unitDef === undefined) {
+    return false;
+  }
+  return (
+    unitDef.domain === 'air' || db.movementClasses.byIndex(unitDef.movementClass)?.layer === 'air'
+  );
 }
 
 // The pin subject for a selected own handle: unit when the interpolated
@@ -147,16 +162,35 @@ export function pickSubjectAt(
   y: number,
   radius = 0.6,
   pausedPlacements?: readonly PausedPlacement[],
+  options?: PickSubjectAtOptions,
 ): PickResult {
   if (!(x >= 0 && y >= 0 && x < mapDims.width && y < mapDims.height)) {
     return { ownHandle: null, subject: null };
   }
 
   // (1) Nearest unit within radius; own unit wins on exact distance tie.
+  const skipAirUnits = options?.skipAirUnits === true;
+  let kindByHandle = options?.unitKindByHandle;
+  if (skipAirUnits && kindByHandle === undefined) {
+    const denseUnits = readChannel(snapshot, DenseUnitsChannel);
+    if (denseUnits !== null) {
+      const m = new Map<number, number>();
+      for (let i = 0; i < denseUnits.handles.length; i++) {
+        m.set(denseUnits.handles[i] ?? 0, denseUnits.kind[i] ?? 0);
+      }
+      kindByHandle = m;
+    }
+  }
   let bestUnit: number | null = null;
   let bestUnitDist = Infinity;
   let bestUnitOwn = false;
   for (const [handle, u] of units) {
+    if (skipAirUnits) {
+      const kindIdx = kindByHandle?.get(handle);
+      if (kindIdx !== undefined && isAirUnitDef(db, db.units.byIndex(kindIdx))) {
+        continue;
+      }
+    }
     const d = Math.hypot(u.x - x, u.y - y);
     if (d > radius) {
       continue;

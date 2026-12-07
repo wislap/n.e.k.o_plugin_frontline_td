@@ -16,6 +16,7 @@ import { classifyCancelSelection } from '../rules/index';
 import {
   RoadWorksChannel,
   STATE_BLUEPRINT,
+  STATE_OPERATIONAL,
   STATE_SITE,
   STATE_WAITING,
   StructuresChannel,
@@ -134,26 +135,25 @@ export function pickDemolishableByRay(
   if (nRay !== null) {
     const maxT = groundMaxT(nRay, groundHit, heights, mapDims, heightStep, ramps);
     let bestT = Infinity;
-    let bestPick: DemolishPick | null = null;
+    let bestHandle: number | null = null;
+    let bestDraftId: number | null = null;
     if (structures !== null) {
       for (let i = 0; i < structures.handles.length; i++) {
         if ((structures.faction[i] ?? 0) !== observer) {
           continue;
         }
-        const handle = structures.handles[i] ?? 0;
-        const result = classifyCancelSelection(
-          db,
-          structures,
-          roadWorks,
-          observer,
-          [handle],
-          snapshot,
-        );
-        if (result.cancellable.length === 0) {
-          continue;
-        }
         const kind = db.structures.byIndex(structures.kind[i] ?? 0);
         if (kind === undefined) {
+          continue;
+        }
+        // O(1) cancellability pre-filter matching classifyCancelSelection so we
+        // run rayAabbHitT first and only compute refunds once for the winner.
+        const state = structures.state[i] ?? -1;
+        const cancellable =
+          state === STATE_BLUEPRINT ||
+          state === STATE_WAITING ||
+          ((state === STATE_SITE || state === STATE_OPERATIONAL) && kind.build !== undefined);
+        if (!cancellable) {
           continue;
         }
         const sx = structures.x[i] ?? 0;
@@ -167,7 +167,6 @@ export function pickDemolishableByRay(
           heightStep,
           ramps,
         );
-        const state = structures.state[i] ?? 0;
         const full = kind.visual.height;
         const boxHeight =
           state === STATE_BLUEPRINT || state === STATE_WAITING
@@ -186,7 +185,8 @@ export function pickDemolishableByRay(
         );
         if (t !== null && t <= maxT && t < bestT) {
           bestT = t;
-          bestPick = { handle, refunds: result.refunds };
+          bestHandle = structures.handles[i] ?? 0;
+          bestDraftId = null;
         }
       }
     }
@@ -219,12 +219,26 @@ export function pickDemolishableByRay(
         );
         if (t !== null && t <= maxT && t < bestT) {
           bestT = t;
-          bestPick = { handle: -1, refunds: [], pausedDraftId: p.id };
+          bestHandle = null;
+          bestDraftId = p.id;
         }
       }
     }
-    if (bestPick !== null) {
-      return bestPick;
+    if (bestDraftId !== null) {
+      return { handle: -1, refunds: [], pausedDraftId: bestDraftId };
+    }
+    if (bestHandle !== null) {
+      const result = classifyCancelSelection(
+        db,
+        structures,
+        roadWorks,
+        observer,
+        [bestHandle],
+        snapshot,
+      );
+      if (result.cancellable.length > 0) {
+        return { handle: bestHandle, refunds: result.refunds };
+      }
     }
   }
 

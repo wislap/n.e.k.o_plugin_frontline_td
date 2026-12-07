@@ -67,6 +67,7 @@ const FORBIDDEN_GLOBALS = [
   'importScripts',
   'localStorage',
   'sessionStorage',
+  'indexedDB',
   'crypto',
 ];
 
@@ -161,7 +162,7 @@ export const downloadBanBlock: Linter.Config = {
 // before verified data enters `content/`.
 const NETWORK_MESSAGE = 'Network access is allowed only in src/host/ (ADR 0023).';
 const STORAGE_MESSAGE =
-  'Browser storage (localStorage/sessionStorage) is allowed only in src/host/ (ADR 0070).';
+  'Browser storage (localStorage/sessionStorage/indexedDB) is allowed only in src/host/ (ADR 0070).';
 const NETWORK_GLOBAL_NAMES = [
   'fetch',
   'XMLHttpRequest',
@@ -169,7 +170,7 @@ const NETWORK_GLOBAL_NAMES = [
   'EventSource',
   'importScripts',
 ] as const;
-const STORAGE_GLOBAL_NAMES = ['localStorage', 'sessionStorage'] as const;
+const STORAGE_GLOBAL_NAMES = ['localStorage', 'sessionStorage', 'indexedDB'] as const;
 const NETWORK_GLOBAL_HOSTS = ['window', 'globalThis', 'self'] as const;
 
 export const networkGlobalsBlock: Linter.Config = {

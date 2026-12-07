@@ -8,6 +8,7 @@ import * as THREE from 'three';
 import { useInteractionStore } from '../../../client/interaction-store';
 import type { ContentDb } from '../../../content/index';
 import { createDashRingMaterial } from '../../../render/dash-ring';
+import { commitInstancedMesh } from '../../../render/instanced-mesh';
 import { InstanceWriter } from '../../../render/instance-writer';
 import { OVERLAY_Y } from '../../../render/overlay-elevation';
 import type { SceneLayerProps } from '../../../render/scene';
@@ -107,11 +108,7 @@ export function ExclusionLayer({ ctx }: SceneLayerProps) {
       writer.setFlat(mesh, count, c.cx, y, c.cy, c.r, c.r);
       count += 1;
     }
-    mesh.count = count;
-    mesh.visible = count > 0;
-    if (count > 0) {
-      mesh.instanceMatrix.needsUpdate = true;
-    }
+    commitInstancedMesh(mesh, count);
 
     cache.structures = structures;
     cache.memory = memory;

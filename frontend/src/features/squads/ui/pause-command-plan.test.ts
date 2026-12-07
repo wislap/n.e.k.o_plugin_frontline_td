@@ -237,4 +237,105 @@ describe('usePauseCommandStore', () => {
     expect(usePauseCommandStore.getState().history.length).toBe(128);
     expect(usePauseCommandStore.getState().revision).toBe(revAtCap + 1);
   });
+
+  it('isolates flushed plans from undo history so pruneExecuted followed by undo never resurrects zombie routes', () => {
+    const cmd = usePauseCommandStore.getState();
+
+    // Queue order A at tick 10 and flush it (flushed: true, flushedAtTick: 10).
+    cmd.queueOrders({
+      snapshot: null,
+      squads: [3],
+      plainUnits: [41],
+      x: 10,
+      y: 10,
+      guard: false,
+      append: false,
+      tick: 10,
+    });
+    const { client } = fakeClient(10);
+    cmd.flush(client);
+    expect(usePauseCommandStore.getState().squadPlans).toHaveLength(1);
+    expect(usePauseCommandStore.getState().squadPlans[0]?.flushed).toBe(true);
+    expect(usePauseCommandStore.getState().unitPlans).toHaveLength(1);
+    expect(usePauseCommandStore.getState().unitPlans[0]?.flushed).toBe(true);
+
+    // At tick 11 (before pruneExecuted), re-pause and queue order B1 and B2.
+    cmd.queueOrders({
+      snapshot: null,
+      squads: [3],
+      plainUnits: [41],
+      x: 20,
+      y: 20,
+      guard: false,
+      append: false,
+      tick: 11,
+    });
+    cmd.queueOrders({
+      snapshot: null,
+      squads: [3],
+      plainUnits: [41],
+      x: 30,
+      y: 30,
+      guard: true,
+      append: true,
+      tick: 11,
+    });
+    expect(usePauseCommandStore.getState().squadPlans).toHaveLength(2);
+    expect(usePauseCommandStore.getState().unitPlans).toHaveLength(2);
+
+    // Worker tick 12 arrives and prunes the executed flushed plan A.
+    cmd.pruneExecuted(12);
+    expect(usePauseCommandStore.getState().squadPlans).toHaveLength(1);
+    expect(usePauseCommandStore.getState().squadPlans[0]?.flushed).toBe(false);
+    expect(usePauseCommandStore.getState().unitPlans).toHaveLength(1);
+    expect(usePauseCommandStore.getState().unitPlans[0]?.flushed).toBe(false);
+
+    // First undo reverts B2 -> B1 without resurrecting A.
+    expect(usePauseCommandStore.getState().undo()).toBe(true);
+    expect(usePauseCommandStore.getState().squadPlans).toHaveLength(1);
+    expect(usePauseCommandStore.getState().squadPlans[0]?.flushed).toBe(false);
+    expect(usePauseCommandStore.getState().squadPlans[0]?.waypoints).toEqual([
+      { kind: 'advance', x: 20, y: 20 },
+    ]);
+    expect(usePauseCommandStore.getState().unitPlans).toHaveLength(1);
+    expect(usePauseCommandStore.getState().unitPlans[0]?.flushed).toBe(false);
+
+    // Second undo reverts B1 -> empty without resurrecting A.
+    expect(usePauseCommandStore.getState().undo()).toBe(true);
+    expect(usePauseCommandStore.getState().squadPlans).toEqual([]);
+    expect(usePauseCommandStore.getState().unitPlans).toEqual([]);
+  });
+
+  it('preserves still-in-flight flushed plans when undoing before pruneExecuted', () => {
+    const cmd = usePauseCommandStore.getState();
+    cmd.queueOrders({
+      snapshot: null,
+      squads: [5],
+      plainUnits: [],
+      x: 4,
+      y: 4,
+      guard: false,
+      append: false,
+      tick: 10,
+    });
+    const { client } = fakeClient(10);
+    cmd.flush(client);
+
+    cmd.queueOrders({
+      snapshot: null,
+      squads: [5],
+      plainUnits: [],
+      x: 9,
+      y: 9,
+      guard: false,
+      append: false,
+      tick: 11,
+    });
+    expect(usePauseCommandStore.getState().undo()).toBe(true);
+    expect(usePauseCommandStore.getState().squadPlans).toHaveLength(1);
+    expect(usePauseCommandStore.getState().squadPlans[0]?.flushed).toBe(true);
+    expect(usePauseCommandStore.getState().squadPlans[0]?.waypoints).toEqual([
+      { kind: 'advance', x: 4, y: 4 },
+    ]);
+  });
 });

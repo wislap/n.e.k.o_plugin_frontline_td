@@ -10,7 +10,9 @@ import * as THREE from 'three';
 import { abs, float, Fn, min, mix, positionWorld, smoothstep, uniform, uv, vec2 } from 'three/tsl';
 import { MeshBasicNodeMaterial } from 'three/webgpu';
 import { VISUAL } from '../../../render/theme/index';
+import { commitInstancedMesh } from '../../../render/instanced-mesh';
 import { InstanceWriter } from '../../../render/instance-writer';
+import { OVERLAY_Y } from '../../../render/overlay-elevation';
 import { markBuilt, useGpuResource } from '../../../render/use-gpu-resource';
 import { cellCornerHeights } from '../../../client/world';
 import { readLayer } from '../../../core/index';
@@ -19,7 +21,7 @@ import { ftdCoverApply, type CoverUniforms } from '../../../render/cover-uniform
 import { applyFtdFog, type FogUniforms } from '../../../render/shaders';
 import { ROAD_LAYER_ID } from '../protocol';
 
-const LIFT = 0.03;
+const LIFT = OVERLAY_Y.roadSurface;
 const CAP = 65536;
 const ATTACH_GEOMETRY = 'geometry';
 const ATTACH_MATERIAL = 'material';
@@ -52,6 +54,7 @@ export function RoadLayer({ ctx }: SceneLayerProps) {
   const theme = VISUAL;
   const meshRef = useRef<THREE.InstancedMesh>(null);
   const builtFor = useRef<ArrayLike<number> | null>(null);
+  const builtForHeights = useRef<ArrayLike<number> | null>(null);
   const writer = useMemo(() => new InstanceWriter(), []);
 
   const planeGeo = useMemo(() => {
@@ -72,7 +75,14 @@ export function RoadLayer({ ctx }: SceneLayerProps) {
       return;
     }
     const layer = readLayer(client.snapshots().latest, ROAD_LAYER_ID);
-    if (layer === null || !markBuilt(builtFor, layer)) {
+    if (layer === null) {
+      builtFor.current = null;
+      commitInstancedMesh(mesh, 0);
+      return;
+    }
+    const freshLayer = markBuilt(builtFor, layer);
+    const freshHeights = markBuilt(builtForHeights, heights);
+    if (!freshLayer && !freshHeights) {
       return;
     }
     const { width, height, ramps } = map.grid;
@@ -98,9 +108,7 @@ export function RoadLayer({ ctx }: SceneLayerProps) {
         count += 1;
       }
     }
-    mesh.count = count;
-    mesh.visible = count > 0;
-    mesh.instanceMatrix.needsUpdate = true;
+    commitInstancedMesh(mesh, count);
   });
 
   return (

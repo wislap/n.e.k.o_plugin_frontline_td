@@ -3,6 +3,7 @@
 // command chunking out of the global app intent router.
 import i18n from 'i18next';
 import { targetKeyForHandles, useInteractionStore } from '../../../client/interaction-store';
+import { nextPauseUndoSeq } from '../../../client/pause-undo';
 import { useRuntimeStore } from '../../../client/runtime-store';
 import { useSelectionStore } from '../../../client/selection-store';
 import type { SimClient } from '../../../client/sim-client';
@@ -24,6 +25,99 @@ import { classifyCancelSelection } from '../rules/index';
 import { findOverlappingDraftIdForHandle, usePausePlanStore } from './pause-plan';
 
 const MAX_HANDLES_PER_COMMAND = 256;
+const MAX_HISTORY = 128;
+
+function mergeUniqueHandles(
+  base: readonly number[],
+  added: readonly number[],
+): { readonly next: readonly number[]; readonly count: number } {
+  const seen = new Set(base);
+  const out = [...base];
+  let count = 0;
+  for (const h of added) {
+    if (!seen.has(h)) {
+      seen.add(h);
+      out.push(h);
+      count += 1;
+    }
+  }
+  return { next: out, count };
+}
+
+function applyPauseBlueprintBatch(input: {
+  readonly addActivates?: readonly number[];
+  readonly removeActivates?: ReadonlySet<number>;
+  readonly addDeactivates?: readonly number[];
+  readonly removeDeactivates?: ReadonlySet<number>;
+}): boolean {
+  let changed = false;
+  usePausePlanStore.setState((s) => {
+    let nextActivates = s.activates;
+    let nextDeactivates = s.deactivates;
+    let nextCancels = s.cancels;
+
+    if (input.removeActivates !== undefined && input.removeActivates.size > 0) {
+      const rem = input.removeActivates;
+      nextActivates = nextActivates.filter((h) => !rem.has(h));
+    }
+    if (input.removeDeactivates !== undefined && input.removeDeactivates.size > 0) {
+      const rem = input.removeDeactivates;
+      nextDeactivates = nextDeactivates.filter((h) => !rem.has(h));
+    }
+    if (input.addActivates !== undefined && input.addActivates.length > 0) {
+      const merged = mergeUniqueHandles(nextActivates, input.addActivates);
+      nextActivates = merged.next;
+      if (merged.count > 0) {
+        const setH = new Set(nextActivates);
+        nextDeactivates = nextDeactivates.filter((h) => !setH.has(h));
+        nextCancels = nextCancels.filter((h) => !setH.has(h));
+      }
+    }
+    if (input.addDeactivates !== undefined && input.addDeactivates.length > 0) {
+      const merged = mergeUniqueHandles(nextDeactivates, input.addDeactivates);
+      nextDeactivates = merged.next;
+      if (merged.count > 0) {
+        const setH = new Set(nextDeactivates);
+        nextActivates = nextActivates.filter((h) => !setH.has(h));
+        nextCancels = nextCancels.filter((h) => !setH.has(h));
+      }
+    }
+
+    const sameList = (a: readonly number[], b: readonly number[]): boolean =>
+      a.length === b.length && a.every((v, i) => v === b[i]);
+
+    if (
+      sameList(nextActivates, s.activates) &&
+      sameList(nextDeactivates, s.deactivates) &&
+      sameList(nextCancels, s.cancels)
+    ) {
+      return s;
+    }
+
+    changed = true;
+    const nextHistory = [
+      ...s.history,
+      {
+        seq: nextPauseUndoSeq(),
+        kind: 'patch_handles' as const,
+        prevCancels: s.cancels,
+        prevActivates: s.activates,
+        prevDeactivates: s.deactivates,
+      },
+    ];
+    return {
+      revision: s.revision + 1,
+      cancels: nextCancels,
+      activates: nextActivates,
+      deactivates: nextDeactivates,
+      history:
+        nextHistory.length > MAX_HISTORY
+          ? nextHistory.slice(nextHistory.length - MAX_HISTORY)
+          : nextHistory,
+    };
+  });
+  return changed;
+}
 
 function isPaused(): boolean {
   return useRuntimeStore.getState().stats?.paused === true;
@@ -130,13 +224,12 @@ export function activateSelectedBlueprints(client: SimClient, db: ContentDb): vo
     const plan = usePausePlanStore.getState();
     const deactivateSet = new Set(plan.deactivates);
     const cancelSet = new Set(plan.cancels);
+    const removeDeactivates = new Set<number>();
     const toActivate: number[] = [];
-    let changed = 0;
     for (const h of selected) {
       const st = stateByHandle.get(h);
       if (st === STATE_WAITING && deactivateSet.has(h)) {
-        plan.toggleDeactivate(h);
-        changed += 1;
+        removeDeactivates.add(h);
       } else if (st === STATE_BLUEPRINT) {
         if (
           cancelSet.has(h) &&
@@ -147,10 +240,7 @@ export function activateSelectedBlueprints(client: SimClient, db: ContentDb): vo
         toActivate.push(h);
       }
     }
-    if (toActivate.length > 0) {
-      changed += plan.queueActivates(toActivate);
-    }
-    if (changed > 0) {
+    if (applyPauseBlueprintBatch({ addActivates: toActivate, removeDeactivates })) {
       useToastStore.getState().push('info', i18n.t('hud.queued_paused'), 'queued-paused');
     }
   } else {
@@ -175,13 +265,12 @@ export function deactivateSelectedBlueprints(client: SimClient, db: ContentDb): 
     const plan = usePausePlanStore.getState();
     const activateSet = new Set(plan.activates);
     const cancelSet = new Set(plan.cancels);
+    const removeActivates = new Set<number>();
     const toDeactivate: number[] = [];
-    let changed = 0;
     for (const h of selected) {
       const st = stateByHandle.get(h);
       if (st === STATE_BLUEPRINT && activateSet.has(h)) {
-        plan.toggleActivate(h);
-        changed += 1;
+        removeActivates.add(h);
       } else if (st === STATE_WAITING) {
         if (
           cancelSet.has(h) &&
@@ -192,10 +281,7 @@ export function deactivateSelectedBlueprints(client: SimClient, db: ContentDb): 
         toDeactivate.push(h);
       }
     }
-    if (toDeactivate.length > 0) {
-      changed += plan.queueDeactivates(toDeactivate);
-    }
-    if (changed > 0) {
+    if (applyPauseBlueprintBatch({ addDeactivates: toDeactivate, removeActivates })) {
       useToastStore.getState().push('info', i18n.t('hud.queued_paused'), 'queued-paused');
     }
   } else {

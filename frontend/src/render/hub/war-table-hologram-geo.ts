@@ -42,12 +42,16 @@ export interface HoloPropInstance {
   readonly rotY: number;
 }
 
-interface HoloDioramaLayout {
+export interface HoloDioramaLayout {
   readonly worldW: number;
   readonly worldD: number;
   readonly datumY: number;
   readonly baseY: number;
   readonly cellToLocal: (gx: number, gy: number) => readonly [number, number, number];
+}
+
+export interface BuildHoloDioramaOptions {
+  readonly includeFallbackSpires?: boolean | undefined;
 }
 
 export interface HoloDioramaGeometries {
@@ -239,9 +243,55 @@ function buildFallbackSyntheticGrid() {
   return { width, height, heights, ramps, surfaces };
 }
 
+export function buildFallbackSpireGeometry(
+  instances: readonly HoloPropInstance[],
+  kind: 'ore' | 'forest',
+): THREE.BufferGeometry | null {
+  if (instances.length === 0) {
+    return null;
+  }
+  const pos: number[] = [];
+  const idx: number[] = [];
+  if (kind === 'ore') {
+    for (const inst of instances) {
+      pushTiltedCrystalPrism(
+        pos,
+        idx,
+        inst.x,
+        inst.y - 0.002,
+        inst.z,
+        inst.scale * 0.35,
+        inst.scale * 1.4,
+        5,
+        0,
+        0,
+        inst.rotY,
+      );
+    }
+  } else {
+    for (const inst of instances) {
+      pushTiltedCrystalPrism(
+        pos,
+        idx,
+        inst.x,
+        inst.y - 0.001,
+        inst.z,
+        inst.scale * 0.34,
+        inst.scale,
+        3,
+        0,
+        0,
+        inst.rotY,
+      );
+    }
+  }
+  return finalizeSpireGeometry(pos, idx);
+}
+
 export function buildHoloDioramaGeometries(
   terrainData: HubTerrainData | null,
   software: boolean,
+  options?: BuildHoloDioramaOptions,
 ): HoloDioramaGeometries {
   const fallback = terrainData === null ? buildFallbackSyntheticGrid() : null;
   const width = terrainData?.width ?? fallback?.width ?? 48;
@@ -411,10 +461,6 @@ export function buildHoloDioramaGeometries(
 
   const oreInstances: HoloPropInstance[] = [];
   const forestInstances: HoloPropInstance[] = [];
-  const orePos: number[] = [];
-  const oreIdx: number[] = [];
-  const forestPos: number[] = [];
-  const forestIdx: number[] = [];
 
   if (surfaces !== undefined) {
     for (let cy = 0; cy < height; cy += 1) {
@@ -428,19 +474,6 @@ export function buildHoloDioramaGeometries(
           const rot = cellHash(cx, cy, 67) * Math.PI * 2;
           const sc = 0.024 + cellHash(cx, cy, 73) * 0.011;
           oreInstances.push({ x: lx, y: ly - 0.002, z: lz, scale: sc, rotY: rot });
-          pushTiltedCrystalPrism(
-            orePos,
-            oreIdx,
-            lx,
-            ly - 0.004,
-            lz,
-            sc * 0.35,
-            sc * 1.4,
-            5,
-            0,
-            0,
-            rot,
-          );
         } else if (
           surf === HUB_SURFACE_FOREST &&
           (cx + cy) % 2 === 0 &&
@@ -451,23 +484,12 @@ export function buildHoloDioramaGeometries(
           const rot = cellHash(cx, cy, 107) * Math.PI * 2;
           const sc = 0.02 + cellHash(cx, cy, 103) * 0.011;
           forestInstances.push({ x: lx + jx, y: ly - 0.001, z: lz + jz, scale: sc, rotY: rot });
-          pushTiltedCrystalPrism(
-            forestPos,
-            forestIdx,
-            lx + jx,
-            ly - 0.002,
-            lz + jz,
-            sc * 0.34,
-            sc,
-            3,
-            0,
-            0,
-            rot,
-          );
         }
       }
     }
   }
+
+  const includeFallbackSpires = options?.includeFallbackSpires !== false;
 
   const cellToLocal = (gx: number, gy: number): readonly [number, number, number] => {
     const cx = Math.max(0, Math.min(width - 1, Math.round(gx)));
@@ -494,8 +516,10 @@ export function buildHoloDioramaGeometries(
     surfaceTex: buildSurfaceDataTexture(width, height, surfaces),
     oreInstances,
     forestInstances,
-    oreSpireGeo: finalizeSpireGeometry(orePos, oreIdx),
-    forestSpireGeo: finalizeSpireGeometry(forestPos, forestIdx),
+    oreSpireGeo: includeFallbackSpires ? buildFallbackSpireGeometry(oreInstances, 'ore') : null,
+    forestSpireGeo: includeFallbackSpires
+      ? buildFallbackSpireGeometry(forestInstances, 'forest')
+      : null,
     layout: { worldW, worldD, datumY: DATUM_Y, baseY: HOLO_BASE_Y, cellToLocal },
   };
 }

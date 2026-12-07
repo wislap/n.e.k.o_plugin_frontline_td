@@ -14,6 +14,7 @@ import { useSelectionStore } from '../../../client/selection-store';
 import type { SnapshotPair } from '../../../client/sim-client';
 import { readChannel, type Snapshot } from '../../../core/index';
 import { createDashRingMaterial } from '../../../render/dash-ring';
+import { commitInstancedAttr, commitInstancedMesh } from '../../../render/instanced-mesh';
 import { InstanceWriter } from '../../../render/instance-writer';
 import { OVERLAY_Y } from '../../../render/overlay-elevation';
 import {
@@ -192,7 +193,7 @@ function writeSegment(
   return cursor + 6;
 }
 
-function writeBrackets(
+export function writeBrackets(
   segs: THREE.LineSegments,
   buf: LineBuffer,
   brackets: readonly HighlightBracket[],
@@ -231,21 +232,25 @@ function writeBrackets(
     const r = tempColor.r;
     const g = tempColor.g;
     const bl = tempColor.b;
-    const y =
-      terrainY(heights, mapWidth, mapHeight, b.x + b.w / 2, b.y + b.h / 2, ramps) + BRACKET_LIFT;
     const arm = Math.min(0.65, Math.max(0.18, Math.min(b.w, b.h) * 0.24));
     const x0 = b.x;
     const x1 = b.x + b.w;
     const z0 = b.y;
     const z1 = b.y + b.h;
-    cursor = writeSegment(positions, colors, cursor, x0, y, z0, x0 + arm, z0, r, g, bl);
-    cursor = writeSegment(positions, colors, cursor, x0, y, z0, x0, z0 + arm, r, g, bl);
-    cursor = writeSegment(positions, colors, cursor, x1, y, z0, x1 - arm, z0, r, g, bl);
-    cursor = writeSegment(positions, colors, cursor, x1, y, z0, x1, z0 + arm, r, g, bl);
-    cursor = writeSegment(positions, colors, cursor, x0, y, z1, x0 + arm, z1, r, g, bl);
-    cursor = writeSegment(positions, colors, cursor, x0, y, z1, x0, z1 - arm, r, g, bl);
-    cursor = writeSegment(positions, colors, cursor, x1, y, z1, x1 - arm, z1, r, g, bl);
-    cursor = writeSegment(positions, colors, cursor, x1, y, z1, x1, z1 - arm, r, g, bl);
+    // Sample each corner independently so wide multi-unit group brackets follow
+    // undulating terrain instead of sinking underground or floating at center Y.
+    const y00 = terrainY(heights, mapWidth, mapHeight, x0, z0, ramps) + BRACKET_LIFT;
+    const y10 = terrainY(heights, mapWidth, mapHeight, x1, z0, ramps) + BRACKET_LIFT;
+    const y01 = terrainY(heights, mapWidth, mapHeight, x0, z1, ramps) + BRACKET_LIFT;
+    const y11 = terrainY(heights, mapWidth, mapHeight, x1, z1, ramps) + BRACKET_LIFT;
+    cursor = writeSegment(positions, colors, cursor, x0, y00, z0, x0 + arm, z0, r, g, bl);
+    cursor = writeSegment(positions, colors, cursor, x0, y00, z0, x0, z0 + arm, r, g, bl);
+    cursor = writeSegment(positions, colors, cursor, x1, y10, z0, x1 - arm, z0, r, g, bl);
+    cursor = writeSegment(positions, colors, cursor, x1, y10, z0, x1, z0 + arm, r, g, bl);
+    cursor = writeSegment(positions, colors, cursor, x0, y01, z1, x0 + arm, z1, r, g, bl);
+    cursor = writeSegment(positions, colors, cursor, x0, y01, z1, x0, z1 - arm, r, g, bl);
+    cursor = writeSegment(positions, colors, cursor, x1, y11, z1, x1 - arm, z1, r, g, bl);
+    cursor = writeSegment(positions, colors, cursor, x1, y11, z1, x1, z1 - arm, r, g, bl);
   }
 
   const vertexCount = cursor / 3;
@@ -267,14 +272,12 @@ function writeCircles(
 ): number {
   const count = circles.length;
   if (count === 0) {
-    rings.count = 0;
-    rings.visible = false;
+    commitInstancedMesh(rings, 0);
     return 0;
   }
   const aDash = rings.geometry.getAttribute('aDash');
   if (!(aDash instanceof THREE.InstancedBufferAttribute)) {
-    rings.count = 0;
-    rings.visible = false;
+    commitInstancedMesh(rings, 0);
     return 0;
   }
   for (let i = 0; i < count; i++) {
@@ -288,13 +291,8 @@ function writeCircles(
     rings.setColorAt(i, tempColor);
     aDash.setX(i, c.kind === 'connect' ? 1 : 0);
   }
-  rings.count = count;
-  rings.visible = true;
-  rings.instanceMatrix.needsUpdate = true;
-  if (rings.instanceColor !== null) {
-    rings.instanceColor.needsUpdate = true;
-  }
-  aDash.needsUpdate = true;
+  commitInstancedMesh(rings, count);
+  commitInstancedAttr(aDash, count, 1);
   return count;
 }
 

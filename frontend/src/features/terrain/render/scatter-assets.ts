@@ -27,6 +27,7 @@ import {
   vec4,
 } from 'three/tsl';
 import type { Node, NodeBuilder, UniformNode } from 'three/webgpu';
+import { commitInstancedMesh } from '../../../render/instanced-mesh';
 import { InstanceWriter } from '../../../render/instance-writer';
 import {
   applyFtdFog,
@@ -107,6 +108,11 @@ export function ensureScatterInstanceColors(group: THREE.Group | null): void {
   }
 }
 
+export interface ApplyScatterOptions {
+  ramps?: ArrayLike<number>;
+  kinds?: readonly PropKind[];
+}
+
 export function applyScatter(
   group: THREE.Group,
   props: Readonly<Record<PropKind, PropInstance[]>>,
@@ -121,9 +127,12 @@ export function applyScatter(
   meadowTint: MeadowTint | null,
   camX: number,
   camZ: number,
+  options?: ApplyScatterOptions,
 ): void {
+  const ramps = options?.ramps;
+  const kinds = options?.kinds ?? (Object.keys(props) as PropKind[]);
   const hSpan = meadowTint === null ? 1 : Math.max(meadowTint.hMax - meadowTint.hMin, 1e-3);
-  for (const kind of Object.keys(props) as PropKind[]) {
+  for (const kind of kinds) {
     const mesh = group.getObjectByName(`${SCATTER_MESH_PREFIX}${kind}`);
     if (mesh === undefined || !isInstancedMeshNode(mesh)) {
       continue;
@@ -154,7 +163,7 @@ export function applyScatter(
         mesh,
         count,
         p.x,
-        terrainY(heights, mapWidth, mapHeight, p.x, p.z) + p.yOffset,
+        terrainY(heights, mapWidth, mapHeight, p.x, p.z, ramps) + p.yOffset,
         p.z,
         p.lean,
         p.rotY,
@@ -180,18 +189,7 @@ export function applyScatter(
       mesh.setColorAt(count, scratchColor);
       count += 1;
     }
-    mesh.count = count;
-    mesh.visible = count > 0;
-    if (count > 0) {
-      mesh.instanceMatrix.clearUpdateRanges();
-      mesh.instanceMatrix.addUpdateRange(0, count * 16);
-      mesh.instanceMatrix.needsUpdate = true;
-      if (mesh.instanceColor !== null) {
-        mesh.instanceColor.clearUpdateRanges();
-        mesh.instanceColor.addUpdateRange(0, count * 3);
-        mesh.instanceColor.needsUpdate = true;
-      }
-    }
+    commitInstancedMesh(mesh, count);
   }
 }
 
