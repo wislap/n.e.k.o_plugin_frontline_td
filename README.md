@@ -34,12 +34,12 @@ NEKO 插件。游戏本体是 `frontend/` 下的网页游戏，构建产物在 `
 cd frontend
 npm ci            # 安装依赖
 npm run dev       # 浏览器热更新开发
-npm run verify    # 提交前必须通过（run-parallel.ts 并行）：verify:static（类型 / lint / 格式 / 依赖规则 / knip / 索引 / 文档 / 样式 / 棘轮）、test、verify:build（构建 / 包体积，6 MiB 预警）
+npm run verify    # 阶段收口 / 推送前必须通过（run-parallel.ts 并行）：verify:static（类型 / lint / 格式 / 依赖规则 / knip / 索引 / 文档 / 样式 / 棘轮）、test、verify:build（构建 / 包体积，6 MiB 预警）
 npm run e2e       # Playwright 浏览器端到端 7 套件：冒烟 / 指挥中心与存档 / 系统菜单与改键 / HUD·模式·小地图·防重叠 / 3D↔2D 镜头过渡 / 指令路径点 / WebGPU+WebGL2 恢复（首次需 npx playwright install chromium）
 npm run build     # 构建到 ../static/
 ```
 
-`npm run build` 会更新 `static/`，`npm run gen:index` 会更新 `docs/generated/`——这两处是入库的生成物，变更要一起提交，不要手改。
+`npm run build` 会更新 `static/`，`npm run gen:index` 会更新 `docs/generated/`——这两处是入库的生成物，不要手改；日常按轮次小步本地 commit 可仅同步 `docs/generated/`，并在阶段收口或推送前重建 `static/` 单独提交，推送远端前需通知负责人确认。
 
 ## NEKO 侧检查与发布
 

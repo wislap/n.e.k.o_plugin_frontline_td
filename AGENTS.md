@@ -100,21 +100,21 @@
 ## 语言
 - 文档正文用中文。代码标识符、代码注释、提交信息用英文。
 
-## 验证（提交前必须通过）
+## 验证（阶段收口 / 推送与合并前必须通过）
 在 `frontend/` 目录下：
 ```bash
 npm ci
-npm run verify   # = verify:static / test / verify:build 三路并发执行（提交前跑全量；包体积预警线 6 MiB）
+npm run verify   # = verify:static / test / verify:build 三路并发执行（阶段收口/推送前跑全量；包体积预警线 6 MiB）
 npm run e2e      # 浏览器端到端 7 套件（冒烟 / Hub 存档 / 系统菜单 / HUD 模式小地图 / 镜头过渡 / 指令路径点 / WebGPU+WebGL2 恢复，首次需 npx playwright install chromium）；不进 verify
 ```
-- 日常迭代用分段命令：`npm run verify:static`、`npm run test:unit`、`npx vitest --changed`。
+- **日常按轮次小步本地 commit**：先跑分段快检查（`npm run typecheck`、`npm run test:unit`、`npx vitest --changed` 及改动文件的 lint/format）；`static/` 构建产物不必每轮重复重建提交，可在阶段收口或推送前统一跑完整 `npm run gen:index` + `npm run verify` + `npm run e2e`，再单独落一笔 `chore(build): rebuild static`。
 - 视觉对比（本地 gitignore 基线 `frontend/.shots/base`，首次在干净 `main` 跑 `npm run shots -- base` 建立）：纯重构/优化须经 `npm run shots -- <label>` + `npm run shots:diff -- <label> base` 证明 `0%` 像素差异；修复视觉缺陷或收敛统一原语允许改变画面，须先对齐方案或实机确认，落地后同步重录 `base`（统一原语优先于为凑 `0%` 保留多套实现）。基线在同 GPU 同后端下对比，跨 GPU、跨 WebGPU/`?renderer=webgl` 或 SwiftShader（`FTD_GL=software`）的 diff 无意义。
 - 测试分两层：全对局/耗时 >~3 s 的测试命名 `*.scenario.test.ts`（`npm run test:scenario`），其余为 unit。
 - 本地 lint/format/typecheck 有缓存（`node_modules/.cache/`）；缓存不追踪跨文件类型变化，`rm -rf node_modules/.cache` 可复位，存疑以冷跑/CI 为准。
 - Windows 下运行 Vitest 必须保持大写盘符工作目录（如 PowerShell `Set-Location "D:\..."`）；`cmd /c cd /d d:\...` 的小写盘符会导致 Vitest 模块与 runner 路径匹配失败。
 - Playwright 本地默认 4 并发共享真 GPU（`playwright.config.ts`），高负载偶发抢占帧率时可传 `npx playwright test --workers=1` 或 `--workers=2`；CI 无 GPU 走 SwiftShader 软件光栅（慢 4–6 倍），含读像素/截图的单个 `e2e` 用例须控制采样帧数并压在 `<35 s` 内。更新 `eval/baselines/` 必须在空载 CPU 下单进程串行运行。
 - 黄金哈希（kernel determinism、`eval/match-smoke.scenario.test.ts`）允许随规则变化更新：常量在同一次提交里改，提交信息写明原因。
-- `npm run build` 会更新 `static/`，`npm run gen:index` 会更新 `docs/generated/`，这两处的变更都要一起提交。
+- `npm run build` 会更新 `static/`，`npm run gen:index` 会更新 `docs/generated/`；`docs/generated/` 随文档/导出改动同步更新，`static/` 于阶段收口或推送前重建并随 `chore(build)` 提交。
 
 Python 薄壳与 Blender 脚本在 N.E.K.O 仓库根目录下检查（对齐托管 `verify.yml`）：
 ```bash
@@ -124,3 +124,5 @@ uv run neko-plugin check frontline_td
 
 ## Git
 - 本目录是一个独立的嵌套 git 仓库，提交和推送都在 `plugin/plugins/frontline_td/` 下进行，不要提交到外层的 N.E.K.O 仓库。
+- **建议每完成一轮改动即做一次本地 commit**：每个独立逻辑闭环（如一类缺陷修复、一轮性能/视觉调优、一次工具链或文档改动）结束后及时提交，避免多轮不同性质的改动混堆在脏工作区导致审阅困难与丧失 `git bisect` 能力。
+- **本地 commit 可按轮次自主推进，`git push`（及建 PR / 合入主干）前必须先通知并获得负责人确认**，严禁未经通知推送远端。
