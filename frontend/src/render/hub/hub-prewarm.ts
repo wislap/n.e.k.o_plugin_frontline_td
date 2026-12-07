@@ -1,27 +1,24 @@
-// Non-blocking WebGL shader pre-compilation for Level-1/2 Command Hub:
-// runs gl.compileAsync (falling back to synchronous gl.compile when missing)
-// against the live scene + EffectComposer inputBuffer so War Table GLB,
-// Holo-Props GLB, VRM MToon materials, and bridge PBR/FUI shaders never
-// hitch on the first revealed frame.
-import type * as THREE from 'three';
-import { effectComposerRef } from '../composer-ref';
+// Non-blocking shader pre-compilation for Level-1/2 Command Hub:
+// runs WebGPURenderer.compileAsync (using matching PassNode renderTarget, MRT,
+// and contextNode, or legacy WebGL compileAsync/compile) against the live scene
+// so War Table GLB, Holo-Props GLB, VRM MToonNodeMaterial, and bridge PBR/TSL
+// shaders never hitch on the first revealed frame.
+import * as THREE from 'three';
+import { getPrewarmPassNodes, renderPipelineRef } from '../composer-ref';
+import {
+  compileWithPassNodeAsync,
+  isRendererInitialized,
+  isWebGPURenderer,
+  type StageRenderer,
+} from '../stage-renderer';
 
 export interface PrewarmHubOptions {
   readonly software: boolean;
   readonly signal?: AbortSignal | undefined;
 }
 
-type RendererWithCompile = THREE.WebGLRenderer & {
-  compileAsync?: (
-    scene: THREE.Object3D,
-    camera: THREE.Camera,
-    targetScene?: THREE.Scene,
-  ) => Promise<THREE.Object3D>;
-  compile?: (scene: THREE.Object3D, camera: THREE.Camera, targetScene?: THREE.Scene) => void;
-};
-
 export async function prewarmHubSceneAsync(
-  gl: THREE.WebGLRenderer,
+  gl: StageRenderer,
   scene: THREE.Scene,
   camera: THREE.Camera,
   options: PrewarmHubOptions,
@@ -30,7 +27,22 @@ export async function prewarmHubSceneAsync(
     return;
   }
 
-  const renderer = gl as RendererWithCompile;
+  if (isWebGPURenderer(gl)) {
+    if (!isRendererInitialized(gl)) {
+      return;
+    }
+    const passNodes = getPrewarmPassNodes();
+    const matchingPass = passNodes.find((passNode) => passNode.scene === scene);
+    if (matchingPass !== undefined) {
+      await matchingPass.compileAsync(gl);
+      return;
+    }
+    const scenePass = renderPipelineRef.current?.scenePass ?? null;
+    await compileWithPassNodeAsync(gl, scene, camera, null, scenePass);
+    return;
+  }
+
+  const renderer = gl;
   const compileAsyncFn =
     typeof renderer.compileAsync === 'function' ? renderer.compileAsync.bind(renderer) : null;
   const compileSyncFn =
@@ -40,12 +52,13 @@ export async function prewarmHubSceneAsync(
   }
 
   const prevRt = gl.getRenderTarget();
-  const composerRt = effectComposerRef.current?.inputBuffer ?? null;
+  const rawTarget = renderPipelineRef.current?.scenePass.renderTarget ?? null;
+  const activeTarget = rawTarget instanceof THREE.WebGLRenderTarget ? rawTarget : null;
   let compilePromise: Promise<unknown> | null = null;
 
   try {
-    if (composerRt !== null) {
-      gl.setRenderTarget(composerRt);
+    if (activeTarget !== null) {
+      gl.setRenderTarget(activeTarget);
     }
     if (compileAsyncFn !== null) {
       compilePromise = compileAsyncFn(scene, camera);

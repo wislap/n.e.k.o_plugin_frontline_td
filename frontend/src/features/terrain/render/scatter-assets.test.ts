@@ -2,16 +2,19 @@ import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import { loadContent } from '../../../content/index';
 import { InstanceWriter } from '../../../render/instance-writer';
-import { createFogUniforms } from '../../../render/shaders';
+import { createCoverUniforms } from '../../../render/cover-uniforms';
+import { createFogUniforms, FtdStandardNodeMaterial } from '../../../render/shaders';
 import {
   applyScatter,
   computeProps,
   createGrassMaterial,
+  createPropMaterials,
   createScatterTransitionUniforms,
   propPalette,
   SCATTER_MESH_PREFIX,
   type PropKind,
 } from './scatter-assets';
+import { createThemedTerrainMaterial } from './themed-material';
 import { VISUAL } from '../../../render/theme/index';
 import {
   createGrassGeometry,
@@ -292,26 +295,81 @@ describe('computeProps & applyScatter across surfaces', () => {
   });
 });
 
-describe('createGrassMaterial uniform binding', () => {
-  it('binds shared uTime uniform directly inside onBeforeCompile without userData', () => {
+describe('createGrassMaterial & TSL terrain/prop materials', () => {
+  it('binds shared uTime UniformNode and FtdStandardNodeMaterial hooks', () => {
     const transition = createScatterTransitionUniforms();
     const { material: mat, uTime } = createGrassMaterial(
       '#7da85c',
       createFogUniforms(),
       transition,
     );
-    const shader = {
-      uniforms: {} as Record<string, { value: unknown }>,
-      vertexShader: '#include <common>\n#include <begin_vertex>',
-      fragmentShader:
-        '#include <common>\n#include <emissivemap_fragment>\n#include <opaque_fragment>\n#include <fog_fragment>',
-    };
-    mat.onBeforeCompile(
-      shader as unknown as THREE.WebGLProgramParametersWithUniforms,
-      {} as THREE.WebGLRenderer,
-    );
-    expect(shader.uniforms['uTime']).toBe(uTime);
+    expect(mat).toBeInstanceOf(FtdStandardNodeMaterial);
+    expect(mat.positionNode).not.toBeNull();
+    expect(mat.emissiveNode).not.toBeNull();
+    expect(mat.preFogOutput).not.toBeNull();
+    expect(mat.outputNode).not.toBeNull();
+    expect(uTime.value).toBeTypeOf('number');
     expect(mat.userData['uTime']).toBeUndefined();
+
+    uTime.value = 42.5;
+    expect(uTime.value).toBe(42.5);
     mat.dispose();
+  });
+
+  it('builds TSL prop materials with crystal roughness/metalness/emissive nodes for ore', () => {
+    const transition = createScatterTransitionUniforms();
+    const mats = createPropMaterials(propPalette(VISUAL), createFogUniforms(), transition);
+    for (const key of ['stone', 'flower', 'ore', 'shrub'] as const) {
+      expect(mats[key]).toBeInstanceOf(FtdStandardNodeMaterial);
+      expect(mats[key].preFogOutput).not.toBeNull();
+      expect(mats[key].outputNode).not.toBeNull();
+    }
+    expect(mats.ore.roughnessNode).not.toBeNull();
+    expect(mats.ore.metalnessNode).not.toBeNull();
+    expect(mats.ore.emissiveNode).not.toBeNull();
+    expect(mats.stone.roughnessNode).toBeNull();
+    for (const mat of Object.values(mats)) {
+      mat.dispose();
+    }
+  });
+
+  it('builds themed terrain TSL material with preFogOutput and post-fog outputNode', () => {
+    const { material, uniforms } = createThemedTerrainMaterial(VISUAL, {
+      heightMin: 0,
+      heightMax: 3,
+      mapWidth: 16,
+      mapHeight: 16,
+      fog: createFogUniforms(),
+      cover: createCoverUniforms(),
+    });
+    expect(material).toBeInstanceOf(FtdStandardNodeMaterial);
+    expect(material.colorNode).not.toBeNull();
+    expect(material.preFogOutput).not.toBeNull();
+    expect(material.outputNode).not.toBeNull();
+    expect(uniforms.materialize.value).toBe(1);
+    expect(uniforms.info2d.value).toBe(0);
+    material.dispose();
+  });
+
+  it('builds themed terrain TSL material with surfaceMap, depositMap, and hazeFade', () => {
+    const surfaceMap = new THREE.DataTexture(new Uint8Array(4 * 4), 2, 2);
+    const depositMap = new THREE.DataTexture(new Uint8Array(4), 2, 2, THREE.RedFormat);
+    const { material } = createThemedTerrainMaterial(VISUAL, {
+      heightMin: 0,
+      heightMax: 3,
+      mapWidth: 2,
+      mapHeight: 2,
+      hazeFade: { color: '#112233', start: 2, end: 10 },
+      fog: createFogUniforms(),
+      cover: createCoverUniforms(),
+      surfaceMap,
+      depositMap,
+    });
+    expect(material.roughnessNode).not.toBeNull();
+    expect(material.preFogOutput).not.toBeNull();
+    expect(material.outputNode).not.toBeNull();
+    material.dispose();
+    surfaceMap.dispose();
+    depositMap.dispose();
   });
 });

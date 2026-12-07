@@ -1,11 +1,13 @@
 // GPU pass profiler (dev DebugPanel): TIME_ELAPSED spans around the
-// render pipeline via EXT_disjoint_timer_query_webgl2. Timer queries
-// cannot nest, so a nested span ends the parent's current segment and
-// resumes it as a new segment when the child ends; same-label segments
-// are summed per frame. Results arrive asynchronously: they are polled
-// on later frames, frames hit by GPU_DISJOINT are dropped, and a rolling
-// average over the last ~60 complete frames feeds the panel readout.
-// With the extension missing every method is a no-op.
+// render pipeline via EXT_disjoint_timer_query_webgl2 on legacy WebGL2, or
+// Three.js TimestampQuery (resolveTimestampsAsync) on WebGPURenderer.
+// Timer queries cannot nest, so a nested span ends the parent's current segment
+// and resumes it as a new segment when the child ends; same-label segments are
+// summed per frame. Results arrive asynchronously and feed a rolling average
+// over the last ~60 complete frames.
+import { TimestampQuery } from 'three/webgpu';
+import { hasTimestampQuerySupport, isWebGPURenderer, type StageRenderer } from './stage-renderer';
+
 const QUERY_RESULT = 0x8866;
 const QUERY_RESULT_AVAILABLE = 0x8867;
 const HISTORY_LEN = 60;
@@ -27,6 +29,13 @@ export interface TimerQueryContext {
 export interface TimerQueryExt {
   TIME_ELAPSED_EXT: number;
   GPU_DISJOINT_EXT: number;
+}
+
+export interface AsyncTimestampSource {
+  isSupported(): boolean;
+  resolveRenderDurationMs(): Promise<number | undefined>;
+  resolveComputeDurationMs?(): Promise<number | undefined>;
+  hasComputeWork?(): boolean;
 }
 
 interface GpuPassTiming {
@@ -65,9 +74,45 @@ interface FrameCollect {
 }
 
 const GPU_FRAME_LABEL = 'frame';
+const GPU_COMPUTE_LABEL = 'compute';
+
+const NULL_TIMER_QUERY_CONTEXT: TimerQueryContext = {
+  createQuery: () => null,
+  deleteQuery: () => {},
+  beginQuery: () => {},
+  endQuery: () => {},
+  getQueryParameter: () => undefined,
+  getParameter: () => undefined,
+};
+
+function isObjectRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}
+
+function isTimerQueryContextLike(
+  ctx: unknown,
+): ctx is TimerQueryContext & { getExtension(name: string): unknown } {
+  return (
+    isObjectRecord(ctx) &&
+    typeof ctx['getExtension'] === 'function' &&
+    typeof ctx['createQuery'] === 'function' &&
+    typeof ctx['deleteQuery'] === 'function' &&
+    typeof ctx['beginQuery'] === 'function' &&
+    typeof ctx['endQuery'] === 'function' &&
+    typeof ctx['getQueryParameter'] === 'function' &&
+    typeof ctx['getParameter'] === 'function'
+  );
+}
+
+function isTimerQueryExt(ext: unknown): ext is TimerQueryExt {
+  return (
+    isObjectRecord(ext) &&
+    typeof ext['TIME_ELAPSED_EXT'] === 'number' &&
+    typeof ext['GPU_DISJOINT_EXT'] === 'number'
+  );
+}
 
 export class GpuProfiler {
-  readonly available: boolean;
   private stack: OpenSegment[] = [];
   private frame = 0;
   private minCommitFrame = 0;
@@ -86,18 +131,49 @@ export class GpuProfiler {
   private pool: object[] = [];
   private readonly gl: TimerQueryContext;
   private readonly ext: TimerQueryExt | null;
+  private readonly asyncSource: AsyncTimestampSource | null;
+  private asyncInFlight = false;
+  private asyncEpoch = 0;
+  private disposed = false;
 
-  constructor(gl: TimerQueryContext, ext: TimerQueryExt | null) {
+  constructor(
+    gl: TimerQueryContext,
+    ext: TimerQueryExt | null,
+    asyncSource: AsyncTimestampSource | null = null,
+  ) {
     this.gl = gl;
     this.ext = ext;
-    this.available = ext !== null;
+    this.asyncSource = asyncSource;
   }
 
-  static fromContext(gl: WebGL2RenderingContext): GpuProfiler {
-    return new GpuProfiler(
-      gl,
-      gl.getExtension('EXT_disjoint_timer_query_webgl2') as TimerQueryExt | null,
-    );
+  get available(): boolean {
+    if (this.ext !== null) return true;
+    return this.asyncSource !== null && this.asyncSource.isSupported();
+  }
+
+  static fromContext(gl: unknown): GpuProfiler {
+    if (!isTimerQueryContextLike(gl)) {
+      return new GpuProfiler(NULL_TIMER_QUERY_CONTEXT, null);
+    }
+    const rawExt = gl.getExtension('EXT_disjoint_timer_query_webgl2');
+    return new GpuProfiler(gl, isTimerQueryExt(rawExt) ? rawExt : null);
+  }
+
+  static fromRenderer(renderer: StageRenderer): GpuProfiler {
+    if (isWebGPURenderer(renderer)) {
+      const source: AsyncTimestampSource = {
+        isSupported: () => hasTimestampQuerySupport(renderer),
+        resolveRenderDurationMs: () => renderer.resolveTimestampsAsync(TimestampQuery.RENDER),
+        resolveComputeDurationMs: () => renderer.resolveTimestampsAsync(TimestampQuery.COMPUTE),
+        hasComputeWork: () => renderer.info.compute.frameCalls > 0,
+      };
+      return new GpuProfiler(NULL_TIMER_QUERY_CONTEXT, null, source);
+    }
+    try {
+      return GpuProfiler.fromContext(renderer.getContext());
+    } catch {
+      return new GpuProfiler(NULL_TIMER_QUERY_CONTEXT, null);
+    }
   }
 
   private alloc(): object | null {
@@ -198,15 +274,69 @@ export class GpuProfiler {
   // Closes the frame span, polls finished queries and commits any frame
   // whose queries have all resolved (unless the frame was disjoint).
   endFrame(): void {
+    if (this.ext === null && this.asyncSource !== null) {
+      this.pollAsyncTimestamps(this.frame);
+      this.frame += 1;
+      return;
+    }
     this.end();
     this.poll();
     this.frame += 1;
+  }
+
+  private appendRollingSample(map: Map<string, number[]>, label: string, value: number): void {
+    const hist = map.get(label) ?? [];
+    hist.push(value);
+    if (hist.length > HISTORY_LEN) {
+      hist.shift();
+    }
+    map.set(label, hist);
+  }
+
+  private pushHistorySample(label: string, ms: number, calls: number, frame: number): void {
+    this.appendRollingSample(this.history, label, ms);
+    this.lastSeen.set(label, frame);
+    this.appendRollingSample(this.callHistory, label, calls);
+  }
+
+  private pollAsyncTimestamps(targetFrame: number): void {
+    const source = this.asyncSource;
+    if (this.disposed || source === null || !source.isSupported() || this.asyncInFlight) {
+      return;
+    }
+    this.asyncInFlight = true;
+    const epoch = this.asyncEpoch;
+    const includeCompute = source.hasComputeWork?.() ?? false;
+    const computePromise =
+      includeCompute && source.resolveComputeDurationMs !== undefined
+        ? source.resolveComputeDurationMs()
+        : Promise.resolve(undefined);
+
+    void Promise.all([source.resolveRenderDurationMs(), computePromise])
+      .then(([renderMs, computeMs]) => {
+        if (this.disposed || epoch !== this.asyncEpoch) {
+          return;
+        }
+        if (typeof renderMs === 'number' && Number.isFinite(renderMs) && renderMs >= 0) {
+          this.pushHistorySample(GPU_FRAME_LABEL, renderMs, 1, targetFrame);
+        }
+        if (typeof computeMs === 'number' && Number.isFinite(computeMs) && computeMs > 0) {
+          this.pushHistorySample(GPU_COMPUTE_LABEL, computeMs, 1, targetFrame);
+        }
+      })
+      .catch(() => {
+        // Ignore rejected timestamp reads during device loss or teardown.
+      })
+      .finally(() => {
+        this.asyncInFlight = false;
+      });
   }
 
   resetHistory(): void {
     // Invalidate pre-reset frames (and any currently open frame) so
     // in-flight async queries still drain and recycle via poll()
     // without committing stale labels/timings or orphan frame maps.
+    this.asyncEpoch += 1;
     this.minCommitFrame = this.stack.length > 0 ? this.frame + 1 : this.frame;
     this.issued.clear();
     this.collected.clear();
@@ -217,6 +347,8 @@ export class GpuProfiler {
   }
 
   dispose(): void {
+    this.disposed = true;
+    this.asyncEpoch += 1;
     if (this.ext !== null) {
       const top = this.stack[this.stack.length - 1];
       if (top !== undefined && top.query !== null) {
@@ -302,23 +434,13 @@ export class GpuProfiler {
         continue;
       }
       for (const [label, ms] of c.sums) {
-        const hist = this.history.get(label) ?? [];
-        hist.push(ms);
-        if (hist.length > HISTORY_LEN) {
-          hist.shift();
-        }
-        this.history.set(label, hist);
+        this.appendRollingSample(this.history, label, ms);
         this.lastSeen.set(label, frame);
       }
       const calls = this.frameCalls.get(frame);
       if (calls !== undefined) {
         for (const [label, n] of calls) {
-          const hist = this.callHistory.get(label) ?? [];
-          hist.push(n);
-          if (hist.length > HISTORY_LEN) {
-            hist.shift();
-          }
-          this.callHistory.set(label, hist);
+          this.appendRollingSample(this.callHistory, label, n);
         }
         this.frameCalls.delete(frame);
       }

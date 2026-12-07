@@ -3,6 +3,25 @@
 // behind the 360-degree camera azimuth and render crisp CanvasTexture intel
 // (enemy unit breakdown, air/armor alerts, terrain metrics, KPIs, drop stock).
 import * as THREE from 'three';
+import {
+  abs,
+  clamp,
+  dot,
+  float,
+  max,
+  min,
+  normalize,
+  normalViewGeometry,
+  positionViewDirection,
+  pow,
+  sin,
+  smoothstep,
+  texture,
+  uniform,
+  uv,
+  vec2,
+} from 'three/tsl';
+import { MeshBasicNodeMaterial } from 'three/webgpu';
 import type {
   WarTableIntel,
   WarTableMode,
@@ -12,12 +31,18 @@ import type {
 import type { ContentId } from '../../core/index';
 import { shortestAngleDelta } from './character-controller';
 import { WAR_TABLE_CENTER } from './room-layout';
-import { HOLO_CYAN, setUniformFloat } from './war-table-hologram-shaders';
+import { HOLO_CYAN } from './war-table-hologram-shaders';
 
 export type SpatialHudTranslateFn = (
   key: string,
   params?: Readonly<Record<string, string | number>>,
 ) => string;
+
+interface CurvedHoloMaterialHandle {
+  readonly material: MeshBasicNodeMaterial;
+  setTime(timeSec: number): void;
+  setOpacity(opacity: number): void;
+}
 
 const ARC_RADIUS = 1.26;
 const ARC_HEIGHT = 0.78;
@@ -29,53 +54,44 @@ const TACTICAL_SCALE_Y = 0.9;
 const CANVAS_W = 1024;
 const CANVAS_H = 640;
 
-function createCurvedHoloMat(tex: THREE.CanvasTexture): THREE.ShaderMaterial {
-  return new THREE.ShaderMaterial({
+function createCurvedHoloMat(tex: THREE.CanvasTexture): CurvedHoloMaterialHandle {
+  const uTime = uniform(0);
+  const uOpacity = uniform(0);
+  const uCyan = uniform(new THREE.Color(HOLO_CYAN));
+
+  // Inner concave wall reads left-to-right when U is mirrored.
+  const vUv = uv();
+  const suv = vec2(float(1.0).sub(vUv.x), vUv.y);
+  const src = texture(tex, suv);
+  const scan = float(0.96).add(float(0.04).mul(sin(suv.y.mul(160.0).sub(uTime.mul(3.0)))));
+  const edgeX = float(1.0).sub(smoothstep(0.012, 0.036, min(suv.x, float(1.0).sub(suv.x))));
+  const edgeY = float(1.0).sub(smoothstep(0.018, 0.045, min(suv.y, float(1.0).sub(suv.y))));
+  const frame = max(edgeX.mul(0.45), edgeY.mul(0.65));
+  const ndotv = clamp(
+    abs(dot(normalize(normalViewGeometry), normalize(positionViewDirection))),
+    0.0,
+    1.0,
+  );
+  const fres = pow(float(1.0).sub(ndotv), 2.2);
+
+  const material = new MeshBasicNodeMaterial({
     transparent: true,
     depthWrite: false,
     side: THREE.DoubleSide,
-    uniforms: {
-      uTime: { value: 0 },
-      uOpacity: { value: 0 },
-      uTex: { value: tex },
-      uCyan: { value: new THREE.Color(HOLO_CYAN) },
-    },
-    vertexShader: `
-      varying vec2 vUv;
-      varying vec3 vNormal;
-      varying vec3 vView;
-      void main() {
-        vUv = uv;
-        vNormal = normalize(normalMatrix * normal);
-        vec4 mv = modelViewMatrix * vec4(position, 1.0);
-        vView = normalize(-mv.xyz);
-        gl_Position = projectionMatrix * mv;
-      }
-    `,
-    fragmentShader: `
-      uniform float uTime;
-      uniform float uOpacity;
-      uniform sampler2D uTex;
-      uniform vec3 uCyan;
-      varying vec2 vUv;
-      varying vec3 vNormal;
-      varying vec3 vView;
-      void main() {
-        // Inner concave wall reads left-to-right when U is mirrored
-        vec2 suv = vec2(1.0 - vUv.x, vUv.y);
-        vec4 src = texture2D(uTex, suv);
-        float scan = 0.96 + 0.04 * sin(suv.y * 160.0 - uTime * 3.0);
-        float edgeX = 1.0 - smoothstep(0.012, 0.036, min(suv.x, 1.0 - suv.x));
-        float edgeY = 1.0 - smoothstep(0.018, 0.045, min(suv.y, 1.0 - suv.y));
-        float frame = max(edgeX * 0.45, edgeY * 0.65);
-        float ndotv = clamp(abs(dot(normalize(vNormal), normalize(vView))), 0.0, 1.0);
-        float fres = pow(1.0 - ndotv, 2.2);
-        vec3 col = src.rgb * scan + uCyan * (frame * 0.32 + fres * 0.14);
-        float alpha = clamp((src.a + frame * 0.22) * uOpacity, 0.0, 0.97);
-        gl_FragColor = vec4(col, alpha);
-      }
-    `,
+    fog: false,
   });
+  material.colorNode = src.rgb.mul(scan).add(uCyan.mul(frame.mul(0.32).add(fres.mul(0.14))));
+  material.opacityNode = clamp(src.a.add(frame.mul(0.22)).mul(uOpacity), 0.0, 0.97);
+
+  return {
+    material,
+    setTime: (timeSec: number) => {
+      uTime.value = timeSec;
+    },
+    setOpacity: (opacity: number) => {
+      uOpacity.value = opacity;
+    },
+  };
 }
 
 function makePanelTexture(): {
@@ -533,10 +549,10 @@ export function createWarTableSpatialHudSystem(): WarTableSpatialHudSystem {
     -ARC_SPAN * 0.5,
     ARC_SPAN,
   );
-  const leftMat = createCurvedHoloMat(leftCanvas.tex);
-  const rightMat = createCurvedHoloMat(rightCanvas.tex);
-  const leftMesh = new THREE.Mesh(arcGeo, leftMat);
-  const rightMesh = new THREE.Mesh(arcGeo, rightMat);
+  const leftHolo = createCurvedHoloMat(leftCanvas.tex);
+  const rightHolo = createCurvedHoloMat(rightCanvas.tex);
+  const leftMesh = new THREE.Mesh(arcGeo, leftHolo.material);
+  const rightMesh = new THREE.Mesh(arcGeo, rightHolo.material);
   leftMesh.position.set(WAR_TABLE_CENTER[0], PANEL_CENTER_Y_GALAXY, WAR_TABLE_CENTER[2]);
   rightMesh.position.set(WAR_TABLE_CENTER[0], PANEL_CENTER_Y_GALAXY, WAR_TABLE_CENTER[2]);
   leftMesh.renderOrder = 14;
@@ -615,17 +631,17 @@ export function createWarTableSpatialHudSystem(): WarTableSpatialHudSystem {
       rightMesh.scale.y = currentScaleY;
       haloMesh.position.y = currentPanelY - ARC_HEIGHT * currentScaleY * 0.5 - 0.025;
 
-      setUniformFloat(leftMat, 'uTime', timeSec);
-      setUniformFloat(leftMat, 'uOpacity', fadeOpacity);
-      setUniformFloat(rightMat, 'uTime', timeSec);
-      setUniformFloat(rightMat, 'uOpacity', fadeOpacity);
+      leftHolo.setTime(timeSec);
+      leftHolo.setOpacity(fadeOpacity);
+      rightHolo.setTime(timeSec);
+      rightHolo.setOpacity(fadeOpacity);
       haloMesh.rotation.z = -timeSec * 0.12;
       haloMat.opacity = fadeOpacity * 0.16;
     },
     dispose: () => {
       arcGeo.dispose();
-      leftMat.dispose();
-      rightMat.dispose();
+      leftHolo.material.dispose();
+      rightHolo.material.dispose();
       leftCanvas.tex.dispose();
       rightCanvas.tex.dispose();
       haloGeo.dispose();

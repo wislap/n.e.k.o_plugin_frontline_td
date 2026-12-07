@@ -1,9 +1,9 @@
-// Shared handles for the postprocessing EffectComposer and the per-renderer
-// Perspective + Orthographic camera pair so CameraRig, PostEffects and
+// Shared handles for the TSL RenderPipeline and the per-renderer
+// Perspective + Orthographic camera pair so CameraRig, PostEffects, and
 // PerfProbe stay synchronized on the exact same frame without rebuilding
-// EffectComposer or N8AOPostPass on camera mode switches.
+// pipeline nodes on camera mode switches.
 import * as THREE from 'three';
-import type { EffectComposer } from 'postprocessing';
+import type { PassNode, RenderPipeline } from 'three/webgpu';
 import {
   SPECTATE_DEFAULT_DIST,
   SPECTATE_FOV_DEG,
@@ -13,6 +13,35 @@ import {
 export interface SceneCameras {
   readonly persp: THREE.PerspectiveCamera;
   readonly ortho: THREE.OrthographicCamera;
+}
+
+export type StageQualityTier = 'high' | 'medium' | 'low' | 'potato';
+
+export type StageAntialiasMode = 'traa' | 'smaa' | 'none';
+
+export interface StagePassControls {
+  readonly bloomEnabled?: boolean;
+  readonly bloomStrength?: number;
+  readonly bloomThreshold?: number;
+  readonly bloomRadius?: number;
+  readonly aoEnabled?: boolean;
+  readonly aoRadius?: number;
+  readonly aoIntensity?: number;
+  readonly aaMode?: StageAntialiasMode;
+  readonly exposure?: number;
+  readonly agxToneMapping?: boolean;
+  readonly deployPortalIntensity?: number;
+}
+
+export interface StagePipelineHandle {
+  readonly pipeline: RenderPipeline;
+  readonly scenePass: PassNode;
+  readonly passCount: number;
+  setCamera(camera: THREE.Camera): void;
+  applyQuality?(tier: StageQualityTier): void;
+  updateControls?(controls: StagePassControls): void;
+  getPrewarmTargets?(): readonly PassNode[];
+  dispose?(): void;
 }
 
 const camerasByRenderer = new WeakMap<object, SceneCameras>();
@@ -36,47 +65,78 @@ export function getSceneCameras(rendererKey: object): SceneCameras {
   return pair;
 }
 
-export const effectComposerRef: { current: EffectComposer | null } = { current: null };
+export const renderPipelineRef: { current: StagePipelineHandle | null } = { current: null };
 export const activeSceneCameraRef: { current: THREE.Camera | null } = { current: null };
-let lastSyncedComposer: EffectComposer | null = null;
-let lastSyncedCamera: THREE.Camera | null = null;
+
+let lastSyncedPipeline: StagePipelineHandle | null = null;
+let lastSyncedPipelineCamera: THREE.Camera | null = null;
+
+function applyPipelineCamera(handle: StagePipelineHandle, camera: THREE.Camera): void {
+  handle.scenePass.camera = camera;
+  handle.setCamera(camera);
+  lastSyncedPipeline = handle;
+  lastSyncedPipelineCamera = camera;
+}
 
 export function syncActiveSceneCamera(camera: THREE.Camera): void {
   activeSceneCameraRef.current = camera;
-  const composer = effectComposerRef.current;
-  if (composer !== null && (lastSyncedComposer !== composer || lastSyncedCamera !== camera)) {
-    composer.setMainCamera(camera);
-    lastSyncedComposer = composer;
-    lastSyncedCamera = camera;
+
+  const pipeline = renderPipelineRef.current;
+  if (
+    pipeline !== null &&
+    (lastSyncedPipeline !== pipeline || lastSyncedPipelineCamera !== camera)
+  ) {
+    applyPipelineCamera(pipeline, camera);
   }
 }
 
 /**
- * Forces the attached EffectComposer (and any newly rebuilt passes) to apply the
- * current active scene camera even when composer and camera references match
- * the previous sync.
+ * Forces the attached RenderPipeline (and any newly rebuilt passes) to apply the
+ * current active scene camera even when references match the previous sync.
  */
 export function resyncActiveSceneCamera(): void {
-  const composer = effectComposerRef.current;
   const camera = activeSceneCameraRef.current;
-  if (composer !== null && camera !== null) {
-    composer.setMainCamera(camera);
-    lastSyncedComposer = composer;
-    lastSyncedCamera = camera;
+  if (camera === null) return;
+
+  const pipeline = renderPipelineRef.current;
+  if (pipeline !== null) {
+    applyPipelineCamera(pipeline, camera);
   }
 }
 
-export function setEffectComposer(composer: EffectComposer | null | undefined): void {
-  const resolved = composer ?? null;
-  effectComposerRef.current = resolved;
+export function setRenderPipeline(handle: StagePipelineHandle | null | undefined): void {
+  const resolved = handle ?? null;
+  renderPipelineRef.current = resolved;
   if (resolved === null) {
-    lastSyncedComposer = null;
-    lastSyncedCamera = null;
+    lastSyncedPipeline = null;
+    lastSyncedPipelineCamera = null;
     return;
   }
   if (activeSceneCameraRef.current !== null) {
-    resolved.setMainCamera(activeSceneCameraRef.current);
-    lastSyncedComposer = resolved;
-    lastSyncedCamera = activeSceneCameraRef.current;
+    applyPipelineCamera(resolved, activeSceneCameraRef.current);
   }
+}
+
+export function updateStagePassControls(controls: StagePassControls): void {
+  renderPipelineRef.current?.updateControls?.(controls);
+}
+
+export function applyStageQualityTier(tier: StageQualityTier): void {
+  renderPipelineRef.current?.applyQuality?.(tier);
+}
+
+export function getPrewarmPassNodes(): readonly PassNode[] {
+  const handle = renderPipelineRef.current;
+  if (handle === null) return [];
+  const explicit = handle.getPrewarmTargets?.();
+  if (explicit !== undefined && explicit.length > 0) return explicit;
+  return [handle.scenePass];
+}
+
+export function getActivePassCount(): number {
+  return renderPipelineRef.current?.passCount ?? 0;
+}
+
+export function hasActivePostPipeline(): boolean {
+  return renderPipelineRef.current !== null;
 }

@@ -1,238 +1,246 @@
-// Custom WebGL shaders for S1 Holographic Optics command visualization (ADR 0073):
+// Custom TSL materials for S1 Holographic Optics command visualization (ADR 0073):
 // 1. Dual-casing luminous ribbon shader (charcoal optical backing + travelling velocity pulse core).
 // 2. Holographic scanline footprint hull & forward directional feather cone shader.
 // 3. Instanced micro-echelon density constellation pip shader.
 import * as THREE from 'three';
+import { MeshBasicNodeMaterial, type UniformNode } from 'three/webgpu';
+import {
+  abs,
+  attribute,
+  clamp,
+  cos,
+  exp,
+  float,
+  Fn,
+  fract,
+  fwidth,
+  If,
+  instanceColor,
+  length,
+  max,
+  min,
+  mix,
+  positionWorld,
+  pow,
+  select,
+  sin,
+  smoothstep,
+  step,
+  uniform,
+  uv,
+  vec3,
+  vec4,
+} from 'three/tsl';
 
-export interface CommandTimeShaderMaterial extends THREE.ShaderMaterial {
-  uniforms: {
-    uTime: { value: number };
+export interface CommandTimeShaderMaterial extends MeshBasicNodeMaterial {
+  readonly uniforms: {
+    readonly uTime: UniformNode<'float', number>;
   };
 }
 
-export interface CommandRibbonShaderMaterial extends THREE.ShaderMaterial {
-  uniforms: {
-    uTime: { value: number };
+export interface CommandRibbonShaderMaterial extends MeshBasicNodeMaterial {
+  readonly uniforms: {
+    readonly uTime: UniformNode<'float', number>;
     // Sim-time clock (seconds of simulated march): frozen while paused, scaled by game speed.
-    uMarchTime: { value: number };
+    readonly uMarchTime: UniformNode<'float', number>;
   };
 }
 
 export function createCommandRibbonMaterial(): CommandRibbonShaderMaterial {
-  return new THREE.ShaderMaterial({
+  const uTime = uniform(0);
+  const uMarchTime = uniform(0);
+
+  const vUv = attribute('aUv', 'vec2').toVarying('vCmdRibbonUv');
+  const vColor = attribute('aColor', 'vec3').toVarying('vCmdRibbonColor');
+  const vStyle = attribute('aStyle', 'vec3').toVarying('vCmdRibbonStyle');
+
+  const fragmentNode = Fn(() => {
+    const baseAlpha = vStyle.x;
+    const flowSpeed = vStyle.y;
+    const dashMode = vStyle.z;
+
+    const lat = abs(vUv.y);
+    // Hoist all fwidth() calls into uniform control flow before any If / Discard.
+    const edgeAa = max(fwidth(lat).mul(1.4), 0.04);
+    const dotAa = max(fwidth(vUv.x).mul(1.2), 0.02);
+    const dPhase1 = fract(vUv.x.sub(uTime.mul(flowSpeed).mul(0.52)).mul(0.44));
+    const daa = max(fwidth(dPhase1).mul(1.5), 0.03);
+
+    const outerMask = float(1.0).sub(smoothstep(float(1.0).sub(edgeAa), 1.0, lat));
+    outerMask.lessThan(0.02).discard();
+
+    const outCol = vec3(0.0).toVar();
+    const outAlpha = float(0.0).toVar();
+
+    If(dashMode.greaterThan(3.5), () => {
+      // Mode 4: file lane -- thin hairline + rank dots spaced 2 s of march apart.
+      // vUv.x is the shared spine arc, so dots of all files line up into ranks.
+      const period = max(1.0, flowSpeed.mul(2.0));
+      const ph = fract(vUv.x.sub(uMarchTime.mul(flowSpeed)).div(period));
+      const d = min(ph, float(1.0).sub(ph)).mul(period);
+      const dotLong = float(1.0).sub(smoothstep(0.09, float(0.09).add(dotAa), d));
+      const dotLat = float(1.0).sub(smoothstep(0.7, 1.0, lat));
+      const rankDot = dotLong.mul(dotLat);
+      const hair = float(1.0).sub(smoothstep(0.18, 0.4, lat));
+      outCol.assign(mix(vColor, vec3(1.0), rankDot.mul(0.55)));
+      outAlpha.assign(
+        clamp(baseAlpha.mul(outerMask).mul(hair.mul(0.42).add(rankDot.mul(0.95))), 0.0, 1.0),
+      );
+    })
+      .ElseIf(dashMode.greaterThan(2.5), () => {
+        // Mode 3: crisp luminous vanguard highlight stroke (minimal dark casing).
+        const spine = float(1.0).sub(smoothstep(0.0, 0.72, lat));
+        outCol.assign(mix(vColor, vec3(1.0), spine.mul(0.34)));
+        outAlpha.assign(
+          clamp(baseAlpha.mul(outerMask).mul(float(0.65).add(spine.mul(0.45))), 0.0, 1.0),
+        );
+      })
+      .Else(() => {
+        // Travelling kinetic pulse packet + forward chevron modulation along +arc (disabled when flowSpeed == 0).
+        const kinetic = step(0.05, flowSpeed);
+        const pulsePhase = fract(vUv.x.sub(uTime.mul(flowSpeed).mul(1.35)).mul(0.2));
+        const pulseDelta = pulsePhase.sub(0.5);
+        const packet = kinetic.mul(exp(pulseDelta.mul(pulseDelta).negate().mul(28.0)));
+        const chevPhase = fract(vUv.x.sub(lat.mul(0.28)).sub(uTime.mul(flowSpeed)).mul(0.48));
+        const chev = kinetic
+          .mul(smoothstep(0.68, 0.88, chevPhase))
+          .mul(float(1.0).sub(smoothstep(0.88, 1.0, chevPhase)));
+
+        const coreMask = float(1.0).sub(smoothstep(0.34, 0.56, lat));
+        const spine = float(1.0).sub(smoothstep(0.0, 0.4, lat));
+        const coreCol = mix(
+          vColor,
+          vec3(1.0),
+          spine.mul(0.24).add(packet.mul(0.52)).add(chev.mul(0.16)),
+        );
+        const casingCol = mix(vec3(0.025, 0.04, 0.065), vColor.mul(0.22), 0.25);
+
+        // Rewrite inverted smoothstep(0.62 + daa, 0.62 - daa, dPhase1) as 1 - smoothstep(0.62 - daa, 0.62 + daa, dPhase1)
+        // for WGSL validation.
+        const dashMode1 = float(1.0).sub(
+          smoothstep(float(0.62).sub(daa), float(0.62).add(daa), dPhase1),
+        );
+        const dashMode2 = step(fract(vUv.x.mul(1.15)), 0.46);
+        const dashMask = select(
+          dashMode.greaterThan(0.5).and(dashMode.lessThan(1.5)),
+          dashMode1,
+          select(dashMode.greaterThanEqual(1.5), dashMode2, float(1.0)),
+        );
+        dashMask.lessThan(0.04).discard();
+
+        const casingAlpha = select(dashMode.greaterThan(1.5), float(0.0), baseAlpha.mul(0.72));
+        const coreAlpha = baseAlpha.mul(float(0.86).add(packet.mul(0.24)).add(chev.mul(0.1)));
+        outCol.assign(mix(casingCol, coreCol, coreMask));
+        outAlpha.assign(
+          clamp(outerMask.mul(dashMask).mul(mix(casingAlpha, coreAlpha, coreMask)), 0.0, 1.0),
+        );
+      });
+
+    outAlpha.lessThan(0.015).discard();
+    return vec4(outCol, outAlpha);
+  })();
+
+  const mat = new MeshBasicNodeMaterial({
     transparent: true,
     depthWrite: false,
     side: THREE.DoubleSide,
-    uniforms: {
-      uTime: { value: 0 },
-      uMarchTime: { value: 0 },
-    },
-    vertexShader: `
-      attribute vec2 aUv;
-      attribute vec3 aColor;
-      attribute vec3 aStyle;
-      varying vec2 vUv;
-      varying vec3 vColor;
-      varying vec3 vStyle;
-      void main() {
-        vUv = aUv;
-        vColor = aColor;
-        vStyle = aStyle;
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-      }
-    `,
-    fragmentShader: `
-      uniform float uTime;
-      uniform float uMarchTime;
-      varying vec2 vUv;
-      varying vec3 vColor;
-      varying vec3 vStyle;
-      void main() {
-        float baseAlpha = vStyle.x;
-        float flowSpeed = vStyle.y;
-        float dashMode = vStyle.z;
+    fog: false,
+    fragmentNode,
+  });
 
-        float lat = abs(vUv.y);
-        float edgeAa = max(fwidth(lat) * 1.4, 0.04);
-        float outerMask = 1.0 - smoothstep(1.0 - edgeAa, 1.0, lat);
-        if (outerMask < 0.02) discard;
-
-        // Mode 4: file lane — thin hairline + rank dots spaced 2 s of march apart.
-        // vUv.x is the shared spine arc, so dots of all files line up into ranks.
-        if (dashMode > 3.5) {
-          float period = max(1.0, flowSpeed * 2.0);
-          float ph = fract((vUv.x - uMarchTime * flowSpeed) / period);
-          float d = min(ph, 1.0 - ph) * period;
-          float dotAa = max(fwidth(vUv.x) * 1.2, 0.02);
-          float dotLong = 1.0 - smoothstep(0.09, 0.09 + dotAa, d);
-          float dotLat = 1.0 - smoothstep(0.7, 1.0, lat);
-          float rankDot = dotLong * dotLat;
-          float hair = 1.0 - smoothstep(0.18, 0.4, lat);
-          vec3 col = mix(vColor, vec3(1.0), rankDot * 0.55);
-          float a = clamp(baseAlpha * outerMask * (0.42 * hair + 0.95 * rankDot), 0.0, 1.0);
-          if (a < 0.015) discard;
-          gl_FragColor = vec4(col, a);
-          return;
-        }
-
-        // Mode 3: crisp luminous vanguard highlight stroke (minimal dark casing).
-        if (dashMode > 2.5) {
-          float spine = 1.0 - smoothstep(0.0, 0.72, lat);
-          vec3 glowCol = mix(vColor, vec3(1.0), 0.34 * spine);
-          float a = clamp(baseAlpha * outerMask * (0.65 + 0.45 * spine), 0.0, 1.0);
-          if (a < 0.015) discard;
-          gl_FragColor = vec4(glowCol, a);
-          return;
-        }
-
-        // Travelling kinetic pulse packet + forward chevron modulation along +arc (disabled when flowSpeed == 0).
-        float kinetic = step(0.05, flowSpeed);
-        float pulsePhase = fract((vUv.x - uTime * flowSpeed * 1.35) * 0.2);
-        float packet = kinetic * exp(-pow(pulsePhase - 0.5, 2.0) * 28.0);
-        float chevPhase = fract((vUv.x - lat * 0.28 - uTime * flowSpeed) * 0.48);
-        float chev = kinetic * smoothstep(0.68, 0.88, chevPhase) * (1.0 - smoothstep(0.88, 1.0, chevPhase));
-
-        float coreMask = 1.0 - smoothstep(0.34, 0.56, lat);
-        float spine = 1.0 - smoothstep(0.0, 0.4, lat);
-        vec3 coreCol = mix(vColor, vec3(1.0), 0.24 * spine + 0.52 * packet + 0.16 * chev);
-        vec3 casingCol = mix(vec3(0.025, 0.04, 0.065), vColor * 0.22, 0.25);
-
-        float dashMask = 1.0;
-        if (dashMode > 0.5 && dashMode < 1.5) {
-          float dPhase = fract((vUv.x - uTime * flowSpeed * 0.52) * 0.44);
-          float daa = max(fwidth(dPhase) * 1.5, 0.03);
-          dashMask = smoothstep(0.62 + daa, 0.62 - daa, dPhase);
-        } else if (dashMode >= 1.5) {
-          float dPhase = fract(vUv.x * 1.15);
-          dashMask = step(dPhase, 0.46);
-        }
-        if (dashMask < 0.04) discard;
-
-        float casingAlpha = (dashMode > 1.5) ? 0.0 : 0.72 * baseAlpha;
-        float coreAlpha = baseAlpha * (0.86 + 0.24 * packet + 0.1 * chev);
-        vec3 outCol = mix(casingCol, coreCol, coreMask);
-        float outAlpha = clamp(outerMask * dashMask * mix(casingAlpha, coreAlpha, coreMask), 0.0, 1.0);
-        if (outAlpha < 0.015) discard;
-        gl_FragColor = vec4(outCol, outAlpha);
-      }
-    `,
-  }) as CommandRibbonShaderMaterial;
+  return Object.assign(mat, { uniforms: { uTime, uMarchTime } });
 }
 
 export function createCommandHoloFillMaterial(): CommandTimeShaderMaterial {
-  return new THREE.ShaderMaterial({
+  const uTime = uniform(0);
+
+  const vLocal = attribute('aLocal', 'vec2').toVarying('vCmdHoloLocal');
+  const vEdge = attribute('aEdge', 'float').toVarying('vCmdHoloEdge');
+  const vColor = attribute('aColor', 'vec3').toVarying('vCmdHoloColor');
+  const vOpacity = attribute('aOpacity', 'float').toVarying('vCmdHoloOpacity');
+  const vMode = attribute('aMode', 'float').toVarying('vCmdHoloMode');
+
+  const fragmentNode = Fn(() => {
+    const outCol = vec3(0.0).toVar();
+    const outAlpha = float(0.0).toVar();
+
+    If(vMode.lessThan(0.5), () => {
+      // Mode 0: Holographic squad footprint (45-deg scanlines + Fresnel rim + front gradient).
+      const scan = float(0.78).add(
+        sin(positionWorld.x.add(positionWorld.z).mul(11.5).sub(uTime.mul(2.2))).mul(0.22),
+      );
+      const fresnel = smoothstep(0.5, 1.0, clamp(vEdge, 0.0, 1.0));
+      const fwdGrad = float(0.42).add(smoothstep(-1.0, 1.0, vLocal.x).mul(0.58));
+      outCol.assign(mix(vColor, vec3(1.0), fresnel.mul(0.24)));
+      outAlpha.assign(
+        clamp(
+          vOpacity
+            .mul(fwdGrad)
+            .mul(scan)
+            .mul(float(0.34).add(fresnel.mul(0.94))),
+          0.0,
+          0.75,
+        ),
+      );
+    }).Else(() => {
+      // Mode 1: Soft directional forward facing feather cone.
+      const invEdge = clamp(float(1.0).sub(vEdge), 0.0, 1.0);
+      const radFade = select(invEdge.greaterThan(0.0), pow(max(invEdge, 1e-5), 1.45), float(0.0));
+      const angFade = clamp(cos(clamp(vLocal.y, -1.0, 1.0).mul(1.570796)), 0.0, 1.0);
+      const sweep = float(0.8).add(sin(vEdge.mul(9.0).sub(uTime.mul(3.0))).mul(0.2));
+      outCol.assign(mix(vColor, vec3(1.0), float(1.0).sub(vEdge).mul(0.28)));
+      outAlpha.assign(clamp(vOpacity.mul(radFade).mul(angFade).mul(sweep), 0.0, 0.7));
+    });
+
+    outAlpha.lessThan(0.01).discard();
+    return vec4(outCol, outAlpha);
+  })();
+
+  const mat = new MeshBasicNodeMaterial({
     transparent: true,
     depthWrite: false,
     side: THREE.DoubleSide,
-    uniforms: {
-      uTime: { value: 0 },
-    },
-    vertexShader: `
-      attribute vec2 aLocal;
-      attribute float aEdge;
-      attribute vec3 aColor;
-      attribute float aOpacity;
-      attribute float aMode;
-      varying vec2 vWorldXZ;
-      varying vec2 vLocal;
-      varying float vEdge;
-      varying vec3 vColor;
-      varying float vOpacity;
-      varying float vMode;
-      void main() {
-        vLocal = aLocal;
-        vEdge = aEdge;
-        vColor = aColor;
-        vOpacity = aOpacity;
-        vMode = aMode;
-        vec4 wp = modelMatrix * vec4(position, 1.0);
-        vWorldXZ = wp.xz;
-        gl_Position = projectionMatrix * viewMatrix * wp;
-      }
-    `,
-    fragmentShader: `
-      uniform float uTime;
-      varying vec2 vWorldXZ;
-      varying vec2 vLocal;
-      varying float vEdge;
-      varying vec3 vColor;
-      varying float vOpacity;
-      varying float vMode;
-      void main() {
-        if (vMode < 0.5) {
-          // Mode 0: Holographic squad footprint (45-deg scanlines + Fresnel rim + front gradient).
-          float scan = 0.78 + 0.22 * sin((vWorldXZ.x + vWorldXZ.y) * 11.5 - uTime * 2.2);
-          float fresnel = smoothstep(0.5, 1.0, clamp(vEdge, 0.0, 1.0));
-          float fwdGrad = 0.42 + 0.58 * smoothstep(-1.0, 1.0, vLocal.x);
-          vec3 col = mix(vColor, vec3(1.0), fresnel * 0.24);
-          float a = clamp(vOpacity * fwdGrad * scan * (0.34 + 0.94 * fresnel), 0.0, 0.75);
-          if (a < 0.01) discard;
-          gl_FragColor = vec4(col, a);
-          return;
-        }
-        // Mode 1: Soft directional forward facing feather cone.
-        float radFade = pow(clamp(1.0 - vEdge, 0.0, 1.0), 1.45);
-        float angFade = clamp(cos(clamp(vLocal.y, -1.0, 1.0) * 1.570796), 0.0, 1.0);
-        float sweep = 0.8 + 0.2 * sin(vEdge * 9.0 - uTime * 3.0);
-        vec3 col = mix(vColor, vec3(1.0), (1.0 - vEdge) * 0.28);
-        float a = clamp(vOpacity * radFade * angFade * sweep, 0.0, 0.7);
-        if (a < 0.01) discard;
-        gl_FragColor = vec4(col, a);
-      }
-    `,
-  }) as CommandTimeShaderMaterial;
+    fog: false,
+    fragmentNode,
+  });
+
+  return Object.assign(mat, { uniforms: { uTime } });
 }
 
-export function createCommandPipMaterial(): THREE.ShaderMaterial {
-  return new THREE.ShaderMaterial({
+export function createCommandPipMaterial(): MeshBasicNodeMaterial {
+  const vUv = uv().sub(0.5).mul(2.0).toVarying('vCmdPipUv');
+  const vStyle = attribute('aStyle', 'vec2').toVarying('vCmdPipStyle');
+
+  const fragmentNode = Fn((builder) => {
+    const obj = builder.object as { instanceColor?: unknown } | null;
+    const vCol =
+      obj?.instanceColor !== null && obj?.instanceColor !== undefined ? instanceColor : vec3(1.0);
+    const baseAlpha = vStyle.x;
+    const shapeMix = vStyle.y;
+    const dCirc = length(vUv);
+    const dDiam = abs(vUv.x).add(abs(vUv.y));
+    const dSq = max(abs(vUv.x), abs(vUv.y)).mul(0.82).add(dDiam.mul(0.18));
+    const tDiam = clamp(shapeMix, 0.0, 1.0);
+    const tSq = clamp(shapeMix.sub(1.0), 0.0, 1.0);
+    const d = mix(mix(dCirc, dDiam, tDiam), dSq, tSq);
+    const aa = max(fwidth(d).mul(1.4), 0.05);
+    const outerMask = float(1.0).sub(smoothstep(float(1.0).sub(aa), 1.0, d));
+    outerMask.lessThan(0.02).discard();
+
+    const coreMask = float(1.0).sub(smoothstep(0.42, 0.66, d));
+    const coreCol = mix(vCol, vec3(1.0), 0.35);
+    const casingCol = vec3(0.025, 0.04, 0.065);
+    const outCol = mix(casingCol, coreCol, coreMask);
+    const a = outerMask.mul(mix(baseAlpha.mul(0.75), baseAlpha, coreMask));
+    a.lessThan(0.02).discard();
+    return vec4(outCol, a);
+  })();
+
+  return new MeshBasicNodeMaterial({
     transparent: true,
     depthWrite: false,
     side: THREE.DoubleSide,
-    uniforms: {},
-    vertexShader: `
-      attribute vec2 aStyle;
-      varying vec2 vUv;
-      varying vec3 vCol;
-      varying vec2 vStyle;
-      void main() {
-        vUv = (uv - 0.5) * 2.0;
-        vStyle = aStyle;
-        vCol = vec3(1.0);
-        #ifdef USE_INSTANCING_COLOR
-          vCol = instanceColor;
-        #endif
-        vec4 mvPos = vec4(position, 1.0);
-        #ifdef USE_INSTANCING
-          mvPos = instanceMatrix * mvPos;
-        #endif
-        gl_Position = projectionMatrix * modelViewMatrix * mvPos;
-      }
-    `,
-    fragmentShader: `
-      varying vec2 vUv;
-      varying vec3 vCol;
-      varying vec2 vStyle;
-      void main() {
-        float baseAlpha = vStyle.x;
-        float shapeMix = vStyle.y;
-        float dCirc = length(vUv);
-        float dDiam = abs(vUv.x) + abs(vUv.y);
-        float dSq = max(abs(vUv.x), abs(vUv.y)) * 0.82 + dDiam * 0.18;
-        float tDiam = clamp(shapeMix, 0.0, 1.0);
-        float tSq = clamp(shapeMix - 1.0, 0.0, 1.0);
-        float d = mix(mix(dCirc, dDiam, tDiam), dSq, tSq);
-        float aa = max(fwidth(d) * 1.4, 0.05);
-        float outerMask = 1.0 - smoothstep(1.0 - aa, 1.0, d);
-        if (outerMask < 0.02) discard;
-
-        float coreMask = 1.0 - smoothstep(0.42, 0.66, d);
-        vec3 coreCol = mix(vCol, vec3(1.0), 0.35);
-        vec3 casingCol = vec3(0.025, 0.04, 0.065);
-        vec3 outCol = mix(casingCol, coreCol, coreMask);
-        float a = outerMask * mix(0.75 * baseAlpha, baseAlpha, coreMask);
-        if (a < 0.02) discard;
-        gl_FragColor = vec4(outCol, a);
-      }
-    `,
+    fog: false,
+    fragmentNode,
   });
 }

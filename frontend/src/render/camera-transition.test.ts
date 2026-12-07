@@ -1,24 +1,37 @@
-import type { EffectComposer } from 'postprocessing';
 import * as THREE from 'three';
+import { MeshBasicNodeMaterial, type Node, type PassNode, type RenderPipeline } from 'three/webgpu';
+import { output, vec4 } from 'three/tsl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SPECTATE_PITCH_DEG } from '../client/camera-math';
 import { cameraTransitionState, writeCameraTransitionState } from './camera-transition';
-import { createFogUniforms, GLSL_FOG, injectFog } from './shaders';
+import { createCoverUniforms, ftdCoverApply } from './cover-uniforms';
+import { applyFtdFog, createFogUniforms, FtdStandardNodeMaterial } from './shaders';
 import {
   activeSceneCameraRef,
-  effectComposerRef,
   getSceneCameras,
-  setEffectComposer,
+  renderPipelineRef,
+  setRenderPipeline,
   syncActiveSceneCamera,
+  type StagePipelineHandle,
 } from './composer-ref';
 
-function makeComposerMock(): {
-  composer: EffectComposer;
-  setMainCamera: ReturnType<typeof vi.fn<(camera: THREE.Camera) => void>>;
+function makePipelineMock(): {
+  handle: StagePipelineHandle;
+  scenePass: PassNode;
+  setCamera: ReturnType<typeof vi.fn<(camera: THREE.Camera) => void>>;
 } {
-  const setMainCamera = vi.fn<(camera: THREE.Camera) => void>();
-  const composer = { setMainCamera } as unknown as EffectComposer;
-  return { composer, setMainCamera };
+  const setCamera = vi.fn<(camera: THREE.Camera) => void>();
+  const scenePass = {
+    camera: new THREE.PerspectiveCamera(),
+    renderTarget: new THREE.RenderTarget(8, 8),
+  } as unknown as PassNode;
+  const handle: StagePipelineHandle = {
+    pipeline: {} as unknown as RenderPipeline,
+    scenePass,
+    passCount: 3,
+    setCamera,
+  };
+  return { handle, scenePass, setCamera };
 }
 
 describe('getSceneCameras', () => {
@@ -43,70 +56,75 @@ describe('getSceneCameras', () => {
   });
 });
 
-describe('syncActiveSceneCamera and setEffectComposer', () => {
+describe('syncActiveSceneCamera and setRenderPipeline', () => {
   beforeEach(() => {
-    setEffectComposer(null);
+    setRenderPipeline(null);
     activeSceneCameraRef.current = null;
   });
 
   afterEach(() => {
-    setEffectComposer(null);
+    setRenderPipeline(null);
     activeSceneCameraRef.current = null;
   });
 
-  it('stores activeSceneCameraRef before composer mounts and syncs once on setEffectComposer', () => {
+  it('stores activeSceneCameraRef before pipeline mounts and syncs once on setRenderPipeline', () => {
     const camA = new THREE.PerspectiveCamera();
-    const { composer, setMainCamera } = makeComposerMock();
+    const { handle, scenePass, setCamera } = makePipelineMock();
 
     syncActiveSceneCamera(camA);
     expect(activeSceneCameraRef.current).toBe(camA);
-    expect(effectComposerRef.current).toBeNull();
-    expect(setMainCamera).not.toHaveBeenCalled();
+    expect(renderPipelineRef.current).toBeNull();
+    expect(setCamera).not.toHaveBeenCalled();
 
-    setEffectComposer(composer);
-    expect(effectComposerRef.current).toBe(composer);
-    expect(setMainCamera).toHaveBeenCalledTimes(1);
-    expect(setMainCamera).toHaveBeenCalledWith(camA);
+    setRenderPipeline(handle);
+    expect(renderPipelineRef.current).toBe(handle);
+    expect(scenePass.camera).toBe(camA);
+    expect(setCamera).toHaveBeenCalledTimes(1);
+    expect(setCamera).toHaveBeenCalledWith(camA);
+    scenePass.renderTarget.dispose();
   });
 
   it('skips redundant sync for the same camera and immediately syncs a new camera', () => {
     const camA = new THREE.PerspectiveCamera();
     const camB = new THREE.OrthographicCamera();
-    const { composer, setMainCamera } = makeComposerMock();
+    const { handle, scenePass, setCamera } = makePipelineMock();
 
     syncActiveSceneCamera(camA);
-    setEffectComposer(undefined);
-    expect(effectComposerRef.current).toBeNull();
+    setRenderPipeline(undefined);
+    expect(renderPipelineRef.current).toBeNull();
 
-    setEffectComposer(composer);
-    expect(setMainCamera).toHaveBeenCalledTimes(1);
+    setRenderPipeline(handle);
+    expect(setCamera).toHaveBeenCalledTimes(1);
 
     syncActiveSceneCamera(camA);
-    expect(setMainCamera).toHaveBeenCalledTimes(1);
+    expect(setCamera).toHaveBeenCalledTimes(1);
 
     syncActiveSceneCamera(camB);
     expect(activeSceneCameraRef.current).toBe(camB);
-    expect(setMainCamera).toHaveBeenCalledTimes(2);
-    expect(setMainCamera).toHaveBeenLastCalledWith(camB);
+    expect(scenePass.camera).toBe(camB);
+    expect(setCamera).toHaveBeenCalledTimes(2);
+    expect(setCamera).toHaveBeenLastCalledWith(camB);
+    scenePass.renderTarget.dispose();
   });
 
-  it('clears sync cache when setEffectComposer(null) is called so re-attaching syncs again', () => {
+  it('clears sync cache when setRenderPipeline(null) is called so re-attaching syncs again', () => {
     const camA = new THREE.PerspectiveCamera();
-    const { composer, setMainCamera } = makeComposerMock();
+    const { handle, scenePass, setCamera } = makePipelineMock();
 
     syncActiveSceneCamera(camA);
-    setEffectComposer(undefined);
-    expect(effectComposerRef.current).toBeNull();
+    setRenderPipeline(undefined);
+    expect(renderPipelineRef.current).toBeNull();
 
-    setEffectComposer(composer);
-    expect(setMainCamera).toHaveBeenCalledTimes(1);
+    setRenderPipeline(handle);
+    expect(setCamera).toHaveBeenCalledTimes(1);
 
-    setEffectComposer(null);
-    expect(effectComposerRef.current).toBeNull();
+    setRenderPipeline(null);
+    expect(renderPipelineRef.current).toBeNull();
 
-    setEffectComposer(composer);
-    expect(setMainCamera).toHaveBeenCalledTimes(2);
-    expect(setMainCamera).toHaveBeenLastCalledWith(camA);
+    setRenderPipeline(handle);
+    expect(setCamera).toHaveBeenCalledTimes(2);
+    expect(setCamera).toHaveBeenLastCalledWith(camA);
+    scenePass.renderTarget.dispose();
   });
 });
 
@@ -127,22 +145,62 @@ describe('writeCameraTransitionState', () => {
   });
 });
 
-describe('fog extra-distance compensation', () => {
-  it('initializes uFtdFogExtraDist to 0 and subtracts it in GLSL_FOG', () => {
+describe('TSL fog & cover uniform foundations', () => {
+  it('initializes FogUniforms with uFtdFogExtraDist = 0 and a non-null placeholder texture node', () => {
     const fog = createFogUniforms();
     expect(fog.uFtdFogExtraDist.value).toBe(0);
-    expect(GLSL_FOG).toContain('uniform float uFtdFogExtraDist;');
-    expect(GLSL_FOG).toContain('float effDist = max(0.0, vDist - uFtdFogExtraDist);');
-    expect(GLSL_FOG).toContain('float fogSeen = smoothstep(');
-    expect(GLSL_FOG).toContain('float fogUnexp = smoothstep(');
-    expect(GLSL_FOG).toContain('float outDist = length(max(vec2(0.0) - worldXZ');
-    expect(GLSL_FOG).toContain('vec3 unexpTarget = mix(color, unexpCol, unexpAlpha);');
+    expect(fog.uFtdFogHazeAmt.value).toBe(1);
+    expect(fog.uFtdFogMap.value).toBeNull();
+    expect(fog.uFtdFogMap.node.value).toBeInstanceOf(THREE.DataTexture);
+
+    const liveTex = new THREE.DataTexture(new Uint8Array(16), 2, 2);
+    fog.uFtdFogMap.value = liveTex;
+    expect(fog.uFtdFogMap.value).toBe(liveTex);
+    expect(fog.uFtdFogMap.node.value).toBe(liveTex);
+
+    fog.uFtdFogMap.value = null;
+    expect(fog.uFtdFogMap.value).toBeNull();
+    expect(fog.uFtdFogMap.node.value).toBeInstanceOf(THREE.DataTexture);
+    liveTex.dispose();
   });
 
-  it('injectFog chains customProgramCacheKey instead of overwriting existing keys', () => {
-    const mat = new THREE.MeshBasicMaterial();
-    mat.customProgramCacheKey = () => 'custom-base-key';
-    injectFog(mat, createFogUniforms());
-    expect(mat.customProgramCacheKey()).toBe('custom-base-key|ftdFog');
+  it('initializes CoverUniforms with a non-null RedFormat placeholder and builds ftdCoverApply', () => {
+    const cover = createCoverUniforms();
+    expect(cover.uFtdCoverOn.value).toBe(0);
+    expect(cover.uFtdCoverMap.value).toBeNull();
+    expect(cover.uFtdCoverMap.node.value).toBeInstanceOf(THREE.DataTexture);
+
+    const liveTex = new THREE.DataTexture(new Uint8Array(4), 2, 2, THREE.RedFormat);
+    cover.uFtdCoverMap.value = liveTex;
+    expect(cover.uFtdCoverMap.node.value).toBe(liveTex);
+    cover.uFtdCoverMap.value = null;
+    expect(cover.uFtdCoverMap.node.value).toBeInstanceOf(THREE.DataTexture);
+
+    const out = ftdCoverApply(output.rgb, vec4(0).xy, cover);
+    expect(out).toBeDefined();
+    liveTex.dispose();
+  });
+
+  it('applyFtdFog attaches outputNode and chains existing outputNode without overwriting', () => {
+    const fog = createFogUniforms();
+    const mat = new MeshBasicNodeMaterial();
+    applyFtdFog(mat, fog);
+    const firstOutput = mat.outputNode;
+    expect(firstOutput).not.toBeNull();
+
+    applyFtdFog(mat, fog);
+    expect(mat.outputNode).not.toBe(firstOutput);
+    mat.dispose();
+  });
+
+  it('FtdStandardNodeMaterial stores preFogOutput and skipAutoInstanceColor cleanly', () => {
+    const preFog = (lit: Node<'vec4'>) => lit;
+    const mat = new FtdStandardNodeMaterial({
+      preFogOutput: preFog,
+      skipAutoInstanceColor: true,
+    });
+    expect(mat.preFogOutput).toBe(preFog);
+    expect(mat.skipAutoInstanceColor).toBe(true);
+    mat.dispose();
   });
 });

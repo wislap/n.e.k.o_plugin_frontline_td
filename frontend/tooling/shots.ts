@@ -24,7 +24,7 @@ const WIDTH = 1920;
 const HEIGHT = 1080;
 const READY_TIMEOUT_MS = 120_000;
 // Wait for a fixed number of rendered frames after the snapshot pin:
-// the frame count both converges temporal effects (N8AO accumulation)
+// the frame count both converges temporal effects (TRAA / GTAO accumulation)
 // and makes the captured state identical between runs regardless of
 // host speed or renderer (SwiftShader vs GPU).
 const SETTLE_FRAMES = 60;

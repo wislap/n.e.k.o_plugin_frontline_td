@@ -25,12 +25,24 @@ import type { PanTracker } from '../input/pan';
 import { installPointer } from '../input/pointer';
 import { prewarmBattleGroupAsync } from './battle-prewarm';
 import { CameraRig } from './camera/CameraRig';
-import { activeSceneCameraRef, effectComposerRef, getSceneCameras } from './composer-ref';
+import {
+  activeSceneCameraRef,
+  getSceneCameras,
+  hasActivePostPipeline,
+  renderPipelineRef,
+} from './composer-ref';
 import { installGpuInstrumentation, type GpuInstrumentation } from './gpu-instrument';
 import { createCoverUniforms } from './cover-uniforms';
 import { OVERLAY_Y } from './overlay-elevation';
 import type { SceneContext, SceneLayerDef } from './scene';
 import { createFogUniforms } from './shaders';
+import {
+  getRendererDeviceLabel,
+  isWebGPURenderer,
+  readRendererPerfSnapshot,
+  subscribeRendererLoss,
+  type StageRenderer,
+} from './stage-renderer';
 import { makeDispatch } from './input-dispatch';
 import { markStageBattleCompiled } from './stage-transition-state';
 import { isSoftwareRenderer, SceneLighting, ThemeBackground, VISUAL } from './theme/index';
@@ -101,36 +113,32 @@ export function CaptureProbe() {
 const PERF_WINDOW_MS = 500;
 
 function publishPerfStats(
-  gl: THREE.WebGLRenderer,
+  gl: StageRenderer,
   instr: GpuInstrumentation | null,
   frames: number,
   ms: number,
 ): void {
-  const info = gl.info;
+  const perf = instr !== null ? instr.readPerfSnapshot() : readRendererPerfSnapshot(gl);
   const frameMs = ms / frames;
   const fps = ms > 0 ? Math.round((frames * 1000) / ms) : 0;
   useUiStore.getState().setRenderStats({
     fps,
     frameMs,
-    drawCalls: info.render.calls,
-    triangles: info.render.triangles,
-    lines: info.render.lines,
-    points: info.render.points,
-    programs: info.programs?.length ?? 0,
-    geometries: info.memory.geometries,
-    textures: info.memory.textures,
+    drawCalls: perf.drawCalls,
+    triangles: perf.triangles,
+    lines: gl.info.render.lines,
+    points: gl.info.render.points,
+    programs: perf.programs,
+    geometries: perf.geometries,
+    textures: perf.textures,
   });
   if (instr !== null) {
-    const ctx = gl.getContext();
-    const dbg = ctx.getExtension('WEBGL_debug_renderer_info');
-    const rendererName = String(ctx.getParameter(dbg?.UNMASKED_RENDERER_WEBGL ?? ctx.RENDERER));
-    const buffer = gl.getDrawingBufferSize(new THREE.Vector2());
     const snap = instr.profiler.snapshot();
     useUiStore.getState().setGpuStats({
       available: snap.available,
-      renderer: rendererName,
-      bufferWidth: buffer.x,
-      bufferHeight: buffer.y,
+      renderer: getRendererDeviceLabel(gl),
+      bufferWidth: perf.drawingBufferWidth,
+      bufferHeight: perf.drawingBufferHeight,
       dpr: gl.getPixelRatio(),
       totalMs: snap.totalMs,
       labels: snap.labels.map((l) => ({ label: l.label, ms: l.ms, calls: l.calls })),
@@ -145,7 +153,7 @@ export function PerfProbe() {
   const acc = useRef({ initialized: false, frames: 0, ms: 0 });
   const instr = useRef<GpuInstrumentation | null>(null);
   useEffect(() => {
-    const installed = installGpuInstrumentation(gl, () => effectComposerRef.current, scene, {
+    const installed = installGpuInstrumentation(gl, () => renderPipelineRef.current, scene, {
       perObject: useUiStore.getState().gpuPerObject,
     });
     instr.current = installed;
@@ -160,14 +168,14 @@ export function PerfProbe() {
     instr.current?.setPerObject(gpuPerObject);
   }, [gpuPerObject]);
   // Frame begin runs before every other subscriber; frame end runs after
-  // EffectComposer's render (priority 1) so gl.info covers the whole frame.
+  // RenderPipeline's render (priority 1) so gl.info covers the whole frame.
   // Because any positive-priority subscriber disables R3F's built-in render,
-  // explicitly render when EffectComposer is absent (software WebGL fallback).
+  // explicitly render when no post pipeline is active (software fallback).
   useFrame(() => {
     instr.current?.beginFrame();
   }, -1000);
   useFrame((state, delta) => {
-    if (effectComposerRef.current === null) {
+    if (!hasActivePostPipeline()) {
       state.gl.render(state.scene, activeSceneCameraRef.current ?? state.camera);
     }
     instr.current?.endFrame();
@@ -308,9 +316,9 @@ function MoveMarker({ ctx }: { ctx: SceneContext }) {
   );
 }
 
-// Handles WebGL context loss/restoration on the active R3F canvas:
-// prevents default browser abandonment, pauses a running match on loss,
-// and triggers a clean Canvas remount once the context is restored.
+// Handles WebGPU device loss and WebGL context loss/restoration on the active
+// R3F canvas: pauses a running match on loss and triggers a clean Canvas remount
+// once restored or manually rebuilt.
 export function ContextLossBridge({
   client,
   onLost,
@@ -322,22 +330,37 @@ export function ContextLossBridge({
 }) {
   const gl = useThree((s) => s.gl);
   useEffect(() => {
-    const el = gl.domElement;
-    const handleLost = (event: Event): void => {
-      event.preventDefault();
-      if (client.isRunning() && useRuntimeStore.getState().stats?.paused === false) {
-        client.setSpeedIndex(0);
+    const unsubLoss = subscribeRendererLoss(gl, {
+      onLost: () => {
+        if (client.isRunning() && useRuntimeStore.getState().stats?.paused === false) {
+          client.setSpeedIndex(0);
+        }
+        onLost();
+      },
+      onRestored: () => {
+        onRestored();
+      },
+    });
+    const triggerLoss = (): void => {
+      const renderer: StageRenderer = gl;
+      if (isWebGPURenderer(renderer)) {
+        renderer.onDeviceLost({
+          api: 'WebGPU',
+          message: 'Simulated WebGPU device loss',
+          reason: null,
+          originalEvent: null,
+        });
+        return;
       }
-      onLost();
+      gl.domElement.dispatchEvent(new Event('webglcontextlost', { cancelable: true }));
     };
-    const handleRestored = (): void => {
-      onRestored();
-    };
-    el.addEventListener('webglcontextlost', handleLost);
-    el.addEventListener('webglcontextrestored', handleRestored);
+    const globalTarget = globalThis as { __ftdTriggerRendererLoss?: () => void };
+    globalTarget.__ftdTriggerRendererLoss = triggerLoss;
     return () => {
-      el.removeEventListener('webglcontextlost', handleLost);
-      el.removeEventListener('webglcontextrestored', handleRestored);
+      if (globalTarget.__ftdTriggerRendererLoss === triggerLoss) {
+        delete globalTarget.__ftdTriggerRendererLoss;
+      }
+      unsubLoss();
     };
   }, [gl, client, onLost, onRestored]);
   return null;
@@ -361,7 +384,7 @@ export function BattleSceneContent({
   const gl = useThree((s) => s.gl);
   const shadowToggle = useUiStore((s) => s.renderCost.shadows);
   const runtimeError = useRuntimeStore((s) => s.error);
-  const software = useMemo(() => !isCaptureMode() && isSoftwareRenderer(gl.getContext()), [gl]);
+  const software = useMemo(() => !isCaptureMode() && isSoftwareRenderer(gl), [gl]);
   const battleGroupRef = useRef<THREE.Group>(null);
   const router = useIntentRouter();
   const pointerCancelRef = useRef<(() => void) | null>(null);
@@ -518,7 +541,15 @@ export function BattleSceneContent({
   // Kick off early async compile as soon as TerrainMesh (index 0) mounts so
   // ANGLE's background shader compiler starts immediately while lighter layers mount.
   useEffect(() => {
-    if (!ready || visible || isCaptureMode() || activeLayerCount !== 1 || contextLost) {
+    if (
+      !ready ||
+      visible ||
+      isCaptureMode() ||
+      activeLayerCount !== 1 ||
+      contextLost ||
+      software ||
+      isWebGPURenderer(gl)
+    ) {
       return;
     }
     const group = battleGroupRef.current;

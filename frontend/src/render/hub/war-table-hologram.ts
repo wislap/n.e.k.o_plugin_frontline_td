@@ -40,7 +40,10 @@ import {
   createProjectionBeamMaterial,
   createRisingMotesSystem,
   createTerrainHoloShaderMaterial,
+  getUniformTexture,
   setUniformFloat,
+  setUniformTexture,
+  setUniformVec2,
 } from './war-table-hologram-shaders';
 
 export interface WarTableHologramSystem {
@@ -111,12 +114,8 @@ export function createWarTableHologramSystem(software: boolean): WarTableHologra
 
   const terrainMat = createTerrainHoloShaderMaterial();
   const waterMat = createHoloWaterShaderMaterial();
-  const terrainPlaceholder = (
-    terrainMat.uniforms['uSurfaceTex'] as { value: THREE.DataTexture } | undefined
-  )?.value;
-  const waterPlaceholder = (
-    waterMat.uniforms['uSurfaceTex'] as { value: THREE.DataTexture } | undefined
-  )?.value;
+  const terrainPlaceholder = getUniformTexture(terrainMat, 'uSurfaceTex');
+  const waterPlaceholder = getUniformTexture(waterMat, 'uSurfaceTex');
   if (terrainPlaceholder !== undefined) staticDisposables.push(terrainPlaceholder);
   if (waterPlaceholder !== undefined) staticDisposables.push(waterPlaceholder);
 
@@ -273,10 +272,8 @@ export function createWarTableHologramSystem(software: boolean): WarTableHologra
     lastCellToLocal = layout.cellToLocal;
     sectorGroup.position.y = layout.baseY;
 
-    const uSurfT = terrainMat.uniforms['uSurfaceTex'] as { value: THREE.DataTexture } | undefined;
-    if (uSurfT !== undefined) uSurfT.value = diorama.surfaceTex;
-    const uSurfW = waterMat.uniforms['uSurfaceTex'] as { value: THREE.DataTexture } | undefined;
-    if (uSurfW !== undefined) uSurfW.value = diorama.surfaceTex;
+    setUniformTexture(terrainMat, 'uSurfaceTex', diorama.surfaceTex);
+    setUniformTexture(waterMat, 'uSurfaceTex', diorama.surfaceTex);
     sectorDisposables.push(diorama.terrainGeo, diorama.surfaceTex);
 
     const terrainMesh = new THREE.Mesh(diorama.terrainGeo, terrainMat);
@@ -370,8 +367,7 @@ export function createWarTableHologramSystem(software: boolean): WarTableHologra
         ? layout.cellToLocal(hqMarker.x, hqMarker.y)
         : ([-0.5, 0.07, 0.3] as const);
 
-    const uHq = terrainMat.uniforms['uHqLocal'] as { value: THREE.Vector2 } | undefined;
-    if (uHq !== undefined) uHq.value.set(hqLocal[0], hqLocal[2]);
+    setUniformVec2(terrainMat, 'uHqLocal', hqLocal[0], hqLocal[2]);
 
     const built = buildSectorLandmarks(
       sectorGroup,
@@ -455,7 +451,6 @@ export function createWarTableHologramSystem(software: boolean): WarTableHologra
   const setFocusedPoi = (poiId: string | null): void => {
     if (poiId === lastFocusedPoiId) return;
     lastFocusedPoiId = poiId;
-    const uFocus = terrainMat.uniforms['uFocusLocal'] as { value: THREE.Vector2 } | undefined;
     for (const [id, entry] of poiAnchorMap.entries()) {
       entry.stemMat.opacity = id === poiId ? 0.92 : 0.42;
     }
@@ -465,7 +460,7 @@ export function createWarTableHologramSystem(software: boolean): WarTableHologra
       focusRingMesh.visible = false;
       return;
     }
-    if (uFocus !== undefined) uFocus.value.set(target.localX, target.localZ);
+    setUniformVec2(terrainMat, 'uFocusLocal', target.localX, target.localZ);
     setUniformFloat(terrainMat, 'uFocusStrength', 1);
     focusRingMesh.position.set(target.localX, target.anchorLocalY - 0.12, target.localZ);
     focusRingMesh.visible = true;

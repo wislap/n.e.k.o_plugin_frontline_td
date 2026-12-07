@@ -1,17 +1,25 @@
 // Cached battle sky PMREM environment texture per renderer + palette:
 // avoids synchronous PMREMGenerator.fromScene stalls at deploy midpoint and
 // lets battle-prewarm share the exact environment texture instance as
-// SceneLighting so WebGLPrograms cache keys match 100%.
+// SceneLighting so shader/pipeline cache keys match 100%.
 import * as THREE from 'three';
+import { MeshBasicNodeMaterial } from 'three/webgpu';
+import { max, min, mix, normalize, positionGeometry, pow, select, uniform } from 'three/tsl';
+import {
+  generatePmremFromScene,
+  subscribeRendererLoss,
+  type StagePmremRenderTarget,
+  type StageRenderer,
+} from '../stage-renderer';
 import type { RenderVisual } from './visual';
 
 interface CachedBattleEnv {
   readonly key: string;
-  readonly rt: THREE.WebGLRenderTarget;
+  readonly rt: StagePmremRenderTarget;
 }
 
-const envCacheByRenderer = new WeakMap<THREE.WebGLRenderer, CachedBattleEnv>();
-const contextLossBound = new WeakSet<THREE.WebGLRenderer>();
+const envCacheByRenderer = new WeakMap<StageRenderer, CachedBattleEnv>();
+const contextLossBound = new WeakSet<StageRenderer>();
 
 function themeEnvKey(theme: RenderVisual): string {
   return `${theme.background.top}|${theme.background.horizon}|${theme.background.bottom}`;
@@ -22,34 +30,27 @@ function buildBattleSkyEnvScene(theme: RenderVisual): {
   dispose: () => void;
 } {
   const geo = new THREE.SphereGeometry(50, 32, 16);
-  const mat = new THREE.ShaderMaterial({
+  const uTop = uniform(new THREE.Color(theme.background.top));
+  const uHorizon = uniform(new THREE.Color(theme.background.horizon));
+  const uBottom = uniform(new THREE.Color(theme.background.bottom));
+
+  const dir = normalize(positionGeometry).toVarying('vBattleSkyDir');
+  const h = dir.y;
+  // Clamp base of pow strictly > 0 so eager select() evaluation never produces NaN in WGSL.
+  const upperT = pow(max(min(h.mul(1.6), 1.0), 1e-5), 0.7);
+  const lowerT = min(h.negate().mul(2.5), 1.0);
+  const col = select(
+    h.greaterThan(0.0),
+    mix(uHorizon, uTop, upperT),
+    mix(uHorizon, uBottom, lowerT),
+  );
+
+  const mat = new MeshBasicNodeMaterial({
     side: THREE.BackSide,
-    uniforms: {
-      uTop: { value: new THREE.Color(theme.background.top) },
-      uHorizon: { value: new THREE.Color(theme.background.horizon) },
-      uBottom: { value: new THREE.Color(theme.background.bottom) },
-    },
-    vertexShader: `
-      varying vec3 vDir;
-      void main() {
-        vDir = normalize(position);
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-      }
-    `,
-    fragmentShader: `
-      uniform vec3 uTop;
-      uniform vec3 uHorizon;
-      uniform vec3 uBottom;
-      varying vec3 vDir;
-      void main() {
-        float h = vDir.y;
-        vec3 col = h > 0.0
-          ? mix(uHorizon, uTop, pow(min(h * 1.6, 1.0), 0.7))
-          : mix(uHorizon, uBottom, min(-h * 2.5, 1.0));
-        gl_FragColor = vec4(col, 1.0);
-      }
-    `,
+    fog: false,
+    colorNode: col,
   });
+
   const scene = new THREE.Scene();
   scene.add(new THREE.Mesh(geo, mat));
   return {
@@ -62,9 +63,9 @@ function buildBattleSkyEnvScene(theme: RenderVisual): {
 }
 
 export function getBattleSkyEnvTexture(
-  gl: THREE.WebGLRenderer,
+  gl: StageRenderer,
   theme: RenderVisual,
-): THREE.Texture {
+): THREE.Texture | null {
   const key = themeEnvKey(theme);
   const existing = envCacheByRenderer.get(gl);
   if (existing !== undefined) {
@@ -76,28 +77,24 @@ export function getBattleSkyEnvTexture(
   }
 
   const sky = buildBattleSkyEnvScene(theme);
-  const pmrem = new THREE.PMREMGenerator(gl);
-  const rt = pmrem.fromScene(sky.scene, 0.06);
-  pmrem.dispose();
+  const rt = generatePmremFromScene(gl, sky.scene, 0.06);
   sky.dispose();
+  if (rt === null) {
+    return null;
+  }
   envCacheByRenderer.set(gl, { key, rt });
 
   if (!contextLossBound.has(gl)) {
     contextLossBound.add(gl);
-    const canvas = gl.domElement as HTMLCanvasElement | null | undefined;
-    if (canvas !== null && canvas !== undefined) {
-      canvas.addEventListener(
-        'webglcontextlost',
-        () => {
-          const cached = envCacheByRenderer.get(gl);
-          if (cached !== undefined) {
-            cached.rt.dispose();
-            envCacheByRenderer.delete(gl);
-          }
-        },
-        { once: true },
-      );
-    }
+    subscribeRendererLoss(gl, {
+      onLost: () => {
+        const cached = envCacheByRenderer.get(gl);
+        if (cached !== undefined) {
+          cached.rt.dispose();
+          envCacheByRenderer.delete(gl);
+        }
+      },
+    });
   }
 
   return rt.texture;

@@ -12,6 +12,11 @@ import { useHubStageStore } from '../../client/hub-stage-store';
 import { useOverlayStore } from '../../client/overlay-store';
 import { usePreloadStore } from '../../client/preload-store';
 import { isSoftwareRenderer } from '../theme/software-gl';
+import {
+  freezeLightsShadowAutoUpdate,
+  requestShadowRefresh,
+  setLightsShadowRefresh,
+} from '../stage-renderer';
 import { useGpuResource } from '../use-gpu-resource';
 import {
   buildBridgeConsole,
@@ -69,7 +74,7 @@ const C = {
   aftCenter: '#a8d2ff',
   aftWarm: '#ffc57a',
 } as const;
-const HEMI_ARGS: [string, string, number] = ['#6080b0', '#242b38', 0.72];
+const HEMI_ARGS: [string, string, number] = ['#6c8ec0', '#273040', 0.82];
 const BRIDGE_LIGHTS: readonly (readonly [
   readonly [number, number, number],
   number,
@@ -77,14 +82,14 @@ const BRIDGE_LIGHTS: readonly (readonly [
   number,
   string,
 ])[] = [
-  [[WAR_TABLE_CENTER[0], 1.56, WAR_TABLE_CENTER[2]], 0.68, 5.8, 1.6, C.holo],
-  [[WAR_TABLE_CENTER[0] - 2.2, 1.85, WAR_TABLE_CENTER[2] + 2.1], 0.55, 6.2, 1.7, C.sun],
-  [[-6.8, 2.7, -1.1], 0.88, 9.5, 2, C.foundry],
-  [[6.8, 2.7, -1.1], 0.82, 9.5, 2, C.academy],
-  [[-6.8, 2.9, 4.8], 0.85, 8.5, 2, C.wardrobe],
-  [[0, 3.9, 6.2], 1.15, 15, 1.5, C.aftCenter],
-  [[-6.8, 3.2, 6.5], 0.9, 12, 1.5, C.aftWarm],
-  [[6.8, 3.2, 6.5], 0.9, 12, 1.5, C.aftWarm],
+  [[WAR_TABLE_CENTER[0], 1.56, WAR_TABLE_CENTER[2]], 0.75, 6.0, 1.6, C.holo],
+  [[WAR_TABLE_CENTER[0] - 2.2, 1.85, WAR_TABLE_CENTER[2] + 2.1], 0.62, 6.4, 1.7, C.sun],
+  [[-6.8, 2.7, -1.1], 0.95, 9.8, 2, C.foundry],
+  [[6.8, 2.7, -1.1], 0.9, 9.8, 2, C.academy],
+  [[-6.8, 2.9, 4.8], 0.92, 8.8, 2, C.wardrobe],
+  [[0, 3.9, 6.2], 1.2, 15, 1.5, C.aftCenter],
+  [[-6.8, 3.2, 6.5], 0.95, 12, 1.5, C.aftWarm],
+  [[6.8, 3.2, 6.5], 0.95, 12, 1.5, C.aftWarm],
 ];
 
 const makePillarMat = (color: string, active: boolean): THREE.MeshStandardMaterial =>
@@ -173,11 +178,11 @@ export function HubCommandRoom({
     params?: Readonly<Record<string, string | number>>,
   ) => string;
   const gl = useThree((s) => s.gl);
-  const scene = useThree((s) => s.scene);
   const size = useThree((s) => s.size);
   const cameraRef = useRef<THREE.Camera | null>(null);
+  const dirLightRef = useRef<THREE.DirectionalLight | null>(null);
   const lastFrameSecRef = useRef<number | null>(null);
-  const software = useMemo(() => !isCaptureMode() && isSoftwareRenderer(gl.getContext()), [gl]);
+  const software = useMemo(() => !isCaptureMode() && isSoftwareRenderer(gl), [gl]);
 
   const vista = useMemo(() => createOrbitalSpaceVista(software), [software]);
   const bridgeShell = useMemo(
@@ -425,6 +430,23 @@ export function HubCommandRoom({
   const lockedRefs = useRef<(THREE.Mesh | null)[]>([]);
   const beaconRef = useRef<THREE.Mesh>(null);
 
+  useEffect(() => {
+    bridgeShell.setReflectionActive(active && activeStation !== 'war-table');
+  }, [active, activeStation, bridgeShell]);
+
+  useEffect(() => {
+    const light = dirLightRef.current;
+    if (light === null) {
+      return;
+    }
+    if (active && !software) {
+      setLightsShadowRefresh(light, { autoUpdate: true, needsUpdate: true });
+      requestShadowRefresh(gl, light);
+      return;
+    }
+    return freezeLightsShadowAutoUpdate(light);
+  }, [active, gl, software]);
+
   useFrame((state) => {
     if (!active) {
       return;
@@ -463,9 +485,6 @@ export function HubCommandRoom({
       beaconRef.current.rotation.y = timeSec * 1.4;
       beaconRef.current.scale.setScalar(1 + 0.14 * Math.sin(timeSec * 3.4));
     }
-    if (!software && state.camera instanceof THREE.PerspectiveCamera) {
-      bridgeShell.renderReflection(gl, scene, state.camera);
-    }
   });
 
   const hasUnread = unreadMailCount > 0;
@@ -481,13 +500,15 @@ export function HubCommandRoom({
       {/* V1 Golden-Blue Terminator lighting rig (calibrated for NoToneMapping) */}
       <hemisphereLight args={HEMI_ARGS} />
       <directionalLight
+        ref={dirLightRef}
         position={[13, 6.2, -16]}
-        intensity={0.8}
+        intensity={0.85}
         color={C.sun}
         castShadow={!software}
         shadow-mapSize={[software ? 512 : 2048, software ? 512 : 2048]}
         shadow-bias={-0.0004}
         shadow-normalBias={0.02}
+        shadow-radius={1}
         shadow-camera-left={-13}
         shadow-camera-right={13}
         shadow-camera-top={11}

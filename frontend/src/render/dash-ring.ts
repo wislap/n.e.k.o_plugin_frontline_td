@@ -1,9 +1,34 @@
-// Animated/static ground-ring shader (visual-slice item 6, M2B 1.2c):
-// supports plain meshes and InstancedMesh (USE_INSTANCING + optional
-// USE_INSTANCING_COLOR, USE_ARC via `attribute vec2 aArc`, and
-// USE_INSTANCED_DASH via `attribute float aDash`). The visible line keeps
-// a constant world-cell width (uWidth) regardless of ring radius.
+// Animated/static ground-ring TSL material (visual-slice item 6, M2B 1.2c):
+// supports plain meshes and InstancedMesh (automatic NodeMaterial instancing +
+// optional instanceColor, instancedArc via `attribute vec2 aArc`, and
+// instancedDash via `attribute float aDash`). The visible line keeps a constant
+// world-cell width (uWidth) regardless of ring radius.
 import * as THREE from 'three';
+import { MeshBasicNodeMaterial, type Node, type UniformNode } from 'three/webgpu';
+import {
+  abs,
+  atan,
+  attribute,
+  cos,
+  dFdx,
+  dFdy,
+  dot,
+  float,
+  Fn,
+  fract,
+  fwidth,
+  length,
+  max,
+  mix,
+  positionGeometry,
+  positionWorld,
+  select,
+  sin,
+  smoothstep,
+  sqrt,
+  uniform,
+  vec2,
+} from 'three/tsl';
 
 export interface DashRingOptions {
   dash?: number;
@@ -13,132 +38,119 @@ export interface DashRingOptions {
   instancedDash?: boolean;
 }
 
-export interface DashRingMaterial extends THREE.ShaderMaterial {
-  uniforms: {
-    uColor: { value: THREE.Color };
-    uTime: { value: number };
-    uDash: { value: number };
-    uWidth: { value: number };
-    uOpacity: { value: number };
-  };
+interface DashRingUniforms {
+  readonly uColor: UniformNode<'color', THREE.Color>;
+  readonly uTime: UniformNode<'float', number>;
+  readonly uDash: UniformNode<'float', number>;
+  readonly uWidth: UniformNode<'float', number>;
+  readonly uOpacity: UniformNode<'float', number>;
 }
 
-export function createDashRingMaterial(color: string, options?: DashRingOptions): DashRingMaterial {
-  const defines: Record<string, number> = {};
-  if (options?.instancedArc === true) {
-    defines['USE_ARC'] = 1;
-  }
-  if (options?.instancedDash === true) {
-    defines['USE_INSTANCED_DASH'] = 1;
-  }
+export interface DashRingMaterial extends MeshBasicNodeMaterial {
+  readonly uniforms: DashRingUniforms;
+}
 
-  const mat = new THREE.ShaderMaterial({
+const TAU = Math.PI * 2;
+
+export function createDashRingMaterial(color: string, options?: DashRingOptions): DashRingMaterial {
+  const uColor = uniform(new THREE.Color(color));
+  const uTime = uniform(0);
+  const uDash = uniform(options?.dash ?? 1);
+  const uWidth = uniform(options?.width ?? 0.06);
+  const uOpacity = uniform(options?.opacity ?? 0.55);
+
+  const useArc = options?.instancedArc === true;
+  const useInstancedDash = options?.instancedDash === true;
+
+  const vPos = positionGeometry.xy.toVarying('vDashRingPos');
+
+  const vArc = useArc ? attribute('aArc', 'vec2').toVarying('vDashRingArc') : null;
+  const vDash = useInstancedDash ? attribute('aDash', 'float').toVarying('vDashRingDash') : null;
+
+  const opacityNode = Fn(() => {
+    // Hoist all derivative (dFdx/dFdy/fwidth) calls into uniform control flow before any discard.
+    // Derive uniform world-cell ring scale from the screen-space Jacobian ratio of positionWorld
+    // to local geometry XY so both Mesh and InstancedMesh work identically without extra vertex
+    // buffer bindings.
+    const dxW = dFdx(positionWorld);
+    const dyW = dFdy(positionWorld);
+    const dxP = dFdx(vPos);
+    const dyP = dFdy(vPos);
+    const worldSq = dot(dxW, dxW).add(dot(dyW, dyW));
+    const localSq = max(dot(dxP, dxP).add(dot(dyP, dyP)), 1e-10);
+    const vScale = sqrt(max(worldSq.div(localSq), 1e-6));
+
+    const edgeDist = float(1.0).sub(length(vPos)).mul(vScale);
+    const aa = max(fwidth(edgeDist).mul(1.2), 0.01);
+
+    const ang = atan(vPos.y, vPos.x).div(TAU).add(0.5);
+    const phase = fract(ang.mul(20.0).sub(uTime));
+    const daa = max(fwidth(phase), 0.02);
+
+    let arcMaskNode: Node<'float'> = float(1.0);
+    let absSweepNode: Node<'float'> | null = null;
+    if (vArc !== null) {
+      const absSweep = abs(vArc.y);
+      absSweepNode = absSweep;
+      // Map XY ring plane laid flat via rotation.x = -PI/2 to XZ clockwise angle.
+      const p = vec2(vPos.x, vPos.y.negate());
+      const mid = vArc.x.add(vArc.y.mul(0.5));
+      const c = cos(mid);
+      const s = sin(mid);
+      const q = vec2(c.mul(p.x).add(s.mul(p.y)), s.negate().mul(p.x).add(c.mul(p.y)));
+      const qFwX = fwidth(q.x);
+      const qFwY = fwidth(q.y);
+      const theta = abs(atan(q.y, q.x));
+      const arcDist = absSweep.mul(0.5).sub(theta).mul(vScale);
+      const tanGrad = abs(q.y)
+        .mul(qFwX)
+        .add(abs(q.x).mul(qFwY))
+        .div(max(dot(q, q), 1e-4))
+        .mul(vScale);
+      const arcAa = max(tanGrad.mul(1.2), 0.01);
+      const partialArcMask = smoothstep(arcAa.negate(), arcAa.mul(0.5), arcDist);
+      arcMaskNode = select(absSweep.lessThan(TAU - 1e-4), partialArcMask, float(1.0));
+    }
+
+    const band = float(1.0).sub(smoothstep(uWidth.mul(0.6), uWidth.add(aa), edgeDist));
+    band.lessThan(0.02).discard();
+
+    if (absSweepNode !== null) {
+      absSweepNode.lessThanEqual(1e-4).discard();
+      arcMaskNode.lessThan(0.02).discard();
+    }
+
+    const dashAmt = vDash ?? uDash;
+    // Rewrite inverted smoothstep(0.62, 0.62 - daa, phase) as 1 - smoothstep(0.62 - daa, 0.62, phase)
+    // so edge0 < edge1 holds under WGSL validation.
+    const dashes = float(1.0).sub(smoothstep(float(0.62).sub(daa), 0.62, phase));
+    const dashMask = select(
+      dashAmt.greaterThan(0.01),
+      mix(float(1.0), dashes, dashAmt),
+      float(1.0),
+    );
+
+    const m = dashMask.mul(band).mul(arcMaskNode);
+    m.lessThan(0.02).discard();
+    return m.mul(uOpacity);
+  })();
+
+  const mat = new MeshBasicNodeMaterial({
     transparent: true,
     depthWrite: false,
     side: THREE.DoubleSide,
-    defines,
-    uniforms: {
-      uColor: { value: new THREE.Color(color) },
-      uTime: { value: 0 },
-      uDash: { value: options?.dash ?? 1 },
-      uWidth: { value: options?.width ?? 0.06 },
-      uOpacity: { value: options?.opacity ?? 0.55 },
-    },
-    vertexShader: `
-      varying vec2 vPos;
-      varying float vScale;
-      varying vec3 vInstanceColor;
-      #ifdef USE_ARC
-        attribute vec2 aArc;
-        varying vec2 vArc;
-      #endif
-      #ifdef USE_INSTANCED_DASH
-        attribute float aDash;
-        varying float vDash;
-      #endif
-      void main() {
-        vPos = position.xy;
-        vInstanceColor = vec3(1.0);
-        #ifdef USE_INSTANCING_COLOR
-          vInstanceColor = instanceColor;
-        #endif
-        #ifdef USE_ARC
-          vArc = aArc;
-        #endif
-        #ifdef USE_INSTANCED_DASH
-          vDash = aDash;
-        #endif
-        vec3 transformed = position;
-        vec4 mvPosition = vec4(transformed, 1.0);
-        vScale = length(modelMatrix[0].xyz);
-        #ifdef USE_INSTANCING
-          mvPosition = instanceMatrix * mvPosition;
-          vScale *= length(instanceMatrix[0].xyz);
-        #endif
-        mvPosition = modelViewMatrix * mvPosition;
-        gl_Position = projectionMatrix * mvPosition;
-      }
-    `,
-    fragmentShader: `
-      uniform vec3 uColor;
-      uniform float uTime;
-      uniform float uDash;
-      uniform float uWidth;
-      uniform float uOpacity;
-      varying vec2 vPos;
-      varying float vScale;
-      varying vec3 vInstanceColor;
-      #ifdef USE_ARC
-        varying vec2 vArc;
-      #endif
-      #ifdef USE_INSTANCED_DASH
-        varying float vDash;
-      #endif
-      void main() {
-        // Distance from the ring's outer rim in world cells.
-        float edgeDist = (1.0 - length(vPos)) * vScale;
-        float aa = max(fwidth(edgeDist) * 1.2, 0.01);
-        float band = 1.0 - smoothstep(uWidth * 0.6, uWidth + aa, edgeDist);
-        if (band < 0.02) discard;
+    fog: false,
+    colorNode: uColor,
+    opacityNode,
+  });
 
-        float arcMask = 1.0;
-        #ifdef USE_ARC
-          float absSweep = abs(vArc.y);
-          if (absSweep <= 1e-4) discard;
-          if (absSweep < 6.2831853 - 1e-4) {
-            // Map XY ring plane laid flat via rotation.x = -PI/2 to XZ clockwise angle.
-            vec2 p = vec2(vPos.x, -vPos.y);
-            float mid = vArc.x + vArc.y * 0.5;
-            float c = cos(mid);
-            float s = sin(mid);
-            vec2 q = vec2(c * p.x + s * p.y, -s * p.x + c * p.y);
-            float theta = abs(atan(q.y, q.x));
-            float arcDist = (absSweep * 0.5 - theta) * vScale;
-            float tanGrad = (abs(q.y) * fwidth(q.x) + abs(q.x) * fwidth(q.y)) / max(dot(q, q), 1e-4) * vScale;
-            float arcAa = max(tanGrad * 1.2, 0.01);
-            arcMask = smoothstep(-arcAa, arcAa * 0.5, arcDist);
-            if (arcMask < 0.02) discard;
-          }
-        #endif
+  const uniforms: DashRingUniforms = {
+    uColor,
+    uTime,
+    uDash,
+    uWidth,
+    uOpacity,
+  };
 
-        float dashAmt = uDash;
-        #ifdef USE_INSTANCED_DASH
-          dashAmt = vDash;
-        #endif
-        float dashMask = 1.0;
-        if (dashAmt > 0.01) {
-          float ang = atan(vPos.y, vPos.x) / 6.2831853 + 0.5;
-          float phase = fract(ang * 20.0 - uTime);
-          float daa = max(fwidth(phase), 0.02);
-          float dashes = smoothstep(0.62, 0.62 - daa, phase);
-          dashMask = mix(1.0, dashes, dashAmt);
-        }
-
-        float m = dashMask * band * arcMask;
-        if (m < 0.02) discard;
-        gl_FragColor = vec4(uColor * vInstanceColor, m * uOpacity);
-      }
-    `,
-  }) as DashRingMaterial;
-  return mat;
+  return Object.assign(mat, { uniforms });
 }

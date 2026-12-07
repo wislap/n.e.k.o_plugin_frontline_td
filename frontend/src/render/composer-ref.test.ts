@@ -1,65 +1,110 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { EffectComposer } from 'postprocessing';
 import * as THREE from 'three';
+import type { PassNode, RenderPipeline } from 'three/webgpu';
 import {
   activeSceneCameraRef,
+  applyStageQualityTier,
+  getActivePassCount,
+  hasActivePostPipeline,
+  renderPipelineRef,
   resyncActiveSceneCamera,
-  setEffectComposer,
+  setRenderPipeline,
   syncActiveSceneCamera,
+  updateStagePassControls,
+  type StagePipelineHandle,
 } from './composer-ref';
 
-function makeMockComposer() {
-  const setMainCamera = vi.fn();
-  const composer = {
-    setMainCamera,
-  } as unknown as EffectComposer;
-  return { composer, setMainCamera };
+function makeMockPipelineHandle(opts?: { readonly passCount?: number }) {
+  const renderTarget = new THREE.RenderTarget(16, 16);
+  const scenePass = {
+    camera: new THREE.PerspectiveCamera(),
+    renderTarget,
+  } as unknown as PassNode;
+  const setCamera = vi.fn<(camera: THREE.Camera) => void>();
+  const applyQuality = vi.fn();
+  const updateControls = vi.fn();
+  const handle: StagePipelineHandle = {
+    pipeline: {} as unknown as RenderPipeline,
+    scenePass,
+    passCount: opts?.passCount ?? 4,
+    setCamera,
+    applyQuality,
+    updateControls,
+  };
+  return { handle, scenePass, renderTarget, setCamera, applyQuality, updateControls };
 }
 
 describe('composer-ref', () => {
   afterEach(() => {
-    setEffectComposer(null);
+    setRenderPipeline(null);
     activeSceneCameraRef.current = null;
   });
 
-  it('syncs once per camera or composer change and skips redundant calls', () => {
-    const { composer, setMainCamera } = makeMockComposer();
+  it('syncs once per camera or pipeline change and skips redundant calls', () => {
+    const { handle, scenePass, renderTarget, setCamera } = makeMockPipelineHandle();
     const camA = new THREE.PerspectiveCamera();
     const camB = new THREE.OrthographicCamera();
 
-    setEffectComposer(composer);
+    setRenderPipeline(handle);
     syncActiveSceneCamera(camA);
     syncActiveSceneCamera(camA);
-    expect(setMainCamera).toHaveBeenCalledTimes(1);
-    expect(setMainCamera).toHaveBeenLastCalledWith(camA);
+    expect(setCamera).toHaveBeenCalledTimes(1);
+    expect(setCamera).toHaveBeenLastCalledWith(camA);
+    expect(scenePass.camera).toBe(camA);
 
     syncActiveSceneCamera(camB);
-    expect(setMainCamera).toHaveBeenCalledTimes(2);
-    expect(setMainCamera).toHaveBeenLastCalledWith(camB);
+    expect(setCamera).toHaveBeenCalledTimes(2);
+    expect(setCamera).toHaveBeenLastCalledWith(camB);
+    expect(scenePass.camera).toBe(camB);
+    renderTarget.dispose();
   });
 
-  it('applies already active camera when EffectComposer attaches later', () => {
+  it('applies already active camera when RenderPipeline attaches later', () => {
     const cam = new THREE.OrthographicCamera();
-    const { composer, setMainCamera } = makeMockComposer();
+    const { handle, scenePass, renderTarget, setCamera } = makeMockPipelineHandle();
 
     syncActiveSceneCamera(cam);
-    expect(setMainCamera).not.toHaveBeenCalled();
+    expect(setCamera).not.toHaveBeenCalled();
 
-    setEffectComposer(composer);
-    expect(setMainCamera).toHaveBeenCalledTimes(1);
-    expect(setMainCamera).toHaveBeenLastCalledWith(cam);
+    setRenderPipeline(handle);
+    expect(setCamera).toHaveBeenCalledTimes(1);
+    expect(setCamera).toHaveBeenLastCalledWith(cam);
+    expect(scenePass.camera).toBe(cam);
+    renderTarget.dispose();
   });
 
-  it('forces setMainCamera on resyncActiveSceneCamera even when references did not change', () => {
-    const { composer, setMainCamera } = makeMockComposer();
+  it('forces setCamera on resyncActiveSceneCamera even when references did not change', () => {
+    const { handle, renderTarget, setCamera } = makeMockPipelineHandle();
     const ortho = new THREE.OrthographicCamera();
 
-    setEffectComposer(composer);
+    setRenderPipeline(handle);
     syncActiveSceneCamera(ortho);
-    expect(setMainCamera).toHaveBeenCalledTimes(1);
+    expect(setCamera).toHaveBeenCalledTimes(1);
 
     resyncActiveSceneCamera();
-    expect(setMainCamera).toHaveBeenCalledTimes(2);
-    expect(setMainCamera).toHaveBeenLastCalledWith(ortho);
+    expect(setCamera).toHaveBeenCalledTimes(2);
+    expect(setCamera).toHaveBeenLastCalledWith(ortho);
+    renderTarget.dispose();
+  });
+
+  it('forwards pass controls, quality tier, pass count, and scenePass renderTarget', () => {
+    expect(hasActivePostPipeline()).toBe(false);
+    expect(getActivePassCount()).toBe(0);
+    expect(renderPipelineRef.current).toBeNull();
+
+    const { handle, renderTarget, applyQuality, updateControls } = makeMockPipelineHandle({
+      passCount: 5,
+    });
+    setRenderPipeline(handle);
+    expect(renderPipelineRef.current).toBe(handle);
+    expect(hasActivePostPipeline()).toBe(true);
+    expect(getActivePassCount()).toBe(5);
+    expect(renderPipelineRef.current?.scenePass.renderTarget).toBe(renderTarget);
+
+    updateStagePassControls({ bloomEnabled: false, exposure: 1.15 });
+    applyStageQualityTier('medium');
+    expect(updateControls).toHaveBeenCalledWith({ bloomEnabled: false, exposure: 1.15 });
+    expect(applyQuality).toHaveBeenCalledWith('medium');
+    renderTarget.dispose();
   });
 });

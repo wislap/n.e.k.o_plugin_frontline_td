@@ -1,202 +1,266 @@
-// GPU Dual-Buffer Hexagonal Holographic Portal Pass: captures a Linear
-// HalfFloat snapshot of the post-processed Hub War Table at the exact
-// scale-matched midpoint frame, then radially expands an optical prism + hex
-// honeycomb energy wavefront centered on the projected HQ pixel while zooming
-// the surrounding War Table outward in optical-flow lockstep with the Battle
-// camera — achieving a 0%-discontinuity true single-take deployment shot.
+// GPU Dual-Buffer Hexagonal Holographic Portal Pass (TSL / RenderPipeline):
+// captures a Linear HalfFloat snapshot of the post-processed Hub War Table
+// at the exact scale-matched midpoint frame, then radially expands an optical
+// prism + hex honeycomb energy wavefront centered on the projected HQ pixel
+// while zooming the surrounding War Table outward in optical-flow lockstep
+// with the Battle camera — achieving a 0%-discontinuity single-take shot.
+//
+// Coordinate note: TSL `screenUV` is top-down (`y = 0` top, `y = 1` bottom),
+// whereas `stagePortalState.originY` is stored bottom-up (`proj.y * 0.5 + 0.5`),
+// so `originY` is flipped via `1 - stagePortalState.originY` when uploading `uOrigin`.
 import * as THREE from 'three';
-import { CopyMaterial, Pass } from 'postprocessing';
+import {
+  Node,
+  NodeUpdateType,
+  RenderTarget,
+  type NodeFrame,
+  type TextureNode,
+  type UniformNode,
+} from 'three/webgpu';
+import {
+  abs,
+  clamp,
+  convertToTexture,
+  dot,
+  exp,
+  float,
+  Fn,
+  If,
+  length,
+  max,
+  mix,
+  mod,
+  normalize,
+  screenUV,
+  select,
+  sin,
+  smoothstep,
+  step,
+  texture,
+  uniform,
+  vec2,
+  vec3,
+  vec4,
+} from 'three/tsl';
 import { stagePortalState } from '../stage-transition-state';
 
-const PORTAL_VERT = /* glsl */ `
-  varying vec2 vUv;
-  void main() {
-    vUv = uv;
-    gl_Position = vec4(position.xy, 0.0, 1.0);
-  }
-`;
+const HEX_RATIO = vec2(1.0, 1.7320508);
+const HEX_HALF = HEX_RATIO.mul(0.5);
+const HEX_NORM = normalize(HEX_RATIO);
+const UV_MIN = vec2(0.001, 0.001);
+const UV_MAX = vec2(0.999, 0.999);
 
-const PORTAL_FRAG = /* glsl */ `
-  uniform sampler2D uHubTex;
-  uniform sampler2D uBattleTex;
-  uniform float uProgress;
-  uniform float uZoom;
-  uniform vec2 uOrigin;
-  uniform float uTime;
-  uniform float uAspect;
-  varying vec2 vUv;
+interface RttNodeLike extends TextureNode {
+  readonly isRTTNode: true;
+  autoUpdate: boolean;
+  textureNeedsUpdate: boolean;
+}
 
-  float hexEdgeFactor(vec2 p) {
-    const vec2 r = vec2(1.0, 1.7320508);
-    const vec2 h = r * 0.5;
-    vec2 a = mod(p, r) - h;
-    vec2 b = mod(p - h, r) - h;
-    vec2 gv = dot(a, a) < dot(b, b) ? a : b;
-    float edgeDist = 0.5 - max(abs(gv.x), dot(abs(gv), normalize(r)));
-    return 1.0 - smoothstep(0.025, 0.11, edgeDist);
-  }
+function isRttNode(node: TextureNode): node is RttNodeLike {
+  return 'isRTTNode' in node && (node as { readonly isRTTNode?: unknown }).isRTTNode === true;
+}
 
-  void main() {
-    vec2 diff = vUv - uOrigin;
-    vec2 dVec = vec2(diff.x * uAspect, diff.y);
-    float r = length(dVec);
-    vec2 dir = r > 1e-4 ? diff / r : vec2(0.0);
+const hexEdgeFactor = Fn(([p]: [Node<'vec2'>]) => {
+  const a = mod(p, HEX_RATIO).sub(HEX_HALF);
+  const b = mod(p.sub(HEX_HALF), HEX_RATIO).sub(HEX_HALF);
+  const gv = select(dot(a, a).lessThan(dot(b, b)), a, b);
+  const edgeDist = float(0.5).sub(max(abs(gv.x), dot(abs(gv), HEX_NORM)));
+  return smoothstep(0.025, 0.11, edgeDist).oneMinus();
+});
 
-    float hexLine = hexEdgeFactor(dVec * 19.0);
-    float maxR = length(
-      vec2(max(uOrigin.x, 1.0 - uOrigin.x) * uAspect, max(uOrigin.y, 1.0 - uOrigin.y))
-    ) + 0.18;
-    float front = uProgress * maxR;
-    float rWarp = r + (hexLine - 0.5) * 0.018;
+export class DeployPortalNode extends Node {
+  readonly inputNode: Node;
+  private readonly inputTexNode: TextureNode;
+  private readonly hubSnapshotRT: RenderTarget;
+  private readonly hubTexNode: TextureNode;
+  private readonly uActive: UniformNode<'float', number>;
+  private readonly uProgress: UniformNode<'float', number>;
+  private readonly uZoom: UniformNode<'float', number>;
+  private readonly uOrigin: UniformNode<'vec2', THREE.Vector2>;
+  private readonly uTime: UniformNode<'float', number>;
+  private readonly uAspect: UniformNode<'float', number>;
+  private readonly uIntensity: UniformNode<'float', number>;
+  private readonly sizeScratch = new THREE.Vector2();
 
-    float reveal = 1.0 - smoothstep(front - 0.024, front + 0.012, rWarp);
-    float edgeFade = 1.0 - smoothstep(0.92, 1.0, uProgress);
-    float ringArg = (rWarp - front) / 0.022;
-    float ringCore = exp(-(ringArg * ringArg)) * smoothstep(0.0, 0.06, uProgress) * edgeFade;
-    float outerShock = (1.0 - smoothstep(0.0, 0.1, abs(rWarp - front))) * step(front, rWarp) * edgeFade;
+  constructor(inputNode: Node) {
+    super('vec4');
+    this.inputNode = inputNode;
+    this.inputTexNode = convertToTexture(inputNode);
+    this.updateBeforeType = NodeUpdateType.FRAME;
 
-    vec2 hubUv = clamp(diff / max(1.0, uZoom) + uOrigin, vec2(0.001), vec2(0.999));
-    vec3 hubCol = texture2D(uHubTex, hubUv).rgb;
-    float scanBand = 0.85 + 0.15 * sin(vUv.y * 420.0 - uTime * 22.0);
-    hubCol += vec3(0.08, 0.45, 0.65) * (outerShock * hexLine * scanBand * 0.55);
-
-    vec2 prismOff = dir * (0.0042 * ringCore);
-    float batR = texture2D(uBattleTex, clamp(vUv + prismOff, vec2(0.001), vec2(0.999))).r;
-    float batG = texture2D(uBattleTex, vUv).g;
-    float batB = texture2D(uBattleTex, clamp(vUv - prismOff, vec2(0.001), vec2(0.999))).b;
-    vec3 batCol = vec3(batR, batG, batB);
-
-    vec3 col = mix(hubCol, batCol, reveal);
-    col += vec3(0.18, 0.84, 1.0) * (ringCore * (0.7 + hexLine * 0.65));
-    col += vec3(0.86, 0.98, 1.0) * (ringCore * ringCore * 0.55);
-
-    gl_FragColor = vec4(col, 1.0);
-    #include <colorspace_fragment>
-  }
-`;
-
-export class DeployPortalPass extends Pass {
-  private hubSnapshotRT: THREE.WebGLRenderTarget | null = null;
-  private readonly copyMaterial: CopyMaterial;
-  private readonly portalMaterial: THREE.ShaderMaterial;
-
-  constructor() {
-    super('DeployPortalPass');
-    this.needsSwap = false;
-    this.enabled = true;
-    this.copyMaterial = new CopyMaterial();
-    this.portalMaterial = new THREE.ShaderMaterial({
-      uniforms: {
-        uHubTex: { value: null },
-        uBattleTex: { value: null },
-        uProgress: { value: 0 },
-        uZoom: { value: 1 },
-        uOrigin: { value: new THREE.Vector2(0.5, 0.5) },
-        uTime: { value: 0 },
-        uAspect: { value: 16 / 9 },
-      },
-      vertexShader: PORTAL_VERT,
-      fragmentShader: PORTAL_FRAG,
-      toneMapped: false,
-      depthWrite: false,
-      depthTest: false,
+    this.hubSnapshotRT = new RenderTarget(1, 1, {
+      type: THREE.HalfFloatType,
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      depthBuffer: false,
+      stencilBuffer: false,
     });
+    this.hubSnapshotRT.texture.name = 'DeployPortal.HubSnapshot';
+    this.hubSnapshotRT.texture.colorSpace = THREE.NoColorSpace;
+    this.hubSnapshotRT.texture.generateMipmaps = false;
+
+    this.hubTexNode = texture(this.hubSnapshotRT.texture);
+    this.uActive = uniform(0);
+    this.uProgress = uniform(0);
+    this.uZoom = uniform(1);
+    this.uOrigin = uniform(new THREE.Vector2(0.5, 0.5));
+    this.uTime = uniform(0);
+    this.uAspect = uniform(16 / 9);
+    this.uIntensity = uniform(1);
+
+    this.syncBeforeRender();
   }
 
-  private ensureSnapshotTarget(width: number, height: number): THREE.WebGLRenderTarget {
-    if (
-      this.hubSnapshotRT !== null &&
-      (this.hubSnapshotRT.width !== width || this.hubSnapshotRT.height !== height)
-    ) {
-      this.hubSnapshotRT.setSize(width, height);
-      return this.hubSnapshotRT;
-    }
-    if (this.hubSnapshotRT === null) {
-      this.hubSnapshotRT = new THREE.WebGLRenderTarget(Math.max(1, width), Math.max(1, height), {
-        type: THREE.HalfFloatType,
-        minFilter: THREE.LinearFilter,
-        magFilter: THREE.LinearFilter,
-        depthBuffer: false,
-        stencilBuffer: false,
-      });
-      this.hubSnapshotRT.texture.colorSpace = THREE.NoColorSpace;
-    }
-    return this.hubSnapshotRT;
+  setIntensity(intensity: number): void {
+    this.uIntensity.value = Math.max(0, intensity);
   }
 
-  override setSize(width: number, height: number): void {
-    if (this.hubSnapshotRT !== null) {
-      this.hubSnapshotRT.setSize(Math.max(1, width), Math.max(1, height));
+  /**
+   * Gates optional intermediate RTT capture so idle frames bypass the extra
+   * blit completely while midpoint/active frames produce a clean texture input.
+   */
+  syncBeforeRender(): void {
+    if (isRttNode(this.inputTexNode)) {
+      const needsTexture = stagePortalState.captureRequested || stagePortalState.active;
+      this.inputTexNode.autoUpdate = needsTexture;
+      if (needsTexture) {
+        this.inputTexNode.textureNeedsUpdate = true;
+      }
     }
   }
 
-  override render(
-    renderer: THREE.WebGLRenderer,
-    inputBuffer: THREE.WebGLRenderTarget | null,
-    outputBuffer: THREE.WebGLRenderTarget | null,
-  ): void {
-    if (inputBuffer === null) {
-      return;
+  override updateBefore(frame: NodeFrame): undefined {
+    const renderer = frame.renderer;
+    if (renderer === null) {
+      return undefined;
     }
 
-    const uniforms = this.portalMaterial.uniforms;
-    const aspect = inputBuffer.width / Math.max(1, inputBuffer.height);
-    (uniforms['uAspect'] as { value: number }).value = aspect;
+    const size = renderer.getDrawingBufferSize(this.sizeScratch);
+    this.uAspect.value = size.width / Math.max(1, size.height);
+
+    // Flip bottom-up NDC-derived originY to top-down `screenUV` coordinates.
+    const originX = stagePortalState.originX;
+    const originY = 1 - stagePortalState.originY;
 
     if (stagePortalState.captureRequested) {
-      const snapshot = this.ensureSnapshotTarget(inputBuffer.width, inputBuffer.height);
-      this.copyMaterial.inputBuffer = inputBuffer.texture;
-      this.fullscreenMaterial = this.copyMaterial;
-      renderer.setRenderTarget(snapshot);
-      renderer.render(this.scene, this.camera);
+      const srcTex = this.inputTexNode.value;
+      const w = Math.max(1, srcTex.width);
+      const h = Math.max(1, srcTex.height);
+      if (
+        this.hubSnapshotRT.texture.type !== srcTex.type ||
+        this.hubSnapshotRT.texture.format !== srcTex.format
+      ) {
+        this.hubSnapshotRT.texture.type = srcTex.type;
+        this.hubSnapshotRT.texture.format = srcTex.format;
+        this.hubSnapshotRT.texture.needsUpdate = true;
+      }
+      if (this.hubSnapshotRT.width !== w || this.hubSnapshotRT.height !== h) {
+        this.hubSnapshotRT.setSize(w, h);
+      }
 
+      renderer.copyTextureToTexture(srcTex, this.hubSnapshotRT.texture);
       stagePortalState.captured = true;
       stagePortalState.captureRequested = false;
 
-      (uniforms['uHubTex'] as { value: THREE.Texture | null }).value = snapshot.texture;
-      (uniforms['uBattleTex'] as { value: THREE.Texture | null }).value = inputBuffer.texture;
-      (uniforms['uProgress'] as { value: number }).value = 0;
-      (uniforms['uZoom'] as { value: number }).value = 1;
-      (uniforms['uOrigin'] as { value: THREE.Vector2 }).value.set(
-        stagePortalState.originX,
-        stagePortalState.originY,
-      );
-      (uniforms['uTime'] as { value: number }).value = stagePortalState.timeSec;
-      this.fullscreenMaterial = this.portalMaterial;
-      renderer.setRenderTarget(this.renderToScreen ? null : outputBuffer);
-      renderer.render(this.scene, this.camera);
-      return;
+      this.uActive.value = 1;
+      this.uProgress.value = 0;
+      this.uZoom.value = 1;
+      this.uOrigin.value.set(originX, originY);
+      this.uTime.value = stagePortalState.timeSec;
+      return undefined;
     }
 
-    if (stagePortalState.active && this.hubSnapshotRT !== null) {
-      (uniforms['uHubTex'] as { value: THREE.Texture | null }).value = this.hubSnapshotRT.texture;
-      (uniforms['uBattleTex'] as { value: THREE.Texture | null }).value = inputBuffer.texture;
-      (uniforms['uProgress'] as { value: number }).value = stagePortalState.progress;
-      (uniforms['uZoom'] as { value: number }).value = stagePortalState.zoomRatio;
-      (uniforms['uOrigin'] as { value: THREE.Vector2 }).value.set(
-        stagePortalState.originX,
-        stagePortalState.originY,
-      );
-      (uniforms['uTime'] as { value: number }).value = stagePortalState.timeSec;
-      this.fullscreenMaterial = this.portalMaterial;
-      renderer.setRenderTarget(this.renderToScreen ? null : outputBuffer);
-      renderer.render(this.scene, this.camera);
-      return;
+    if (stagePortalState.active) {
+      this.uActive.value = 1;
+      this.uProgress.value = stagePortalState.progress;
+      this.uZoom.value = stagePortalState.zoomRatio;
+      this.uOrigin.value.set(originX, originY);
+      this.uTime.value = stagePortalState.timeSec;
+      return undefined;
     }
 
-    // Idle pass-through copy keeps EffectComposer's renderToScreen chain intact
-    // with zero mid-transition shader recompilation.
-    this.copyMaterial.inputBuffer = inputBuffer.texture;
-    this.fullscreenMaterial = this.copyMaterial;
-    renderer.setRenderTarget(this.renderToScreen ? null : outputBuffer);
-    renderer.render(this.scene, this.camera);
+    this.uActive.value = 0;
+    return undefined;
+  }
+
+  override setup(): Node {
+    const {
+      inputNode,
+      inputTexNode,
+      hubTexNode,
+      uActive,
+      uProgress,
+      uZoom,
+      uOrigin,
+      uTime,
+      uAspect,
+      uIntensity,
+    } = this;
+
+    return Fn(() => {
+      const outColor = vec4(0, 0, 0, 1).toVar();
+
+      If(uActive.greaterThan(0.5), () => {
+        const uvCoord = screenUV;
+        const diff = uvCoord.sub(uOrigin);
+        const dVec = vec2(diff.x.mul(uAspect), diff.y);
+        const r = length(dVec);
+        const dir = select(r.greaterThan(1e-4), diff.div(r), vec2(0.0, 0.0));
+
+        const hexLine = hexEdgeFactor(dVec.mul(19.0));
+        const maxR = length(
+          vec2(
+            max(uOrigin.x, float(1.0).sub(uOrigin.x)).mul(uAspect),
+            max(uOrigin.y, float(1.0).sub(uOrigin.y)),
+          ),
+        ).add(0.18);
+        const front = uProgress.mul(maxR);
+        const rWarp = r.add(hexLine.sub(0.5).mul(0.018));
+
+        const reveal = smoothstep(front.sub(0.024), front.add(0.012), rWarp).oneMinus();
+        const edgeFade = smoothstep(0.92, 1.0, uProgress).oneMinus();
+        const ringArg = rWarp.sub(front).div(0.022);
+        const ringCore = exp(ringArg.mul(ringArg).negate())
+          .mul(smoothstep(0.0, 0.06, uProgress))
+          .mul(edgeFade)
+          .mul(uIntensity);
+        const outerShock = smoothstep(0.0, 0.1, abs(rWarp.sub(front)))
+          .oneMinus()
+          .mul(step(front, rWarp))
+          .mul(edgeFade)
+          .mul(uIntensity);
+
+        const hubUv = clamp(diff.div(max(1.0, uZoom)).add(uOrigin), UV_MIN, UV_MAX);
+        const hubBase = hubTexNode.sample(hubUv).rgb;
+        const scanBand = float(0.85).add(sin(uvCoord.y.mul(420.0).add(uTime.mul(22.0))).mul(0.15));
+        const hubCol = hubBase.add(
+          vec3(0.08, 0.45, 0.65).mul(outerShock.mul(hexLine).mul(scanBand).mul(0.55)),
+        );
+
+        const prismOff = dir.mul(ringCore.mul(0.0042));
+        const batR = inputTexNode.sample(clamp(uvCoord.add(prismOff), UV_MIN, UV_MAX)).r;
+        const batG = inputTexNode.sample(uvCoord).g;
+        const batB = inputTexNode.sample(clamp(uvCoord.sub(prismOff), UV_MIN, UV_MAX)).b;
+        const batCol = vec3(batR, batG, batB);
+
+        const col = mix(hubCol, batCol, reveal).toVar();
+        col.addAssign(vec3(0.18, 0.84, 1.0).mul(ringCore.mul(float(0.7).add(hexLine.mul(0.65)))));
+        col.addAssign(vec3(0.86, 0.98, 1.0).mul(ringCore.mul(ringCore).mul(0.55)));
+        outColor.assign(vec4(col, 1.0));
+      }).Else(() => {
+        outColor.assign(inputNode);
+      });
+
+      return outColor;
+    })();
   }
 
   override dispose(): void {
-    this.hubSnapshotRT?.dispose();
-    this.hubSnapshotRT = null;
-    this.copyMaterial.dispose();
-    this.portalMaterial.dispose();
+    this.hubSnapshotRT.dispose();
     super.dispose();
   }
+}
+
+export function deployPortal(inputNode: Node): DeployPortalNode {
+  return new DeployPortalNode(inputNode);
 }

@@ -53,6 +53,8 @@ interface VisualPost {
   aoRadius: number;
   bloomIntensity: number;
   bloomThreshold: number;
+  bloomRadius: number;
+  exposure: number;
   // Grade: contrast multiplier around mid-grey, saturation scale.
   contrast: number;
   saturation: number;
@@ -190,10 +192,12 @@ export const VISUAL: RenderVisual = {
     skirtCells: 30,
   },
   post: {
-    aoIntensity: 1.4,
+    aoIntensity: 1.35,
     aoRadius: 0.55,
-    bloomIntensity: 0.25,
-    bloomThreshold: 0.9,
+    bloomIntensity: 0.28,
+    bloomThreshold: 1.05,
+    bloomRadius: 0.35,
+    exposure: 1.12,
     contrast: 1.06,
     saturation: 1.08,
   },

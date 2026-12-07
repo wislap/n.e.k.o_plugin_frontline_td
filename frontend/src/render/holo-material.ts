@@ -1,62 +1,72 @@
-// Holographic placement-ghost shader (visual-slice item 6): fresnel rim +
+// Holographic placement-ghost TSL material (visual-slice item 6): fresnel rim +
 // scrolling scanlines in the theme accent color; invalid placements switch
 // to red with diagonal hazard stripes. uColor/uTime/uBad are driven per
 // frame by GhostPreview.
 import * as THREE from 'three';
+import { MeshBasicNodeMaterial, type UniformNode } from 'three/webgpu';
+import {
+  abs,
+  clamp,
+  dot,
+  float,
+  fract,
+  mix,
+  normalViewGeometry,
+  normalize,
+  positionGeometry,
+  positionView,
+  sin,
+  step,
+  uniform,
+} from 'three/tsl';
 
-export interface HoloMaterial extends THREE.ShaderMaterial {
-  uniforms: {
-    uColor: { value: THREE.Color };
-    uBadColor: { value: THREE.Color };
-    uTime: { value: number };
-    uBad: { value: number };
-  };
+interface HoloUniforms {
+  readonly uColor: UniformNode<'color', THREE.Color>;
+  readonly uBadColor: UniformNode<'color', THREE.Color>;
+  readonly uTime: UniformNode<'float', number>;
+  readonly uBad: UniformNode<'float', number>;
+}
+
+export interface HoloMaterial extends MeshBasicNodeMaterial {
+  readonly uniforms: HoloUniforms;
 }
 
 export function createHoloMaterial(accent: string, invalid: string): HoloMaterial {
-  const mat = new THREE.ShaderMaterial({
+  const uColor = uniform(new THREE.Color(accent));
+  const uBadColor = uniform(new THREE.Color(invalid));
+  const uTime = uniform(0);
+  const uBad = uniform(0);
+
+  const vLocal = positionGeometry.toVarying('vHoloLocal');
+  const ndotv = clamp(
+    abs(dot(normalize(normalViewGeometry), normalize(positionView.negate()))),
+    0.0,
+    1.0,
+  );
+  const invNdotv = float(1.0).sub(ndotv);
+  const fres = invNdotv.mul(invNdotv);
+  const scan = float(0.85).add(sin(vLocal.y.mul(26.0).sub(uTime.mul(4.0))).mul(0.15));
+  const okCol = uColor.mul(scan);
+  const alpha = float(0.18).add(fres.mul(0.55));
+  // Invalid: red body + diagonal hazard stripes.
+  const hazard = step(0.5, fract(vLocal.x.add(vLocal.z).mul(5.0).add(uTime.mul(0.3))));
+  const badCol = mix(uBadColor.mul(0.55), uBadColor, hazard);
+
+  const mat = new MeshBasicNodeMaterial({
     transparent: true,
     depthWrite: false,
     side: THREE.DoubleSide,
-    uniforms: {
-      uColor: { value: new THREE.Color(accent) },
-      uBadColor: { value: new THREE.Color(invalid) },
-      uTime: { value: 0 },
-      uBad: { value: 0 },
-    },
-    vertexShader: `
-      varying vec3 vNormal;
-      varying vec3 vView;
-      varying vec3 vLocal;
-      void main() {
-        vNormal = normalize(normalMatrix * normal);
-        vLocal = position;
-        vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
-        vView = -mvPosition.xyz;
-        gl_Position = projectionMatrix * mvPosition;
-      }
-    `,
-    fragmentShader: `
-      uniform vec3 uColor;
-      uniform vec3 uBadColor;
-      uniform float uTime;
-      uniform float uBad;
-      varying vec3 vNormal;
-      varying vec3 vView;
-      varying vec3 vLocal;
-      void main() {
-        float ndotv = clamp(abs(dot(normalize(vNormal), normalize(vView))), 0.0, 1.0);
-        float fres = pow(1.0 - ndotv, 2.0);
-        float scan = 0.85 + 0.15 * sin(vLocal.y * 26.0 - uTime * 4.0);
-        vec3 col = uColor * scan;
-        float alpha = 0.18 + fres * 0.55;
-        // Invalid: red body + diagonal hazard stripes.
-        float hazard = step(0.5, fract((vLocal.x + vLocal.z) * 5.0 + uTime * 0.3));
-        vec3 bad = mix(uBadColor * 0.55, uBadColor, hazard);
-        col = mix(col, bad, uBad);
-        gl_FragColor = vec4(col, alpha + uBad * 0.12);
-      }
-    `,
-  }) as HoloMaterial;
-  return mat;
+    fog: false,
+    colorNode: mix(okCol, badCol, uBad),
+    opacityNode: alpha.add(uBad.mul(0.12)),
+  });
+
+  const uniforms: HoloUniforms = {
+    uColor,
+    uBadColor,
+    uTime,
+    uBad,
+  };
+
+  return Object.assign(mat, { uniforms });
 }

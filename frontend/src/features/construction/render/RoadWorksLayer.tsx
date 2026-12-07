@@ -6,13 +6,14 @@
 // the shared HpBars collector mounted in GameCanvas.
 import { useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
-import * as THREE from 'three';
+import type * as THREE from 'three';
+import { MeshBasicNodeMaterial, MeshLambertNodeMaterial } from 'three/webgpu';
 import type { SnapshotPair } from '../../../client/sim-client';
 import type { HpBarSink } from '../../../render/hp-bars';
 import { HpBars } from '../../../render/hp-bars';
 import { InstanceWriter } from '../../../render/instance-writer';
 import type { SceneLayerProps } from '../../../render/scene';
-import { injectFog } from '../../../render/shaders';
+import { applyFtdFog } from '../../../render/shaders';
 import { useGpuResource } from '../../../render/use-gpu-resource';
 import { terrainY } from '../../../client/world';
 import { RoadWorksChannel, type RoadWorks } from '../protocol';
@@ -93,17 +94,17 @@ export function RoadWorksLayer({ ctx }: SceneLayerProps) {
   const lastHeightsRef = useRef<ArrayLike<number> | null>(null);
   const hasBuiltRef = useRef(false);
   const cellsMat = useMemo(() => {
-    const mat = new THREE.MeshBasicMaterial({
+    const mat = new MeshBasicNodeMaterial({
       color: PLANNED_COLOR,
       transparent: true,
       opacity: PLANNED_OPACITY,
     });
-    injectFog(mat, fog);
+    applyFtdFog(mat, fog);
     return mat;
   }, [fog]);
   const segsMat = useMemo(() => {
-    const mat = new THREE.MeshLambertMaterial({ color: MARKER_COLOR });
-    injectFog(mat, fog);
+    const mat = new MeshLambertNodeMaterial({ color: MARKER_COLOR });
+    applyFtdFog(mat, fog);
     return mat;
   }, [fog]);
   useGpuResource(cellsMat);

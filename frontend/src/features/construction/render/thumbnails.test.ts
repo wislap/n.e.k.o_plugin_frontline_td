@@ -15,7 +15,8 @@ const spyState = {
   sceneRemove: vi.fn(),
 };
 
-vi.mock('three', () => {
+vi.mock('three', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('three')>();
   class MockWebGLRenderer {
     constructor() {
       if (spyState.throwInRenderer) {
@@ -63,6 +64,7 @@ vi.mock('three', () => {
     }
   }
   return {
+    ...actual,
     WebGLRenderer: MockWebGLRenderer,
     Scene: MockScene,
     HemisphereLight: MockHemisphereLight,

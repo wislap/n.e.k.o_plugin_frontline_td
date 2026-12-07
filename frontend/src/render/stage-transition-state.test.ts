@@ -48,6 +48,26 @@ describe('stage-transition-state', () => {
     const capReleased = stepDeployDiveProgress(held.progress, 0.016, 1000, false, 2600, false);
     expect(capReleased.progress).toBeGreaterThanOrEqual(DIVE_MIDPOINT_RATIO);
     expect(capReleased.reachedMidpoint).toBe(true);
+    expect(capReleased.completed).toBe(false);
+  });
+
+  it('completes via wall-clock safety cap after midpoint without skipping midpoint', () => {
+    const preMidpointCapped = stepDeployDiveProgress(0.2, 0.05, 1000, false, 3600, false);
+    expect(preMidpointCapped.progress).toBe(DIVE_MIDPOINT_RATIO);
+    expect(preMidpointCapped.reachedMidpoint).toBe(true);
+    expect(preMidpointCapped.completed).toBe(false);
+
+    const postMidpointCapped = stepDeployDiveProgress(
+      preMidpointCapped.progress,
+      0.016,
+      1000,
+      false,
+      3616,
+      false,
+    );
+    expect(postMidpointCapped.progress).toBe(1);
+    expect(postMidpointCapped.reachedMidpoint).toBe(true);
+    expect(postMidpointCapped.completed).toBe(true);
   });
 
   it('uses direct wall-clock ratio in fast mode without holding', () => {

@@ -2,12 +2,20 @@ import { useEffect, type RefObject } from 'react';
 import { addAfterEffect, addEffect, useStore } from '@react-three/fiber';
 import { useCameraStore } from '../client/camera-store';
 import { cameraTransitionState } from './camera-transition';
-import { effectComposerRef } from './composer-ref';
+import { getActivePassCount } from './composer-ref';
 import {
   createRenderWatchdog,
   type RenderWatchdogContext,
   type RenderWatchdogSnapshot,
 } from './render-watchdog';
+import {
+  isRendererContextLost,
+  isWebGPURenderer,
+  readRendererErrorCode,
+  readWebGPUDevice,
+  subscribeRendererLoss,
+  type StageRenderer,
+} from './stage-renderer';
 
 const CHECK_INTERVAL_MS = 1000;
 
@@ -25,10 +33,72 @@ export function RenderWatchdogBridge({
   useEffect(() => {
     const now = performance.now();
     const watchdog = createRenderWatchdog({ nowMs: now });
+    const renderer: StageRenderer = store.getState().gl;
+    let backendLost = false;
+    let disposed = false;
+
+    const unsubLoss = subscribeRendererLoss(renderer, {
+      onLost: (event) => {
+        backendLost = true;
+        watchdog.onWindowError({
+          message: `${event.api} device lost: ${event.message}`,
+          atMs: performance.now(),
+        });
+      },
+      onRestored: () => {
+        backendLost = false;
+      },
+    });
+
+    const gpuDevice = readWebGPUDevice(renderer);
+    if (gpuDevice?.lost !== undefined) {
+      void gpuDevice.lost.then((info) => {
+        if (disposed) return;
+        const reason =
+          typeof info === 'object' && info !== null && 'reason' in info
+            ? (info as { readonly reason?: unknown }).reason
+            : undefined;
+        if (reason === 'destroyed') return;
+        backendLost = true;
+        const message =
+          typeof info === 'object' &&
+          info !== null &&
+          'message' in info &&
+          typeof (info as { readonly message?: unknown }).message === 'string'
+            ? (info as { readonly message: string }).message
+            : 'WebGPU device lost';
+        watchdog.onWindowError({
+          message,
+          atMs: performance.now(),
+        });
+      });
+    }
+
+    let restoreRendererError: (() => void) | null = null;
+    if (isWebGPURenderer(renderer)) {
+      const prevOnError = renderer.onError;
+      const wrappedOnError: typeof renderer.onError = (errorMessage) => {
+        if (!disposed) {
+          watchdog.onWindowError({
+            message: typeof errorMessage === 'string' ? errorMessage : String(errorMessage),
+            atMs: performance.now(),
+          });
+        }
+        if (typeof prevOnError === 'function' && prevOnError !== wrappedOnError) {
+          prevOnError.call(renderer, errorMessage);
+        }
+      };
+      renderer.onError = wrappedOnError;
+      restoreRendererError = () => {
+        if (renderer.onError === wrappedOnError) {
+          renderer.onError = prevOnError;
+        }
+      };
+    }
 
     const readContext = (): RenderWatchdogContext => {
       const state = store.getState();
-      const glCtx = state.gl.getContext();
+      const activeRenderer: StageRenderer = state.gl;
       return {
         hidden: typeof document !== 'undefined' ? document.hidden : false,
         contextLost: contextLostRef.current,
@@ -39,9 +109,10 @@ export function RenderWatchdogBridge({
         subscribers: state.internal.subscribers.length,
         cameraMode: useCameraStore.getState().mode,
         blend: cameraTransitionState.blend,
-        composerPasses: effectComposerRef.current?.passes.length ?? 0,
-        glContextLost: glCtx.isContextLost(),
-        readGlError: () => glCtx.getError(),
+        composerPasses: getActivePassCount(),
+        glContextLost:
+          backendLost || contextLostRef.current || isRendererContextLost(activeRenderer),
+        readGlError: () => readRendererErrorCode(activeRenderer) ?? 0,
       };
     };
 
@@ -80,6 +151,9 @@ export function RenderWatchdogBridge({
     globalTarget.__ftdRenderWatchdog = readSnapshot;
 
     return () => {
+      disposed = true;
+      unsubLoss();
+      restoreRendererError?.();
       unsubStart();
       unsubEnd();
       window.removeEventListener('error', onError);

@@ -1,12 +1,46 @@
-// Supplementary FX & sculpted miniature prop shaders for the War Table diorama:
+// Supplementary TSL FX & sculpted miniature prop shaders for the War Table diorama:
 // translucent animated holographic water caustics plane, instancing-capable
 // facet-lit hologram prop shader with uReveal laser materialization edge,
 // faceted Fresnel crystal shader, flowing tactical trajectory beams, scanner
 // sweep sheet, expanding drop-pod touchdown shockwave ring, and collar telemetry.
 import * as THREE from 'three';
-import { DIORAMA_BASE_Y, HOLO_CYAN } from './war-table-hologram-shaders';
+import {
+  Fn,
+  Discard,
+  abs,
+  attribute,
+  clamp,
+  dot,
+  exp,
+  float,
+  fract,
+  length,
+  max,
+  mix,
+  normalView,
+  normalize,
+  positionLocal,
+  positionViewDirection,
+  positionWorld,
+  sin,
+  smoothstep,
+  step,
+  texture,
+  uniform,
+  uv,
+  varying,
+  vec3,
+  vec4,
+} from 'three/tsl';
+import { MeshBasicNodeMaterial } from 'three/webgpu';
+import {
+  DIORAMA_BASE_Y,
+  HOLO_CYAN,
+  registerFloatUniforms,
+  registerTextureUniforms,
+} from './war-table-hologram-shaders';
 
-export function createHoloWaterShaderMaterial(): THREE.ShaderMaterial {
+export function createHoloWaterShaderMaterial(): MeshBasicNodeMaterial {
   const placeholderTex = new THREE.DataTexture(
     new Uint8Array([0, 0, 0, 0]),
     1,
@@ -15,67 +49,74 @@ export function createHoloWaterShaderMaterial(): THREE.ShaderMaterial {
   );
   placeholderTex.needsUpdate = true;
 
-  return new THREE.ShaderMaterial({
+  const uTime = uniform(0);
+  const uReveal = uniform(1);
+  const uSurfaceTexNode = texture(placeholderTex, uv());
+  const uCyan = uniform(new THREE.Color(HOLO_CYAN));
+
+  const vDepth = varying(attribute<'float'>('aWaterDepth', 'float'), 'vWaterDepth');
+
+  const mat = new MeshBasicNodeMaterial({
     transparent: true,
     depthWrite: false,
     side: THREE.DoubleSide,
-    uniforms: {
-      uTime: { value: 0 },
-      uReveal: { value: 1 },
-      uSurfaceTex: { value: placeholderTex },
-      uCyan: { value: new THREE.Color(HOLO_CYAN) },
-    },
-    vertexShader: `
-      attribute float aWaterDepth;
-      varying vec2 vUv;
-      varying vec3 vLocal;
-      varying float vDepth;
-      varying vec3 vView;
-      void main() {
-        vUv = uv;
-        vLocal = position;
-        vDepth = aWaterDepth;
-        vec4 mv = modelViewMatrix * vec4(position, 1.0);
-        vView = normalize(-mv.xyz);
-        gl_Position = projectionMatrix * mv;
-      }
-    `,
-    fragmentShader: `
-      uniform float uTime;
-      uniform float uReveal;
-      uniform sampler2D uSurfaceTex;
-      uniform vec3 uCyan;
-      varying vec2 vUv;
-      varying vec3 vLocal;
-      varying float vDepth;
-      varying vec3 vView;
-
-      void main() {
-        vec4 surf = texture2D(uSurfaceTex, vUv);
-        float w = surf.r;
-        float revealCut = mix(-0.095, 0.22, uReveal);
-        float buildBand = (1.0 - smoothstep(0.0, 0.024, revealCut - vLocal.y)) * step(uReveal, 0.999);
-
-        float waveA = 0.5 + 0.5 * sin(vLocal.x * 34.0 - vLocal.z * 26.0 - uTime * 3.1);
-        float waveB = 0.5 + 0.5 * sin(vLocal.x * 22.0 + vLocal.z * 38.0 + uTime * 2.3);
-        float caustic = pow(clamp(waveA * waveB, 0.0, 1.0), 2.1);
-
-        // Shoreline interference ripples hugging water-to-land banks
-        float shoreMask = smoothstep(0.05, 0.45, w) * (1.0 - smoothstep(0.55, 0.92, w));
-        float shoreRipple = 0.5 + 0.5 * sin(w * 28.0 - uTime * 4.2);
-
-        float fres = pow(clamp(1.0 - abs(normalize(vView).y), 0.0, 1.0), 2.4);
-        vec3 deepCol = vec3(0.012, 0.068, 0.165);
-        vec3 shallowCol = vec3(0.025, 0.165, 0.275);
-        vec3 baseCol = mix(shallowCol, deepCol, clamp(vDepth, 0.0, 1.0));
-        vec3 col = baseCol + uCyan * (caustic * 0.28 + shoreMask * shoreRipple * 0.32 + fres * 0.24 + buildBand * 0.55);
-        float alpha = clamp((0.36 + vDepth * 0.14 + caustic * 0.14 + shoreMask * 0.2 + buildBand * 0.3) * smoothstep(0.02, 0.14, w + vDepth * 0.25), 0.0, 0.72);
-
-        if (uReveal < 0.999 && vLocal.y > revealCut) discard;
-        gl_FragColor = vec4(col, alpha);
-      }
-    `,
+    fog: false,
   });
+
+  mat.colorNode = Fn(() => {
+    const vLocal = positionLocal;
+    const surf = uSurfaceTexNode.toVar('waterSurf');
+    const w = surf.r;
+    const revealCut = mix(-0.095, 0.22, uReveal);
+    const buildBand = float(1.0)
+      .sub(smoothstep(0.0, 0.024, revealCut.sub(vLocal.y)))
+      .mul(step(uReveal, 0.999));
+
+    const waveA = float(0.5).add(
+      float(0.5).mul(sin(vLocal.x.mul(34.0).sub(vLocal.z.mul(26.0)).sub(uTime.mul(3.1)))),
+    );
+    const waveB = float(0.5).add(
+      float(0.5).mul(sin(vLocal.x.mul(22.0).add(vLocal.z.mul(38.0)).add(uTime.mul(2.3)))),
+    );
+    const caustic = max(clamp(waveA.mul(waveB), 0.0, 1.0), 0.0001).pow(2.1);
+
+    // Shoreline interference ripples hugging water-to-land banks.
+    const shoreMask = smoothstep(0.05, 0.45, w).mul(float(1.0).sub(smoothstep(0.55, 0.92, w)));
+    const shoreRipple = float(0.5).add(float(0.5).mul(sin(w.mul(28.0).sub(uTime.mul(4.2)))));
+
+    const fresBase = clamp(float(1.0).sub(abs(normalize(positionViewDirection).y)), 0.0, 1.0);
+    const fres = max(fresBase, 0.0001).pow(2.4);
+
+    const deepCol = vec3(0.012, 0.068, 0.165);
+    const shallowCol = vec3(0.025, 0.165, 0.275);
+    const baseCol = mix(shallowCol, deepCol, clamp(vDepth, 0.0, 1.0));
+    const col = baseCol.add(
+      uCyan.mul(
+        caustic
+          .mul(0.28)
+          .add(shoreMask.mul(shoreRipple).mul(0.32))
+          .add(fres.mul(0.24))
+          .add(buildBand.mul(0.55)),
+      ),
+    );
+    const alpha = clamp(
+      float(0.36)
+        .add(vDepth.mul(0.14))
+        .add(caustic.mul(0.14))
+        .add(shoreMask.mul(0.2))
+        .add(buildBand.mul(0.3))
+        .mul(smoothstep(0.02, 0.14, w.add(vDepth.mul(0.25)))),
+      0.0,
+      0.72,
+    );
+
+    Discard(uReveal.lessThan(0.999).and(vLocal.y.greaterThan(revealCut)));
+    return vec4(col, alpha);
+  })();
+
+  registerFloatUniforms(mat, { uTime, uReveal });
+  registerTextureUniforms(mat, { uSurfaceTex: uSurfaceTexNode });
+  return mat;
 }
 
 export function createHoloPropShaderMaterial(
@@ -83,213 +124,170 @@ export function createHoloPropShaderMaterial(
   accentHex: string,
   opacity = 0.92,
   additive = false,
-): THREE.ShaderMaterial {
-  // Supports both regular Mesh and InstancedMesh (automatically defines USE_INSTANCING).
-  return new THREE.ShaderMaterial({
+): MeshBasicNodeMaterial {
+  // positionWorld, normalView, and positionViewDirection automatically handle InstancedMesh.
+  const uTime = uniform(0);
+  const uReveal = uniform(1);
+  const uBaseColor = uniform(new THREE.Color(colorHex));
+  const uAccentColor = uniform(new THREE.Color(accentHex));
+  const uOpacity = uniform(opacity);
+  const uBaseWorldY = uniform(DIORAMA_BASE_Y);
+
+  const mat = new MeshBasicNodeMaterial({
     transparent: true,
     depthWrite: !additive,
     blending: additive ? THREE.AdditiveBlending : THREE.NormalBlending,
-    uniforms: {
-      uTime: { value: 0 },
-      uReveal: { value: 1 },
-      uBaseColor: { value: new THREE.Color(colorHex) },
-      uAccentColor: { value: new THREE.Color(accentHex) },
-      uOpacity: { value: opacity },
-      uBaseWorldY: { value: DIORAMA_BASE_Y },
-    },
-    vertexShader: `
-      uniform float uBaseWorldY;
-      varying vec3 vViewNormal;
-      varying vec3 vViewDir;
-      varying float vRelY;
-      void main() {
-        vec4 localPos = vec4(position, 1.0);
-        vec3 localN = normal;
-        #ifdef USE_INSTANCING
-          localPos = instanceMatrix * localPos;
-          localN = mat3(instanceMatrix) * localN;
-        #endif
-        vec4 worldPos = modelMatrix * localPos;
-        vRelY = worldPos.y - uBaseWorldY;
-        vViewNormal = normalize(normalMatrix * localN);
-        vec4 mv = viewMatrix * worldPos;
-        vViewDir = normalize(-mv.xyz);
-        gl_Position = projectionMatrix * mv;
-      }
-    `,
-    fragmentShader: `
-      uniform float uTime;
-      uniform float uReveal;
-      uniform vec3 uBaseColor;
-      uniform vec3 uAccentColor;
-      uniform float uOpacity;
-      varying vec3 vViewNormal;
-      varying vec3 vViewDir;
-      varying float vRelY;
-
-      void main() {
-        vec3 n = normalize(vViewNormal);
-        vec3 v = normalize(vViewDir);
-        float ndotv = clamp(abs(dot(n, v)), 0.0, 1.0);
-        float fres = pow(1.0 - ndotv, 2.0);
-        float keyLit = 0.42 + 0.58 * max(0.0, dot(n, normalize(vec3(0.45, 0.82, 0.36))));
-        float rimUp = max(0.0, n.y) * 0.18;
-        float scan = 0.90 + 0.10 * sin(vRelY * 220.0 - uTime * 4.5);
-
-        float revealCut = mix(-0.095, 0.24, uReveal);
-        float buildBand = (1.0 - smoothstep(0.0, 0.024, revealCut - vRelY)) * step(uReveal, 0.999);
-
-        vec3 col = (uBaseColor * (0.28 + keyLit * 0.40 + rimUp) + uAccentColor * (fres * 0.52 + buildBand * 0.72)) * scan;
-        float alpha = clamp(uOpacity * (0.72 + fres * 0.28) + buildBand * 0.25, 0.0, 0.96);
-
-        if (uReveal < 0.999 && vRelY > revealCut) discard;
-        gl_FragColor = vec4(col, alpha);
-      }
-    `,
+    fog: false,
   });
+
+  mat.colorNode = Fn(() => {
+    const vRelY = positionWorld.y.sub(uBaseWorldY);
+    const n = normalize(normalView);
+    const v = normalize(positionViewDirection);
+    const ndotv = clamp(abs(dot(n, v)), 0.0, 1.0);
+    const fres = float(1.0).sub(ndotv).mul(float(1.0).sub(ndotv));
+    const keyDir = normalize(vec3(0.45, 0.82, 0.36));
+    const keyLit = float(0.42).add(float(0.58).mul(max(0.0, dot(n, keyDir))));
+    const rimUp = max(0.0, n.y).mul(0.18);
+    const scan = float(0.9).add(float(0.1).mul(sin(vRelY.mul(220.0).sub(uTime.mul(4.5)))));
+
+    const revealCut = mix(-0.095, 0.24, uReveal);
+    const buildBand = float(1.0)
+      .sub(smoothstep(0.0, 0.024, revealCut.sub(vRelY)))
+      .mul(step(uReveal, 0.999));
+
+    const col = uBaseColor
+      .mul(float(0.28).add(keyLit.mul(0.4)).add(rimUp))
+      .add(uAccentColor.mul(fres.mul(0.52).add(buildBand.mul(0.72))))
+      .mul(scan);
+    const alpha = clamp(
+      uOpacity.mul(float(0.72).add(fres.mul(0.28))).add(buildBand.mul(0.25)),
+      0.0,
+      0.96,
+    );
+
+    Discard(uReveal.lessThan(0.999).and(vRelY.greaterThan(revealCut)));
+    return vec4(col, alpha);
+  })();
+
+  registerFloatUniforms(mat, { uTime, uReveal });
+  return mat;
 }
 
-export function createHoloCrystalMaterial(colorHex: string, opacity = 0.9): THREE.ShaderMaterial {
+export function createHoloCrystalMaterial(colorHex: string, opacity = 0.9): MeshBasicNodeMaterial {
   return createHoloPropShaderMaterial(colorHex, HOLO_CYAN, opacity, false);
 }
 
-export function createScannerSheetMaterial(): THREE.ShaderMaterial {
-  return new THREE.ShaderMaterial({
+export function createScannerSheetMaterial(): MeshBasicNodeMaterial {
+  const uTime = uniform(0);
+  const uColor = uniform(new THREE.Color(HOLO_CYAN));
+
+  const mat = new MeshBasicNodeMaterial({
     transparent: true,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
     side: THREE.DoubleSide,
-    uniforms: {
-      uTime: { value: 0 },
-      uColor: { value: new THREE.Color(HOLO_CYAN) },
-    },
-    vertexShader: `
-      varying vec2 vUv;
-      void main() {
-        vUv = uv;
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-      }
-    `,
-    fragmentShader: `
-      uniform float uTime;
-      uniform vec3 uColor;
-      varying vec2 vUv;
-      void main() {
-        float xFade = smoothstep(0.0, 0.12, vUv.x) * (1.0 - smoothstep(0.88, 1.0, vUv.x));
-        float yBot = exp(-vUv.y * 5.2);
-        float yTop = 1.0 - smoothstep(0.75, 1.0, vUv.y);
-        float laserLine = exp(-vUv.y * 42.0);
-        float pulse = 0.8 + 0.2 * sin(uTime * 3.0);
-        float alpha = (yBot * 0.16 + laserLine * 0.34) * xFade * yTop * pulse;
-        gl_FragColor = vec4(uColor * alpha, clamp(alpha, 0.0, 0.45));
-      }
-    `,
+    fog: false,
   });
+
+  mat.colorNode = Fn(() => {
+    const vUv = uv();
+    const xFade = smoothstep(0.0, 0.12, vUv.x).mul(float(1.0).sub(smoothstep(0.88, 1.0, vUv.x)));
+    const yBot = exp(vUv.y.mul(-5.2));
+    const yTop = float(1.0).sub(smoothstep(0.75, 1.0, vUv.y));
+    const laserLine = exp(vUv.y.mul(-42.0));
+    const pulse = float(0.8).add(float(0.2).mul(sin(uTime.mul(3.0))));
+    const alpha = yBot.mul(0.16).add(laserLine.mul(0.34)).mul(xFade).mul(yTop).mul(pulse);
+    return vec4(uColor.mul(alpha), clamp(alpha, 0.0, 0.45));
+  })();
+
+  registerFloatUniforms(mat, { uTime });
+  return mat;
 }
 
-export function createShockwaveRingMaterial(colorHex: string): THREE.ShaderMaterial {
-  return new THREE.ShaderMaterial({
+export function createShockwaveRingMaterial(colorHex: string): MeshBasicNodeMaterial {
+  const uProgress = uniform(0);
+  const uColor = uniform(new THREE.Color(colorHex));
+
+  const mat = new MeshBasicNodeMaterial({
     transparent: true,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
     side: THREE.DoubleSide,
-    uniforms: {
-      uProgress: { value: 0 },
-      uColor: { value: new THREE.Color(colorHex) },
-    },
-    vertexShader: `
-      varying vec2 vUv;
-      void main() {
-        vUv = uv;
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-      }
-    `,
-    fragmentShader: `
-      uniform float uProgress;
-      uniform vec3 uColor;
-      varying vec2 vUv;
-      void main() {
-        vec2 c = (vUv - 0.5) * 2.0;
-        float r = length(c);
-        if (r > 1.0) discard;
-        float radius = mix(0.12, 0.94, uProgress);
-        float ring = exp(-pow((r - radius) * 14.0, 2.0));
-        float fade = (1.0 - smoothstep(0.15, 1.0, uProgress)) * step(0.01, uProgress);
-        float alpha = ring * fade * 0.88;
-        gl_FragColor = vec4(uColor * alpha, alpha);
-      }
-    `,
+    fog: false,
   });
+
+  mat.colorNode = Fn(() => {
+    const c = uv().sub(0.5).mul(2.0);
+    const r = length(c);
+    const radius = mix(0.12, 0.94, uProgress);
+    const ringDelta = r.sub(radius).mul(14.0);
+    const ring = exp(ringDelta.mul(ringDelta).negate());
+    const fade = float(1.0)
+      .sub(smoothstep(0.15, 1.0, uProgress))
+      .mul(step(0.01, uProgress));
+    const alpha = ring.mul(fade).mul(0.88);
+    Discard(r.greaterThan(1.0));
+    return vec4(uColor.mul(alpha), alpha);
+  })();
+
+  registerFloatUniforms(mat, { uProgress });
+  return mat;
 }
 
 export function createFlowingArcMaterial(
   colorHex: string,
   speed: number,
   dashDensity: number,
-): THREE.ShaderMaterial {
-  return new THREE.ShaderMaterial({
+): MeshBasicNodeMaterial {
+  const uTime = uniform(0);
+  const uColor = uniform(new THREE.Color(colorHex));
+  const uSpeed = uniform(speed);
+  const uDensity = uniform(dashDensity);
+
+  const mat = new MeshBasicNodeMaterial({
     transparent: true,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
-    uniforms: {
-      uTime: { value: 0 },
-      uColor: { value: new THREE.Color(colorHex) },
-      uSpeed: { value: speed },
-      uDensity: { value: dashDensity },
-    },
-    vertexShader: `
-      varying vec2 vUv;
-      void main() {
-        vUv = uv;
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-      }
-    `,
-    fragmentShader: `
-      uniform float uTime;
-      uniform vec3 uColor;
-      uniform float uSpeed;
-      uniform float uDensity;
-      varying vec2 vUv;
-      void main() {
-        float phase = fract(vUv.x * uDensity - uTime * uSpeed);
-        float dash = smoothstep(0.10, 0.24, phase) * (1.0 - smoothstep(0.62, 0.78, phase));
-        float headPulse = exp(-pow(fract(vUv.x - uTime * (uSpeed * 0.24)) - 0.5, 2.0) * 90.0);
-        float endFade = smoothstep(0.0, 0.08, vUv.x) * (1.0 - smoothstep(0.92, 1.0, vUv.x));
-        float lum = (0.30 + dash * 0.72 + headPulse * 0.95) * endFade;
-        gl_FragColor = vec4(uColor * lum, clamp(lum, 0.0, 0.96));
-      }
-    `,
+    fog: false,
   });
+
+  mat.colorNode = Fn(() => {
+    const vUv = uv();
+    const phase = fract(vUv.x.mul(uDensity).sub(uTime.mul(uSpeed)));
+    const dash = smoothstep(0.1, 0.24, phase).mul(float(1.0).sub(smoothstep(0.62, 0.78, phase)));
+    const headDelta = fract(vUv.x.sub(uTime.mul(uSpeed.mul(0.24)))).sub(0.5);
+    const headPulse = exp(headDelta.mul(headDelta).mul(-90.0));
+    const endFade = smoothstep(0.0, 0.08, vUv.x).mul(float(1.0).sub(smoothstep(0.92, 1.0, vUv.x)));
+    const lum = float(0.3).add(dash.mul(0.72)).add(headPulse.mul(0.95)).mul(endFade);
+    return vec4(uColor.mul(lum), clamp(lum, 0.0, 0.96));
+  })();
+
+  registerFloatUniforms(mat, { uTime, uSpeed, uDensity });
+  return mat;
 }
 
-export function createOrbitalTelemetryRingMaterial(): THREE.ShaderMaterial {
-  return new THREE.ShaderMaterial({
+export function createOrbitalTelemetryRingMaterial(): MeshBasicNodeMaterial {
+  const uTime = uniform(0);
+  const uColor = uniform(new THREE.Color(HOLO_CYAN));
+
+  const mat = new MeshBasicNodeMaterial({
     transparent: true,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
     side: THREE.DoubleSide,
-    uniforms: {
-      uTime: { value: 0 },
-      uColor: { value: new THREE.Color(HOLO_CYAN) },
-    },
-    vertexShader: `
-      varying vec2 vUv;
-      void main() {
-        vUv = uv;
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-      }
-    `,
-    fragmentShader: `
-      uniform float uTime;
-      uniform vec3 uColor;
-      varying vec2 vUv;
-      void main() {
-        float seg = fract(vUv.x * 4.0 + uTime * 0.025);
-        float arcMask = smoothstep(0.04, 0.08, seg) * (1.0 - smoothstep(0.72, 0.78, seg));
-        float ticks = 0.60 + 0.40 * step(0.58, fract(vUv.x * 72.0));
-        float a = arcMask * ticks * 0.36;
-        gl_FragColor = vec4(uColor * a, a);
-      }
-    `,
+    fog: false,
   });
+
+  mat.colorNode = Fn(() => {
+    const vUv = uv();
+    const seg = fract(vUv.x.mul(4.0).add(uTime.mul(0.025)));
+    const arcMask = smoothstep(0.04, 0.08, seg).mul(float(1.0).sub(smoothstep(0.72, 0.78, seg)));
+    const ticks = float(0.6).add(float(0.4).mul(step(0.58, fract(vUv.x.mul(72.0)))));
+    const a = arcMask.mul(ticks).mul(0.36);
+    return vec4(uColor.mul(a), a);
+  })();
+
+  registerFloatUniforms(mat, { uTime });
+  return mat;
 }

@@ -1,41 +1,94 @@
-// Shared GLSL snippets injected into ShaderMaterial sources and
-// onBeforeCompile patches. Functions use the `ftd` prefix so they cannot
-// collide with three's own shader chunk symbols.
+// Shared TSL shader nodes and NodeMaterial helpers for terrain, roads,
+// scatter props, and slot-tinted instanced PBR materials.
 import * as THREE from 'three';
+import {
+  abs,
+  cameraPosition,
+  diffuseColor,
+  dot,
+  float,
+  floor,
+  fract,
+  fwidth,
+  Fn,
+  length,
+  materialColor,
+  materialOpacity,
+  max,
+  min,
+  mix,
+  output,
+  positionWorld,
+  sin,
+  smoothstep,
+  texture,
+  uniform,
+  vec2,
+  vec3,
+  vec4,
+} from 'three/tsl';
+import {
+  MeshStandardNodeMaterial,
+  type MeshStandardNodeMaterialParameters,
+  type Node,
+  type NodeBuilder,
+  type NodeMaterial,
+  type TextureNode,
+  type UniformNode,
+} from 'three/webgpu';
 
-/** Deterministic 2D hash → [0,1) plus bilinear value noise built on it. */
-export const GLSL_NOISE = /* glsl */ `
-float ftdHash(vec2 p) {
-  return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+/**
+ * Mutable DataTexture wrapper backed by a non-null 1x1 placeholder so TSL
+ * TextureNode hashing and WebGPU bind-group creation never dereference `null`
+ * before a live layer texture is uploaded or after unmount cleanup.
+ */
+export interface DataTextureSlot {
+  value: THREE.DataTexture | null;
+  readonly node: TextureNode;
 }
-float ftdValueNoise(vec2 p) {
-  vec2 i = floor(p);
-  vec2 f = fract(p);
-  f = f * f * (3.0 - 2.0 * f);
-  return mix(
-    mix(ftdHash(i), ftdHash(i + vec2(1.0, 0.0)), f.x),
-    mix(ftdHash(i + vec2(0.0, 1.0)), ftdHash(i + vec2(1.0, 1.0)), f.x),
-    f.y
-  );
-}
-`;
 
-/** Formats a TS tuning constant as a GLSL float literal (`35` → `35.0`). */
-function glslFloat(n: number): string {
-  return Number.isInteger(n) ? `${n}.0` : String(n);
+export function createDataTextureSlot(placeholder: THREE.DataTexture): DataTextureSlot {
+  let current: THREE.DataTexture | null = null;
+  const node = texture(placeholder);
+  return {
+    get value(): THREE.DataTexture | null {
+      return current;
+    },
+    set value(next: THREE.DataTexture | null) {
+      current = next;
+      node.value = next ?? placeholder;
+    },
+    node,
+  };
 }
+
+/** Deterministic 2D hash → [0, 1). */
+const ftdHash = Fn(([p]: [Node<'vec2'>]): Node<'float'> => {
+  return fract(sin(dot(p, vec2(127.1, 311.7))).mul(43758.5453));
+});
+
+/** Bilinear 2D value noise built on `ftdHash`. */
+export const ftdValueNoise = Fn(([p]: [Node<'vec2'>]): Node<'float'> => {
+  const i = floor(p);
+  const fRaw = fract(p);
+  const f = fRaw.mul(fRaw).mul(float(3).sub(fRaw.mul(2)));
+  const a = mix(ftdHash(i), ftdHash(i.add(vec2(1, 0))), f.x);
+  const b = mix(ftdHash(i.add(vec2(0, 1))), ftdHash(i.add(vec2(1, 1))), f.x);
+  return mix(a, b, f.y);
+});
 
 /**
  * Anti-aliased cell-boundary line factor for world-space XZ coordinates:
  * ~1 on cell borders, 0 inside cells. `p` is in cells (scale before
  * calling for coarser grids).
+ *
+ * WGSL rule: evaluate outside any fragment-varying `If()` branches so
+ * `fwidth(p)` stays in uniform control flow.
  */
-export const GLSL_GRID_LINE = /* glsl */ `
-float ftdGridLine(vec2 p) {
-  vec2 c = abs(fract(p - 0.5) - 0.5) / max(fwidth(p), vec2(1e-4));
-  return 1.0 - min(min(c.x, c.y), 1.0);
-}
-`;
+export const ftdGridLine = Fn(([p]: [Node<'vec2'>]): Node<'float'> => {
+  const c = abs(fract(p.sub(0.5)).sub(0.5)).div(max(fwidth(p), vec2(1e-4)));
+  return float(1).sub(min(min(c.x, c.y), 1));
+});
 
 // ── Fog of war ─────────────────────────────────────────────────────
 // Per-observer vision lives in the DataTexture green channel (0 unexplored
@@ -65,122 +118,179 @@ const FOG_HAZE_START = 35;
 const FOG_HAZE_END = 110;
 const FOG_HAZE_MIX = 0.65;
 
+const EMPTY_FOG_TEX = (() => {
+  const tex = new THREE.DataTexture(new Uint8Array([0, 0, 0, 0]), 1, 1);
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearFilter;
+  tex.generateMipmaps = false;
+  tex.needsUpdate = true;
+  return tex;
+})();
+
 /**
- * Shared mutable fog uniforms: one object is spread into every fogged
- * material's uniforms, so a single per-frame write (vision/render's
- * FogOfWar component) updates all consumers. Apply the mix AFTER
- * `#include <fog_fragment>`: under EffectComposer's offscreen
- * HalfFloatType target, `#include <colorspace_fragment>` compiles to a
- * linear pass-through, so both scene.fog and ftdFogApply run in Linear
- * working space and the trailing EffectPass encodes Linear → sRGB once.
+ * Shared mutable fog uniforms: one object is bound into every fogged
+ * material's node graph, so a single per-frame write (vision/render's
+ * FogOfWar component) updates all consumers.
  */
 export interface FogUniforms {
-  uFtdFogMap: { value: THREE.DataTexture | null };
-  uFtdFogTexel: { value: THREE.Vector2 };
-  uFtdFogMapSize: { value: THREE.Vector2 };
-  uFtdFogColor: { value: THREE.Color };
-  uFtdFogHaze: { value: THREE.Color };
-  uFtdFogHazeAmt: { value: number };
-  uFtdFogExtraDist: { value: number };
+  uFtdFogMap: DataTextureSlot;
+  uFtdFogTexel: UniformNode<'vec2'>;
+  uFtdFogMapSize: UniformNode<'vec2'>;
+  uFtdFogColor: UniformNode<'color'>;
+  uFtdFogHaze: UniformNode<'color'>;
+  uFtdFogHazeAmt: UniformNode<'float'>;
+  uFtdFogExtraDist: UniformNode<'float'>;
 }
 
 export function createFogUniforms(): FogUniforms {
   return {
-    uFtdFogMap: { value: null },
-    uFtdFogTexel: { value: new THREE.Vector2(1, 1) },
-    uFtdFogMapSize: { value: new THREE.Vector2(1, 1) },
-    uFtdFogColor: { value: new THREE.Color('#3d453a') },
-    uFtdFogHaze: { value: new THREE.Color('#3d453a') },
-    uFtdFogHazeAmt: { value: 1 },
-    uFtdFogExtraDist: { value: 0 },
+    uFtdFogMap: createDataTextureSlot(EMPTY_FOG_TEX),
+    uFtdFogTexel: uniform(new THREE.Vector2(1, 1)),
+    uFtdFogMapSize: uniform(new THREE.Vector2(1, 1)),
+    uFtdFogColor: uniform(new THREE.Color('#3d453a')),
+    uFtdFogHaze: uniform(new THREE.Color('#3d453a')),
+    uFtdFogHazeAmt: uniform(1),
+    uFtdFogExtraDist: uniform(0),
   };
 }
 
-/**
- * Fog sample + blend for ground/world materials. Requires a `vec3`
- * world position (consumers pass `vTerWorld` or `vFtdFogWorld`).
- */
-export const GLSL_FOG = /* glsl */ `
-uniform sampler2D uFtdFogMap;
-uniform vec2 uFtdFogTexel;
-uniform vec2 uFtdFogMapSize;
-uniform vec3 uFtdFogColor;
-uniform vec3 uFtdFogHaze;
-uniform float uFtdFogHazeAmt;
-uniform float uFtdFogExtraDist;
+function buildFogApplyFn(fog: FogUniforms) {
+  return Fn(
+    ([color, worldXZ, vDist]: [Node<'vec3'>, Node<'vec2'>, Node<'float'>]): Node<'vec3'> => {
+      const sampleUv = worldXZ.div(fog.uFtdFogMapSize);
+      const blurR = mix(FOG_BLUR_TACTICAL, FOG_BLUR_SPECTATE, fog.uFtdFogHazeAmt);
+      const o = fog.uFtdFogTexel.mul(blurR);
 
-float ftdFogSample(vec2 uv) {
-  return texture2D(uFtdFogMap, uv).g;
+      const s0 = fog.uFtdFogMap.node.sample(sampleUv).g;
+      const sPx = fog.uFtdFogMap.node.sample(sampleUv.add(vec2(o.x, 0))).g;
+      const sNx = fog.uFtdFogMap.node.sample(sampleUv.sub(vec2(o.x, 0))).g;
+      const sPy = fog.uFtdFogMap.node.sample(sampleUv.add(vec2(0, o.y))).g;
+      const sNy = fog.uFtdFogMap.node.sample(sampleUv.sub(vec2(0, o.y))).g;
+      const rawA = s0.mul(FOG_BLUR_CENTER).add(sPx.add(sNx).add(sPy).add(sNy).mul(FOG_BLUR_TAP));
+
+      const outVec = max(vec2(0).sub(worldXZ), max(worldXZ.sub(fog.uFtdFogMapSize), vec2(0)));
+      const outDist = length(outVec);
+      const a = mix(rawA, FOG_OOB_ALPHA, smoothstep(0, FOG_OOB_FADE, outDist));
+      const fogSeen = smoothstep(FOG_SEEN_LO, FOG_SEEN_HI, a);
+      const fogUnexp = smoothstep(FOG_UNEXP_LO, FOG_UNEXP_HI, a);
+
+      const effSeenDim = mix(FOG_SEEN_DIM_TACTICAL, FOG_SEEN_DIM_SPECTATE, fog.uFtdFogHazeAmt);
+      const luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
+      const seenBase = mix(color, vec3(luma), FOG_SEEN_DESAT).mul(effSeenDim);
+      const c1 = mix(color, mix(seenBase, fog.uFtdFogColor, FOG_SEEN_FOG_MIX), fogSeen);
+
+      const effDist = max(0, vDist.sub(fog.uFtdFogExtraDist));
+      const hz = smoothstep(FOG_HAZE_START, FOG_HAZE_END, effDist).mul(fog.uFtdFogHazeAmt);
+      const unexpCol = mix(fog.uFtdFogColor, fog.uFtdFogHaze, hz.mul(FOG_HAZE_MIX));
+      const unexpAlpha = mix(FOG_UNEXP_MIX_TACTICAL, FOG_UNEXP_MIX_SPECTATE, fog.uFtdFogHazeAmt);
+      const unexpTarget = mix(color, unexpCol, unexpAlpha);
+      return mix(c1, unexpTarget, fogUnexp);
+    },
+  );
 }
 
-vec3 ftdFogApply(vec3 color, vec2 worldXZ, float vDist) {
-  vec2 uv = worldXZ / uFtdFogMapSize;
-  float blurR = mix(${glslFloat(FOG_BLUR_TACTICAL)}, ${glslFloat(FOG_BLUR_SPECTATE)}, uFtdFogHazeAmt);
-  vec2 o = uFtdFogTexel * blurR;
-  float a = ftdFogSample(uv) * ${glslFloat(FOG_BLUR_CENTER)}
-    + (ftdFogSample(uv + vec2(o.x, 0.0)) + ftdFogSample(uv - vec2(o.x, 0.0))
-      + ftdFogSample(uv + vec2(0.0, o.y)) + ftdFogSample(uv - vec2(0.0, o.y)))
-      * ${glslFloat(FOG_BLUR_TAP)};
-  float outDist = length(max(vec2(0.0) - worldXZ, max(worldXZ - uFtdFogMapSize, vec2(0.0))));
-  a = mix(a, ${glslFloat(FOG_OOB_ALPHA)}, smoothstep(0.0, ${glslFloat(FOG_OOB_FADE)}, outDist));
-  float fogSeen = smoothstep(${glslFloat(FOG_SEEN_LO)}, ${glslFloat(FOG_SEEN_HI)}, a);
-  float fogUnexp = smoothstep(${glslFloat(FOG_UNEXP_LO)}, ${glslFloat(FOG_UNEXP_HI)}, a);
+type FogApplyFn = ReturnType<typeof buildFogApplyFn>;
+const fogApplyCache = new WeakMap<FogUniforms, FogApplyFn>();
 
-  float effSeenDim = mix(${glslFloat(FOG_SEEN_DIM_TACTICAL)}, ${glslFloat(FOG_SEEN_DIM_SPECTATE)}, uFtdFogHazeAmt);
-  float luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
-  vec3 seenBase = mix(color, vec3(luma), ${glslFloat(FOG_SEEN_DESAT)}) * effSeenDim;
-  vec3 c1 = mix(color, mix(seenBase, uFtdFogColor, ${glslFloat(FOG_SEEN_FOG_MIX)}), fogSeen);
-
-  float effDist = max(0.0, vDist - uFtdFogExtraDist);
-  float hz = smoothstep(${glslFloat(FOG_HAZE_START)}, ${glslFloat(FOG_HAZE_END)}, effDist)
-    * uFtdFogHazeAmt;
-  vec3 unexpCol = mix(uFtdFogColor, uFtdFogHaze, hz * ${glslFloat(FOG_HAZE_MIX)});
-  float unexpAlpha = mix(${glslFloat(FOG_UNEXP_MIX_TACTICAL)}, ${glslFloat(FOG_UNEXP_MIX_SPECTATE)}, uFtdFogHazeAmt);
-  vec3 unexpTarget = mix(color, unexpCol, unexpAlpha);
-  return mix(c1, unexpTarget, fogUnexp);
+/**
+ * Branchless fog-of-war + horizon-haze blend in Linear working space.
+ * Safe in any control flow and designed to run after `scene.fog` (`outputNode`).
+ */
+function ftdFogApply(
+  color: Node<'vec3'>,
+  worldXZ: Node<'vec2'>,
+  vDist: Node<'float'>,
+  fog: FogUniforms,
+): Node<'vec3'> {
+  let fn = fogApplyCache.get(fog);
+  if (fn === undefined) {
+    fn = buildFogApplyFn(fog);
+    fogApplyCache.set(fog, fn);
+  }
+  return fn(color, worldXZ, vDist);
 }
-`;
 
-/** `varying vec3 vFtdFogWorld` / `varying float vFtdFogDist` for consumers. */
-const GLSL_FOG_WORLD_DECL = 'varying vec3 vFtdFogWorld;\nvarying float vFtdFogDist;';
+const appliedOutputNodes = new WeakMap<NodeMaterial, Node<'vec4'>>();
 
 /**
- * World-position assignment for three's `transformed` (instancing-aware).
- * The camera distance is computed per VERTEX and interpolated — the
- * removed film evaluated it the same way, so vertex-granularity
- * reproduces the haze falloff exactly.
+ * Applies fog-of-war to any `NodeMaterial` after `setupFog` via `outputNode`,
+ * chaining any prior `outputNode` passed in or previously attached via
+ * `applyFtdFog`. Camera distance is evaluated per vertex (`toVarying`) so
+ * haze falloff matches the legacy vertex-interpolated fog behavior.
  */
-const GLSL_FOG_WORLD_VERT = /* glsl */ `
-vec4 ftdFogWp = vec4(transformed, 1.0);
-#ifdef USE_INSTANCING
-  ftdFogWp = instanceMatrix * ftdFogWp;
-#endif
-vFtdFogWorld = (modelMatrix * ftdFogWp).xyz;
-vFtdFogDist = distance(vFtdFogWorld, cameraPosition);`;
+export function applyFtdFog(
+  material: NodeMaterial,
+  fog: FogUniforms,
+  baseOutput?: Node<'vec4'>,
+): void {
+  const prevOut = baseOutput ?? appliedOutputNodes.get(material) ?? output;
+  const fogDist = positionWorld.distance(cameraPosition).toVarying('vFtdFogDist');
+  const nextOut = vec4(ftdFogApply(prevOut.rgb, positionWorld.xz, fogDist, fog), prevOut.a);
+  appliedOutputNodes.set(material, nextOut);
+  material.outputNode = nextOut;
+}
+
+export interface FtdStandardNodeMaterialParameters extends MeshStandardNodeMaterialParameters {
+  /**
+   * Optional post-lighting, pre-scene.fog fragment hook (TSL equivalent of
+   * `#include <opaque_fragment>`), executed before `super.setupOutput` runs
+   * `scene.fog` and `outputNode` runs `ftdFogApply`.
+   */
+  preFogOutput?: ((litOutput: Node<'vec4'>) => Node<'vec4'>) | null;
+  /**
+   * When true, skips `NodeMaterial.setupDiffuseColor`'s automatic
+   * `diffuseColor *= instanceColor` multiply so slot-based materials can tint
+   * only accent/emissive slots via `instanceColor` explicitly.
+   */
+  skipAutoInstanceColor?: boolean;
+  /** Color node used when `skipAutoInstanceColor` bypasses `super.setupDiffuseColor`. */
+  slotColorNode?: Node<'vec3'> | Node<'vec4'> | Node<'color'> | null;
+  /** Optional opacity node used when `skipAutoInstanceColor` is true. */
+  slotOpacityNode?: Node<'float'> | null;
+}
 
 /**
- * Adds the fog-of-war blend to a built-in three material: shares the
- * FogUniforms objects, computes a world-position varying (instancing
- * aware), and mixes after `#include <fog_fragment>` in Linear working
- * space (EffectComposer's offscreen HalfFloatType target keeps
- * `#include <colorspace_fragment>` as a linear pass-through until the
- * final EffectPass encodes sRGB). Chains any existing onBeforeCompile.
+ * `MeshStandardNodeMaterial` extension supporting exact pre-fog post-lit hooks
+ * and slot-selective `instanceColor` without multiplying body/trim albedo.
  */
-export function injectFog(material: THREE.Material, fog: FogUniforms): void {
-  const prev = material.onBeforeCompile.bind(material);
-  const prevCacheKey = material.customProgramCacheKey.bind(material);
-  material.customProgramCacheKey = () => `${prevCacheKey()}|ftdFog`;
-  material.onBeforeCompile = (shader, renderer) => {
-    prev(shader, renderer);
-    Object.assign(shader.uniforms, fog);
-    shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', `#include <common>\n${GLSL_FOG_WORLD_DECL}`)
-      .replace('#include <begin_vertex>', `#include <begin_vertex>\n${GLSL_FOG_WORLD_VERT}`);
-    shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', `#include <common>\n${GLSL_FOG}\n${GLSL_FOG_WORLD_DECL}`)
-      .replace(
-        '#include <fog_fragment>',
-        `#include <fog_fragment>\n gl_FragColor.rgb = ftdFogApply(gl_FragColor.rgb, vFtdFogWorld.xz, vFtdFogDist);`,
-      );
-  };
+export class FtdStandardNodeMaterial extends MeshStandardNodeMaterial {
+  preFogOutput: ((litOutput: Node<'vec4'>) => Node<'vec4'>) | null;
+  skipAutoInstanceColor: boolean;
+  slotColorNode: Node<'vec3'> | Node<'vec4'> | Node<'color'> | null;
+  slotOpacityNode: Node<'float'> | null;
+
+  constructor(parameters?: FtdStandardNodeMaterialParameters) {
+    const {
+      preFogOutput = null,
+      skipAutoInstanceColor = false,
+      slotColorNode = null,
+      slotOpacityNode = null,
+      ...rest
+    } = parameters ?? {};
+    super(rest);
+    this.preFogOutput = preFogOutput;
+    this.skipAutoInstanceColor = skipAutoInstanceColor;
+    this.slotColorNode = slotColorNode;
+    this.slotOpacityNode = slotOpacityNode;
+  }
+
+  override setupDiffuseColor(builder: NodeBuilder): void {
+    if (!this.skipAutoInstanceColor) {
+      super.setupDiffuseColor(builder);
+      return;
+    }
+    const baseColor = this.slotColorNode ?? materialColor;
+    diffuseColor.assign(baseColor);
+    const alphaNode = this.slotOpacityNode ?? materialOpacity;
+    diffuseColor.a.assign(diffuseColor.a.mul(alphaNode));
+  }
+
+  override setupOutput(builder: NodeBuilder, outputNode: Node): Node {
+    if (this.preFogOutput === null) {
+      return super.setupOutput(builder, outputNode);
+    }
+    const lit = vec4(0).toVar();
+    lit.assign(outputNode);
+    return super.setupOutput(builder, this.preFogOutput(lit));
+  }
 }

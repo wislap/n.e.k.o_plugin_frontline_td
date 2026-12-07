@@ -309,10 +309,7 @@ export function HubAvatarRig() {
     lastTransitionKind: 'idle',
   });
 
-  const softwareRenderer = useMemo(
-    () => !isCaptureMode() && isSoftwareRenderer(gl.getContext()),
-    [gl],
-  );
+  const softwareRenderer = useMemo(() => !isCaptureMode() && isSoftwareRenderer(gl), [gl]);
 
   useEffect(() => {
     const store = useHubStageStore.getState();

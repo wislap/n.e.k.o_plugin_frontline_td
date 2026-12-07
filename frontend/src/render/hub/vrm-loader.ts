@@ -1,10 +1,13 @@
 // VRM / VRMA.gz asset loader & GPU lifecycle helpers (ADR 0023 / ADR 0062):
-// loads built-in or custom .vrm models, normalizes VRM 0.x/1.0 orientation,
-// protects anime faces from N8AO darkening, fixes MToon outlines & SpringBone
-// collider radii, decompresses .vrma.gz clips, and strips root/hips XZ motion.
+// loads built-in or custom .vrm models, builds MToonNodeMaterial via
+// @pixiv/three-vrm/nodes for WebGPURenderer (WebGPU + WebGL2 backends),
+// normalizes VRM 0.x/1.0 orientation, protects anime faces from AO darkening,
+// fixes MToon outlines & SpringBone collider radii, decompresses .vrma.gz clips,
+// and strips root/hips XZ motion.
 
 import {
   MToonMaterial,
+  MToonMaterialLoaderPlugin,
   MToonMaterialOutlineWidthMode,
   VRM,
   VRMLoaderPlugin,
@@ -12,6 +15,7 @@ import {
   VRMSpringBoneColliderShapeSphere,
   VRMUtils,
 } from '@pixiv/three-vrm';
+import { MToonNodeMaterial } from '@pixiv/three-vrm/nodes';
 import {
   createVRMAnimationClip,
   VRMAnimation,
@@ -50,7 +54,10 @@ function throwIfAborted(signal: AbortSignal | undefined): void {
 }
 
 function normalizeMaterialOutline(material: unknown): void {
-  if (!(material instanceof MToonMaterial)) {
+  if (material instanceof THREE.Material) {
+    material.shadowSide = THREE.DoubleSide;
+  }
+  if (!(material instanceof MToonNodeMaterial) && !(material instanceof MToonMaterial)) {
     return;
   }
   material.parametricRimColorFactor.copy(V1_BRIDGE_RIM_COLOR);
@@ -144,7 +151,14 @@ async function loadVrmModel(source: string | ArrayBuffer, signal?: AbortSignal):
   throwIfAborted(signal);
 
   const loader = new GLTFLoader();
-  loader.register((parser) => new VRMLoaderPlugin(parser));
+  loader.register(
+    (parser) =>
+      new VRMLoaderPlugin(parser, {
+        mtoonMaterialPlugin: new MToonMaterialLoaderPlugin(parser, {
+          materialType: MToonNodeMaterial,
+        }),
+      }),
+  );
   const resourcePath = typeof source === 'string' ? '/static/vrm/' : '';
   const gltf = await loader.parseAsync(bytes, resourcePath);
 

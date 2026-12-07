@@ -904,7 +904,7 @@
 
 | 名称 | 种类 | 说明 |
 |---|---|---|
-| `isSoftwareRenderer` | function |  |
+| `isSoftwareRenderer` | function | Accepts StageRenderer, WebGLRenderingContext, WebGL2RenderingContext, GPUCanvasContext, or WebGPUAdapterSummary. |
 | `PostEffects` | function |  |
 | `RenderVisual` | interface |  |
 | `SceneLighting` | function |  |

@@ -1,7 +1,7 @@
 // Cycles-baked Blender hero War Table (.glb) loader & PBR calibration:
 // loads the 2K OptiX-baked aerospace War Table binary via src/host/hub-assets
 // and Three.js GLTFLoader, tunes PBR/AO/normal/emissive response for the
-// bridge's NoToneMapping + Bloom postprocessing chain, and disposes cleanly.
+// bridge's TSL RenderPipeline (AgX tone mapping + Bloom), and disposes cleanly.
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { fetchCachedAssetBytes } from '../../host/hub-assets';

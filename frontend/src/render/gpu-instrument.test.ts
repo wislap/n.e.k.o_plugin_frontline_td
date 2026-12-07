@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
-import type { EffectComposer, Pass } from 'postprocessing';
+import type { WebGPURenderer } from 'three/webgpu';
+import type { StagePipelineHandle } from './composer-ref';
 import { installGpuInstrumentation, materialLabel, resolveSceneLayerId } from './gpu-instrument';
 
 const EXT = { TIME_ELAPSED_EXT: 0x88bf, GPU_DISJOINT_EXT: 0x8fbb };
@@ -50,21 +51,24 @@ function createFakeRendererAndGl() {
   const info = {
     autoReset: true,
     reset: vi.fn(),
+    render: { calls: 4, triangles: 120 },
+    memory: { geometries: 2, textures: 3 },
+    programs: [{}, {}],
   };
   const shadowRender = vi.fn();
   const shadowMap = { render: shadowRender };
 
   const renderer = {
     getContext: () => gl,
+    getDrawingBufferSize: (target: THREE.Vector2) => target.set(1280, 720),
+    render: vi.fn(),
     info,
     shadowMap,
   } as unknown as THREE.WebGLRenderer;
 
-  const passRender = vi.fn();
-  const pass = { name: 'scene', render: passRender } as unknown as Pass;
-  const composer = { passes: [pass] } as unknown as EffectComposer;
+  const pipeline = { passCount: 3 } as unknown as StagePipelineHandle;
 
-  return { renderer, composer, info, shadowMap, shadowRender, pass, passRender, deletedIds };
+  return { renderer, pipeline, info, shadowMap, shadowRender, deletedIds };
 }
 
 type FakeObject = {
@@ -121,7 +125,7 @@ describe('materialLabel', () => {
 
 describe('installGpuInstrumentation perObject gate', () => {
   it('defaults perObject to false and skips scene.traverse in endFrame', () => {
-    const { renderer, composer } = createFakeRendererAndGl();
+    const { renderer, pipeline } = createFakeRendererAndGl();
     const scene = new THREE.Scene();
     const group = new THREE.Group();
     group.userData['sceneLayerId'] = 'units';
@@ -135,14 +139,13 @@ describe('installGpuInstrumentation perObject gate', () => {
     scene.add(group);
 
     const traverseSpy = vi.spyOn(scene, 'traverse');
-    const instr = installGpuInstrumentation(renderer, () => composer, scene);
+    const instr = installGpuInstrumentation(renderer, () => pipeline, scene);
 
     expect(traverseSpy).not.toHaveBeenCalled();
     expect(Reflect.get(mesh, 'onBeforeRender')).toBe(origBefore);
     expect(Reflect.get(mesh, 'onAfterRender')).toBe(origAfter);
 
     instr.beginFrame();
-    composer.passes[0]?.render(renderer, null, null);
     instr.endFrame();
 
     expect(traverseSpy).not.toHaveBeenCalled();
@@ -151,8 +154,7 @@ describe('installGpuInstrumentation perObject gate', () => {
   });
 
   it('wraps objects when setPerObject(true) and restores/resets cleanly on false -> true -> uninstall', () => {
-    const { renderer, composer, info, shadowRender, pass, passRender, deletedIds } =
-      createFakeRendererAndGl();
+    const { renderer, pipeline, info, shadowRender, deletedIds } = createFakeRendererAndGl();
     const scene = new THREE.Scene();
     const group = new THREE.Group();
     group.userData['sceneLayerId'] = 'structures';
@@ -166,9 +168,8 @@ describe('installGpuInstrumentation perObject gate', () => {
     scene.add(group);
 
     const traverseSpy = vi.spyOn(scene, 'traverse');
-    const instr = installGpuInstrumentation(renderer, () => composer, scene);
+    const instr = installGpuInstrumentation(renderer, () => pipeline, scene);
 
-    // Enable perObject: wraps existing mesh and records layer/material span.
     instr.setPerObject(true);
     expect(traverseSpy).toHaveBeenCalledTimes(1);
     expect(Reflect.get(mesh, 'onBeforeRender')).not.toBe(origBefore);
@@ -179,14 +180,12 @@ describe('installGpuInstrumentation perObject gate', () => {
     const mat = mesh.material;
 
     instr.beginFrame();
-    pass.render(renderer, null, null);
     mesh.onBeforeRender(renderer, scene, camera, geo, mat, group);
     mesh.onAfterRender(renderer, scene, camera, geo, mat, group);
     instr.endFrame();
 
     // Next frame commits frame 0.
     instr.beginFrame();
-    pass.render(renderer, null, null);
     instr.endFrame();
 
     let snap = instr.profiler.snapshot();
@@ -208,55 +207,67 @@ describe('installGpuInstrumentation perObject gate', () => {
     instr.setPerObject(true);
     expect(Reflect.get(mesh, 'onBeforeRender')).not.toBe(origBefore);
 
-    // Uninstall restores both objects and pass/shadow/info wrappers and disposes profiler.
+    // Uninstall restores both objects and shadow/info wrappers and disposes profiler.
     instr.uninstall();
     expect(Reflect.get(mesh, 'onBeforeRender')).toBe(origBefore);
     expect(Reflect.get(mesh, 'onAfterRender')).toBe(origAfter);
     expect(info.autoReset).toBe(true);
     expect(Reflect.get(renderer.shadowMap, 'render')).toBe(shadowRender);
-    expect(Reflect.get(pass, 'render')).toBe(passRender);
     expect(deletedIds.length).toBeGreaterThan(0);
   });
 
-  it('does not throw when getComposer returns undefined on frame 0 and wraps once mounted', () => {
-    const { renderer, composer, pass, passRender } = createFakeRendererAndGl();
-    const scene = new THREE.Scene();
-    let current: EffectComposer | null | undefined = undefined;
+  it('supports WebGPURenderer TimestampQuery and readPerfSnapshot without WebGL assumptions', async () => {
+    const info = {
+      autoReset: true,
+      reset: vi.fn(),
+      render: { drawCalls: 19, triangles: 4200, calls: 2, frameCalls: 2 },
+      compute: { calls: 0, frameCalls: 0, timestamp: 0 },
+      memory: {
+        programs: 7,
+        geometries: 11,
+        textures: 5,
+        renderTargets: 2,
+        total: 65_536,
+      },
+    };
+    const webgpuRenderer = {
+      isWebGPURenderer: true,
+      backend: { isWebGPUBackend: true, trackTimestamp: true },
+      hasInitialized: () => true,
+      hasFeature: (name: string) => name === 'timestamp-query',
+      resolveTimestampsAsync: vi.fn(() => Promise.resolve(2.5)),
+      getDrawingBufferSize: (target: THREE.Vector2) => target.set(1920, 1080),
+      getContext: () => ({}),
+      shadowMap: { enabled: true, transmitted: false, type: THREE.PCFShadowMap },
+      info,
+    } as unknown as WebGPURenderer;
 
-    const instr = installGpuInstrumentation(renderer, () => current, scene);
+    const instr = installGpuInstrumentation(webgpuRenderer, () => undefined, new THREE.Scene());
+    expect(instr.profiler.available).toBe(true);
+    expect(instr.readPerfSnapshot()).toEqual({
+      backend: 'webgpu',
+      drawCalls: 19,
+      triangles: 4200,
+      calls: 2,
+      frameCalls: 2,
+      programs: 7,
+      geometries: 11,
+      textures: 5,
+      renderTargets: 2,
+      totalMemoryBytes: 65_536,
+      drawingBufferWidth: 1920,
+      drawingBufferHeight: 1080,
+    });
+
     instr.beginFrame();
     instr.endFrame();
-    expect(Reflect.get(pass, 'render')).toBe(passRender);
+    await Promise.resolve();
+    await Promise.resolve();
 
-    current = composer;
-    instr.beginFrame();
-    instr.endFrame();
-    expect(Reflect.get(pass, 'render')).not.toBe(passRender);
-
+    const snap = instr.profiler.snapshot();
+    expect(snap.available).toBe(true);
+    expect(snap.labels.some((l) => l.label === 'frame' && l.ms === 2.5)).toBe(true);
     instr.uninstall();
-    expect(Reflect.get(pass, 'render')).toBe(passRender);
-  });
-
-  it('restores and releases replaced composer passes on rebuild', () => {
-    const { renderer, composer, pass, passRender } = createFakeRendererAndGl();
-    const scene = new THREE.Scene();
-
-    const instr = installGpuInstrumentation(renderer, () => composer, scene);
-    expect(Reflect.get(pass, 'render')).not.toBe(passRender);
-
-    // Replace composer pass list (simulating debug-toggle composer rebuild).
-    const pass2Render = vi.fn();
-    const pass2 = { name: 'Pass2', render: pass2Render };
-    composer.passes.splice(0, composer.passes.length, pass2 as unknown as Pass);
-
-    instr.beginFrame();
-    instr.endFrame();
-
-    // Old pass is restored immediately and new pass is wrapped.
-    expect(Reflect.get(pass, 'render')).toBe(passRender);
-    expect(Reflect.get(pass2, 'render')).not.toBe(pass2Render);
-
-    instr.uninstall();
-    expect(Reflect.get(pass2, 'render')).toBe(pass2Render);
+    expect(info.autoReset).toBe(true);
   });
 });

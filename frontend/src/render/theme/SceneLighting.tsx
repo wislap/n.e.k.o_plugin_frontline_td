@@ -7,6 +7,12 @@ import * as THREE from 'three';
 import { isCaptureMode } from '../../client/capture-mode';
 import { useUiStore } from '../../client/ui-store';
 import { cameraTransitionState } from '../camera-transition';
+import {
+  applyStageShadowMap,
+  requestShadowRefresh,
+  setLightsShadowRefresh,
+  type StageRenderer,
+} from '../stage-renderer';
 import { stageMaterializeState } from '../stage-transition-state';
 import type { SceneLayerProps } from '../scene';
 import { getBattleSkyEnvTexture } from './battle-env';
@@ -22,48 +28,25 @@ const SHADOW_MARGIN = 1.15;
 // lint treats hook-derived objects as immutable, so the writes happen inside
 // plain functions whose params are not tracked (same pattern as the fog
 // texture upload in FogOfWar).
-function applyRendererSettings(gl: THREE.WebGLRenderer, enableShadowMap: boolean): () => void {
-  const prev = {
-    shadow: gl.shadowMap.enabled,
-    shadowType: gl.shadowMap.type,
-    shadowAutoUpdate: gl.shadowMap.autoUpdate,
-    onShaderError: gl.debug.onShaderError,
-  };
-  gl.shadowMap.enabled = enableShadowMap;
-  gl.shadowMap.type = THREE.PCFShadowMap;
-  // One-line shader failure marker: the e2e console listener turns any
-  // console.error into a test failure, so a broken program can never ship
-  // silently (three's default report is multi-line and buries the cause).
-  gl.debug.onShaderError = (
-    _ctx: WebGLRenderingContext,
-    program: WebGLProgram,
-    vertexShader: WebGLShader,
-    fragmentShader: WebGLShader,
-  ) => {
-    const firstLine = (log: string | null): string => (log ?? '').trim().split('\n')[0] ?? '';
-    const name = (program as unknown as { name?: string }).name ?? 'unnamed';
-    console.error(
-      `ShaderCompileError: ${name} | ${firstLine(_ctx.getProgramInfoLog(program))}` +
-        ` | vertex: ${firstLine(_ctx.getShaderInfoLog(vertexShader))}` +
-        ` | fragment: ${firstLine(_ctx.getShaderInfoLog(fragmentShader))}`,
-    );
-  };
-  return () => {
-    gl.shadowMap.enabled = prev.shadow;
-    gl.shadowMap.type = prev.shadowType;
-    gl.shadowMap.autoUpdate = prev.shadowAutoUpdate;
-    gl.debug.onShaderError = prev.onShaderError;
-  };
+function applyRendererSettings(gl: StageRenderer, enableShadowMap: boolean): () => void {
+  return applyStageShadowMap(gl, {
+    enabled: enableShadowMap,
+    type: THREE.PCFShadowMap,
+  });
 }
 
 function applyPmremEnvironment(
-  gl: THREE.WebGLRenderer,
+  gl: StageRenderer,
   scene: THREE.Scene,
   theme: RenderVisual,
-): () => void {
+): (() => void) | null {
+  const envTex = getBattleSkyEnvTexture(gl, theme);
+  if (envTex === null) {
+    return null;
+  }
   const prev = scene.environment;
   const prevIntensity = scene.environmentIntensity;
-  scene.environment = getBattleSkyEnvTexture(gl, theme);
+  scene.environment = envTex;
   scene.environmentIntensity = 1;
   return () => {
     scene.environment = prev;
@@ -138,22 +121,23 @@ function updateSceneFog(
 }
 
 function syncShadowTransition(
-  gl: THREE.WebGLRenderer,
+  gl: StageRenderer,
   light: THREE.DirectionalLight | null,
   shadowsOn: boolean,
   blend: number,
 ): void {
-  if (light !== null) {
-    const targetInt = shadowsOn ? 1 - blend : 0;
-    if (Math.abs(light.shadow.intensity - targetInt) > 1e-4) {
-      light.shadow.intensity = targetInt;
-    }
+  if (light === null) {
+    return;
   }
-  const auto = shadowsOn && (blend < 1 || light?.shadow.map === null);
-  if (gl.shadowMap.autoUpdate !== auto) {
-    gl.shadowMap.autoUpdate = auto;
+  const targetInt = shadowsOn ? 1 - blend : 0;
+  if (Math.abs(light.shadow.intensity - targetInt) > 1e-4) {
+    light.shadow.intensity = targetInt;
+  }
+  const auto = shadowsOn && (blend < 1 || light.shadow.map === null);
+  if (light.shadow.autoUpdate !== auto) {
+    setLightsShadowRefresh([light], { autoUpdate: auto, needsUpdate: auto });
     if (auto) {
-      gl.shadowMap.needsUpdate = true;
+      requestShadowRefresh(gl, [light]);
     }
   }
 }
@@ -194,7 +178,7 @@ export function SceneLighting({ ctx }: SceneLayerProps) {
   const { lighting } = theme;
   // Debug-panel render-cost toggle: drops the sun's shadow pass.
   const shadows = useUiStore((s) => s.renderCost.shadows);
-  const software = useMemo(() => !isCaptureMode() && isSoftwareRenderer(gl.getContext()), [gl]);
+  const software = useMemo(() => !isCaptureMode() && isSoftwareRenderer(gl), [gl]);
   const effectiveShadows = lighting.shadow && shadows && !software;
   const sunRef = useRef<THREE.DirectionalLight>(null);
 
@@ -209,7 +193,25 @@ export function SceneLighting({ ctx }: SceneLayerProps) {
     if (software) {
       return;
     }
-    return applyPmremEnvironment(gl, scene, theme);
+    let cancelled = false;
+    let restoreEnv = applyPmremEnvironment(gl, scene, theme);
+    if (restoreEnv !== null) {
+      return restoreEnv;
+    }
+    let raf = 0;
+    const retry = (): void => {
+      if (cancelled) return;
+      restoreEnv = applyPmremEnvironment(gl, scene, theme);
+      if (restoreEnv === null) {
+        raf = requestAnimationFrame(retry);
+      }
+    };
+    raf = requestAnimationFrame(retry);
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(raf);
+      restoreEnv?.();
+    };
   }, [gl, scene, theme, software]);
 
   const diag = Math.hypot(mapWidth, mapHeight);

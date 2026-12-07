@@ -2,8 +2,36 @@
 // prop placement keyed on surface visual kind, wind-swaying grass material,
 // per-theme prop palettes and the per-frame instanced-matrix writer.
 import * as THREE from 'three';
+import {
+  cameraPosition,
+  clamp,
+  cos,
+  diffuseColor,
+  dot,
+  float,
+  materialEmissive,
+  max,
+  mix,
+  normalWorldGeometry,
+  normalize,
+  positionGeometry,
+  positionLocal,
+  positionWorld,
+  pow,
+  sin,
+  smoothstep,
+  uniform,
+  vec3,
+  vec4,
+} from 'three/tsl';
+import type { Node, NodeBuilder, UniformNode } from 'three/webgpu';
 import { InstanceWriter } from '../../../render/instance-writer';
-import { injectFog, type FogUniforms } from '../../../render/shaders';
+import {
+  applyFtdFog,
+  FtdStandardNodeMaterial,
+  type FogUniforms,
+  type FtdStandardNodeMaterialParameters,
+} from '../../../render/shaders';
 import { renderNowMs } from '../../../client/capture-mode';
 import type { ContentDb } from '../../../content/index';
 import type { RenderVisual } from '../../../render/theme/index';
@@ -380,32 +408,83 @@ export function propPalette(theme: RenderVisual): PropPalette {
 }
 
 export interface ScatterTransitionUniforms {
-  presence: { value: number };
-  info2d: { value: number };
+  presence: UniformNode<'float', number>;
+  info2d: UniformNode<'float', number>;
 }
 
 export function createScatterTransitionUniforms(): ScatterTransitionUniforms {
   return {
-    presence: { value: 1 },
-    info2d: { value: 0 },
+    presence: uniform(1),
+    info2d: uniform(0),
   };
 }
 
 export interface GrassMaterialResult {
-  material: THREE.MeshStandardMaterial;
-  uTime: { value: number };
+  material: FtdStandardNodeMaterial;
+  uTime: UniformNode<'float', number>;
+}
+
+interface ScatterMaterialParams extends FtdStandardNodeMaterialParameters {
+  preInstancePositionNode?: ((pos: Node<'vec3'>) => Node<'vec3'>) | null;
+}
+
+/**
+ * Applies per-prop shrink + ground sink in geometry-local space BEFORE
+ * `NodeMaterial.setupPosition` multiplies `instanceMatrix`, so every prop
+ * collapses toward its own base pivot rather than world origin.
+ */
+class ScatterStandardNodeMaterial extends FtdStandardNodeMaterial {
+  preInstancePositionNode: ((pos: Node<'vec3'>) => Node<'vec3'>) | null;
+
+  constructor(parameters?: ScatterMaterialParams) {
+    const { preInstancePositionNode = null, ...rest } = parameters ?? {};
+    super(rest);
+    this.preInstancePositionNode = preInstancePositionNode;
+  }
+
+  override setupPosition(builder: NodeBuilder): Node {
+    if (this.preInstancePositionNode !== null) {
+      positionLocal.assign(this.preInstancePositionNode(positionLocal));
+    }
+    return super.setupPosition(builder);
+  }
+}
+
+function makeShrinkSinkPrePosition(
+  presence: UniformNode<'float', number>,
+  sink: number,
+): (pos: Node<'vec3'>) => Node<'vec3'> {
+  return () => {
+    const p = positionGeometry.mul(presence).toVar();
+    p.y.subAssign(float(1).sub(presence).mul(sink));
+    return p;
+  };
+}
+
+function applyScatterInfo2d(col: Node<'vec3'>, info2d: UniformNode<'float', number>): Node<'vec3'> {
+  const grey = dot(col, vec3(0.299, 0.587, 0.114));
+  return mix(col, vec3(grey).mul(vec3(0.2, 0.26, 0.22)), info2d);
 }
 
 // Meadow grass material: vertex-colored tapered blades with a wind-sway
-// vertex displacement keyed on the instance's world offset; returns the
-// shared `uTime` uniform directly so per-frame updates never race lazy compile.
+// vertex displacement keyed on world position; returns the shared `uTime`
+// uniform directly so per-frame updates never race lazy compile.
 export function createGrassMaterial(
   tint: string,
   fog: FogUniforms,
   transition: ScatterTransitionUniforms = createScatterTransitionUniforms(),
 ): GrassMaterialResult {
-  const uTime = { value: renderNowMs() / 1000 };
-  const mat = new THREE.MeshStandardMaterial({
+  const uTime = uniform(renderNowMs() / 1000);
+  const swayPh = positionLocal.x.mul(2.31).add(positionLocal.z.mul(1.73));
+  const swayW = smoothstep(0.05, 0.25, positionGeometry.y)
+    .mul(transition.presence)
+    .mul(transition.presence);
+  const swayX = sin(uTime.mul(1.9).add(swayPh)).mul(0.07).mul(swayW);
+  const swayZ = cos(uTime.mul(1.35).add(swayPh.mul(1.7)))
+    .mul(0.05)
+    .mul(swayW);
+
+  const mat = new ScatterStandardNodeMaterial({
     // White base: the per-instance color carries the terrain-matched
     // tint and the vertex color carries the root→tip gradient.
     color: '#ffffff',
@@ -416,49 +495,12 @@ export function createGrassMaterial(
     // from reading as black spikes against the bright terrain.
     emissive: tint,
     emissiveIntensity: GRASS_EMISSIVE_INTENSITY,
+    preInstancePositionNode: makeShrinkSinkPrePosition(transition.presence, 0.03),
+    positionNode: positionLocal.add(vec3(swayX, 0, swayZ)),
+    emissiveNode: materialEmissive.mul(transition.presence),
+    preFogOutput: (lit) => vec4(applyScatterInfo2d(lit.rgb, transition.info2d), lit.a),
   });
-  mat.onBeforeCompile = (shader) => {
-    shader.uniforms['uTime'] = uTime;
-    shader.uniforms['uScatterPresence'] = transition.presence;
-    shader.uniforms['uInfo2D'] = transition.info2d;
-    shader.vertexShader = shader.vertexShader
-      .replace(
-        '#include <common>',
-        '#include <common>\nuniform float uTime;\nuniform float uScatterPresence;',
-      )
-      .replace(
-        '#include <begin_vertex>',
-        `#include <begin_vertex>
-        transformed *= uScatterPresence;
-        transformed.y -= (1.0 - uScatterPresence) * 0.03;
-        #ifdef USE_INSTANCING
-          float swayPh = instanceMatrix[3][0] * 2.31 + instanceMatrix[3][2] * 1.73;
-          float swayW = smoothstep(0.05, 0.25, position.y) * uScatterPresence * uScatterPresence;
-          transformed.x += sin(uTime * 1.9 + swayPh) * 0.07 * swayW;
-          transformed.z += cos(uTime * 1.35 + swayPh * 1.7) * 0.05 * swayW;
-        #endif`,
-      );
-    shader.fragmentShader = shader.fragmentShader
-      .replace(
-        '#include <common>',
-        '#include <common>\nuniform float uScatterPresence;\nuniform float uInfo2D;',
-      )
-      .replace(
-        '#include <emissivemap_fragment>',
-        `#include <emissivemap_fragment>
-        totalEmissiveRadiance *= uScatterPresence;`,
-      )
-      .replace(
-        '#include <opaque_fragment>',
-        `#include <opaque_fragment>
-        {
-          float grey = dot(gl_FragColor.rgb, vec3(0.299, 0.587, 0.114));
-          gl_FragColor.rgb = mix(gl_FragColor.rgb, vec3(grey) * vec3(0.2, 0.26, 0.22), uInfo2D);
-        }`,
-      );
-  };
-  injectFog(mat, fog);
-  mat.customProgramCacheKey = () => 'meadow-grass-fog-v4';
+  applyFtdFog(mat, fog);
   return { material: mat, uTime };
 }
 
@@ -479,12 +521,60 @@ export function createPropMaterials(
   palette: PropPalette,
   fog: FogUniforms,
   transition: ScatterTransitionUniforms = createScatterTransitionUniforms(),
-): Record<'stone' | 'flower' | 'ore' | 'shrub', THREE.MeshStandardMaterial> {
-  const mk = (spec: PropMatSpec): THREE.MeshStandardMaterial => {
-    const mat = new THREE.MeshStandardMaterial({
+): Record<'stone' | 'flower' | 'ore' | 'shrub', FtdStandardNodeMaterial> {
+  const mk = (spec: PropMatSpec): FtdStandardNodeMaterial => {
+    const isCrystal = spec.crystalShader === true;
+    const ftdCrystal = isCrystal
+      ? smoothstep(
+          0.03,
+          0.09,
+          diffuseColor.r
+            .sub(diffuseColor.b)
+            .div(max(diffuseColor.r.add(diffuseColor.g).add(diffuseColor.b), 1e-3)),
+        )
+      : null;
+
+    const preFogOutput = (lit: Node<'vec4'>): Node<'vec4'> => {
+      if (ftdCrystal === null) {
+        return vec4(applyScatterInfo2d(lit.rgb, transition.info2d), lit.a);
+      }
+      const oreN = normalize(normalWorldGeometry);
+      const oreV = normalize(cameraPosition.sub(positionWorld));
+      const oreL = normalize(vec3(-0.55, 0.6, -0.42));
+      const oreH = normalize(oreL.add(oreV));
+      const facetLit = clamp(dot(oreN, oreL).mul(0.5).add(0.5), 0, 1);
+      const invInfo = float(1).sub(transition.info2d);
+      const facetMul = mix(1, float(0.78).add(facetLit.mul(0.44)), ftdCrystal.mul(invInfo));
+      const oreSpec = pow(max(dot(oreN, oreH), 1e-5), 26);
+      const oreFres = pow(max(float(1).sub(clamp(dot(oreN, oreV), 0, 1)), 1e-5), 2.5);
+      const boost = oreSpec
+        .mul(vec3(1, 0.97, 0.88))
+        .mul(0.56)
+        .add(oreFres.mul(vec3(1, 0.86, 0.52)).mul(0.32))
+        .mul(ftdCrystal)
+        .mul(transition.presence)
+        .mul(invInfo);
+      const shaded = lit.rgb.mul(facetMul).add(boost);
+      return vec4(applyScatterInfo2d(shaded, transition.info2d), lit.a);
+    };
+
+    const mat = new ScatterStandardNodeMaterial({
       roughness: spec.roughness,
       metalness: spec.metalness ?? 0,
       vertexColors: spec.vertexColors === true,
+      preInstancePositionNode: makeShrinkSinkPrePosition(transition.presence, spec.sink),
+      roughnessNode: ftdCrystal !== null ? mix(0.9, 0.15, ftdCrystal) : null,
+      metalnessNode: ftdCrystal !== null ? mix(0.02, 0.14, ftdCrystal) : null,
+      emissiveNode:
+        ftdCrystal !== null
+          ? materialEmissive
+              .mul(transition.presence)
+              .mul(ftdCrystal)
+              .mul(smoothstep(0.2, 0.65, diffuseColor.r))
+          : spec.emissive !== undefined
+            ? materialEmissive.mul(transition.presence)
+            : null,
+      preFogOutput,
     });
     if (spec.color !== undefined) {
       mat.color.set(spec.color);
@@ -493,67 +583,7 @@ export function createPropMaterials(
       mat.emissive.set(spec.emissive);
       mat.emissiveIntensity = spec.emissiveIntensity ?? 0;
     }
-    const isCrystal = spec.crystalShader === true;
-    const oreVHead = isCrystal ? '\nvarying vec3 vOreWorld;\nvarying vec3 vOreNorm;' : '';
-    const oreVBody = isCrystal
-      ? '\nvec4 oreWp=vec4(transformed,1.0);vec3 oreWn=objectNormal;\n#ifdef USE_INSTANCING\noreWp=instanceMatrix*oreWp;oreWn=mat3(instanceMatrix)*oreWn;\n#endif\nvOreWorld=(modelMatrix*oreWp).xyz;vOreNorm=normalize(mat3(modelMatrix)*oreWn);'
-      : '';
-    mat.onBeforeCompile = (shader) => {
-      shader.uniforms['uScatterPresence'] = transition.presence;
-      shader.uniforms['uInfo2D'] = transition.info2d;
-      shader.uniforms['uScatterSink'] = { value: spec.sink };
-      shader.vertexShader = shader.vertexShader
-        .replace(
-          '#include <common>',
-          `#include <common>\nuniform float uScatterPresence;\nuniform float uScatterSink;${oreVHead}`,
-        )
-        .replace(
-          '#include <begin_vertex>',
-          `#include <begin_vertex>\ntransformed *= uScatterPresence;\ntransformed.y -= (1.0 - uScatterPresence) * uScatterSink;${oreVBody}`,
-        );
-      shader.fragmentShader = shader.fragmentShader.replace(
-        '#include <common>',
-        `#include <common>\nuniform float uScatterPresence;\nuniform float uInfo2D;${oreVHead}`,
-      );
-      if (isCrystal) {
-        shader.fragmentShader = shader.fragmentShader
-          .replace(
-            '#include <roughnessmap_fragment>',
-            `#include <roughnessmap_fragment>\nfloat ftdCrystal = smoothstep(0.03, 0.09, (vColor.r - vColor.b) / max(vColor.r + vColor.g + vColor.b, 1e-3));\nroughnessFactor = mix(0.90, 0.15, ftdCrystal);`,
-          )
-          .replace(
-            '#include <metalnessmap_fragment>',
-            `#include <metalnessmap_fragment>\nmetalnessFactor = mix(0.02, 0.14, ftdCrystal);`,
-          )
-          .replace(
-            '#include <emissivemap_fragment>',
-            `#include <emissivemap_fragment>\ntotalEmissiveRadiance *= uScatterPresence * ftdCrystal * smoothstep(0.20, 0.65, vColor.r);`,
-          );
-      } else {
-        shader.fragmentShader = shader.fragmentShader.replace(
-          '#include <emissivemap_fragment>',
-          `#include <emissivemap_fragment>\ntotalEmissiveRadiance *= uScatterPresence;`,
-        );
-      }
-      const crystalOpaque = isCrystal
-        ? `if (ftdCrystal > 0.01) {
-          vec3 oreN = normalize(vOreNorm); vec3 oreV = normalize(cameraPosition - vOreWorld);
-          vec3 oreL = normalize(vec3(-0.55, 0.60, -0.42)); vec3 oreH = normalize(oreL + oreV);
-          float facetLit = clamp(dot(oreN, oreL) * 0.5 + 0.5, 0.0, 1.0);
-          gl_FragColor.rgb *= mix(1.0, 0.78 + 0.44 * facetLit, ftdCrystal * (1.0 - uInfo2D));
-          float oreSpec = pow(max(dot(oreN, oreH), 0.0), 26.0);
-          float oreFres = pow(1.0 - clamp(dot(oreN, oreV), 0.0, 1.0), 2.5);
-          gl_FragColor.rgb += (oreSpec * vec3(1.0, 0.97, 0.88) * 0.56 + oreFres * vec3(1.0, 0.86, 0.52) * 0.32) * ftdCrystal * uScatterPresence * (1.0 - uInfo2D);
-        }`
-        : '';
-      shader.fragmentShader = shader.fragmentShader.replace(
-        '#include <opaque_fragment>',
-        `#include <opaque_fragment>\n${crystalOpaque}\n{ float grey = dot(gl_FragColor.rgb, vec3(0.299, 0.587, 0.114)); gl_FragColor.rgb = mix(gl_FragColor.rgb, vec3(grey) * vec3(0.2, 0.26, 0.22), uInfo2D); }`,
-      );
-    };
-    injectFog(mat, fog);
-    mat.customProgramCacheKey = () =>
-      isCrystal ? 'scatter-prop-crystal-fog-v7' : 'scatter-prop-fog-v7';
+    applyFtdFog(mat, fog);
     return mat;
   };
   return {

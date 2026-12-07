@@ -179,6 +179,13 @@ export function stepDeployDiveProgress(
     next = DIVE_MIDPOINT_RATIO - DIVE_MIDPOINT_HOLD_EPSILON;
   }
 
+  // Wall-clock completion cap: if GPU shader compile stalled past the safety
+  // window + dive duration, guarantee midpoint fires first before completing so
+  // multi-second stalls never stretch post-midpoint across clamped 50ms steps.
+  if (elapsedWallMs >= DIVE_COMPILE_SAFETY_CAP_MS + Math.max(1, durationMs)) {
+    next = currentProgress < DIVE_MIDPOINT_RATIO ? Math.max(next, DIVE_MIDPOINT_RATIO) : 1;
+  }
+
   next = clamp01(next);
   return {
     progress: next,

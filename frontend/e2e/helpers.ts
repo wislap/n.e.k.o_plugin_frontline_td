@@ -39,6 +39,7 @@ export async function deployFromHub(
   await page.mouse.move(640, 360);
 
   await expect(page.getByTestId('hub-screen')).toHaveCount(0, { timeout: 15_000 });
-  await expect(page.locator('[data-sim-tick]')).toBeAttached({ timeout: 15_000 });
+  // Allow cold WebGPURenderer/WebGLBackend TSL->GLSL compile margin under 4-worker ANGLE D3D11 runs.
+  await expect(page.locator('[data-sim-tick]')).toBeAttached({ timeout: 25_000 });
   await expect(page.locator('canvas:not([role="img"])').first()).toBeVisible({ timeout: 15_000 });
 }

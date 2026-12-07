@@ -3,12 +3,45 @@
 // planet with golden sunrise terminator & night-side coastal city lights,
 // drifting cyclonic cloud shell, Rayleigh/sunset atmosphere halo, and escort frigates.
 import * as THREE from 'three';
+import {
+  cameraPosition,
+  clamp,
+  dot,
+  exp,
+  float,
+  floor,
+  Fn,
+  fract,
+  length,
+  max,
+  mix,
+  normalize,
+  normalWorldGeometry,
+  positionLocal,
+  positionWorld,
+  pow,
+  sin,
+  smoothstep,
+  step,
+  texture,
+  uniform,
+  uv,
+  varying,
+  vec2,
+  vec3,
+} from 'three/tsl';
+import { MeshBasicNodeMaterial, type Node } from 'three/webgpu';
 import { createPlanetTextureSuite, type PlanetTexturePalette } from './orbital-planet-textures';
 
 export interface OrbitalSpaceVista {
   readonly group: THREE.Group;
   update(timeSec: number): void;
   dispose(): void;
+}
+
+interface TimeMaterialHandle {
+  readonly material: MeshBasicNodeMaterial;
+  setTime(timeSec: number): void;
 }
 
 const V1_SUN_DIRECTION: readonly [number, number, number] = [0.68, 0.14, -0.62];
@@ -24,60 +57,57 @@ const V1_PLANET_PALETTE: PlanetTexturePalette = {
   cityAmber: [255, 192, 92],
 };
 
-function createStarfieldMaterial(): THREE.ShaderMaterial {
-  return new THREE.ShaderMaterial({
+const hash31 = Fn(([pIn]: [Node<'vec3'>]) => {
+  const p = fract(pIn.mul(vec3(443.897, 441.423, 437.195)));
+  const q = p.add(dot(p, p.yzx.add(19.19)));
+  return fract(q.x.add(q.y).mul(q.z));
+});
+
+function createStarfieldMaterial(): TimeMaterialHandle {
+  const uTime = uniform(0);
+  const vDir = varying(normalize(positionLocal), 'vVistaDir');
+  const dir = normalize(vDir);
+
+  const starLayer = (scale: number, threshold: number, sharpness: number): Node<'float'> => {
+    const p = dir.mul(scale);
+    const cell = floor(p);
+    const f = fract(p).sub(0.5);
+    const h = hash31(cell);
+    const mask = step(threshold, h);
+    const offset = vec3(hash31(cell.add(1.1)), hash31(cell.add(2.3)), hash31(cell.add(3.7)))
+      .sub(0.5)
+      .mul(0.55);
+    const d = length(f.sub(offset));
+    const twinkle = float(0.85).add(
+      float(0.15).mul(sin(uTime.mul(float(1.2).add(h.mul(2.4))).add(h.mul(40.0)))),
+    );
+    const falloff = max(0.0, float(1.0).sub(d.mul(sharpness)));
+    return mask.mul(falloff.mul(falloff).mul(falloff)).mul(twinkle);
+  };
+
+  const bandArg = dir.y.mul(0.82).sub(dir.x.mul(0.45)).add(0.12).mul(3.8);
+  const band = exp(bandArg.mul(bandArg).negate());
+  const s1 = starLayer(145.0, 0.964, 5.2);
+  const s2 = starLayer(260.0, 0.946, 5.8).mul(0.55);
+  const s3 = starLayer(72.0, 0.991, 4.6).mul(1.45);
+  const temp = hash31(floor(dir.mul(145.0)).add(9.4));
+  const starTint = mix(vec3(0.75, 0.86, 1.0), vec3(1.0, 0.91, 0.78), temp);
+  const baseCol = vec3(0.008, 0.012, 0.022).add(vec3(0.014, 0.022, 0.038).mul(band));
+  const starLum = s1.mul(1.1).add(s2.mul(0.75)).add(s3.mul(1.6));
+
+  const material = new MeshBasicNodeMaterial({
     side: THREE.BackSide,
     depthWrite: false,
     fog: false,
-    uniforms: {
-      uTime: { value: 0 },
-    },
-    vertexShader: `
-      varying vec3 vDir;
-      void main() {
-        vDir = normalize(position);
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-      }
-    `,
-    fragmentShader: `
-      uniform float uTime;
-      varying vec3 vDir;
-
-      float hash31(vec3 p) {
-        p = fract(p * vec3(443.897, 441.423, 437.195));
-        p += dot(p, p.yzx + 19.19);
-        return fract((p.x + p.y) * p.z);
-      }
-
-      float starLayer(vec3 dir, float scale, float threshold, float sharpness) {
-        vec3 p = dir * scale;
-        vec3 cell = floor(p);
-        vec3 f = fract(p) - 0.5;
-        float h = hash31(cell);
-        float mask = step(threshold, h);
-        vec3 offset = (vec3(hash31(cell + 1.1), hash31(cell + 2.3), hash31(cell + 3.7)) - 0.5) * 0.55;
-        float d = length(f - offset);
-        float twinkle = 0.85 + 0.15 * sin(uTime * (1.2 + h * 2.4) + h * 40.0);
-        return mask * pow(max(0.0, 1.0 - d * sharpness), 3.0) * twinkle;
-      }
-
-      void main() {
-        vec3 dir = normalize(vDir);
-        float band = exp(-pow((dir.y * 0.82 - dir.x * 0.45 + 0.12) * 3.8, 2.0));
-        vec3 col = vec3(0.008, 0.012, 0.022) + vec3(0.014, 0.022, 0.038) * band;
-
-        float s1 = starLayer(dir, 145.0, 0.964, 5.2);
-        float s2 = starLayer(dir, 260.0, 0.946, 5.8) * 0.55;
-        float s3 = starLayer(dir, 72.0, 0.991, 4.6) * 1.45;
-
-        float temp = hash31(floor(dir * 145.0) + 9.4);
-        vec3 starTint = mix(vec3(0.75, 0.86, 1.0), vec3(1.0, 0.91, 0.78), temp);
-        col += starTint * (s1 * 1.1 + s2 * 0.75 + s3 * 1.6);
-
-        gl_FragColor = vec4(col, 1.0);
-      }
-    `,
   });
+  material.colorNode = baseCol.add(starTint.mul(starLum));
+
+  return {
+    material,
+    setTime: (timeSec: number) => {
+      uTime.value = timeSec;
+    },
+  };
 }
 
 function createTexturedPlanetMaterial(
@@ -86,171 +116,132 @@ function createTexturedPlanetMaterial(
   cloudMap: THREE.Texture,
   terminatorHex: string,
   sunDir: THREE.Vector3,
-): THREE.ShaderMaterial {
-  return new THREE.ShaderMaterial({
+): TimeMaterialHandle {
+  const uTime = uniform(0);
+  const uTerminator = uniform(new THREE.Color(terminatorHex));
+  const uSunDir = uniform(sunDir.clone());
+
+  const n = normalize(normalWorldGeometry);
+  const v = normalize(cameraPosition.sub(positionWorld));
+  const l = normalize(uSunDir);
+
+  const vUv = uv();
+  const surfUv = vec2(vUv.x.add(uTime.mul(0.0012)), vUv.y);
+  const cloudShadowUv = vec2(vUv.x.add(uTime.mul(0.0018)).add(0.004), vUv.y);
+
+  const albedo = texture(albedoMap, surfUv).rgb;
+  const cityGlow = texture(nightLightsMap, surfUv).rgb;
+  const cloudDens = texture(cloudMap, cloudShadowUv).r;
+
+  const ndl = dot(n, l);
+  const dayFactor = smoothstep(-0.08, 0.24, ndl);
+  const twilightArg = ndl.sub(0.03).mul(10.5);
+  const twilightBand = exp(twilightArg.mul(twilightArg).negate());
+  const cloudShadow = mix(1.0, 0.48, cloudDens.mul(dayFactor));
+
+  const waterMask = float(1.0).sub(smoothstep(0.05, 0.18, albedo.r.sub(albedo.b.mul(0.55))));
+  const h = normalize(l.add(v));
+  const oceanSpec = pow(max(dot(n, h), 0.0), 56.0)
+    .mul(waterMask)
+    .mul(dayFactor)
+    .mul(0.65);
+
+  const nightMask = float(1.0).sub(smoothstep(-0.18, 0.05, ndl));
+  const lit = albedo
+    .mul(float(0.015).add(float(1.18).mul(max(ndl, 0.0))))
+    .mul(cloudShadow)
+    .add(vec3(oceanSpec));
+  const twilightTint = uTerminator.mul(twilightBand).mul(0.42);
+
+  const fresnel = pow(clamp(float(1.0).sub(max(dot(n, v), 0.0)), 0.0, 1.0), 3.8);
+  const limbBounce = mix(uTerminator, vec3(0.45, 0.76, 1.0), dayFactor)
+    .mul(fresnel)
+    .mul(float(0.14).add(float(0.68).mul(dayFactor)));
+
+  const material = new MeshBasicNodeMaterial({
     fog: false,
-    uniforms: {
-      uAlbedo: { value: albedoMap },
-      uNightLights: { value: nightLightsMap },
-      uClouds: { value: cloudMap },
-      uTerminator: { value: new THREE.Color(terminatorHex) },
-      uSunDir: { value: sunDir.clone() },
-      uTime: { value: 0 },
-    },
-    vertexShader: `
-      varying vec2 vUv;
-      varying vec3 vWorldNormal;
-      varying vec3 vWorldPos;
-      void main() {
-        vUv = uv;
-        vec4 wp = modelMatrix * vec4(position, 1.0);
-        vWorldPos = wp.xyz;
-        vWorldNormal = normalize(mat3(modelMatrix) * normal);
-        gl_Position = projectionMatrix * viewMatrix * wp;
-      }
-    `,
-    fragmentShader: `
-      uniform sampler2D uAlbedo;
-      uniform sampler2D uNightLights;
-      uniform sampler2D uClouds;
-      uniform vec3 uTerminator;
-      uniform vec3 uSunDir;
-      uniform float uTime;
-
-      varying vec2 vUv;
-      varying vec3 vWorldNormal;
-      varying vec3 vWorldPos;
-
-      void main() {
-        vec3 N = normalize(vWorldNormal);
-        vec3 V = normalize(cameraPosition - vWorldPos);
-        vec3 L = normalize(uSunDir);
-
-        vec2 surfUv = vec2(vUv.x + uTime * 0.0012, vUv.y);
-        vec2 cloudShadowUv = vec2(vUv.x + uTime * 0.0018 + 0.004, vUv.y);
-
-        vec3 albedo = texture2D(uAlbedo, surfUv).rgb;
-        vec3 cityGlow = texture2D(uNightLights, surfUv).rgb;
-        float cloudDens = texture2D(uClouds, cloudShadowUv).r;
-
-        float ndl = dot(N, L);
-        float dayFactor = smoothstep(-0.08, 0.24, ndl);
-        float twilightBand = exp(-pow((ndl - 0.03) * 10.5, 2.0));
-        float cloudShadow = mix(1.0, 0.48, cloudDens * dayFactor);
-
-        float waterMask = smoothstep(0.18, 0.05, albedo.r - albedo.b * 0.55);
-        vec3 H = normalize(L + V);
-        float oceanSpec = pow(max(dot(N, H), 0.0), 56.0) * waterMask * dayFactor * 0.65;
-
-        float nightMask = smoothstep(0.05, -0.18, ndl);
-        vec3 lit = albedo * (0.015 + 1.18 * max(ndl, 0.0)) * cloudShadow + vec3(oceanSpec);
-        vec3 twilightTint = uTerminator * twilightBand * 0.42;
-
-        float fresnel = pow(1.0 - max(dot(N, V), 0.0), 3.8);
-        vec3 limbBounce = mix(uTerminator, vec3(0.45, 0.76, 1.0), dayFactor) * fresnel * (0.14 + 0.68 * dayFactor);
-
-        vec3 col = mix(albedo * 0.025, lit, dayFactor)
-          + cityGlow * nightMask * 1.45
-          + twilightTint
-          + limbBounce;
-        gl_FragColor = vec4(col, 1.0);
-      }
-    `,
   });
+  material.colorNode = mix(albedo.mul(0.025), lit, dayFactor)
+    .add(cityGlow.mul(nightMask).mul(1.45))
+    .add(twilightTint)
+    .add(limbBounce);
+
+  return {
+    material,
+    setTime: (timeSec: number) => {
+      uTime.value = timeSec;
+    },
+  };
 }
 
 function createCloudShellMaterial(
   cloudMap: THREE.Texture,
   terminatorHex: string,
   sunDir: THREE.Vector3,
-): THREE.ShaderMaterial {
-  return new THREE.ShaderMaterial({
+): TimeMaterialHandle {
+  const uTime = uniform(0);
+  const uTerminator = uniform(new THREE.Color(terminatorHex));
+  const uSunDir = uniform(sunDir.clone());
+
+  const n = normalize(normalWorldGeometry);
+  const vUv = uv();
+  const cUv = vec2(vUv.x.add(uTime.mul(0.0018)), vUv.y);
+  const dens = texture(cloudMap, cUv).r;
+  const ndl = dot(n, normalize(uSunDir));
+  const dayFactor = smoothstep(-0.06, 0.25, ndl);
+  const twilightArg = ndl.sub(0.02).mul(11.0);
+  const twilight = exp(twilightArg.mul(twilightArg).negate());
+
+  const material = new MeshBasicNodeMaterial({
     transparent: true,
     depthWrite: false,
     fog: false,
-    uniforms: {
-      uClouds: { value: cloudMap },
-      uTerminator: { value: new THREE.Color(terminatorHex) },
-      uSunDir: { value: sunDir.clone() },
-      uTime: { value: 0 },
-    },
-    vertexShader: `
-      varying vec2 vUv;
-      varying vec3 vWorldNormal;
-      void main() {
-        vUv = uv;
-        vWorldNormal = normalize(mat3(modelMatrix) * normal);
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-      }
-    `,
-    fragmentShader: `
-      uniform sampler2D uClouds;
-      uniform vec3 uTerminator;
-      uniform vec3 uSunDir;
-      uniform float uTime;
-      varying vec2 vUv;
-      varying vec3 vWorldNormal;
-
-      void main() {
-        vec3 N = normalize(vWorldNormal);
-        vec2 cUv = vec2(vUv.x + uTime * 0.0018, vUv.y);
-        float dens = texture2D(uClouds, cUv).r;
-        float ndl = dot(N, normalize(uSunDir));
-        float dayFactor = smoothstep(-0.06, 0.25, ndl);
-        float twilight = exp(-pow((ndl - 0.02) * 11.0, 2.0));
-        vec3 col = mix(vec3(0.14, 0.18, 0.26), vec3(1.0, 0.99, 0.97), dayFactor) + uTerminator * twilight * 0.65;
-        gl_FragColor = vec4(col, dens * 0.92 * (0.20 + 0.80 * dayFactor));
-      }
-    `,
   });
+  material.colorNode = mix(vec3(0.14, 0.18, 0.26), vec3(1.0, 0.99, 0.97), dayFactor).add(
+    uTerminator.mul(twilight).mul(0.65),
+  );
+  material.opacityNode = dens.mul(0.92).mul(float(0.2).add(float(0.8).mul(dayFactor)));
+
+  return {
+    material,
+    setTime: (timeSec: number) => {
+      uTime.value = timeSec;
+    },
+  };
 }
 
 function createAtmosphereMaterial(
   atmosDayHex: string,
   atmosTerminatorHex: string,
   sunDir: THREE.Vector3,
-): THREE.ShaderMaterial {
-  return new THREE.ShaderMaterial({
+): MeshBasicNodeMaterial {
+  const uSunDir = uniform(sunDir.clone());
+  const uDayColor = uniform(new THREE.Color(atmosDayHex));
+  const uTerminatorColor = uniform(new THREE.Color(atmosTerminatorHex));
+
+  // Use un-negated outward geometry normal on BackSide to match mat3(modelMatrix) * normal.
+  const n = normalize(normalWorldGeometry);
+  const v = normalize(cameraPosition.sub(positionWorld));
+  const limb = pow(clamp(float(0.68).sub(dot(n, v)), 0.0, 1.0), 4.2);
+  const ndl = dot(n, normalize(uSunDir));
+  const dayWeight = smoothstep(-0.18, 0.32, ndl);
+  const sunsetArg = ndl.add(0.02).mul(7.0);
+  const sunsetGlow = exp(sunsetArg.mul(sunsetArg).negate());
+  const atmosCol = mix(uTerminatorColor, uDayColor, dayWeight);
+  const intensity = limb.mul(
+    float(0.08).add(float(1.48).mul(dayWeight)).add(float(0.9).mul(sunsetGlow)),
+  );
+
+  const material = new MeshBasicNodeMaterial({
     side: THREE.BackSide,
     transparent: true,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
     fog: false,
-    uniforms: {
-      uSunDir: { value: sunDir.clone() },
-      uDayColor: { value: new THREE.Color(atmosDayHex) },
-      uTerminatorColor: { value: new THREE.Color(atmosTerminatorHex) },
-    },
-    vertexShader: `
-      varying vec3 vWorldNormal;
-      varying vec3 vWorldPos;
-      void main() {
-        vec4 wp = modelMatrix * vec4(position, 1.0);
-        vWorldPos = wp.xyz;
-        vWorldNormal = normalize(mat3(modelMatrix) * normal);
-        gl_Position = projectionMatrix * viewMatrix * wp;
-      }
-    `,
-    fragmentShader: `
-      uniform vec3 uSunDir;
-      uniform vec3 uDayColor;
-      uniform vec3 uTerminatorColor;
-      varying vec3 vWorldNormal;
-      varying vec3 vWorldPos;
-
-      void main() {
-        vec3 N = normalize(vWorldNormal);
-        vec3 V = normalize(cameraPosition - vWorldPos);
-        float limb = pow(clamp(0.68 - dot(N, V), 0.0, 1.0), 4.2);
-        float ndl = dot(N, normalize(uSunDir));
-        float dayWeight = smoothstep(-0.18, 0.32, ndl);
-        float sunsetGlow = exp(-pow((ndl + 0.02) * 7.0, 2.0));
-        vec3 atmosCol = mix(uTerminatorColor, uDayColor, dayWeight);
-        float intensity = limb * (0.08 + 1.48 * dayWeight + 0.90 * sunsetGlow);
-        gl_FragColor = vec4(atmosCol * intensity, clamp(intensity, 0.0, 1.0));
-      }
-    `,
   });
+  material.colorNode = atmosCol.mul(intensity);
+  material.opacityNode = clamp(intensity, 0.0, 1.0);
+  return material;
 }
 
 function buildEscortFrigate(accentHex: string): {
@@ -292,13 +283,6 @@ function buildEscortFrigate(accentHex: string): {
   };
 }
 
-function setTimeUniform(mat: THREE.ShaderMaterial, timeSec: number): void {
-  const uTime = mat.uniforms['uTime'] as { value: number } | undefined;
-  if (uTime !== undefined) {
-    uTime.value = timeSec;
-  }
-}
-
 export function createOrbitalSpaceVista(software = false): OrbitalSpaceVista {
   const group = new THREE.Group();
   const disposables: { dispose(): void }[] = [];
@@ -306,10 +290,10 @@ export function createOrbitalSpaceVista(software = false): OrbitalSpaceVista {
 
   const starGeo = new THREE.SphereGeometry(260, 32, 20);
   const starMat = createStarfieldMaterial();
-  const starMesh = new THREE.Mesh(starGeo, starMat);
+  const starMesh = new THREE.Mesh(starGeo, starMat.material);
   starMesh.renderOrder = -30;
   starMesh.frustumCulled = false;
-  disposables.push(starGeo, starMat);
+  disposables.push(starGeo, starMat.material);
   group.add(starMesh);
 
   const planetSuite = createPlanetTextureSuite(V1_PLANET_PALETTE, software);
@@ -330,10 +314,10 @@ export function createOrbitalSpaceVista(software = false): OrbitalSpaceVista {
     V1_TERMINATOR_HEX,
     sunDir,
   );
-  const planetMesh = new THREE.Mesh(planetGeo, planetMat);
+  const planetMesh = new THREE.Mesh(planetGeo, planetMat.material);
   planetMesh.rotation.y = -Math.PI * 0.45;
   planetMesh.renderOrder = -20;
-  disposables.push(planetGeo, planetMat);
+  disposables.push(planetGeo, planetMat.material);
   planetGroup.add(planetMesh);
 
   const cloudGeo = new THREE.SphereGeometry(
@@ -342,10 +326,10 @@ export function createOrbitalSpaceVista(software = false): OrbitalSpaceVista {
     software ? 24 : 48,
   );
   const cloudMat = createCloudShellMaterial(planetSuite.cloudMap, V1_TERMINATOR_HEX, sunDir);
-  const cloudMesh = new THREE.Mesh(cloudGeo, cloudMat);
+  const cloudMesh = new THREE.Mesh(cloudGeo, cloudMat.material);
   cloudMesh.rotation.y = -Math.PI * 0.45;
   cloudMesh.renderOrder = -18;
-  disposables.push(cloudGeo, cloudMat);
+  disposables.push(cloudGeo, cloudMat.material);
   planetGroup.add(cloudMesh);
 
   const atmosGeo = new THREE.SphereGeometry(
@@ -378,9 +362,9 @@ export function createOrbitalSpaceVista(software = false): OrbitalSpaceVista {
   return {
     group,
     update: (timeSec: number) => {
-      setTimeUniform(starMat, timeSec);
-      setTimeUniform(planetMat, timeSec);
-      setTimeUniform(cloudMat, timeSec);
+      starMat.setTime(timeSec);
+      planetMat.setTime(timeSec);
+      cloudMat.setTime(timeSec);
       for (let i = 0; i < frigates.length; i += 1) {
         const f = frigates[i];
         if (f !== undefined) {

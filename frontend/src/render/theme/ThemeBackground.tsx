@@ -3,6 +3,19 @@
 // disposed on unmount (ADR 0050).
 import { useMemo, useRef } from 'react';
 import * as THREE from 'three';
+import { MeshBasicNodeMaterial, type UniformNode } from 'three/webgpu';
+import {
+  exp,
+  float,
+  length,
+  max,
+  mix,
+  normalize,
+  positionGeometry,
+  positionWorld,
+  smoothstep,
+  uniform,
+} from 'three/tsl';
 import { useFrame } from '@react-three/fiber';
 import { cameraTransitionState } from '../camera-transition';
 import { stageMaterializeState } from '../stage-transition-state';
@@ -15,133 +28,106 @@ export const DOME_RADIUS = 380;
 export const TACTICAL_BG = '#0c0f11';
 const HOLO_BG_HEX = '#04070d';
 
-function buildDomeMaterial(theme: RenderVisual): THREE.ShaderMaterial {
+interface TransitionUniforms {
+  readonly uInfo2D: UniformNode<'float', number>;
+  readonly uMaterialize: UniformNode<'float', number>;
+}
+
+interface DomeMaterial extends MeshBasicNodeMaterial {
+  readonly uniforms: TransitionUniforms;
+}
+
+interface PlatformMaterial extends MeshBasicNodeMaterial {
+  readonly uniforms: TransitionUniforms & {
+    readonly uCenter: UniformNode<'vec2', THREE.Vector2>;
+    readonly uRadius: UniformNode<'float', number>;
+  };
+}
+
+function buildDomeMaterial(theme: RenderVisual): DomeMaterial {
   const bg = theme.background;
-  return new THREE.ShaderMaterial({
+  const uTop = uniform(new THREE.Color(bg.top));
+  const uHorizon = uniform(new THREE.Color(bg.horizon));
+  const uBottom = uniform(new THREE.Color(bg.bottom));
+  const uTacticalBg = uniform(new THREE.Color(TACTICAL_BG));
+  const uHoloBg = uniform(new THREE.Color(HOLO_BG_HEX));
+  const uInfo2D = uniform(0);
+  const uMaterialize = uniform(1);
+
+  const vDir = normalize(positionGeometry).toVarying('vDomeDir');
+  const h = vDir.y;
+  // Smooth three-stop gradient: a continuous bottom->top ramp plus a
+  // wide gaussian horizon glow.
+  const baseCol = mix(uBottom, uTop, smoothstep(-0.55, 0.8, h));
+  const horizonCol = mix(baseCol, uHorizon, exp(h.mul(h).negate().mul(5.0)).mul(0.42));
+  const tacticalCol = mix(horizonCol, uTacticalBg, uInfo2D);
+  const colorNode = mix(uHoloBg, tacticalCol, smoothstep(0.18, 0.82, uMaterialize));
+
+  const mat = new MeshBasicNodeMaterial({
     side: THREE.BackSide,
     depthWrite: false,
     fog: false,
-    uniforms: {
-      uTop: { value: new THREE.Color(bg.top) },
-      uHorizon: { value: new THREE.Color(bg.horizon) },
-      uBottom: { value: new THREE.Color(bg.bottom) },
-      uTacticalBg: { value: new THREE.Color(TACTICAL_BG) },
-      uHoloBg: { value: new THREE.Color(HOLO_BG_HEX) },
-      uInfo2D: { value: 0 },
-      uMaterialize: { value: 1 },
-    },
-    vertexShader: `
-      varying vec3 vDir;
-      void main() {
-        vDir = normalize(position);
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-      }
-    `,
-    fragmentShader: `
-      uniform vec3 uTop;
-      uniform vec3 uHorizon;
-      uniform vec3 uBottom;
-      uniform vec3 uTacticalBg;
-      uniform vec3 uHoloBg;
-      uniform float uInfo2D;
-      uniform float uMaterialize;
-      varying vec3 vDir;
-      void main() {
-        float h = vDir.y;
-        // Smooth three-stop gradient: a continuous bottom→top ramp plus a
-        // wide gaussian horizon glow. The old two-sided exp blend pinned
-        // uHorizon to a thin stripe at h=0 that read as a stray ribbon at
-        // eye level wherever no platform/skirt hides it.
-        vec3 col = mix(uBottom, uTop, smoothstep(-0.55, 0.8, h));
-        col = mix(col, uHorizon, exp(-h * h * 5.0) * 0.42);
-        col = mix(col, uTacticalBg, uInfo2D);
-        col = mix(uHoloBg, col, smoothstep(0.18, 0.82, uMaterialize));
-        gl_FragColor = vec4(col, 1.0);
-      }
-    `,
+    colorNode,
   });
+
+  return Object.assign(mat, { uniforms: { uInfo2D, uMaterialize } });
 }
 
 function buildPlatformMaterial(
   theme: RenderVisual,
   mapWidth: number,
   mapHeight: number,
-): THREE.ShaderMaterial {
+): PlatformMaterial {
   const bg = theme.background;
-  return new THREE.ShaderMaterial({
+  const uColor = uniform(new THREE.Color(bg.platform));
+  const uFadeStart = uniform(bg.platformFadeStart);
+  const uFadeEnd = uniform(bg.platformFadeEnd);
+  const uCenter = uniform(new THREE.Vector2(0, 0));
+  const uRadius = uniform(1);
+  const uMapSize = uniform(new THREE.Vector2(mapWidth, mapHeight));
+  const uSkirtCells = uniform(theme.terrain.skirtCells);
+  const uTacticalBg = uniform(new THREE.Color(TACTICAL_BG));
+  const uHoloBg = uniform(new THREE.Color(HOLO_BG_HEX));
+  const uInfo2D = uniform(0);
+  const uMaterialize = uniform(1);
+
+  // The outskirts skirt mesh covers the whole ring within uSkirtCells
+  // of the map rect; the platform must not exist underneath it --
+  // noise dips in the skirt would otherwise expose unlit platform
+  // patches (same distOutside metric as buildOutskirtsGeometry).
+  const distOutside = max(
+    max(positionWorld.x.negate(), positionWorld.x.sub(uMapSize.x)),
+    max(positionWorld.z.negate(), positionWorld.z.sub(uMapSize.y)),
+  );
+  const d = length(positionWorld.xz.sub(uCenter)).div(uRadius);
+  const alpha = float(1.0).sub(smoothstep(uFadeStart, uFadeEnd, d));
+  const baseCol = mix(uColor, uTacticalBg, uInfo2D);
+  const colorNode = mix(uHoloBg, baseCol, smoothstep(0.18, 0.82, uMaterialize));
+
+  const mat = new MeshBasicNodeMaterial({
     transparent: true,
     depthWrite: false,
-    uniforms: {
-      uColor: { value: new THREE.Color(bg.platform) },
-      uFadeStart: { value: bg.platformFadeStart },
-      uFadeEnd: { value: bg.platformFadeEnd },
-      uCenter: { value: new THREE.Vector2(0, 0) },
-      uRadius: { value: 1 },
-      uMapSize: { value: new THREE.Vector2(mapWidth, mapHeight) },
-      uSkirtCells: { value: theme.terrain.skirtCells },
-      uTacticalBg: { value: new THREE.Color(TACTICAL_BG) },
-      uHoloBg: { value: new THREE.Color(HOLO_BG_HEX) },
-      uInfo2D: { value: 0 },
-      uMaterialize: { value: 1 },
-    },
-    vertexShader: `
-      varying vec3 vWorld;
-      void main() {
-        vec4 w = modelMatrix * vec4(position, 1.0);
-        vWorld = w.xyz;
-        gl_Position = projectionMatrix * viewMatrix * w;
-      }
-    `,
-    fragmentShader: `
-      uniform vec3 uColor;
-      uniform float uFadeStart;
-      uniform float uFadeEnd;
-      uniform vec2 uCenter;
-      uniform float uRadius;
-      uniform vec2 uMapSize;
-      uniform float uSkirtCells;
-      uniform vec3 uTacticalBg;
-      uniform vec3 uHoloBg;
-      uniform float uInfo2D;
-      uniform float uMaterialize;
-      varying vec3 vWorld;
-      void main() {
-        // The outskirts skirt mesh covers the whole ring within uSkirtCells
-        // of the map rect; the platform must not exist underneath it —
-        // noise dips in the skirt would otherwise expose unlit platform
-        // patches (same distOutside metric as buildOutskirtsGeometry).
-        float distOutside = max(max(-vWorld.x, vWorld.x - uMapSize.x),
-                                max(-vWorld.z, vWorld.z - uMapSize.y));
-        if (distOutside < uSkirtCells) {
-          discard;
-        }
-        float d = length(vWorld.xz - uCenter) / uRadius;
-        float alpha = 1.0 - smoothstep(uFadeStart, uFadeEnd, d);
-        vec3 col = mix(uColor, uTacticalBg, uInfo2D);
-        col = mix(uHoloBg, col, smoothstep(0.18, 0.82, uMaterialize));
-        gl_FragColor = vec4(col, alpha * (1.0 - uInfo2D));
-      }
-    `,
+    fog: false,
+    maskNode: distOutside.greaterThanEqual(uSkirtCells),
+    colorNode,
+    opacityNode: alpha.mul(float(1.0).sub(uInfo2D)),
+  });
+
+  return Object.assign(mat, {
+    uniforms: { uInfo2D, uMaterialize, uCenter, uRadius },
   });
 }
 
 function syncBackgroundTransition(
-  domeMat: THREE.ShaderMaterial,
-  platformMat: THREE.ShaderMaterial,
+  domeMat: DomeMaterial,
+  platformMat: PlatformMaterial,
   themeInfo: boolean,
 ): void {
-  const uDome = domeMat.uniforms['uInfo2D'] as { value: number } | undefined;
-  const uPlatform = platformMat.uniforms['uInfo2D'] as { value: number } | undefined;
-  const uDomeMat = domeMat.uniforms['uMaterialize'] as { value: number } | undefined;
-  const uPlatformMat = platformMat.uniforms['uMaterialize'] as { value: number } | undefined;
-  if (uDome === undefined || uPlatform === undefined) {
-    return;
-  }
   const info = themeInfo ? cameraTransitionState.info2d : 0;
-  uDome.value = info;
-  uPlatform.value = info;
-  if (uDomeMat !== undefined) uDomeMat.value = stageMaterializeState.value;
-  if (uPlatformMat !== undefined) uPlatformMat.value = stageMaterializeState.value;
+  domeMat.uniforms.uInfo2D.value = info;
+  platformMat.uniforms.uInfo2D.value = info;
+  domeMat.uniforms.uMaterialize.value = stageMaterializeState.value;
+  platformMat.uniforms.uMaterialize.value = stageMaterializeState.value;
 }
 
 export function ThemeBackground({ ctx }: SceneLayerProps) {

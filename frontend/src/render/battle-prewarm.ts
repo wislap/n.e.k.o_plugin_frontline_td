@@ -1,10 +1,19 @@
-// Non-blocking WebGL shader pre-compilation for Level-3 Battle layers:
+// Non-blocking shader pre-compilation for Level-3 Battle layers:
 // synthesizes a lightweight targetScene whose shader-affecting state (lights,
-// shadow count, fog, cached PMREM environment, and active EffectComposer render
-// target) matches SceneLighting + PostEffects, then runs gl.compileAsync(...)
-// while the battle group is still hidden during the Deploy Dive animation.
+// shadow count, fog, cached PMREM environment, and active RenderPipeline
+// scenePass renderTarget + MRT + contextNode) matches SceneLighting +
+// PostEffects, then runs gl.compileAsync(...) while the battle group is still
+// hidden during Deploy Dive.
 import * as THREE from 'three';
-import { effectComposerRef } from './composer-ref';
+import { renderPipelineRef } from './composer-ref';
+import {
+  compileWithPassNodeAsync,
+  getRendererBackendKind,
+  isRendererInitialized,
+  isWebGPURenderer,
+  subscribeRendererLoss,
+  type StageRenderer,
+} from './stage-renderer';
 import { getBattleSkyEnvTexture } from './theme/battle-env';
 import type { RenderVisual } from './theme/visual';
 
@@ -20,11 +29,11 @@ interface CachedTargetScene {
   readonly sun: THREE.DirectionalLight;
 }
 
-const targetSceneByRenderer = new WeakMap<THREE.WebGLRenderer, CachedTargetScene>();
-const contextLossBound = new WeakSet<THREE.WebGLRenderer>();
+const targetSceneByRenderer = new WeakMap<StageRenderer, CachedTargetScene>();
+const contextLossBound = new WeakSet<StageRenderer>();
 
 export function buildBattlePrewarmTargetScene(
-  gl: THREE.WebGLRenderer,
+  gl: StageRenderer,
   theme: RenderVisual,
   effectiveShadows: boolean,
 ): THREE.Scene {
@@ -62,16 +71,11 @@ export function buildBattlePrewarmTargetScene(
 
   if (!contextLossBound.has(gl)) {
     contextLossBound.add(gl);
-    const canvas = gl.domElement as HTMLCanvasElement | null | undefined;
-    if (canvas !== null && canvas !== undefined) {
-      canvas.addEventListener(
-        'webglcontextlost',
-        () => {
-          targetSceneByRenderer.delete(gl);
-        },
-        { once: true },
-      );
-    }
+    subscribeRendererLoss(gl, {
+      onLost: () => {
+        targetSceneByRenderer.delete(gl);
+      },
+    });
   }
 
   return scene;
@@ -115,59 +119,80 @@ function collectShadowWarmupGroup(battleGroup: THREE.Object3D): {
   };
 }
 
-type RendererWithCompile = THREE.WebGLRenderer & {
+type LegacyCompileRenderer = THREE.WebGLRenderer & {
   compileAsync?: (
     scene: THREE.Object3D,
     camera: THREE.Camera,
     targetScene?: THREE.Scene,
-  ) => Promise<THREE.Object3D>;
+  ) => Promise<unknown>;
   compile?: (scene: THREE.Object3D, camera: THREE.Camera, targetScene?: THREE.Scene) => void;
 };
 
+function startLegacyCompile(
+  gl: LegacyCompileRenderer,
+  scene: THREE.Object3D,
+  camera: THREE.Camera,
+  targetScene: THREE.Scene,
+): Promise<unknown> | null {
+  if (typeof gl.compileAsync === 'function') {
+    return gl.compileAsync(scene, camera, targetScene);
+  }
+  if (typeof gl.compile === 'function') {
+    gl.compile(scene, camera, targetScene);
+  }
+  return null;
+}
+
 export async function prewarmBattleGroupAsync(
-  gl: THREE.WebGLRenderer,
+  gl: StageRenderer,
   battleGroup: THREE.Object3D,
   camera: THREE.Camera,
   options: PrewarmBattleOptions,
 ): Promise<void> {
-  const renderer = gl as RendererWithCompile;
-  const compileAsyncFn =
-    typeof renderer.compileAsync === 'function' ? renderer.compileAsync.bind(renderer) : null;
-  const compileSyncFn =
-    typeof renderer.compile === 'function' ? renderer.compile.bind(renderer) : null;
-  if (
-    options.software ||
-    options.signal?.aborted === true ||
-    (compileAsyncFn === null && compileSyncFn === null)
-  ) {
+  if (options.software || options.signal?.aborted === true) {
+    return;
+  }
+
+  if (isWebGPURenderer(gl)) {
+    // WebGLBackend fallback compiles GLSL synchronously against a synthetic
+    // targetScene missing live scene lights/prePass, freezing Deploy Dive for >3s.
+    if (!isRendererInitialized(gl) || getRendererBackendKind(gl) === 'webgl-fallback') {
+      return;
+    }
+    const effectiveShadows = options.theme.lighting.shadow && options.shadows && !options.software;
+    const targetScene = buildBattlePrewarmTargetScene(gl, options.theme, effectiveShadows);
+    // WebGPURenderer uses ShadowNode (never MeshDepthMaterial) and requires matching
+    // PassNode MRT/contextNode alongside renderTarget during pipeline pre-compilation.
+    const scenePass = renderPipelineRef.current?.scenePass ?? null;
+    await compileWithPassNodeAsync(gl, battleGroup, camera, targetScene, scenePass);
+    return;
+  }
+
+  const legacy: LegacyCompileRenderer = gl;
+  if (typeof legacy.compileAsync !== 'function' && typeof legacy.compile !== 'function') {
     return;
   }
 
   const effectiveShadows = options.theme.lighting.shadow && options.shadows && !options.software;
   const targetScene = buildBattlePrewarmTargetScene(gl, options.theme, effectiveShadows);
   const shadowWarmup = effectiveShadows ? collectShadowWarmupGroup(battleGroup) : null;
-
+  const rawTarget = renderPipelineRef.current?.scenePass.renderTarget ?? null;
+  const legacyTarget = rawTarget instanceof THREE.WebGLRenderTarget ? rawTarget : null;
   const prevRt = gl.getRenderTarget();
-  const composerRt = effectComposerRef.current?.inputBuffer ?? null;
   const promises: Promise<unknown>[] = [];
 
   try {
-    if (composerRt !== null) {
-      gl.setRenderTarget(composerRt);
+    if (legacyTarget !== null) {
+      gl.setRenderTarget(legacyTarget);
     }
-    if (compileAsyncFn !== null) {
-      promises.push(compileAsyncFn(battleGroup, camera, targetScene));
-    } else if (compileSyncFn !== null) {
-      compileSyncFn(battleGroup, camera, targetScene);
-    }
+    const mainPromise = startLegacyCompile(legacy, battleGroup, camera, targetScene);
+    if (mainPromise !== null) promises.push(mainPromise);
+
     if (shadowWarmup !== null) {
-      // Shadow depth renders to a dedicated WebGLRenderTarget (not composer inputBuffer).
+      // Shadow depth renders to a dedicated shadow target rather than the main scene target.
       gl.setRenderTarget(prevRt);
-      if (compileAsyncFn !== null) {
-        promises.push(compileAsyncFn(shadowWarmup.group, camera, targetScene));
-      } else if (compileSyncFn !== null) {
-        compileSyncFn(shadowWarmup.group, camera, targetScene);
-      }
+      const shadowPromise = startLegacyCompile(legacy, shadowWarmup.group, camera, targetScene);
+      if (shadowPromise !== null) promises.push(shadowPromise);
     }
   } finally {
     gl.setRenderTarget(prevRt);

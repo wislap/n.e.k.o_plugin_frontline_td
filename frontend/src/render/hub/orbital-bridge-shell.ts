@@ -3,6 +3,18 @@
 // can replace this static architecture with zero changes to HubCommandRoom,
 // orbital vista, War Table, VRM avatar rig, or FUI overlays.
 import * as THREE from 'three';
+import {
+  clamp,
+  dot,
+  float,
+  normalView,
+  normalize,
+  positionViewDirection,
+  pow,
+  reflector,
+  roughness,
+} from 'three/tsl';
+import { MeshStandardNodeMaterial } from 'three/webgpu';
 import { mergeStaticGroupMeshes } from './orbital-bridge-furniture';
 import {
   createDeckTextures,
@@ -23,15 +35,9 @@ export interface BridgeShellResources {
   readonly hullMat: THREE.MeshStandardMaterial;
   readonly coolAccentMat: THREE.MeshStandardMaterial;
   readonly warmAccentMat: THREE.MeshStandardMaterial;
-  renderReflection(
-    gl: THREE.WebGLRenderer,
-    scene: THREE.Scene,
-    camera: THREE.PerspectiveCamera,
-  ): void;
+  setReflectionActive(enabled: boolean): void;
   dispose(): void;
 }
-
-const FLOOR_CLIP_PLANE = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0.02);
 
 function createArchRibGeometry(
   spanWidth: number,
@@ -72,73 +78,60 @@ function createArchRibGeometry(
 
 function createReflectiveDeckMaterial(
   textures: ProceduralPbrTextures,
-  reflectTexture: THREE.Texture | null,
-  reflectTexMatrix: THREE.Matrix4,
-): THREE.MeshStandardMaterial {
-  const mat = new THREE.MeshStandardMaterial({
+  software: boolean,
+): {
+  readonly mat: MeshStandardNodeMaterial;
+  readonly reflection: ReturnType<typeof reflector> | null;
+  readonly setReflectionActive: (enabled: boolean) => void;
+} {
+  const mat = new MeshStandardNodeMaterial({
     map: textures.map,
     roughnessMap: textures.roughnessMap,
     bumpMap: textures.bumpMap,
-    bumpScale: 0.018,
-    roughness: 0.88,
-    metalness: 0.46,
+    bumpScale: 0.02,
+    roughness: 0.84,
+    metalness: 0.42,
   });
-  if (reflectTexture === null) {
-    return mat;
+  if (software) {
+    return { mat, reflection: null, setReflectionActive: () => undefined };
   }
 
-  mat.onBeforeCompile = (shader) => {
-    shader.uniforms['uReflectMap'] = { value: reflectTexture };
-    shader.uniforms['uReflectMatrix'] = { value: reflectTexMatrix };
-
-    shader.vertexShader = shader.vertexShader
-      .replace(
-        '#include <common>',
-        `#include <common>
-        uniform mat4 uReflectMatrix;
-        varying vec4 vReflectUv;`,
-      )
-      .replace(
-        '#include <worldpos_vertex>',
-        `#include <worldpos_vertex>
-        vec4 reflWorldPos = modelMatrix * vec4(transformed, 1.0);
-        vReflectUv = uReflectMatrix * reflWorldPos;`,
-      );
-
-    shader.fragmentShader = shader.fragmentShader
-      .replace(
-        '#include <common>',
-        `#include <common>
-        uniform sampler2D uReflectMap;
-        varying vec4 vReflectUv;`,
-      )
-      .replace(
-        '#include <dithering_fragment>',
-        `
-        vec2 rUv = vReflectUv.xy / max(0.0001, vReflectUv.w);
-        if (rUv.x > 0.0 && rUv.x < 1.0 && rUv.y > 0.0 && rUv.y < 1.0 && vReflectUv.w > 0.0) {
-          float blurStep = mix(0.0018, 0.014, roughnessFactor);
-          vec3 refl = vec3(0.0);
-          refl += texture2D(uReflectMap, rUv).rgb * 0.24;
-          refl += texture2D(uReflectMap, rUv + vec2( blurStep,  0.0)).rgb * 0.12;
-          refl += texture2D(uReflectMap, rUv + vec2(-blurStep,  0.0)).rgb * 0.12;
-          refl += texture2D(uReflectMap, rUv + vec2( 0.0,  blurStep)).rgb * 0.12;
-          refl += texture2D(uReflectMap, rUv + vec2( 0.0, -blurStep)).rgb * 0.12;
-          refl += texture2D(uReflectMap, rUv + vec2( blurStep * 0.7,  blurStep * 0.7)).rgb * 0.07;
-          refl += texture2D(uReflectMap, rUv + vec2(-blurStep * 0.7,  blurStep * 0.7)).rgb * 0.07;
-          refl += texture2D(uReflectMap, rUv + vec2( blurStep * 0.7, -blurStep * 0.7)).rgb * 0.07;
-          refl += texture2D(uReflectMap, rUv + vec2(-blurStep * 0.7, -blurStep * 0.7)).rgb * 0.07;
-          float ndotv = clamp(dot(normalize(vNormal), normalize(vViewPosition)), 0.0, 1.0);
-          float fresnel = pow(1.0 - ndotv, 2.5);
-          float smoothFactor = 1.0 - clamp(roughnessFactor, 0.0, 1.0);
-          float weight = (0.06 + 0.28 * fresnel) * (0.2 + 0.8 * smoothFactor * smoothFactor);
-          gl_FragColor.rgb += refl * weight;
-        }
-        #include <dithering_fragment>`,
-      );
+  const reflection = reflector({
+    resolutionScale: 0.35,
+    generateMipmaps: true,
+    bounces: false,
+  });
+  const reflectionGate = { active: true, renderedOnce: false };
+  const baseReflector = reflection.reflector;
+  const origUpdateBefore = baseReflector.updateBefore.bind(baseReflector);
+  baseReflector.updateBefore = (frame) => {
+    if (!reflectionGate.active && reflectionGate.renderedOnce) {
+      return undefined;
+    }
+    const result = origUpdateBefore(frame);
+    if (result !== false) {
+      reflectionGate.renderedOnce = true;
+    }
+    return result;
   };
-  mat.customProgramCacheKey = () => 'orbital-reflective-deck-v2';
-  return mat;
+  const clampedRoughness = clamp(roughness, 0.0, 1.0);
+  // Roughness-scaled mip bias replaces the legacy 9-tap blur on brushed titanium & rougher seams.
+  const blurredReflection = reflection.blur(clampedRoughness.mul(0.45));
+  const ndotv = clamp(dot(normalize(normalView), normalize(positionViewDirection)), 0.0, 1.0);
+  const fresnel = pow(float(1.0).sub(ndotv).max(0.0001), 2.5);
+  const smoothFactor = float(1.0).sub(clampedRoughness);
+  const weight = float(0.09)
+    .add(fresnel.mul(0.34))
+    .mul(float(0.24).add(smoothFactor.mul(smoothFactor).mul(0.76)));
+
+  mat.emissiveNode = blurredReflection.rgb.mul(weight);
+  return {
+    mat,
+    reflection,
+    setReflectionActive(enabled) {
+      reflectionGate.active = enabled;
+    },
+  };
 }
 
 function addTrackedMesh(
@@ -172,30 +165,18 @@ export function createProceduralBridgeShell(
   const group = new THREE.Group();
   const disposables: { dispose(): void }[] = [];
 
-  const reflectRt = software
-    ? null
-    : new THREE.WebGLRenderTarget(512, 512, {
-        type: THREE.HalfFloatType,
-        minFilter: THREE.LinearFilter,
-        magFilter: THREE.LinearFilter,
-      });
-  if (reflectRt !== null) {
-    disposables.push(reflectRt);
-  }
-  const reflectCamera = new THREE.PerspectiveCamera();
-  const reflectTexMatrix = new THREE.Matrix4();
-  const forwardScratch = new THREE.Vector3();
-  const targetScratch = new THREE.Vector3();
-
   const deckTex = createDeckTextures(palette.accentHex, palette.hazardHex);
   const hullTex = createHullTrimTextures(palette.hullHex, palette.accentHex);
   disposables.push(deckTex, hullTex);
 
-  const deckMat = createReflectiveDeckMaterial(
-    deckTex,
-    reflectRt?.texture ?? null,
-    reflectTexMatrix,
-  );
+  const {
+    mat: deckMat,
+    reflection,
+    setReflectionActive,
+  } = createReflectiveDeckMaterial(deckTex, software);
+  if (reflection !== null) {
+    disposables.push(reflection);
+  }
   const hullMat = new THREE.MeshStandardMaterial({
     map: hullTex.map,
     roughnessMap: hullTex.roughnessMap,
@@ -253,6 +234,9 @@ export function createProceduralBridgeShell(
   reflectiveFloor.rotation.x = -Math.PI / 2;
   reflectiveFloor.position.set(0, 0, 0);
   reflectiveFloor.receiveShadow = true;
+  if (reflection !== null) {
+    reflectiveFloor.add(reflection.target);
+  }
   group.add(reflectiveFloor);
 
   // Subtle recessed runway guide lines along the central tactical corridor
@@ -520,71 +504,13 @@ export function createProceduralBridgeShell(
     }
   };
 
-  const renderReflection = (
-    gl: THREE.WebGLRenderer,
-    scene: THREE.Scene,
-    camera: THREE.PerspectiveCamera,
-  ): void => {
-    if (reflectRt === null) {
-      return;
-    }
-    camera.getWorldDirection(forwardScratch);
-    targetScratch.copy(camera.position).add(forwardScratch);
-
-    reflectCamera.fov = camera.fov;
-    reflectCamera.aspect = camera.aspect;
-    reflectCamera.near = camera.near;
-    reflectCamera.far = camera.far;
-    reflectCamera.updateProjectionMatrix();
-    reflectCamera.position.set(camera.position.x, -camera.position.y, camera.position.z);
-    reflectCamera.up.set(0, 1, 0);
-    reflectCamera.lookAt(targetScratch.x, -targetScratch.y, targetScratch.z);
-    reflectCamera.updateMatrixWorld();
-    reflectCamera.matrixWorldInverse.copy(reflectCamera.matrixWorld).invert();
-
-    reflectTexMatrix.set(
-      0.5,
-      0.0,
-      0.0,
-      0.5,
-      0.0,
-      0.5,
-      0.0,
-      0.5,
-      0.0,
-      0.0,
-      0.5,
-      0.5,
-      0.0,
-      0.0,
-      0.0,
-      1.0,
-    );
-    reflectTexMatrix.multiply(reflectCamera.projectionMatrix);
-    reflectTexMatrix.multiply(reflectCamera.matrixWorldInverse);
-
-    const prevShadowAuto = gl.shadowMap.autoUpdate;
-    const prevTarget = gl.getRenderTarget();
-    const prevClip = gl.clippingPlanes;
-    reflectiveFloor.visible = false;
-    gl.shadowMap.autoUpdate = false;
-    gl.clippingPlanes = [FLOOR_CLIP_PLANE];
-    gl.setRenderTarget(reflectRt);
-    gl.clear();
-    gl.render(scene, reflectCamera);
-    gl.clippingPlanes = prevClip;
-    gl.setRenderTarget(prevTarget);
-    gl.shadowMap.autoUpdate = prevShadowAuto;
-    reflectiveFloor.visible = true;
-  };
-
   return {
     shell: { group, reflectiveFloor, dispose },
     darkMetalMat,
     hullMat,
     coolAccentMat,
     warmAccentMat,
-    renderReflection,
+    setReflectionActive,
     dispose,
   };
 }

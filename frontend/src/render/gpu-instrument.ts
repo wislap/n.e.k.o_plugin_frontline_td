@@ -1,38 +1,39 @@
 // GPU instrumentation installer (dev DebugPanel only): wraps the
-// shadow-map render, every composer pass, and every effect's update
-// (bloom mip blur / SMAA edges live there) with profiler spans, and
-// takes over gl.info resets so the counters reflect a whole frame.
+// shadow-map render (WebGL), per-object draw hooks, and frame timestamps
+// (WebGPU TimestampQuery or WebGL2 timer query), and takes over gl.info
+// resets so counters reflect a whole frame.
 // Install/uninstall is driven by the PerfProbe mount while the panel is
 // open; everything is restored on uninstall.
 import * as THREE from 'three';
-import {
-  EffectPass,
-  RenderPass,
-  type Effect,
-  type EffectComposer,
-  type Pass,
-} from 'postprocessing';
+import { type StagePipelineHandle } from './composer-ref';
 import { GpuProfiler } from './gpu-profiler';
+import {
+  readRendererPerfSnapshot,
+  type RendererPerfSnapshot,
+  type StageRenderer,
+} from './stage-renderer';
 
 export interface GpuInstrumentation {
   readonly profiler: GpuProfiler;
   beginFrame(): void;
   endFrame(): void;
   setPerObject(enabled: boolean): void;
+  readPerfSnapshot(): RendererPerfSnapshot;
   uninstall(): void;
 }
 
-// Label for a composer pass: the RenderPass is the scene draw itself;
-// Pass.name survives minification (EffectPass, CopyPass). N8AOPostPass
-// leaves the default 'Pass' name, so it is recognised by its API.
-function passLabel(pass: Pass): string {
-  if (pass instanceof RenderPass) {
-    return 'scene';
-  }
-  if (typeof (pass as { setQualityMode?: unknown }).setQualityMode === 'function') {
-    return 'n8ao';
-  }
-  return pass.name !== '' && pass.name !== 'Pass' ? pass.name : pass.constructor.name || 'pass';
+export type InstrumentationPipelineTarget = StagePipelineHandle | null | undefined;
+
+interface ShadowMapWithRender {
+  render: (this: unknown, ...args: unknown[]) => unknown;
+}
+
+function isObjectRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}
+
+function hasShadowMapRender(value: unknown): value is ShadowMapWithRender {
+  return isObjectRecord(value) && typeof value['render'] === 'function';
 }
 
 // Objects that carry geometry into a draw call.
@@ -88,12 +89,12 @@ interface ObjectRestore {
 }
 
 export function installGpuInstrumentation(
-  renderer: THREE.WebGLRenderer,
-  getComposer: () => EffectComposer | null | undefined,
+  renderer: StageRenderer,
+  _getPipeline: () => InstrumentationPipelineTarget,
   scene: THREE.Object3D,
   options?: { perObject?: boolean },
 ): GpuInstrumentation {
-  const profiler = GpuProfiler.fromContext(renderer.getContext() as WebGL2RenderingContext);
+  const profiler = GpuProfiler.fromRenderer(renderer);
   const restores: Array<() => void> = [];
   let installed = true;
   let perObjectEnabled = options?.perObject ?? false;
@@ -105,19 +106,21 @@ export function installGpuInstrumentation(
     info.autoReset = prevAutoReset;
   });
 
-  const shadowMap = renderer.shadowMap as unknown as { render: (...args: never[]) => unknown };
-  const shadowRender = shadowMap.render;
-  shadowMap.render = function (this: unknown, ...args: never[]) {
-    profiler.begin('shadow');
-    try {
-      return shadowRender.apply(this, args);
-    } finally {
-      profiler.end();
-    }
-  };
-  restores.push(() => {
-    shadowMap.render = shadowRender;
-  });
+  if (hasShadowMapRender(renderer.shadowMap)) {
+    const shadowMap = renderer.shadowMap;
+    const shadowRender: ShadowMapWithRender['render'] = Reflect.get(shadowMap, 'render');
+    shadowMap.render = function (this: unknown, ...args: unknown[]) {
+      profiler.begin('shadow');
+      try {
+        return shadowRender.apply(this, args);
+      } finally {
+        profiler.end();
+      }
+    };
+    restores.push(() => {
+      shadowMap.render = shadowRender;
+    });
+  }
 
   // Per-object spans: every rendered Mesh/InstancedMesh/Points/Line is
   // wrapped in onBeforeRender/onAfterRender. The layer id is resolved by
@@ -198,129 +201,6 @@ export function installGpuInstrumentation(
     ensureObjectsWrapped();
   }
 
-  // Passes and effects can be recreated when the debug toggles rebuild
-  // the composer children, so wrapping is re-checked every frame and
-  // rebuilt passes/effects are restored and released immediately instead
-  // of being strongly retained until uninstall().
-  const wrappedPasses = new WeakSet<Pass>();
-  const wrappedEffects = new WeakSet<Effect>();
-  const passRestores: { ref: WeakRef<Pass>; original: Pass['render'] }[] = [];
-  const effectRestores: { ref: WeakRef<Effect>; original: Effect['update'] }[] = [];
-
-  function prunePassesAndEffects(activePasses: Set<Pass>, activeEffects: Set<Effect>): void {
-    let writeP = 0;
-    for (let i = 0; i < passRestores.length; i += 1) {
-      const entry = passRestores[i];
-      if (entry === undefined) {
-        continue;
-      }
-      const pass = entry.ref.deref();
-      if (pass === undefined) {
-        continue;
-      }
-      if (!activePasses.has(pass)) {
-        pass.render = entry.original;
-        wrappedPasses.delete(pass);
-        continue;
-      }
-      passRestores[writeP] = entry;
-      writeP += 1;
-    }
-    passRestores.length = writeP;
-
-    let writeE = 0;
-    for (let i = 0; i < effectRestores.length; i += 1) {
-      const entry = effectRestores[i];
-      if (entry === undefined) {
-        continue;
-      }
-      const effect = entry.ref.deref();
-      if (effect === undefined) {
-        continue;
-      }
-      if (!activeEffects.has(effect)) {
-        effect.update = entry.original;
-        wrappedEffects.delete(effect);
-        continue;
-      }
-      effectRestores[writeE] = entry;
-      writeE += 1;
-    }
-    effectRestores.length = writeE;
-  }
-
-  function restorePassesAndEffects(): void {
-    for (const entry of passRestores) {
-      const pass = entry.ref.deref();
-      if (pass !== undefined) {
-        pass.render = entry.original;
-        wrappedPasses.delete(pass);
-      }
-    }
-    passRestores.length = 0;
-    for (const entry of effectRestores) {
-      const effect = entry.ref.deref();
-      if (effect !== undefined) {
-        effect.update = entry.original;
-        wrappedEffects.delete(effect);
-      }
-    }
-    effectRestores.length = 0;
-  }
-
-  function ensureWrapped(): void {
-    const composer = getComposer();
-    if (composer == null) {
-      if (passRestores.length > 0 || effectRestores.length > 0) {
-        restorePassesAndEffects();
-      }
-      return;
-    }
-    const activePasses = new Set<Pass>(composer.passes);
-    const activeEffects = new Set<Effect>();
-    for (const pass of composer.passes) {
-      if (!wrappedPasses.has(pass)) {
-        wrappedPasses.add(pass);
-        const original: Pass['render'] = Reflect.get(pass, 'render');
-        const label = passLabel(pass);
-        const wrapped: Pass['render'] = function (this: Pass, ...args) {
-          profiler.begin(label);
-          try {
-            original.apply(this, args);
-          } finally {
-            profiler.end();
-          }
-        };
-        pass.render = wrapped;
-        passRestores.push({ ref: new WeakRef(pass), original });
-      }
-      if (pass instanceof EffectPass) {
-        const effects = (pass as unknown as { effects: Effect[] }).effects;
-        for (const effect of effects) {
-          activeEffects.add(effect);
-          if (wrappedEffects.has(effect)) {
-            continue;
-          }
-          wrappedEffects.add(effect);
-          const original: Effect['update'] = Reflect.get(effect, 'update');
-          const label = `fx:${effect.name !== '' ? effect.name : effect.constructor.name}`;
-          const wrapped: Effect['update'] = function (this: Effect, ...args) {
-            profiler.begin(label);
-            try {
-              original.apply(this, args);
-            } finally {
-              profiler.end();
-            }
-          };
-          effect.update = wrapped;
-          effectRestores.push({ ref: new WeakRef(effect), original });
-        }
-      }
-    }
-    prunePassesAndEffects(activePasses, activeEffects);
-  }
-  ensureWrapped();
-
   return {
     profiler,
     beginFrame() {
@@ -334,7 +214,6 @@ export function installGpuInstrumentation(
       if (!installed) {
         return;
       }
-      ensureWrapped();
       if (perObjectEnabled) {
         ensureObjectsWrapped();
       }
@@ -352,13 +231,15 @@ export function installGpuInstrumentation(
       }
       profiler.resetHistory();
     },
+    readPerfSnapshot() {
+      return readRendererPerfSnapshot(renderer);
+    },
     uninstall() {
       if (!installed) {
         return;
       }
       installed = false;
       restoreObjects();
-      restorePassesAndEffects();
       for (const restore of restores) {
         restore();
       }

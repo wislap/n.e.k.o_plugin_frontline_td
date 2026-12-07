@@ -1,11 +1,12 @@
 // Persistent single-<Canvas> stage (3-Tier Architecture):
-// mounts one WebGL <Canvas> across Level-1 Title, Level-2 Morning Command Hub,
-// and Level-3 Battle, coordinating cold-boot & deploy shader pre-compilation
-// behind LoadingOverlay and smooth dark-curtain Exit Rise without frame snaps.
+// mounts one WebGPU/WebGL2-fallback <Canvas> across Level-1 Title, Level-2
+// Morning Command Hub, and Level-3 Battle, coordinating cold-boot & deploy
+// shader pre-compilation behind LoadingOverlay and smooth Exit Rise.
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { addAfterEffect, Canvas, useFrame, useThree } from '@react-three/fiber';
 import { useTranslation } from 'react-i18next';
 import * as THREE from 'three';
+import { WebGPURenderer } from 'three/webgpu';
 import {
   clampSpectateDist,
   effectiveSpectatePitchDeg,
@@ -23,7 +24,7 @@ import type { Snapshot } from '../core/index';
 import type { Intent } from '../input/intents';
 import { isTextEntryTarget, type PanTracker } from '../input/pan';
 import { writeCameraTransitionState } from './camera-transition';
-import { effectComposerRef, getSceneCameras } from './composer-ref';
+import { getSceneCameras, hasActivePostPipeline } from './composer-ref';
 import { BattleSceneContent, CaptureProbe, ContextLossBridge, PerfProbe } from './GameCanvas';
 import styles from './GameCanvas.module.css';
 import { prewarmHubSceneAsync } from './hub/hub-prewarm';
@@ -37,6 +38,15 @@ import {
 import { RenderWatchdogBridge } from './RenderWatchdogBridge';
 import type { SceneLayerDef } from './scene';
 import {
+  applyStageShadowMap,
+  generatePmremFromScene,
+  readWebGPUDevice,
+  registerWebGPUAdapterInfo,
+  type StagePmremRenderTarget,
+  type StageRenderer,
+  type WebGPUAdapterSummary,
+} from './stage-renderer';
+import {
   DIVE_MIDPOINT_RATIO,
   HANDOFF_DIST_SCALE,
   computeDeployArrivalOffsets,
@@ -48,7 +58,7 @@ import {
   stagePortalState,
   stepDeployDiveProgress,
 } from './stage-transition-state';
-import { isSoftwareRenderer, PostEffects } from './theme/index';
+import { isSoftwareRenderer, PostEffects, VISUAL } from './theme/index';
 
 export { stageMaterializeState } from './stage-transition-state';
 
@@ -108,57 +118,104 @@ function setFlashElementOpacity(el: HTMLDivElement | null, opacity: number): voi
   }
 }
 
+function shouldForceWebGL(): boolean {
+  if (typeof window === 'undefined') return false;
+  return new URLSearchParams(window.location.search).get('renderer') === 'webgl';
+}
+
+function readAdapterSummary(raw: unknown): WebGPUAdapterSummary | undefined {
+  if (typeof raw !== 'object' || raw === null) return undefined;
+  const rec = raw as Record<string, unknown>;
+  const vendor = typeof rec['vendor'] === 'string' ? rec['vendor'] : undefined;
+  const architecture = typeof rec['architecture'] === 'string' ? rec['architecture'] : undefined;
+  const device = typeof rec['device'] === 'string' ? rec['device'] : undefined;
+  const description = typeof rec['description'] === 'string' ? rec['description'] : undefined;
+  const isFallbackAdapter =
+    typeof rec['isFallbackAdapter'] === 'boolean' ? rec['isFallbackAdapter'] : undefined;
+  if (
+    vendor === undefined &&
+    architecture === undefined &&
+    device === undefined &&
+    description === undefined &&
+    isFallbackAdapter === undefined
+  ) {
+    return undefined;
+  }
+  return {
+    ...(vendor !== undefined ? { vendor } : {}),
+    ...(architecture !== undefined ? { architecture } : {}),
+    ...(device !== undefined ? { device } : {}),
+    ...(description !== undefined ? { description } : {}),
+    ...(isFallbackAdapter !== undefined ? { isFallbackAdapter } : {}),
+  };
+}
+
+function applyStageToneMapping(gl: StageRenderer): void {
+  if (gl.toneMapping !== THREE.AgXToneMapping) {
+    gl.toneMapping = THREE.AgXToneMapping;
+  }
+  if (Math.abs(gl.toneMappingExposure - VISUAL.post.exposure) > 1e-4) {
+    gl.toneMappingExposure = VISUAL.post.exposure;
+  }
+}
+
+async function createStageRenderer(
+  canvas: HTMLCanvasElement | EventTarget,
+): Promise<WebGPURenderer> {
+  const htmlCanvas = canvas instanceof HTMLCanvasElement ? canvas : undefined;
+  const renderer = new WebGPURenderer({
+    ...(htmlCanvas !== undefined ? { canvas: htmlCanvas } : {}),
+    antialias: false,
+    powerPreference: 'high-performance',
+    forceWebGL: shouldForceWebGL(),
+  });
+  await renderer.init();
+  const summary = readAdapterSummary(readWebGPUDevice(renderer)?.adapterInfo);
+  if (summary !== undefined) {
+    registerWebGPUAdapterInfo(renderer, summary);
+  }
+  applyStageToneMapping(renderer);
+  return renderer;
+}
+
+function StageToneMappingSync() {
+  const gl = useThree((s) => s.gl);
+  useEffect(() => {
+    applyStageToneMapping(gl);
+  }, [gl]);
+  useFrame(() => {
+    applyStageToneMapping(gl);
+  });
+  return null;
+}
+
 function applyHubRendererState(
-  gl: THREE.WebGLRenderer,
+  gl: StageRenderer,
   scene: THREE.Scene,
   software: boolean,
   hubFog: THREE.FogExp2,
 ): () => void {
-  const prev = {
-    shadow: gl.shadowMap.enabled,
-    shadowType: gl.shadowMap.type,
-    shadowAutoUpdate: gl.shadowMap.autoUpdate,
-    localClipping: gl.localClippingEnabled,
-    onShaderError: gl.debug.onShaderError,
-    fog: scene.fog,
-    background: scene.background,
-  };
-  gl.shadowMap.enabled = !software;
-  gl.shadowMap.type = THREE.PCFShadowMap;
-  gl.shadowMap.autoUpdate = !software;
-  gl.localClippingEnabled = true;
-  gl.debug.onShaderError = (
-    _ctx: WebGLRenderingContext,
-    program: WebGLProgram,
-    vertexShader: WebGLShader,
-    fragmentShader: WebGLShader,
-  ) => {
-    const firstLine = (log: string | null): string => (log ?? '').trim().split('\n')[0] ?? '';
-    const name = (program as unknown as { name?: string }).name ?? 'unnamed';
-    console.error(
-      `ShaderCompileError: ${name} | ${firstLine(_ctx.getProgramInfoLog(program))}` +
-        ` | vertex: ${firstLine(_ctx.getShaderInfoLog(vertexShader))}` +
-        ` | fragment: ${firstLine(_ctx.getShaderInfoLog(fragmentShader))}`,
-    );
-  };
+  const restoreShadowMap = applyStageShadowMap(gl, {
+    enabled: !software,
+    type: THREE.PCFShadowMap,
+    autoUpdate: !software,
+  });
+  const prevFog = scene.fog;
+  const prevBackground = scene.background;
   scene.fog = hubFog;
   scene.background = new THREE.Color(HUB_SPACE_BG_HEX);
   writeCameraTransitionState(0, 0, 46, 0);
   return () => {
-    gl.shadowMap.enabled = prev.shadow;
-    gl.shadowMap.type = prev.shadowType;
-    gl.shadowMap.autoUpdate = prev.shadowAutoUpdate;
-    gl.localClippingEnabled = prev.localClipping;
-    gl.debug.onShaderError = prev.onShaderError;
-    scene.fog = prev.fog;
-    scene.background = prev.background;
+    restoreShadowMap();
+    scene.fog = prevFog;
+    scene.background = prevBackground;
   };
 }
 
 // V1 Dark-Titanium Orbital Bridge studio IBL: deep-space dark base with narrow
 // golden terminator horizon rim bar, twin thin overhead strip reflectors, and
 // a subtle cyan holographic table bounce sphere.
-function buildHubBridgeEnvRt(gl: THREE.WebGLRenderer): THREE.WebGLRenderTarget {
+function buildHubBridgeEnvRt(gl: StageRenderer): StagePmremRenderTarget | null {
   const envScene = new THREE.Scene();
   envScene.background = new THREE.Color(HUB_SPACE_BG_HEX);
 
@@ -200,9 +257,7 @@ function buildHubBridgeEnvRt(gl: THREE.WebGLRenderer): THREE.WebGLRenderTarget {
   aftMesh.position.set(0, 3.5, 14);
   envScene.add(aftMesh);
 
-  const pmrem = new THREE.PMREMGenerator(gl);
-  const rt = pmrem.fromScene(envScene, 0.04);
-  pmrem.dispose();
+  const rt = generatePmremFromScene(gl, envScene, 0.04);
   horizonGeo.dispose();
   horizonMat.dispose();
   stripGeo.dispose();
@@ -238,7 +293,7 @@ function syncHubFogAndTransition(scene: THREE.Scene, hubFog: THREE.FogExp2): voi
 function HubSceneSetup({ active }: { readonly active: boolean }) {
   const gl = useThree((s) => s.gl);
   const scene = useThree((s) => s.scene);
-  const software = useMemo(() => !isCaptureMode() && isSoftwareRenderer(gl.getContext()), [gl]);
+  const software = useMemo(() => !isCaptureMode() && isSoftwareRenderer(gl), [gl]);
   const envRt = useMemo(() => (software ? null : buildHubBridgeEnvRt(gl)), [gl, software]);
   const hubFog = useMemo(() => new THREE.FogExp2(HUB_SPACE_FOG_HEX, HUB_SPACE_FOG_DENSITY), []);
 
@@ -272,7 +327,7 @@ function HubSceneSetup({ active }: { readonly active: boolean }) {
 function StagePreloadCoordinator({ contextLost }: { readonly contextLost: boolean }) {
   const gl = useThree((s) => s.gl);
   const scene = useThree((s) => s.scene);
-  const software = useMemo(() => !isCaptureMode() && isSoftwareRenderer(gl.getContext()), [gl]);
+  const software = useMemo(() => !isCaptureMode() && isSoftwareRenderer(gl), [gl]);
   const mode = usePreloadStore((s) => s.mode);
   const phase = usePreloadStore((s) => s.phase);
   const sessionId = usePreloadStore((s) => s.sessionId);
@@ -436,7 +491,7 @@ function StageTransitionDirector({
       const fastMode = isCaptureMode() || transition.durationMs <= 250;
       const battleCompiled =
         activeMatchKey >= 0 && stageDiveState.compiledMatchKey === activeMatchKey;
-      const portalEligible = !fastMode && effectComposerRef.current !== null;
+      const portalEligible = !fastMode && hasActivePostPipeline();
       const readyToCross = battleCompiled && (!portalEligible || stagePortalState.captured);
       const step = stepDeployDiveProgress(
         progressRef.current,
@@ -611,6 +666,10 @@ export function PersistentStage({
   const frameloop = (!isCaptureMode() && docHidden) || contextLost ? 'never' : 'always';
   const effectiveDpr =
     dprCap > 0 ? Math.min(window.devicePixelRatio, dprCap) : softwareGl ? 0.5 : undefined;
+  const canvasShadows = useMemo(
+    () => ({ enabled: !softwareGl, type: THREE.PCFShadowMap }),
+    [softwareGl],
+  );
 
   const diveMidpointReached =
     transition.kind === 'deploy-dive' && diveMidpointStartedAtMs === transition.startedAtMs;
@@ -630,18 +689,20 @@ export function PersistentStage({
           per-frame updates; frameloop pauses only when hidden or context-lost. */}
       <Canvas
         key={canvasKey}
-        flat
-        gl={{ antialias: false }}
+        shadows={canvasShadows}
+        gl={({ canvas }) => createStageRenderer(canvas)}
         frameloop={frameloop}
         style={{ background: HUB_SPACE_BG_HEX }}
         onCreated={({ gl }) => {
-          const sw = !isCaptureMode() && isSoftwareRenderer(gl.getContext());
+          applyStageToneMapping(gl);
+          const sw = !isCaptureMode() && isSoftwareRenderer(gl);
           setSoftwareGl(sw);
           usePreloadStore.getState().setFast(sw || isCaptureMode());
           onSoftwareRendererDetected?.(sw);
         }}
         {...(effectiveDpr !== undefined ? { dpr: effectiveDpr } : {})}
       >
+        <StageToneMappingSync />
         <ContextLossBridge
           client={client}
           onLost={handleContextLost}

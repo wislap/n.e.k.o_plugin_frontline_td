@@ -1,94 +1,68 @@
-// Themed unit material (visual-languages): MeshStandardMaterial with the
+// Themed unit material (visual-languages): FtdStandardNodeMaterial with the
 // same slot convention as the structure material — 0 body (unitBody), 1
 // trim (unitTrim treads), 2 faction accent (instanceColor), 3 emissive
-// (unitEmissive or faction). aDim carries per-instance dimming (empty
-// energy, selection brightening). uInfo2D dims units in tactical view.
+// (unitEmissive or faction) — skipping NodeMaterial's auto instanceColor
+// multiply. aDim carries per-instance dimming (empty energy, selection
+// brightening). uInfo2D dims units in tactical view.
 import * as THREE from 'three';
+import { attribute, float, Fn, instanceColor, mix, step, uniform, vec3, vec4 } from 'three/tsl';
+import type { Node, NodeBuilder } from 'three/webgpu';
+import { FtdStandardNodeMaterial } from '../../../render/shaders';
 import type { RenderVisual } from '../../../render/theme/index';
 
 export interface ThemedUnitUniforms {
   info2d: { value: number };
 }
 
+function hasInstanceColor(builder: NodeBuilder): boolean {
+  const obj = builder.object;
+  return obj instanceof THREE.InstancedMesh && obj.instanceColor !== null;
+}
+
 export function createThemedUnitMaterial(theme: RenderVisual): {
-  material: THREE.MeshStandardMaterial;
+  material: FtdStandardNodeMaterial;
   uniforms: ThemedUnitUniforms;
 } {
   const m = theme.materials;
   const factionEmissive = m.unitEmissive === 'faction';
-  const uniforms: ThemedUnitUniforms = { info2d: { value: 0 } };
-  const mat = new THREE.MeshStandardMaterial({
+
+  const uBody = uniform(new THREE.Color(m.unitBody));
+  const uTrim = uniform(new THREE.Color(m.unitTrim));
+  const uEmissive = uniform(new THREE.Color(factionEmissive ? '#ffffff' : m.unitEmissive));
+  const uEmissiveIsFaction = uniform(factionEmissive ? 1 : 0);
+  const uEmissiveBoost = uniform(m.emissiveBoost);
+  const uInfo2D = uniform(0);
+  const uniforms: ThemedUnitUniforms = { info2d: uInfo2D };
+
+  const vSlot = attribute('aSlot', 'float').toVarying('vSlot');
+  const vDim = attribute('aDim', 'float').toVarying('vDim');
+
+  const slotColorNode = Fn((builder: NodeBuilder) => {
+    const trimM = step(0.5, vSlot).mul(float(1).sub(step(1.5, vSlot)));
+    const accM = step(1.5, vSlot).mul(float(1).sub(step(2.5, vSlot)));
+    const baseInit: Node<'vec3'> = mix(uBody, uTrim, trimM);
+    const hasInst = hasInstanceColor(builder);
+    const base = hasInst ? mix(baseInit, instanceColor, accM) : baseInit;
+    const lit = base.mul(mix(vDim, float(1), accM));
+    // Tactical info view: units become small bright markers in
+    // faction colour on the darkened slate world.
+    const marker = hasInst ? mix(instanceColor, vec3(1, 1, 1), 0.35) : vec3(0.85, 0.88, 0.8);
+    return vec4(mix(lit, marker, uInfo2D), 1);
+  })();
+
+  const emissiveNode = Fn((builder: NodeBuilder) => {
+    const emis = hasInstanceColor(builder)
+      ? mix(uEmissive, instanceColor, uEmissiveIsFaction)
+      : uEmissive;
+    return emis.mul(step(2.5, vSlot)).mul(uEmissiveBoost).mul(vDim);
+  })();
+
+  const mat = new FtdStandardNodeMaterial({
     roughness: m.roughness,
     metalness: m.metalness,
+    skipAutoInstanceColor: true,
+    slotColorNode,
+    emissiveNode,
   });
-  mat.onBeforeCompile = (shader) => {
-    shader.uniforms['uBody'] = { value: new THREE.Color(m.unitBody) };
-    shader.uniforms['uTrim'] = { value: new THREE.Color(m.unitTrim) };
-    shader.uniforms['uEmissive'] = {
-      value: new THREE.Color(factionEmissive ? '#ffffff' : m.unitEmissive),
-    };
-    shader.uniforms['uEmissiveIsFaction'] = { value: factionEmissive ? 1 : 0 };
-    shader.uniforms['uEmissiveBoost'] = { value: m.emissiveBoost };
-    shader.uniforms['uInfo2D'] = uniforms.info2d;
-    shader.vertexShader = shader.vertexShader
-      .replace(
-        '#include <common>',
-        `#include <common>
-        attribute float aSlot;
-        attribute float aDim;
-        varying float vSlot;
-        varying float vDim;`,
-      )
-      .replace(
-        '#include <begin_vertex>',
-        `#include <begin_vertex>
-        vSlot = aSlot;
-        vDim = aDim;`,
-      );
-    shader.fragmentShader = shader.fragmentShader
-      .replace(
-        '#include <common>',
-        `#include <common>
-        uniform vec3 uBody;
-        uniform vec3 uTrim;
-        uniform vec3 uEmissive;
-        uniform float uEmissiveIsFaction;
-        uniform float uEmissiveBoost;
-        uniform float uInfo2D;
-        varying float vSlot;
-        varying float vDim;`,
-      )
-      .replace(
-        '#include <color_fragment>',
-        `{
-          float trimM = step(0.5, vSlot) * (1.0 - step(1.5, vSlot));
-          float accM = step(1.5, vSlot) * (1.0 - step(2.5, vSlot));
-          vec3 base = mix(uBody, uTrim, trimM);
-          #ifdef USE_INSTANCING_COLOR
-            base = mix(base, vColor.rgb, accM);
-          #endif
-          diffuseColor.rgb = base * mix(vDim, 1.0, accM);
-          // Tactical info view: units become small bright markers in
-          // faction colour on the darkened slate world.
-          vec3 marker = vec3(0.85, 0.88, 0.8);
-          #ifdef USE_INSTANCING_COLOR
-            marker = mix(vColor.rgb, vec3(1.0), 0.35);
-          #endif
-          diffuseColor.rgb = mix(diffuseColor.rgb, marker, uInfo2D);
-        }`,
-      )
-      .replace(
-        '#include <emissivemap_fragment>',
-        `#include <emissivemap_fragment>
-        {
-          vec3 emis = uEmissive;
-          #ifdef USE_INSTANCING_COLOR
-            emis = mix(uEmissive, vColor.rgb, uEmissiveIsFaction);
-          #endif
-          totalEmissiveRadiance += emis * step(2.5, vSlot) * uEmissiveBoost * vDim;
-        }`,
-      );
-  };
-  mat.customProgramCacheKey = () => 'themed-unit';
   return { material: mat, uniforms };
 }
