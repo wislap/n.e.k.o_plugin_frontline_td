@@ -7,6 +7,7 @@ import { contentId, type EntityHandle } from '../../../core/index';
 import { restoreSimulation } from '../../../kernel/index';
 import {
   CARGO_RESERVE,
+  CARGO_SURPLUS,
   CargoCapacity,
   LogisticsNetworkChannel,
   type LogisticsNetwork,
@@ -336,17 +337,22 @@ describe('ProductionSpeed stat and save/restore parity', () => {
     expect(consRate[ENERGY]).toBe(4_000);
   });
 
-  it('keeps refinery ore and energy inputs at reserve priority so power_plant claims scarce ore first (P1-23)', () => {
+  it('keeps refinery and main_base ore inputs at surplus priority and prevents draining node emergency reserves (P1-23, #28 A3)', () => {
     const refinery = DB.structures.byId('frontline_td:refinery');
+    const depot = DB.structures.byId('frontline_td:supply_depot');
     expect(refinery).toBeDefined();
-    if (refinery === undefined) return;
+    expect(depot).toBeDefined();
+    if (refinery === undefined || depot === undefined) return;
     const oreSlot = refinery.stores?.find((s) => s.cargo === ORE && !s.export);
     const energySlot = refinery.stores?.find((s) => s.cargo === ENERGY && !s.export);
-    expect(oreSlot?.cls).toBe(CARGO_RESERVE);
-    expect(energySlot?.cls).toBe(CARGO_RESERVE);
+    const baseOreSlot = MAIN_BASE.stores?.find((s) => s.cargo === ORE && !s.export);
+    expect(oreSlot?.cls).toBe(CARGO_SURPLUS);
+    expect(energySlot?.cls).toBe(CARGO_SURPLUS);
+    expect(baseOreSlot?.cls).toBe(CARGO_SURPLUS);
+    expect(depot.stores?.every((s) => s.cls === CARGO_RESERVE)).toBe(true);
 
     // Scarce ore (5 units in warehouse): power_plant ('production') must receive ore
-    // before refinery ('reserve'), preventing blackout starvation.
+    // before refinery ('surplus'), preventing blackout starvation.
     const w = makeWorld({
       rows: FLAT,
       starts: [
@@ -370,5 +376,34 @@ describe('ProductionSpeed stat and save/restore parity', () => {
     expect(w.storeAmount(2, ORE)).toBe(5_000);
     expect(w.storeAmount(1, ORE)).toBe(0);
     expect(w.storeAmount(0, ORE)).toBe(0);
+
+    // Emergency reserve isolation: a disconnected supply_depot holding emergency energy reserve
+    // must NOT be drained by a covered refinery ('surplus'), and main_base's own ore input
+    // must NOT be stolen by a nearby refinery when warehouse ore is empty.
+    const wIso = makeWorld({
+      rows: FLAT,
+      starts: [{ faction: F1, units: [], structures: [], stock: new Map() }],
+      entities: [
+        {
+          parts: structureInit(MAIN_BASE, 2, 2, (comp, init) =>
+            comp === CargoStore ? { ...init, amt1: 8_000 } : init,
+          ),
+        },
+        {
+          parts: structureInit(depot, 26, 2, (comp, init) =>
+            comp === CargoStore ? { ...init, amt0: 20_000 } : init,
+          ),
+        },
+        { parts: structureInit(refinery, 8, 2) },
+        { parts: structureInit(refinery, 22, 2) },
+      ],
+    });
+    run(wIso, 1);
+    // main_base retains its own ore (minus at most 1u it started refining itself); refinery near base steals 0.
+    expect(wIso.storeAmount(2, ORE)).toBe(0);
+    expect(wIso.storeAmount(0, ORE)).toBeGreaterThanOrEqual(7_000);
+    // Disconnected supply_depot keeps all 20_000 emergency energy; refinery next to it steals 0.
+    expect(wIso.storeAmount(1, ENERGY)).toBe(20_000);
+    expect(wIso.storeAmount(3, ENERGY)).toBe(0);
   });
 });

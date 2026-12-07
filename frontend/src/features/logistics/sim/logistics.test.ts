@@ -2,9 +2,15 @@
 // attachment, unmet reasons, reserves and inbound routing.
 import { describe, expect, it } from 'vitest';
 import { toTick } from '../../../core/index';
-import { SetPrioritiesCommand, SLOT_EXPORT } from '../protocol';
-import { CARGO_CONSTRUCTION, CARGO_PRODUCTION, CARGO_RESERVE } from '../protocol';
-import { qMax, travelCost } from './alloc';
+import {
+  CARGO_CONSTRUCTION,
+  CARGO_PRODUCTION,
+  CARGO_RESERVE,
+  MAX_CARGO_MILLI,
+  SetPrioritiesCommand,
+  SLOT_EXPORT,
+} from '../protocol';
+import { qMax, qMaxCombined, travelCost } from './alloc';
 import { structureParts, unitParts } from './parts';
 import { CargoStore, Interceptor, LogisticsNode } from './index';
 import {
@@ -109,7 +115,13 @@ describe('logistics allocation', () => {
     expect(w.inspect(3)?.slots[0]?.amount).toBe(4545);
     expect(w.inspect(2)?.slots[0]?.amount).toBe(0);
     expect(w.inspect(2)?.slots[0]?.unmet).toBe('no_capacity');
-    expect(w.network().priorities).toEqual(['lifeline', 'production', 'construction', 'reserve']);
+    expect(w.network().priorities).toEqual([
+      'lifeline',
+      'production',
+      'construction',
+      'reserve',
+      'surplus',
+    ]);
   });
 
   it('first-come-first-served within a class: lower entity id wins the tie', () => {
@@ -326,5 +338,67 @@ describe('logistics allocation', () => {
       throw new Error('robot unit missing from base pack');
     }
     expect(unitParts(robot).find(([ref]) => ref.id === Interceptor.id)).toBeUndefined();
+  });
+
+  it('inbound non-warehouse export combines first-hop link and last-mile budget without 2x ghost capacity', () => {
+    // Exact qMaxCombined boundary checks (including ceiling rounding where R=1 cannot pay two ceils).
+    expect(qMaxCombined(1, 200, 10000, 200, 10000, 5000)).toBe(0);
+    expect(qMaxCombined(400, 200, 10000, 200, 10000, 5000)).toBe(2500);
+    for (const [R, L1, m1, L2, m2, load] of [
+      [50, 260, 10000, 200, 10000, 5000],
+      [73, 185, 15000, 95, 10000, 5000],
+      [400, 240, 20000, 150, 10000, 5000],
+    ] as const) {
+      const q = qMaxCombined(R, L1, m1, L2, m2, load);
+      expect(travelCost(L1, q, load, m1) + travelCost(L2, q, load, m2)).toBeLessThanOrEqual(R);
+      expect(travelCost(L1, q + 1, load, m1) + travelCost(L2, q + 1, load, m2)).toBeGreaterThan(R);
+    }
+
+    // Relay at (30,4) with 1 vehicle (budget = 50 cost units) covers an export store at (50,4)
+    // (lastMile = 200). Both link (WH->relay, ~240 cost) and lastMile (200) charge the relay.
+    // Total combined cost for shipped q must stay <= 50 (never double-charged into negative budget).
+    const w = makeWorld({
+      rows: FLAT,
+      entities: [
+        { parts: nodeParts(4, 4, WAREHOUSE) },
+        { parts: nodeParts(30, 4, { connect: 400, service: 30, vehicles: 1 }) },
+        {
+          parts: consumerParts(
+            50,
+            4,
+            storeInit([
+              {
+                cargo: ENERGY,
+                cap: 100_000,
+                amt: 50_000,
+                cls: CARGO_PRODUCTION,
+                flags: SLOT_EXPORT,
+              },
+            ]),
+          ),
+        },
+      ],
+    });
+    run(w.sim, CYCLE);
+    const shipped = w.network().stock[ENERGY] ?? 0;
+    const net = w.network();
+    const linkQuota = net.links.quotaIn[0] ?? 0;
+    const lastMileSoloCap = qMax(50, 200, DB.logistics.vehicleLoadMilli, 10000); // 625
+    // Must be strictly less than min(linkQuota, lastMileSoloCap) because both legs share one 50-unit budget!
+    expect(shipped).toBeGreaterThan(0);
+    expect(shipped).toBeLessThan(Math.min(linkQuota, lastMileSoloCap));
+    // Exact check: relay link cost is 240 (4.5->30.5 ring-to-ring = 24 cells) + 200 lastMile = 440 total.
+    expect(
+      travelCost(240, shipped, DB.logistics.vehicleLoadMilli, 10000) +
+        travelCost(200, shipped, DB.logistics.vehicleLoadMilli, 10000),
+    ).toBeLessThanOrEqual(50);
+  });
+
+  it('handles schema-max BigInt travelCost and qMax without throwing RangeError', () => {
+    // Schema bounds: vehicles=60_000 -> R up to ~3e9, load=10_000_000, L=10_240, m=100_000, q=MAX_CARGO_MILLI.
+    expect(() => travelCost(10_240, MAX_CARGO_MILLI, 10_000_000, 100_000)).not.toThrow();
+    expect(travelCost(10_240, MAX_CARGO_MILLI, 10_000_000, 100_000)).toBe(409_600);
+    expect(() => qMax(3_000_000_000, 10_240, 10_000_000, 100_000)).not.toThrow();
+    expect(qMax(3_000_000_000, 10_240, 10_000_000, 100_000)).toBe(14_648_437_500_000);
   });
 });

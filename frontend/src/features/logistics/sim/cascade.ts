@@ -3,7 +3,7 @@
 // (lastMile, node.id) using `topo.multiCovered` for O(1) single-node fast paths.
 import type { EntityId } from '../../../core/index';
 import type { SystemContext } from '../../../kernel/index';
-import { CARGO_RESERVE } from '../protocol';
+import { CARGO_RESERVE, SLOT_EXPORT } from '../protocol';
 import { isLiveOperationalNode } from './attach';
 import { CARGO_SLOTS, CargoStore, FixedAttach, LogisticsNode, SiteStore } from './components';
 import type { Attach, LogisticsEnv } from './env';
@@ -92,6 +92,7 @@ export function nodeCanSupplyEnergy(
     if (
       sget(store, 'cargo', i, node.id) === env.energyIdx &&
       sget(store, 'cls', i, node.id) === CARGO_RESERVE &&
+      (sget(store, 'flags', i, node.id) & SLOT_EXPORT) === 0 &&
       sget(store, 'amt', i, node.id) > 0
     ) {
       return true;

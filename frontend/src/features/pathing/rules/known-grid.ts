@@ -3,41 +3,29 @@
 // `features/pathing/rules/index.ts`; reads strictly observer-visible channels
 // (StructuresChannel, VisionMemoryChannel, optional paused non-blueprint drafts)
 // and map terrain layers — never reads TERRAIN_BLOCKED_LAYER_ID.
-import type { ContentDb, ResolvedMap, ResolvedSurface } from '../../../content/index';
+import type { ContentDb, ResolvedMap } from '../../../content/index';
 import { readChannel, readLayer, type Snapshot } from '../../../core/index';
 import { STATE_BLUEPRINT, STATE_WAITING, StructuresChannel } from '../../construction/protocol';
 import {
-  CLEARANCE_HEAVY,
-  CLEARANCE_STANDARD,
-  HEAVY_COVER_OFFSETS,
   clearanceAnchorCell,
   clearanceAnchorCenter,
-  clearanceFootprintSize,
-  heightStepPassable,
+  createPassabilityGridView,
+  gridInBounds,
+  gridPassable,
+  gridSeparationLayer,
+  gridStepCost,
+  lineWalkableOnGrid,
+  separationCellKey,
+  snapPassableCell,
   spiralOffsets,
-  type ClearanceTier,
+  type PassabilityGridData,
 } from '../../terrain/rules/index';
 import { VISION_STATE_LAYER_ID, VisionMemoryChannel } from '../../vision/protocol';
 
-const COST_INF = 1e9;
-const BASE_STEP_COST = 10;
 const GOAL_SNAP_RING = 6;
 const FORMATION_PROJECT_RING = 10;
 
-interface KnownMovementClassCaps {
-  readonly ignoresBlockers: boolean;
-  readonly ignoresHeight: boolean;
-  readonly ignoresSurfaceSlow: boolean;
-}
-
-export interface KnownGrid {
-  readonly width: number;
-  readonly height: number;
-  readonly heights: ArrayLike<number>;
-  readonly surfaces: ArrayLike<number>;
-  readonly ramps: ArrayLike<number>;
-  readonly surfaceList: readonly ResolvedSurface[];
-  readonly movementClasses?: readonly KnownMovementClassCaps[];
+export interface KnownGrid extends PassabilityGridData {
   readonly blocked: Uint8Array;
   readonly fogLayer: ArrayLike<number> | null;
 }
@@ -55,7 +43,6 @@ export interface KnownFormationMember {
   readonly radius: number;
   readonly range: number;
   readonly cls: number;
-  readonly tier: ClearanceTier;
 }
 
 function markRectBlocked(
@@ -158,28 +145,11 @@ export function buildKnownBlockerGrid(
 }
 
 export function inGridBounds(grid: KnownGrid, x: number, y: number): boolean {
-  return x >= 0 && y >= 0 && x < grid.width && y < grid.height;
-}
-
-function clsIgnoresBlockers(grid: KnownGrid, cls: number): boolean {
-  return grid.movementClasses?.[cls]?.ignoresBlockers === true;
-}
-
-function clsIgnoresHeight(grid: KnownGrid, cls: number): boolean {
-  return grid.movementClasses?.[cls]?.ignoresHeight === true;
+  return gridInBounds(grid, x, y);
 }
 
 export function clsIgnoresSurfaceSlow(grid: KnownGrid, cls: number): boolean {
   return grid.movementClasses?.[cls]?.ignoresSurfaceSlow === true;
-}
-
-function cellCost(grid: KnownGrid, x: number, y: number, cls: number): number {
-  const sIdx = grid.surfaces[y * grid.width + x] ?? 0;
-  const raw = grid.surfaceList[sIdx]?.costs[cls] ?? -1;
-  if (raw < 0) {
-    return -1;
-  }
-  return clsIgnoresSurfaceSlow(grid, cls) ? BASE_STEP_COST : raw;
 }
 
 export function isExplored(grid: KnownGrid, x: number, y: number): boolean {
@@ -189,105 +159,8 @@ export function isExplored(grid: KnownGrid, x: number, y: number): boolean {
   return (grid.fogLayer[y * grid.width + x] ?? 0) > 0;
 }
 
-function staticEdgeOk(
-  grid: KnownGrid,
-  ax: number,
-  ay: number,
-  bx: number,
-  by: number,
-  cls: number,
-): boolean {
-  if (cellCost(grid, ax, ay, cls) < 0 || cellCost(grid, bx, by, cls) < 0) {
-    return false;
-  }
-  if (clsIgnoresHeight(grid, cls)) {
-    return true;
-  }
-  const ai = ay * grid.width + ax;
-  const bi = by * grid.width + bx;
-  return heightStepPassable(
-    grid.heights[ai] ?? 0,
-    grid.heights[bi] ?? 0,
-    grid.ramps[ai] ?? 0,
-    grid.ramps[bi] ?? 0,
-  );
-}
-
-function knownEdgeOk(
-  grid: KnownGrid,
-  ax: number,
-  ay: number,
-  bx: number,
-  by: number,
-  cls: number,
-): boolean {
-  if (
-    !clsIgnoresBlockers(grid, cls) &&
-    ((grid.blocked[ay * grid.width + ax] ?? 0) !== 0 ||
-      (grid.blocked[by * grid.width + bx] ?? 0) !== 0)
-  ) {
-    return false;
-  }
-  return staticEdgeOk(grid, ax, ay, bx, by, cls);
-}
-
-export function knownPassable(
-  grid: KnownGrid,
-  x: number,
-  y: number,
-  cls: number,
-  tier: ClearanceTier = CLEARANCE_STANDARD,
-): boolean {
-  if (tier === CLEARANCE_HEAVY) {
-    if (!inGridBounds(grid, x, y) || !inGridBounds(grid, x + 1, y + 1)) {
-      return false;
-    }
-    return (
-      knownEdgeOk(grid, x, y, x + 1, y, cls) &&
-      knownEdgeOk(grid, x, y, x, y + 1, cls) &&
-      knownEdgeOk(grid, x + 1, y, x + 1, y + 1, cls) &&
-      knownEdgeOk(grid, x, y + 1, x + 1, y + 1, cls)
-    );
-  }
-  return (
-    inGridBounds(grid, x, y) &&
-    (clsIgnoresBlockers(grid, cls) || (grid.blocked[y * grid.width + x] ?? 0) === 0) &&
-    cellCost(grid, x, y, cls) >= 0
-  );
-}
-
-function knownStepCost0(
-  grid: KnownGrid,
-  ax: number,
-  ay: number,
-  bx: number,
-  by: number,
-  cls: number,
-): number {
-  if (ax === bx && ay === by) {
-    return -1;
-  }
-  const dx = Math.abs(bx - ax);
-  const dy = Math.abs(by - ay);
-  if (dx > 1 || dy > 1 || !inGridBounds(grid, ax, ay) || !inGridBounds(grid, bx, by)) {
-    return -1;
-  }
-  if (!knownEdgeOk(grid, ax, ay, bx, by, cls)) {
-    return -1;
-  }
-  const cost = cellCost(grid, bx, by, cls);
-  if (dx === 1 && dy === 1) {
-    if (
-      !knownEdgeOk(grid, ax, ay, bx, ay, cls) ||
-      !knownEdgeOk(grid, ax, ay, ax, by, cls) ||
-      !knownEdgeOk(grid, bx, ay, bx, by, cls) ||
-      !knownEdgeOk(grid, ax, by, bx, by, cls)
-    ) {
-      return -1;
-    }
-    return Math.floor((cost * 14) / 10);
-  }
-  return cost;
+export function knownPassable(grid: KnownGrid, x: number, y: number, cls: number): boolean {
+  return gridPassable(grid, x, y, cls);
 }
 
 export function knownStepCost(
@@ -297,45 +170,10 @@ export function knownStepCost(
   bx: number,
   by: number,
   cls: number,
-  tier: ClearanceTier = CLEARANCE_STANDARD,
 ): number {
-  if (tier === CLEARANCE_STANDARD) {
-    return knownStepCost0(grid, ax, ay, bx, by, cls);
-  }
-  if (ax === bx && ay === by) {
-    return -1;
-  }
-  const dx = Math.abs(bx - ax);
-  const dy = Math.abs(by - ay);
-  if (dx > 1 || dy > 1) {
-    return -1;
-  }
-  if (
-    !knownPassable(grid, ax, ay, cls, CLEARANCE_HEAVY) ||
-    !knownPassable(grid, bx, by, cls, CLEARANCE_HEAVY)
-  ) {
-    return -1;
-  }
-  if (
-    dx === 1 &&
-    dy === 1 &&
-    (!knownPassable(grid, bx, ay, cls, CLEARANCE_HEAVY) ||
-      !knownPassable(grid, ax, by, cls, CLEARANCE_HEAVY))
-  ) {
-    return -1;
-  }
-  const c00 = knownStepCost0(grid, ax, ay, bx, by, cls);
-  if (c00 < 0) return -1;
-  const c10 = knownStepCost0(grid, ax + 1, ay, bx + 1, by, cls);
-  if (c10 < 0) return -1;
-  const c01 = knownStepCost0(grid, ax, ay + 1, bx, by + 1, cls);
-  if (c01 < 0) return -1;
-  const c11 = knownStepCost0(grid, ax + 1, ay + 1, bx + 1, by + 1, cls);
-  if (c11 < 0) return -1;
-  return Math.max(c00, c10, c01, c11);
+  return gridStepCost(grid, ax, ay, bx, by, cls);
 }
 
-// DDA supercover line-of-sight walkability mirroring features/movement/sim/line.ts.
 export function knownLineWalkable(
   grid: KnownGrid,
   cls: number,
@@ -343,57 +181,8 @@ export function knownLineWalkable(
   y0: number,
   x1: number,
   y1: number,
-  tier: ClearanceTier,
 ): boolean {
-  let cx = clearanceAnchorCell(x0, tier);
-  let cy = clearanceAnchorCell(y0, tier);
-  const ex = clearanceAnchorCell(x1, tier);
-  const ey = clearanceAnchorCell(y1, tier);
-  if (!knownPassable(grid, cx, cy, cls, tier) || !knownPassable(grid, ex, ey, cls, tier)) {
-    return false;
-  }
-  if (cx === ex && cy === ey) {
-    return true;
-  }
-  const ox = tier === CLEARANCE_HEAVY ? x0 - 0.5 : x0;
-  const oy = tier === CLEARANCE_HEAVY ? y0 - 0.5 : y0;
-  const tx = tier === CLEARANCE_HEAVY ? x1 - 0.5 : x1;
-  const ty = tier === CLEARANCE_HEAVY ? y1 - 0.5 : y1;
-  const dx = tx - ox;
-  const dy = ty - oy;
-  const stepX = dx > 0 ? 1 : -1;
-  const stepY = dy > 0 ? 1 : -1;
-  const absDx = Math.abs(dx);
-  const absDy = Math.abs(dy);
-  const tDeltaX = absDx > 1e-12 ? 1 / absDx : COST_INF;
-  const tDeltaY = absDy > 1e-12 ? 1 / absDy : COST_INF;
-  let tMaxX = absDx > 1e-12 ? (dx > 0 ? cx + 1 - ox : ox - cx) / absDx : COST_INF;
-  let tMaxY = absDy > 1e-12 ? (dy > 0 ? cy + 1 - oy : oy - cy) / absDy : COST_INF;
-  const maxSteps = (Math.abs(ex - cx) + Math.abs(ey - cy)) * 2 + 4;
-  for (let i = 0; i < maxSteps && (cx !== ex || cy !== ey); i++) {
-    let nx = cx;
-    let ny = cy;
-    const canX = cx !== ex;
-    const canY = cy !== ey;
-    if (canX && canY && Math.abs(tMaxX - tMaxY) < 1e-9) {
-      nx += stepX;
-      ny += stepY;
-      tMaxX += tDeltaX;
-      tMaxY += tDeltaY;
-    } else if (canX && (!canY || tMaxX < tMaxY)) {
-      nx += stepX;
-      tMaxX += tDeltaX;
-    } else {
-      ny += stepY;
-      tMaxY += tDeltaY;
-    }
-    if (knownStepCost(grid, cx, cy, nx, ny, cls, tier) < 0) {
-      return false;
-    }
-    cx = nx;
-    cy = ny;
-  }
-  return cx === ex && cy === ey;
+  return lineWalkableOnGrid(createPassabilityGridView(grid), cls, x0, y0, x1, y1);
 }
 
 export function snapAnchorGoal(
@@ -403,50 +192,24 @@ export function snapAnchorGoal(
   refX: number,
   refY: number,
   cls: number,
-  tier: ClearanceTier,
 ): { gx: number; gy: number } | null {
   const cx = Math.floor(goalX);
   const cy = Math.floor(goalY);
   if (!inGridBounds(grid, cx, cy)) {
     return null;
   }
-  if (tier === CLEARANCE_STANDARD) {
-    if (knownPassable(grid, cx, cy, cls, CLEARANCE_STANDARD)) {
-      return { gx: cx, gy: cy };
-    }
-  } else {
-    for (const [ox, oy] of HEAVY_COVER_OFFSETS) {
-      const ax = cx - ox;
-      const ay = cy - oy;
-      if (knownPassable(grid, ax, ay, cls, CLEARANCE_HEAVY)) {
-        return { gx: ax, gy: ay };
-      }
-    }
+  if (knownPassable(grid, cx, cy, cls)) {
+    return { gx: cx, gy: cy };
   }
-  let bestScore = Infinity;
-  let bestX = -1;
-  let bestY = -1;
-  for (const [dx, dy] of spiralOffsets(cx, cy, grid.width, grid.height)) {
-    const ring = Math.max(Math.abs(dx), Math.abs(dy));
-    if (ring > GOAL_SNAP_RING) {
-      break;
-    }
-    const sx = cx + dx;
-    const sy = cy + dy;
-    if (!knownPassable(grid, sx, sy, cls, tier)) {
-      continue;
-    }
-    const ccx = clearanceAnchorCenter(sx, tier);
-    const ccy = clearanceAnchorCenter(sy, tier);
-    const faceDistSq = (ccx - refX) * (ccx - refX) + (ccy - refY) * (ccy - refY);
-    const score = (dx * dx + dy * dy) * 1024 + faceDistSq;
-    if (score < bestScore) {
-      bestScore = score;
-      bestX = sx;
-      bestY = sy;
-    }
-  }
-  return bestX >= 0 ? { gx: bestX, gy: bestY } : null;
+  return snapPassableCell(
+    createPassabilityGridView(grid),
+    cls,
+    goalX,
+    goalY,
+    refX,
+    refY,
+    GOAL_SNAP_RING,
+  );
 }
 
 export function findNearestPassableAnchor(
@@ -454,11 +217,10 @@ export function findNearestPassableAnchor(
   px: number,
   py: number,
   cls: number,
-  tier: ClearanceTier,
 ): { ax: number; ay: number } | null {
-  const bx = clearanceAnchorCell(px, tier, grid.width);
-  const by = clearanceAnchorCell(py, tier, grid.height);
-  if (knownPassable(grid, bx, by, cls, tier)) {
+  const bx = clearanceAnchorCell(px, grid.width);
+  const by = clearanceAnchorCell(py, grid.height);
+  if (knownPassable(grid, bx, by, cls)) {
     return { ax: bx, ay: by };
   }
   for (const [dx, dy] of spiralOffsets(bx, by, grid.width, grid.height)) {
@@ -467,57 +229,16 @@ export function findNearestPassableAnchor(
     }
     const nx = bx + dx;
     const ny = by + dy;
-    if (knownPassable(grid, nx, ny, cls, tier)) {
+    if (knownPassable(grid, nx, ny, cls)) {
       return { ax: nx, ay: ny };
     }
   }
   return null;
 }
 
-function markFootprint(
-  used: Set<number>,
-  width: number,
-  height: number,
-  cx: number,
-  cy: number,
-  tier: ClearanceTier,
-): void {
-  const ax = clearanceAnchorCell(cx, tier);
-  const ay = clearanceAnchorCell(cy, tier);
-  const size = clearanceFootprintSize(tier);
-  for (let dy = 0; dy < size; dy++) {
-    const y = ay + dy;
-    if (y < 0 || y >= height) continue;
-    for (let dx = 0; dx < size; dx++) {
-      const x = ax + dx;
-      if (x < 0 || x >= width) continue;
-      used.add(y * width + x);
-    }
-  }
-}
-
-function footprintFree(
-  used: ReadonlySet<number>,
-  width: number,
-  cx: number,
-  cy: number,
-  tier: ClearanceTier,
-): boolean {
-  const ax = clearanceAnchorCell(cx, tier);
-  const ay = clearanceAnchorCell(cy, tier);
-  const size = clearanceFootprintSize(tier);
-  for (let dy = 0; dy < size; dy++) {
-    for (let dx = 0; dx < size; dx++) {
-      if (used.has((ay + dy) * width + (ax + dx))) {
-        return false;
-      }
-    }
-  }
-  return true;
-}
-
 // Project formation ghost footprints onto passable non-overlapping cells around (centerX, centerY)
-// using observer-known passability (mirrors squads/sim projectFormationSlots).
+// using observer-known passability (mirrors squads/sim projectFormationSlots), isolated by
+// separation layer so ground and air footprints do not displace each other.
 export function projectKnownFormationSlots(
   grid: KnownGrid,
   centerX: number,
@@ -533,11 +254,12 @@ export function projectKnownFormationSlots(
   const ry = hx;
 
   for (const m of members) {
+    const layer = gridSeparationLayer(grid.movementClasses, m.cls);
     const off = offsets.get(m.handle) ?? { fwd: 0, right: 0 };
     const px = centerX + hx * off.fwd + rx * off.right;
     const py = centerY + hy * off.fwd + ry * off.right;
-    const baseAx = Math.min(Math.max(0, clearanceAnchorCell(px, m.tier)), grid.width - 1);
-    const baseAy = Math.min(Math.max(0, clearanceAnchorCell(py, m.tier)), grid.height - 1);
+    const baseAx = clearanceAnchorCell(px, grid.width);
+    const baseAy = clearanceAnchorCell(py, grid.height);
 
     let chosen: { x: number; y: number } | null = null;
     let fallback: { x: number; y: number } | null = null;
@@ -547,15 +269,15 @@ export function projectKnownFormationSlots(
       }
       const ax = baseAx + dx;
       const ay = baseAy + dy;
-      if (!knownPassable(grid, ax, ay, m.cls, m.tier)) {
+      if (!knownPassable(grid, ax, ay, m.cls)) {
         continue;
       }
-      const cx = clearanceAnchorCenter(ax, m.tier);
-      const cy = clearanceAnchorCenter(ay, m.tier);
+      const cx = clearanceAnchorCenter(ax);
+      const cy = clearanceAnchorCenter(ay);
       if (fallback === null) {
         fallback = { x: cx, y: cy };
       }
-      if (!footprintFree(used, grid.width, cx, cy, m.tier)) {
+      if (used.has(separationCellKey(layer, ay * grid.width + ax))) {
         continue;
       }
       chosen = { x: cx, y: cy };
@@ -566,7 +288,9 @@ export function projectKnownFormationSlots(
         x: Math.min(Math.max(0.5, centerX), grid.width - 0.5),
         y: Math.min(Math.max(0.5, centerY), grid.height - 0.5),
       };
-    markFootprint(used, grid.width, grid.height, slot.x, slot.y, m.tier);
+    const slotAx = clearanceAnchorCell(slot.x, grid.width);
+    const slotAy = clearanceAnchorCell(slot.y, grid.height);
+    used.add(separationCellKey(layer, slotAy * grid.width + slotAx));
     result.push({ handle: m.handle, x: slot.x, y: slot.y });
   }
   return result;
@@ -575,7 +299,6 @@ export function projectKnownFormationSlots(
 function collectConnectedAnchorKeys(
   grid: KnownGrid,
   cls: number,
-  tier: ClearanceTier,
   startX: number,
   startY: number,
   centerX: number,
@@ -583,7 +306,7 @@ function collectConnectedAnchorKeys(
   maxRing: number,
 ): Set<number> {
   const visited = new Set<number>();
-  if (!knownPassable(grid, startX, startY, cls, tier)) {
+  if (!knownPassable(grid, startX, startY, cls)) {
     return visited;
   }
   const seedKey = startY * grid.width + startX;
@@ -609,7 +332,7 @@ function collectConnectedAnchorKeys(
           continue;
         }
         const nk = ny * grid.width + nx;
-        if (visited.has(nk) || knownStepCost(grid, x, y, nx, ny, cls, tier) < 0) {
+        if (visited.has(nk) || knownStepCost(grid, x, y, nx, ny, cls) < 0) {
           continue;
         }
         visited.add(nk);
@@ -620,32 +343,30 @@ function collectConnectedAnchorKeys(
   return visited;
 }
 
-// Mirror of movement/sim/slots.ts:collectSlots + intents.ts:138-165 on KnownGrid so loose-unit
+// Mirror of movement/sim/slots.ts:collectSlots + intents.ts on KnownGrid so loose-unit
 // hover previews predict the exact axis-aligned compact block created on right-click.
 export function collectKnownSpiralSlots(
   grid: KnownGrid,
   targetX: number,
   targetY: number,
   cls: number,
-  tier: ClearanceTier,
   handles: readonly number[],
 ): { handle: number; x: number; y: number }[] {
   const n = handles.length;
   if (n === 0) {
     return [];
   }
-  const tx = clearanceAnchorCell(targetX, tier, grid.width);
-  const ty = clearanceAnchorCell(targetY, tier, grid.height);
+  const tx = clearanceAnchorCell(targetX, grid.width);
+  const ty = clearanceAnchorCell(targetY, grid.height);
   const fallback = {
-    x: clearanceAnchorCenter(tx, tier),
-    y: clearanceAnchorCenter(ty, tier),
+    x: clearanceAnchorCenter(tx),
+    y: clearanceAnchorCenter(ty),
   };
-  const step = clearanceFootprintSize(tier);
-  const maxRing = Math.ceil(Math.sqrt(n)) * step + 8;
+  const maxRing = Math.ceil(Math.sqrt(n)) + 8;
   const cells: { x: number; y: number }[] = [];
   const used = new Set<number>();
 
-  // Pass 1: unobstructed line-walkable spiral cells (mirrors intents.ts lines 138-155).
+  // Pass 1: unobstructed line-walkable spiral cells.
   for (const [dx, dy] of spiralOffsets(tx, ty, grid.width, grid.height)) {
     if (Math.max(Math.abs(dx), Math.abs(dy)) > maxRing || cells.length >= n) {
       break;
@@ -653,7 +374,7 @@ export function collectKnownSpiralSlots(
     const x = tx + dx;
     const y = ty + dy;
     const key = y * grid.width + x;
-    if (used.has(key) || !knownPassable(grid, x, y, cls, tier)) {
+    if (used.has(key) || !knownPassable(grid, x, y, cls)) {
       continue;
     }
     if (
@@ -662,14 +383,10 @@ export function collectKnownSpiralSlots(
         cls,
         fallback.x,
         fallback.y,
-        clearanceAnchorCenter(x, tier),
-        clearanceAnchorCenter(y, tier),
-        tier,
+        clearanceAnchorCenter(x),
+        clearanceAnchorCenter(y),
       )
     ) {
-      continue;
-    }
-    if (step > 1 && cells.some((c) => Math.max(Math.abs(x - c.x), Math.abs(y - c.y)) < step)) {
       continue;
     }
     used.add(key);
@@ -678,7 +395,7 @@ export function collectKnownSpiralSlots(
 
   // Pass 2: bounded BFS connected fallback around target so slots never jump across rivers/cliffs.
   if (cells.length < n) {
-    let seed = knownPassable(grid, tx, ty, cls, tier) ? { x: tx, y: ty } : (cells[0] ?? null);
+    let seed = knownPassable(grid, tx, ty, cls) ? { x: tx, y: ty } : (cells[0] ?? null);
     if (seed === null) {
       for (const [dx, dy] of spiralOffsets(tx, ty, grid.width, grid.height)) {
         if (Math.max(Math.abs(dx), Math.abs(dy)) > maxRing) {
@@ -686,7 +403,7 @@ export function collectKnownSpiralSlots(
         }
         const sx = tx + dx;
         const sy = ty + dy;
-        if (knownPassable(grid, sx, sy, cls, tier)) {
+        if (knownPassable(grid, sx, sy, cls)) {
           seed = { x: sx, y: sy };
           break;
         }
@@ -694,7 +411,7 @@ export function collectKnownSpiralSlots(
     }
     const connected =
       seed !== null
-        ? collectConnectedAnchorKeys(grid, cls, tier, seed.x, seed.y, tx, ty, maxRing)
+        ? collectConnectedAnchorKeys(grid, cls, seed.x, seed.y, tx, ty, maxRing)
         : new Set<number>();
     for (const [dx, dy] of spiralOffsets(tx, ty, grid.width, grid.height)) {
       if (Math.max(Math.abs(dx), Math.abs(dy)) > maxRing || cells.length >= n) {
@@ -703,10 +420,7 @@ export function collectKnownSpiralSlots(
       const x = tx + dx;
       const y = ty + dy;
       const key = y * grid.width + x;
-      if (used.has(key) || !connected.has(key) || !knownPassable(grid, x, y, cls, tier)) {
-        continue;
-      }
-      if (step > 1 && cells.some((c) => Math.max(Math.abs(x - c.x), Math.abs(y - c.y)) < step)) {
+      if (used.has(key) || !connected.has(key) || !knownPassable(grid, x, y, cls)) {
         continue;
       }
       used.add(key);
@@ -721,8 +435,8 @@ export function collectKnownSpiralSlots(
     const c = cells[i % cells.length] ?? { x: tx, y: ty };
     return {
       handle,
-      x: clearanceAnchorCenter(c.x, tier),
-      y: clearanceAnchorCenter(c.y, tier),
+      x: clearanceAnchorCenter(c.x),
+      y: clearanceAnchorCenter(c.y),
     };
   });
 }

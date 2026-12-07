@@ -13,7 +13,7 @@ import {
   exportStoreInit,
   sget,
 } from '../../logistics/sim/index';
-import { SLOT_SITE } from '../../logistics/protocol';
+import { MAX_CARGO_MILLI, SLOT_SITE } from '../../logistics/protocol';
 import { Mover, Position } from '../../movement/sim/index';
 import { SITE_START_HP_BP } from '../../combat/protocol';
 import { BuildCost, WAITING_NONE } from '../protocol';
@@ -64,7 +64,7 @@ export function spawnStructure(
         ? opts.costScaleBp
         : ctx.factionStat(faction, BuildCost, 10000, kind.tags);
   const siteTicks = Math.max(1, opts?.totalTicks ?? kind.build?.timeTicks ?? 1);
-  const total = Math.min(2_000_000_000, siteTicks * MILLI);
+  const total = Math.min(MAX_CARGO_MILLI, siteTicks * MILLI);
   const startHpBp = opts?.startHpBp ?? SITE_START_HP_BP;
   const init: SpawnInit = [
     [Faction, { id: faction }],
@@ -82,6 +82,12 @@ export function spawnStructure(
   ];
   const handle = ctx.spawn(init);
   setFootprintBlocked(env, kind, x, y, true);
+  let pending = env.pendingSpawnCells.get(faction);
+  if (pending === undefined) {
+    pending = new Set<number>();
+    env.pendingSpawnCells.set(faction, pending);
+  }
+  footprintCells(kind, x, y, (cell) => pending.add(cell), env.terrain.width);
   return handle;
 }
 

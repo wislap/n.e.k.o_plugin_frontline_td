@@ -218,7 +218,6 @@ export function createProductionModule(db: ContentDb): SimModule {
                   handle: Number(handle),
                   cargo: input.cargo,
                   amount: input.milli,
-                  source: 'production',
                 });
               }
               next = Math.min(total, stepWork);

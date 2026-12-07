@@ -2,7 +2,7 @@
 // the file-length ratchet): consume/deposit intents first, then the site
 // conversion that swaps site slots for the operational store profile
 // once UnderConstruction is gone.
-import type { ContentDb, ResolvedStructure } from '../../../content/index';
+import type { ContentDb } from '../../../content/index';
 import type { EntityHandle, EntityId } from '../../../core/index';
 import type { SimBuilder, SystemContext, WriteView } from '../../../kernel/index';
 import { Faction, UnderConstruction } from '../../../kernel/index';
@@ -11,6 +11,7 @@ import {
   CargoCapacity,
   ConsumeIntent,
   DepositIntent,
+  LogisticsBurstConsumedEvent,
   SLOT_EXPORT,
   SLOT_SPAWN_FILLED,
   UNMET_NONE,
@@ -25,17 +26,7 @@ import {
 } from './components';
 import { syncEntityEnergyModifiers } from './cycle';
 import type { LogisticsEnv } from './env';
-import { advanceAllBurstLedgers, recordBurstConsumption } from './flow-rates';
-import { sget, sset, type CargoView } from './slots';
-
-function structureHasLifelineEnergy(structure: ResolvedStructure, energyIdx: number): boolean {
-  if (energyIdx < 0) {
-    return false;
-  }
-  return (structure.stores ?? []).some(
-    (s) => s.cargo === energyIdx && s.cls === 0 && !s.export && s.capacityMilli > 0,
-  );
-}
+import { sget, sset, structureHasLifelineEnergy, type CargoView } from './slots';
 
 function convertCompletedSites(
   ctx: SystemContext,
@@ -134,6 +125,8 @@ export function registerResolve(builder: SimBuilder, env: LogisticsEnv, db: Cont
               sset(store, 'since', i, id, 0);
               sset(store, 'unmet', i, id, UNMET_NONE);
             }
+          } else if (amt <= 0) {
+            sset(store, 'since', i, id, 0);
           }
         }
       }
@@ -152,14 +145,13 @@ export function registerResolve(builder: SimBuilder, env: LogisticsEnv, db: Cont
     id: 'frontline_td:logistics.resolve',
     phase: 'logistics',
     reads: [ConsumeIntent, DepositIntent],
+    emits: [LogisticsBurstConsumedEvent],
     run(ctx) {
-      advanceAllBurstLedgers(env.burstLedgers, ctx.tick);
       convertCompletedSites(ctx, env, db);
       syncCargoCapacities(ctx, env);
       env.syncServiceLayer(ctx);
       const store = ctx.write(env.cargoW);
       const fac = ctx.read(Faction);
-      const cargoCount = db.cargos.list.length;
       const energyTouched = new Set<EntityId>();
       for (const p of ctx.read(ConsumeIntent)) {
         const id = ctx.resolve(p.handle as EntityHandle);
@@ -172,15 +164,12 @@ export function registerResolve(builder: SimBuilder, env: LogisticsEnv, db: Cont
             const nextAmt = Math.max(0, prevAmt - p.amount);
             sset(store, 'amt', i, id, nextAmt);
             const consumed = prevAmt - nextAmt;
-            if (consumed > 0 && p.source !== 'production' && ctx.has(Faction, id)) {
-              recordBurstConsumption(
-                env.burstLedgers,
-                cargoCount,
-                fac.id[id] ?? 0,
-                ctx.tick,
-                p.cargo,
-                consumed,
-              );
+            if (consumed > 0 && p.burst === true && ctx.has(Faction, id)) {
+              ctx.emit(LogisticsBurstConsumedEvent, {
+                faction: fac.id[id] ?? 0,
+                cargo: p.cargo,
+                amount: consumed,
+              });
             }
             const flags = sget(store, 'flags', i, id);
             const cap = sget(store, 'cap', i, id);
@@ -213,13 +202,12 @@ export function registerResolve(builder: SimBuilder, env: LogisticsEnv, db: Cont
             sget(store, 'cargo', i, id) === p.cargo &&
             (sget(store, 'flags', i, id) & SLOT_EXPORT) !== 0
           ) {
-            sset(
-              store,
-              'amt',
-              i,
-              id,
-              Math.min(sget(store, 'cap', i, id), sget(store, 'amt', i, id) + p.amount),
-            );
+            const prevAmt = sget(store, 'amt', i, id);
+            const nextAmt = Math.min(sget(store, 'cap', i, id), prevAmt + p.amount);
+            sset(store, 'amt', i, id, nextAmt);
+            if (prevAmt <= 0 && nextAmt > 0) {
+              sset(store, 'since', i, id, ctx.tick + 1);
+            }
             break;
           }
         }

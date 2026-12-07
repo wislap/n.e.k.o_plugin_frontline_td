@@ -1,14 +1,15 @@
-// Unit tests for the purely derived logistics economic flow ledger:
-// passive CargoStore rates, 5s sliding-window non-production burst tracking,
-// 'production' ConsumeIntent deduplication, and save/load determinism.
+// Unit tests for the purely stateless logistics economic flow calculation,
+// FoW-scoped LogisticsBurstConsumedEvent emission, and save/load snapshot parity.
 import { describe, expect, it } from 'vitest';
+import { toFactionId } from '../../../core/index';
 import { restoreSimulation } from '../../../kernel/index';
-import { CARGO_RESERVE, ConsumeIntent } from '../protocol';
+import { CARGO_RESERVE, ConsumeIntent, LogisticsBurstConsumedEvent } from '../protocol';
 import { DB, ENERGY, F1, buildWorld, consumerParts, makeWorld, run, storeInit } from './test-world';
 
 const AMMO = DB.cargos.byId('frontline_td:ammo')?.index ?? -1;
+const F2 = toFactionId(2);
 
-describe('logistics economic flow ledger', () => {
+describe('logistics economic flow rates', () => {
   it('computes passive production and upkeep rates and drops output-jammed producers', () => {
     const w = makeWorld({
       rows: ['..........', '..........'],
@@ -56,10 +57,11 @@ describe('logistics economic flow ledger', () => {
     expect(netJammed.netRate[ENERGY]).toBe(-50);
   });
 
-  it('tracks non-production ConsumeIntent in a 5s burst window and excludes source=production', () => {
-    const emitted: { cargo: number; amount: number; source?: 'combat' | 'production' }[] = [];
+  it('emits faction-scoped LogisticsBurstConsumedEvent only for burst=true ConsumeIntent without mutating sim rates', () => {
+    const emitted: { cargo: number; amount: number; burst?: boolean }[] = [];
     const w = buildWorld({
       rows: ['..........', '..........'],
+      factions: [1, 2],
       entities: [
         {
           parts: consumerParts(
@@ -88,7 +90,7 @@ describe('logistics economic flow ledger', () => {
                   handle: Number(h),
                   cargo: item.cargo,
                   amount: item.amount,
-                  ...(item.source !== undefined ? { source: item.source } : {}),
+                  ...(item.burst !== undefined ? { burst: item.burst } : {}),
                 });
               }
             }
@@ -98,28 +100,35 @@ describe('logistics economic flow ledger', () => {
     });
     w.open();
 
-    // Combat fires 10 ammo at tick 1 -> averaged over the 5s (100 tick) window = 2000 milli/s.
-    emitted.push({ cargo: AMMO, amount: 10_000, source: 'combat' });
-    // Production-tagged consume must NOT enter burst ledger.
-    emitted.push({ cargo: ENERGY, amount: 25_000, source: 'production' });
-    run(w.sim, 2);
+    // Burst consume (e.g. weapon shot) emits LogisticsBurstConsumedEvent for owning faction only.
+    emitted.push({ cargo: AMMO, amount: 10_000, burst: true });
+    // Non-burst consume (e.g. production craft) emits no burst event.
+    emitted.push({ cargo: ENERGY, amount: 25_000 });
+    run(w.sim, 1);
 
+    const f1Events = w.sim
+      .snapshot(F1)
+      .events.filter((e) => e.type === LogisticsBurstConsumedEvent.type);
+    const f2Events = w.sim
+      .snapshot(F2)
+      .events.filter((e) => e.type === LogisticsBurstConsumedEvent.type);
+    expect(f1Events).toEqual([
+      {
+        type: LogisticsBurstConsumedEvent.type,
+        payload: { faction: Number(F1), cargo: AMMO, amount: 10_000 },
+      },
+    ]);
+    // FoW: hostile / other observer never sees F1's burst consumption events.
+    expect(f2Events).toEqual([]);
+
+    // Sim-side network rates remain stateless structural rates (no hidden sliding window).
     const afterShot = w.network(F1);
-    expect(afterShot.consRate[AMMO]).toBe(2000);
-    expect(afterShot.netRate[AMMO]).toBe(-2000);
+    expect(afterShot.consRate[AMMO]).toBe(0);
+    expect(afterShot.netRate[AMMO]).toBe(0);
     expect(afterShot.consRate[ENERGY]).toBe(0);
-
-    // Still inside 5s window after 50 ticks (total ~2.6s elapsed).
-    run(w.sim, 50);
-    expect(w.network(F1).consRate[AMMO]).toBe(2000);
-
-    // Past 5s window (additional 55 ticks -> >100 ticks elapsed) decays cleanly back to 0.
-    run(w.sim, 55);
-    expect(w.network(F1).consRate[AMMO]).toBe(0);
-    expect(w.network(F1).netRate[AMMO]).toBe(0);
   });
 
-  it('keeps burst ledger unserialized so save/load leaves sim.hash() identical', () => {
+  it('produces identical sim.hash() and network rate snapshots across save/load', () => {
     const wA = makeWorld({
       rows: ['..........', '..........'],
       entities: [
@@ -127,14 +136,23 @@ describe('logistics economic flow ledger', () => {
           parts: consumerParts(
             2,
             1,
-            storeInit([{ cargo: AMMO, cap: 50_000, amt: 50_000, cls: 0 }]),
+            storeInit([
+              { cargo: ENERGY, cap: 5000, amt: 0, cls: CARGO_RESERVE, rate: 2000 },
+              { cargo: ENERGY, cap: 60000, amt: 60000, cls: 0, rate: -50 },
+            ]),
           ),
         },
       ],
     });
     const hashBefore = wA.sim.hash();
+    const netBefore = wA.network(F1);
     const saved = wA.sim.serialize();
     const restored = restoreSimulation(wA.config, wA.modules, saved);
     expect(restored.hash()).toBe(hashBefore);
+    wA.attach(restored);
+    const netAfter = wA.network(F1);
+    expect(netAfter.prodRate).toEqual(netBefore.prodRate);
+    expect(netAfter.consRate).toEqual(netBefore.consRate);
+    expect(netAfter.netRate).toEqual(netBefore.netRate);
   });
 });

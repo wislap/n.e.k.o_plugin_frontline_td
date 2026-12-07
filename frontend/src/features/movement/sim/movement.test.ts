@@ -239,8 +239,8 @@ describe('movement', () => {
     const heavyPos = world.pos(2);
     expect(world.active(2)).toBe(2);
     expect(heavyPos.x).toBeGreaterThan(11);
-    expect(Math.abs(heavyPos.x - 12)).toBeLessThan(0.3);
-    expect(Math.abs(heavyPos.y - 3)).toBeLessThan(0.3);
+    expect(Math.abs(heavyPos.x - 11.5)).toBeLessThan(0.3);
+    expect(Math.abs(heavyPos.y - 2.5)).toBeLessThan(0.3);
 
     // Light holders returned cleanly to hold near their assigned slots.
     expect(world.active(0)).toBe(2);
@@ -328,37 +328,6 @@ describe('movement', () => {
     expect(Math.abs(end.y - 2.5)).toBeLessThan(0.25);
     expect(minWallGap).toBeLessThan(0.5);
     expect(minCornerDist).toBeLessThan(1.0);
-  });
-
-  it('heavy tier=1 (2x2) unit routes through a 2-cell corridor and avoids 1-cell gaps', () => {
-    const rows = Array.from({ length: 10 }, (_, y) => {
-      const line = '.'.repeat(20).split('');
-      if (y !== 1 && y !== 6 && y !== 7) {
-        line[10] = '#';
-      }
-      return line.join('');
-    });
-    const world = makeWorld(rows, [{ x: 2, y: 1, radius: 0.8 }]);
-    world.sim.submit(move(world.handles, 14, 1));
-    let minCrossY = Infinity;
-    let maxCrossY = -Infinity;
-    for (let t = 0; t < 400; t++) {
-      world.sim.step();
-      const p = world.pos(0);
-      if (p.x >= 10 && p.x <= 12) {
-        minCrossY = Math.min(minCrossY, p.y);
-        maxCrossY = Math.max(maxCrossY, p.y);
-      }
-    }
-    const p = world.pos(0);
-    expect(minCrossY).toBeGreaterThanOrEqual(6);
-    expect(maxCrossY).toBeLessThanOrEqual(8);
-    expect(world.active(0)).toBe(2);
-    expect(p.x).toBeGreaterThanOrEqual(14.5);
-    expect(p.y).toBeGreaterThanOrEqual(1);
-    expect(Math.abs(p.x - 15)).toBeLessThan(0.3);
-    expect(Math.abs(p.y - 2)).toBeLessThan(0.3);
-    expect(world.pathingApi.goalRefCount(world.goals.at(-1) ?? -1)).toBe(0);
   });
 
   it('snaps MoveCommand within <= 3 cells onto the near face of structures and obstacle edges', () => {

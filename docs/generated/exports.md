@@ -357,17 +357,20 @@
 
 | 名称 | 种类 | 说明 |
 |---|---|---|
-| `ADJUSTABLE_CLASSES` | const | Classes a faction can reorder; lifeline is always first, reserve last. |
+| `ADJUSTABLE_CLASSES` | const | Classes a faction can reorder; lifeline is always first, reserve then surplus last. |
 | `CARGO_CLASSES` | const |  |
 | `CARGO_CONSTRUCTION` | const | Cargo slot class codes (CargoStore.cls{i}). |
 | `CARGO_PRODUCTION` | const |  |
 | `CARGO_RESERVE` | const |  |
+| `CARGO_SURPLUS` | const |  |
 | `CargoCapacity` | stat def | Cargo store slot capacity in milli (linear response, floor-quantized, [1, MAX_CARGO_MILLI]; ADR 0067). |
 | `cargoClassCode` | function |  |
 | `CargoClassName` | type |  |
 | `ConsumeIntent` | intent def |  |
 | `DepositIntent` | intent def |  |
 | `LOGISTICS_INSPECTOR_ID` | const | Inspector section id for logistics entities. |
+| `LogisticsBurstConsumedEvent` | event def | Stateless per-faction burst consumption event (FoW-scoped to the owning faction) for client-side sliding-window HUD rate smoothing. |
+| `LogisticsBurstConsumedPayload` | type |  |
 | `LogisticsInspection` | type | Inspector section payload emitted by frontline_td:logistics. |
 | `LogisticsLoad` | stat def | Vehicle cargo load per logistics trip in milli (linear response, floor-quantized, [1, 10_000_000]; ADR 0067). |
 | `LogisticsNetwork` | interface |  |
@@ -420,6 +423,7 @@
 | `readLiveSlot` | function | Read live slot capacity and clamped amount from a CargoStore without waiting for Logistics' Phase-7 epoch sync (ADR 0067 / Phase 1-6 callers). |
 | `roadSegmentParts` | function | Road-segment parts (E1): construction-class site slots for the segment's material cost and a FixedAttach pinning it to the project's upstream node. |
 | `sget` | function |  |
+| `structureHasLifelineEnergy` | function | True when a structure definition declares a non-export lifeline energy slot. |
 | `structureParts` | function | Structure spawn parts for the two phases. |
 | `unitParts` | function | A unit's declared store profile becomes its CargoStore; the robot's lifeline battery (energy 60, −0.05/s) is defined in the pack. |
 
@@ -456,6 +460,7 @@
 |---|---|---|
 | `createMovementModule` | function |  |
 | `effectiveMoveSpeed` | function | Evaluate MoveSpeed in integer milli-cells/s and convert back to cells/tick. |
+| `FormationGuide` | component def | Transient scalar squad cruise speed cap (ADR 0054 / ADR 0057). |
 | `MoveCommand` | command def |  |
 | `Mover` | component def |  |
 | `moverComponents` | function | Spawn tuples for a movable entity: callers add Faction/InWorld/UnitKind. |
@@ -468,16 +473,16 @@
 | 名称 | 种类 | 说明 |
 |---|---|---|
 | `buildKnownBlockerGrid` | function | Build a fog-safe KnownGrid using strictly observer-visible structures, fog memories, and local non-blueprint paused placement drafts. |
-| `collectKnownSpiralSlots` | function | Mirror of movement/sim/slots.ts:collectSlots + intents.ts:138-165 on KnownGrid so loose-unit hover previews predict the exact axis-aligned compact block created on right-click. |
+| `collectKnownSpiralSlots` | function | Mirror of movement/sim/slots.ts:collectSlots + intents.ts on KnownGrid so loose-unit hover previews predict the exact axis-aligned compact block created on right-click. |
 | `CorridorSample` | interface |  |
 | `isExplored` | function |  |
 | `KnownFormationMember` | interface |  |
 | `KnownGrid` | interface |  |
-| `knownLineWalkable` | function | DDA supercover line-of-sight walkability mirroring features/movement/sim/line.ts. |
+| `knownLineWalkable` | function |  |
 | `knownPassable` | function |  |
 | `predictCorridorRoute` | function | Predict a fog-safe route polyline + corridor width envelope from (startX, startY) to (goalX, goalY). |
 | `PredictedCorridorRoute` | interface |  |
-| `projectKnownFormationSlots` | function | Project formation ghost footprints onto passable non-overlapping cells around (centerX, centerY) using observer-known passability (mirrors squads/sim projectFormationSlots). |
+| `projectKnownFormationSlots` | function | Project formation ghost footprints onto passable non-overlapping cells around (centerX, centerY) using observer-known passability (mirrors squads/sim projectFormationSlots), isolated by separation layer so ground and air footprints do not displace each other. |
 
 ## src/features/pathing/sim/index.ts
 
@@ -607,7 +612,7 @@
 
 | 名称 | 种类 | 说明 |
 |---|---|---|
-| `TERRAIN_BLOCKED_LAYER_ID` | const |  |
+| `TERRAIN_BLOCKED_LAYER_ID` | const | Legacy layer id kept for non-fog synthetic placement-view tests; the terrain sim module intentionally does not publish this global layer to prevent unfiltered fog-of-war blocker leakage to clients. |
 | `TERRAIN_HEIGHT_LAYER_ID` | const | Terrain layer ids: shared by the sim layer defs and the client renderer (render/input may import this file but never sim/). |
 | `TERRAIN_SURFACE_LAYER_ID` | const |  |
 
@@ -622,18 +627,29 @@
 
 | 名称 | 种类 | 说明 |
 |---|---|---|
-| `CLEARANCE_HEAVY` | const |  |
-| `CLEARANCE_STANDARD` | const |  |
-| `CLEARANCE_TIERS` | const |  |
 | `clearanceAnchorCell` | function |  |
 | `clearanceAnchorCenter` | function |  |
-| `clearanceFootprintSize` | function |  |
-| `ClearanceTier` | type |  |
-| `clearanceTierForRadius` | function |  |
-| `HEAVY_COVER_OFFSETS` | const | Anchor offsets (dx, dy) from a cell (cx, cy) whose 2x2 heavy footprint covers (cx, cy), in deterministic scan order. |
+| `computeApertureProfile` | function | Lookahead corridor aperture profile over already-inset gate half-widths. |
+| `CORRIDOR_WIDTH_GROWTH` | const |  |
+| `createPassabilityGridView` | function |  |
+| `GATE_CLEAR_INSET` | const | Gate half-width inset from measured lateral clearance so lanes clear walls. |
+| `gridHeightAt` | function |  |
+| `gridInBounds` | function |  |
+| `gridIsRamp` | function |  |
+| `gridPassable` | function |  |
+| `gridSeparationLayer` | function |  |
+| `gridStaticPassable` | function |  |
+| `gridStepCost` | function |  |
 | `heightStepPassable` | function | The 8-neighbour edge rule (ADR 0015): a step is allowed when both cells are passable for the class and either the heights are equal, or \|dh\| = 1 and the LOWER cell is a ramp. |
+| `lineWalkableOnGrid` | function | Supercover continuous sub-cell DDA line walk between two world points. |
+| `MAX_CORRIDOR_HALF_W` | const |  |
+| `MovementClassCapabilities` | interface |  |
+| `PassabilityGridData` | interface |  |
+| `PassabilityGridView` | interface |  |
+| `probeLateralClearance` | function | Ray-probe lateral clearance along unit normal (sxStep, syStep) in 0.5-cell increments. |
+| `separationCellKey` | function |  |
+| `snapPassableCell` | function | Spiral goal snapping around (goalX, goalY): picks the nearest passable cell (optionally filtered by `accept`, e.g. reachability), breaking ring ties by squared Euclidean distance toward the reference point (refX, refY). |
 | `spiralOffsets` | function | Square spiral offsets around (cx,cy), ring by ring, fixed traversal order. |
-| `STANDARD_RADIUS_MAX` | const |  |
 
 ## src/features/terrain/sim/index.ts
 

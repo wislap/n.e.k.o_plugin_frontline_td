@@ -28,7 +28,6 @@
 | construction | `frontline_td:construction.capture_rebuild` | `frontline_td:construction` | 1 | 0 |
 | construction | `frontline_td:construction.road_progress` | `frontline_td:construction` | 1 | 0 |
 | construction | `frontline_td:production.craft` | `frontline_td:production` | 1 | 0 |
-| capture_fog | `frontline_td:terrain.mirror_blocked` | `frontline_td:terrain` | 1 | 0 |
 | capture_fog | `frontline_td:logistics.mirror_roads` | `frontline_td:logistics` | 1 | 0 |
 | capture_fog | `frontline_td:logistics.sync_completed_power` | `frontline_td:logistics` | 1 | 0 |
 | capture_fog | `frontline_td:construction.sync_grants_post` | `frontline_td:construction` | 1 | 0 |
@@ -44,9 +43,7 @@
 
 ### `frontline_td:terrain`
 
-| 系统 | 阶段 | 每 N tick | 偏移 | 读取 | 发出 |
-|---|---|---|---|---|---|
-| `frontline_td:terrain.mirror_blocked` | capture_fog | 1 | 0 | — | — |
+无系统。
 
 - 模块状态：`frontline_td:terrain.blocked_overlay`
 
@@ -78,7 +75,7 @@
 
 | 系统 | 阶段 | 每 N tick | 偏移 | 读取 | 发出 |
 |---|---|---|---|---|---|
-| `frontline_td:logistics.resolve` | logistics | 1 | 0 | `frontline_td:logistics.consume`、`frontline_td:logistics.deposit` | — |
+| `frontline_td:logistics.resolve` | logistics | 1 | 0 | `frontline_td:logistics.consume`、`frontline_td:logistics.deposit` | `frontline_td:logistics.burst_consumed` |
 | `frontline_td:logistics.allocate` | logistics | 20 | 0 | — | — |
 | `frontline_td:logistics.mirror_roads` | capture_fog | 1 | 0 | — | — |
 | `frontline_td:logistics.sync_completed_power` | capture_fog | 1 | 0 | `frontline_td:construction.completed` | — |
@@ -262,7 +259,6 @@
 |---|---|---|---|
 | `frontline_td:logistics.road` | u8 | 否 | frontline_td:logistics |
 | `frontline_td:logistics.service` | u8 | 是 | frontline_td:logistics |
-| `frontline_td:terrain.blocked` | u8 | 否 | frontline_td:terrain |
 | `frontline_td:terrain.height` | u8 | 否 | frontline_td:terrain |
 | `frontline_td:terrain.surface` | u16 | 否 | frontline_td:terrain |
 | `frontline_td:vision.state` | u8 | 是 | frontline_td:vision |
@@ -286,6 +282,7 @@
 | `frontline_td:construction.road_completed` | event | issuer |
 | `frontline_td:construction.upgrade_links` | command | — |
 | `frontline_td:kernel.command_rejected` | event | issuer |
+| `frontline_td:logistics.burst_consumed` | event | predicate |
 | `frontline_td:logistics.consume` | intent | — |
 | `frontline_td:logistics.deposit` | intent | — |
 | `frontline_td:logistics.set_priorities` | command | — |

@@ -1,7 +1,7 @@
 // Pure spatial aperture spine following (ADR 0059): C1 corridor width
 // narrowing/widening + V-wedge wing tuck without any per-chain speed cap.
 // Pure deterministic math (ADR 0006 purity zone), zero allocations per tick.
-import { clearanceAnchorCell, type ClearanceTier } from '../../terrain/rules/index';
+import { clearanceAnchorCell } from '../../terrain/rules/index';
 import type { TerrainApi } from '../../terrain/sim/index';
 import { canStep, lineWalkable } from './line';
 import {
@@ -19,7 +19,6 @@ export function steerApertureSpine(
   px: number,
   py: number,
   cls: number,
-  tier: ClearanceTier,
   outDir: { dx: number; dy: number },
 ): boolean {
   const chain = store.getChain(routeOut.chain[id] as number);
@@ -33,11 +32,10 @@ export function steerApertureSpine(
   let k = Math.min(maxIdx, routeOut.gate[id] as number);
 
   // Dynamic blocker guard: release promptly so smooth flow field reroutes on obstacle changes.
-  // Gate anchors (gc.ax, gc.ay) are baked at chain.tier, so always check passability at chain.tier.
   const checkEnd = Math.min(maxIdx, k + 10);
   for (let c = k; c <= checkEnd; c++) {
     const gc = gates[c];
-    if (gc !== undefined && !terrain.passable(gc.ax, gc.ay, cls, chain.tier)) {
+    if (gc !== undefined && !terrain.passable(gc.ax, gc.ay, cls)) {
       releaseRouteFollow(store, routeOut, id);
       return false;
     }
@@ -193,8 +191,8 @@ export function steerApertureSpine(
   if (
     wLenSq > 1e-6 &&
     terrain.inBounds(Math.floor(tx), Math.floor(ty)) &&
-    terrain.passable(clearanceAnchorCell(tx, tier), clearanceAnchorCell(ty, tier), cls, tier) &&
-    lineWalkable(terrain, cls, px, py, tx, ty, tier)
+    terrain.passable(clearanceAnchorCell(tx), clearanceAnchorCell(ty), cls) &&
+    lineWalkable(terrain, cls, px, py, tx, ty)
   ) {
     const wLen = Math.sqrt(wLenSq);
     const lx = wdx / wLen;
@@ -211,21 +209,8 @@ export function steerApertureSpine(
       const probeY = py + uy * 0.6;
       if (
         terrain.inBounds(Math.floor(probeX), Math.floor(probeY)) &&
-        terrain.passable(
-          clearanceAnchorCell(probeX, tier),
-          clearanceAnchorCell(probeY, tier),
-          cls,
-          tier,
-        ) &&
-        canStep(
-          terrain,
-          cls,
-          tier,
-          clearanceAnchorCell(px, tier),
-          clearanceAnchorCell(py, tier),
-          probeX,
-          probeY,
-        )
+        terrain.passable(clearanceAnchorCell(probeX), clearanceAnchorCell(probeY), cls) &&
+        canStep(terrain, cls, clearanceAnchorCell(px), clearanceAnchorCell(py), probeX, probeY)
       ) {
         outDir.dx = ux;
         outDir.dy = uy;
@@ -242,8 +227,8 @@ export function steerApertureSpine(
   if (
     cdx * cdx + cdy * cdy > 1e-6 &&
     terrain.inBounds(Math.floor(sx), Math.floor(sy)) &&
-    terrain.passable(clearanceAnchorCell(sx, tier), clearanceAnchorCell(sy, tier), cls, tier) &&
-    lineWalkable(terrain, cls, px, py, sx, sy, tier)
+    terrain.passable(clearanceAnchorCell(sx), clearanceAnchorCell(sy), cls) &&
+    lineWalkable(terrain, cls, px, py, sx, sy)
   ) {
     outDir.dx = cdx;
     outDir.dy = cdy;
@@ -251,7 +236,7 @@ export function steerApertureSpine(
   }
 
   const gJoin = gates[Math.min(maxIdx, k + 1)] ?? gLo;
-  if (boundedLocalRejoin(store, terrain, cls, tier, px, py, gJoin.x, gJoin.y, outDir)) {
+  if (boundedLocalRejoin(store, terrain, cls, px, py, gJoin.x, gJoin.y, outDir)) {
     return true;
   }
   releaseRouteFollow(store, routeOut, id);

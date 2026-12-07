@@ -2,7 +2,6 @@
 // extracts passable-only cell masks and boundary contours (including inner obstacle cutouts)
 // plus a curved luminous vanguard arc, soft facing feather cone, and tight front shoulder anchor.
 import { knownPassable, type KnownGrid } from '../../pathing/rules/index';
-import { CLEARANCE_STANDARD } from '../../terrain/rules/index';
 import {
   HOLO_FILL_COLOR,
   MOVE_COLOR,
@@ -117,7 +116,7 @@ function buildPassableSlotCellMask(
     const gy1 = Math.min(maxGy, Math.floor(s.y) + 1);
     for (let gy = gy0; gy <= gy1; gy++) {
       for (let gx = gx0; gx <= gx1; gx++) {
-        if (!knownPassable(grid, gx, gy, cls, CLEARANCE_STANDARD)) {
+        if (!knownPassable(grid, gx, gy, cls)) {
           continue;
         }
         const dx = gx + 0.5 - s.x;
@@ -142,10 +141,7 @@ function buildPassableSlotCellMask(
     for (let ly = 0; ly < h; ly++) {
       for (let lx = 0; lx < w; lx++) {
         const idx = ly * w + lx;
-        if (
-          snapshot[idx] === 1 ||
-          !knownPassable(grid, minGx + lx, minGy + ly, cls, CLEARANCE_STANDARD)
-        ) {
+        if (snapshot[idx] === 1 || !knownPassable(grid, minGx + lx, minGy + ly, cls)) {
           continue;
         }
         const n = isSet(lx, ly - 1) ? 1 : 0;
@@ -165,7 +161,7 @@ function buildPassableSlotCellMask(
     for (const s of scaledSlots) {
       const gx = Math.max(minGx, Math.min(maxGx, Math.floor(s.x)));
       const gy = Math.max(minGy, Math.min(maxGy, Math.floor(s.y)));
-      if (knownPassable(grid, gx, gy, cls, CLEARANCE_STANDARD)) {
+      if (knownPassable(grid, gx, gy, cls)) {
         mask[(gy - minGy) * w + (gx - minGx)] = 1;
         marked += 1;
       }

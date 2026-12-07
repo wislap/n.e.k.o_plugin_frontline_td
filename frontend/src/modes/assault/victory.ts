@@ -4,12 +4,12 @@
 // records the winner (−1 = draw) and tick in serialized state and on
 // the `assault.state` channel so the runtime can stop stepping. A
 // match time limit ends in a draw. The rule never names factions.
-import type { EntityId } from '../../core/index';
+import type { EntityId, FactionId } from '../../core/index';
 import { TICKS_PER_SECOND } from '../../core/index';
 import { Health } from '../../features/combat/sim/index';
 import { Core, Structure } from '../../features/construction/sim/index';
 import { Faction, InWorld } from '../../kernel/index';
-import type { SimModule } from '../../kernel/index';
+import type { SimModule, SystemContext } from '../../kernel/index';
 import {
   AssaultChannel,
   AssaultEliminated,
@@ -17,8 +17,6 @@ import {
   DirectorBreather,
   DirectorWaveCap,
 } from './protocol';
-import { createSharedSlot } from './shared-slot';
-import type { SharedSlot } from './shared-slot';
 
 const CHECK_PERIOD = 20;
 const DEFAULT_LIMIT_TICKS = 40 * 60 * TICKS_PER_SECOND;
@@ -34,12 +32,27 @@ export interface VictoryOutcome {
   readonly tick: number;
 }
 
-export type VictoryOutcomeSlot = SharedSlot<() => VictoryOutcome>;
+// Per-simulation outcome reader bridge created locally inside assaultModules()
+// and keyed directly by builder.factions / ctx.factions() (unique per
+// SimInternals) so reusing SimModule[] across createSimulation()/restoreSimulation()
+// or mounting arbitrary consumer counts never leaks or cross-wires.
+export interface VictoryOutcomeRef {
+  register(key: readonly FactionId[], read: () => VictoryOutcome): void;
+  read(ctx: SystemContext): VictoryOutcome;
+}
 
 const UNENDED_OUTCOME: VictoryOutcome = { ended: false, winner: -1, tick: 0 };
 
-export function createVictoryOutcomeSlot(): VictoryOutcomeSlot {
-  return createSharedSlot<() => VictoryOutcome>(() => UNENDED_OUTCOME);
+export function createVictoryOutcomeRef(): VictoryOutcomeRef {
+  const bySim = new WeakMap<readonly FactionId[], () => VictoryOutcome>();
+  return {
+    register(key, read) {
+      bySim.set(key, read);
+    },
+    read(ctx) {
+      return bySim.get(ctx.factions())?.() ?? UNENDED_OUTCOME;
+    },
+  };
 }
 
 interface VictoryEnv {
@@ -49,7 +62,7 @@ interface VictoryEnv {
 
 export function createVictoryModule(
   options: VictoryOptions = {},
-  outcomeSlot?: VictoryOutcomeSlot,
+  outcomeRef?: VictoryOutcomeRef,
 ): SimModule {
   const limit = options.timeLimitTicks ?? DEFAULT_LIMIT_TICKS;
   return {
@@ -61,7 +74,7 @@ export function createVictoryModule(
         winner: env.ended?.winner ?? -1,
         tick: env.ended?.tick ?? 0,
       });
-      outcomeSlot?.bindProducer(readEnv);
+      outcomeRef?.register(builder.factions, readEnv);
 
       builder.bindStat(DirectorWaveCap, () => false);
       builder.bindStat(DirectorBreather, () => false);

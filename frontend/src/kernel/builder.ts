@@ -72,6 +72,10 @@ function registerChannelUse(
 
 export function createBuilder(i: SimInternals, moduleId: string): SimBuilder {
   return {
+    get factions(): readonly FactionId[] {
+      return i.factionList;
+    },
+
     ownComponent<F extends FieldMap>(ref: ComponentRef<F>): void {
       const existing = i.componentOwners.get(ref);
       if (existing === 'kernel') {
@@ -98,16 +102,19 @@ export function createBuilder(i: SimInternals, moduleId: string): SimBuilder {
           `component '${ref.id}' already has writer '${existing}'; '${moduleId}' cannot also claim it`,
         );
       }
-      i.writers.set(ref, moduleId);
-      // claimWriter implies ownership; kernel contract components keep
-      // owner 'kernel' while recording the module as writer.
+      // Validate ownership before recording the writer so a rejected claim
+      // never leaves a half-written entry in i.writers.
       const owner = i.componentOwners.get(ref);
-      if (owner === undefined) {
-        i.componentOwners.set(ref, moduleId);
-      } else if (owner !== 'kernel' && owner !== moduleId) {
+      if (owner !== undefined && owner !== 'kernel' && owner !== moduleId) {
         throw new Error(
           `component '${ref.id}' is owned by '${owner}'; '${moduleId}' cannot also claim it`,
         );
+      }
+      i.writers.set(ref, moduleId);
+      // claimWriter implies ownership; kernel contract components keep
+      // owner 'kernel' while recording the module as writer.
+      if (owner === undefined) {
+        i.componentOwners.set(ref, moduleId);
       }
       ensureComponent(i, ref);
       const writer: ComponentWriter<F> = { ref, ownerId: moduleId };
@@ -267,6 +274,10 @@ export function createBuilder(i: SimInternals, moduleId: string): SimBuilder {
 
     onAfterStructural(fn: (ctx: SystemContext) => void): void {
       i.afterStructuralHooks.push({ moduleId, fn });
+    },
+
+    onPostStart(fn: (ctx: SystemContext) => void): void {
+      i.onPostStartHooks.push({ moduleId, fn });
     },
 
     bindStat(stat: StatRef, applicability: (ctx: SystemContext, id: EntityId) => boolean): void {

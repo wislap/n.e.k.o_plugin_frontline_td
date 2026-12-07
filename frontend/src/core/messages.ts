@@ -128,7 +128,10 @@ export interface Snapshot {
   // layers and 'layer.id#<faction>' for the observer's per-faction layers.
   // Never write through these arrays.
   layers: Record<string, SerializableTypedArray>;
-  // Layer keys written during the snapshot's tick (subset of `layers` keys).
+  // Kernel side: observer-visible layer keys written during the snapshot's tick
+  // (subset of `layers` keys). On the wire (worker → client) the runtime sets
+  // this to the sorted keys carried in `layers` (all visible layers on the first
+  // snapshot, and the union of changed visible layers across stepped ticks after).
   changedLayers: string[];
 }
 

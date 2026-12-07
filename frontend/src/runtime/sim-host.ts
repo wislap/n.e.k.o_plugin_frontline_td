@@ -45,6 +45,7 @@ export interface SimHost {
   takeEvents(): SnapshotEventEntry[];
   readonly speedIndex: number;
   readonly paused: boolean;
+  readonly ended: boolean;
   readonly ackedSpeedSeq: number;
 }
 
@@ -60,18 +61,22 @@ export function createSimHost(options: SimHostOptions): SimHost {
   const pendingEvents: SnapshotEventEntry[] = [];
   let prevTimings: Record<string, { count: number; total: number }> = {};
 
-  let matchEnded = false;
+  let matchEnded = options.ended?.() === true;
 
   // Steps up to `count` ticks and returns how many actually ran — an
   // ended match stops the loop early, so callers must use the return
   // value, not `count`.
-  function runTicks(count: number): number {
+  function runTicks(count: number, nowMs: number): number {
+    if (count <= 0) {
+      return 0;
+    }
+    if (matchEnded || options.ended?.() === true) {
+      matchEnded = true;
+      tickTimes.length = 0;
+      return 0;
+    }
     let stepped = 0;
     for (let k = 0; k < count; k++) {
-      if (matchEnded || options.ended?.() === true) {
-        matchEnded = true;
-        break;
-      }
       sim.step();
       stepped += 1;
       for (const key of sim.changedLayers()) {
@@ -80,6 +85,12 @@ export function createSimHost(options: SimHostOptions): SimHost {
       for (const event of sim.tickEvents(observer)) {
         pendingEvents.push(event);
       }
+      if (options.ended?.() === true) {
+        matchEnded = true;
+        tickTimes.length = 0;
+        break;
+      }
+      tickTimes.push(nowMs);
     }
     return stepped;
   }
@@ -90,6 +101,9 @@ export function createSimHost(options: SimHostOptions): SimHost {
     },
     get paused() {
       return speedIndex === 0;
+    },
+    get ended() {
+      return matchEnded;
     },
     get ackedSpeedSeq() {
       return ackedSpeedSeq;
@@ -103,7 +117,7 @@ export function createSimHost(options: SimHostOptions): SimHost {
       const elapsed = nowMs - lastNow;
       lastNow = nowMs;
       const speed = SPEED_STEPS[speedIndex] ?? 0;
-      if (speed === 0) {
+      if (speed === 0 || matchEnded) {
         accumulator = 0;
         return 0;
       }
@@ -113,11 +127,7 @@ export function createSimHost(options: SimHostOptions): SimHost {
       // Drop the remainder when capped: the game slows down rather than
       // entering a catch-up spiral.
       accumulator = ran >= MAX_CATCHUP_TICKS ? 0 : accumulator - ran * TICK_MS;
-      const stepped = runTicks(ran);
-      for (let k = 0; k < stepped; k++) {
-        tickTimes.push(nowMs);
-      }
-      return stepped;
+      return runTicks(ran, nowMs);
     },
 
     setSpeedIndex(index: number, speedSeq?: number): void {
@@ -125,7 +135,11 @@ export function createSimHost(options: SimHostOptions): SimHost {
         throw new RangeError(`speed index must be an integer in 0..${SPEED_STEPS.length - 1}`);
       }
       speedIndex = index;
-      if (index !== 0) {
+      if (index === 0) {
+        accumulator = 0;
+        lastNow = null;
+        tickTimes.length = 0;
+      } else {
         lastNonZeroIndex = index;
       }
       if (speedSeq !== undefined && speedSeq > ackedSpeedSeq) {
@@ -135,6 +149,11 @@ export function createSimHost(options: SimHostOptions): SimHost {
 
     togglePause(speedSeq?: number): void {
       speedIndex = speedIndex === 0 ? lastNonZeroIndex : 0;
+      if (speedIndex === 0) {
+        accumulator = 0;
+        lastNow = null;
+        tickTimes.length = 0;
+      }
       if (speedSeq !== undefined && speedSeq > ackedSpeedSeq) {
         ackedSpeedSeq = speedSeq;
       }
@@ -168,7 +187,7 @@ export function createSimHost(options: SimHostOptions): SimHost {
         speedIndex,
         paused: speedIndex === 0,
         ackedSpeedSeq,
-        tickRate: tickTimes.length,
+        tickRate: speedIndex === 0 || matchEnded ? 0 : tickTimes.length,
         entityCount: probes[ENTITIES_PROBE] ?? 0,
         systems,
         probes,

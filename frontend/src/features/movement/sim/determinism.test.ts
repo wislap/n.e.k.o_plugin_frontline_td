@@ -16,10 +16,12 @@ const F2 = toFactionId(2);
 const TICKS = 400;
 // This world installs terrain + pathing + movement + units only. Re-derived
 // after H-MC-01/H-MC-03/H-MC-06/H-MC-12d fixes, ADR 0074 (derived tags),
-// and ADR 0075 (air movement class index shift & base-pack expansion).
+// ADR 0075 (air movement class index shift & base-pack expansion), and Batch 2
+// (#22 A1 stopped broadcasting TERRAIN_BLOCKED_LAYER_ID, #22 A3 removed
+// GATE_CLEAR_INSET double deduction in route-chain aperture profiles).
 // Any further change to movement or serialized inputs legitimately changes
 // the hash; update it in the same commit with the reason.
-const GOLDEN_HASH = '2665b31dcd8d97da';
+const GOLDEN_HASH = '4a07f424d0e39d82';
 
 function makeSim() {
   const db = loadContent();

@@ -129,17 +129,24 @@ function applyDueCommands(i: SimInternals, ctx: SystemContext): void {
 }
 
 function runControllers(i: SimInternals, ctx: SystemContext): void {
+  const preDecisionEventCount = i.tickEvents.length;
   for (const controller of i.controllers) {
     const rng = i.controllerRng.get(controller.faction);
     if (rng === undefined) {
       continue;
     }
-    // The snapshot is captured before this tick's pending commands run, so a
-    // controller can only act on what was known at the end of the last tick.
-    const snapshot = snapshotFor(i, ctx, controller.faction);
+    // The snapshot is captured lazily on first access before this tick's
+    // pending commands run, so controllers that skip a tick (e.g. Director on
+    // non-decision ticks or QueuedController) avoid building unused snapshots.
+    let cachedSnapshot: Snapshot | undefined;
     controller.decide({
       tick: toTick(i.tick),
-      snapshot,
+      get snapshot(): Snapshot {
+        if (cachedSnapshot === undefined) {
+          cachedSnapshot = snapshotFor(i, ctx, controller.faction, preDecisionEventCount);
+        }
+        return cachedSnapshot;
+      },
       rng,
       issue: (type, payload) => {
         submitInternal(i, {
@@ -211,27 +218,43 @@ function visibilityAllows(
   return false;
 }
 
-function snapshotFor(i: SimInternals, ctx: SystemContext, observer: FactionId): Snapshot {
+function snapshotFor(
+  i: SimInternals,
+  ctx: SystemContext,
+  observer: FactionId,
+  eventCount: number = i.tickEvents.length,
+): Snapshot {
   const cached = i.snapshotCache.byObserver.get(observer);
   if (cached !== undefined) {
     return cached;
   }
   const channels: Record<string, unknown> = {};
-  for (const [id, channel] of i.snapshotChannels) {
-    channels[id] = channel.build(ctx, observer);
+  const prevScope = i.readOnlyScope;
+  i.readOnlyScope = 'snapshot';
+  try {
+    for (const [id, channel] of i.snapshotChannels) {
+      channels[id] = channel.build(ctx, observer);
+    }
+  } finally {
+    i.readOnlyScope = prevScope;
   }
   channels[FactionModifiersChannel.id] = buildFactionModifiersSnapshot(i, observer);
   channels[FactionUnlocksChannel.id] = buildFactionUnlocksSnapshot(i, observer);
-  const events = i.tickEvents
-    .filter(
-      (event) =>
-        event.tick === i.snapshotCache.tick &&
-        visibilityAllows(i, event.type, event.payload, observer),
-    )
-    .map((event) => ({ type: event.type, payload: event.payload }));
+  const events: Snapshot['events'] = [];
+  for (let idx = 0; idx < eventCount; idx++) {
+    const event = i.tickEvents[idx];
+    if (
+      event !== undefined &&
+      event.tick === i.snapshotCache.tick &&
+      visibilityAllows(i, event.type, event.payload, observer)
+    ) {
+      events.push({ type: event.type, payload: event.payload });
+    }
+  }
   // Full observer view: every global layer plus the observer's per-faction
   // layers, exposed by reference (read-only by contract). Which keys changed
-  // during the tick is reported separately for the runtime's delta transport.
+  // during the tick is reported separately for the runtime's delta transport,
+  // strictly filtered to keys visible to this observer.
   const layers: Snapshot['layers'] = {};
   for (const ref of i.layerDefs.values()) {
     if (!ref.perFaction) {
@@ -240,13 +263,14 @@ function snapshotFor(i: SimInternals, ctx: SystemContext, observer: FactionId): 
       layers[`${ref.id}#${observer}`] = layerArray(i, ref, observer);
     }
   }
+  const changedLayers = [...i.lastChangedLayers].filter((key) => Object.hasOwn(layers, key)).sort();
   const snapshot: Snapshot = {
     tick: toTick(i.snapshotCache.tick),
     observer,
     channels,
     events,
     layers,
-    changedLayers: [...i.lastChangedLayers].sort(),
+    changedLayers,
   };
   i.snapshotCache.byObserver.set(observer, snapshot);
   return snapshot;
@@ -263,6 +287,20 @@ function runAfterStructuralHooks(i: SimInternals, ctx: SystemContext): void {
     }
   } finally {
     i.inAfterStructural = false;
+  }
+}
+
+function runPostStartHooks(i: SimInternals, ctx: SystemContext): void {
+  if (i.onPostStartHooks.length === 0) {
+    return;
+  }
+  i.inPostStart = true;
+  try {
+    for (const hook of i.onPostStartHooks) {
+      hook.fn(ctx);
+    }
+  } finally {
+    i.inPostStart = false;
   }
 }
 
@@ -422,7 +460,13 @@ function createSimulationFrom(i: SimInternals): Simulation {
       return Object.fromEntries([...i.timings].map(([id, record]) => [id, { ...record }]));
     },
     probes() {
-      return Object.fromEntries([...i.probes].map(([id, entry]) => [id, entry.fn(ctx)]));
+      const prevScope = i.readOnlyScope;
+      i.readOnlyScope = 'probe';
+      try {
+        return Object.fromEntries([...i.probes].map(([id, entry]) => [id, entry.fn(ctx)]));
+      } finally {
+        i.readOnlyScope = prevScope;
+      }
     },
     serialize() {
       return serializeState(i);
@@ -436,7 +480,8 @@ function createSimulationFrom(i: SimInternals): Simulation {
         return null;
       }
       const sections: Record<string, Serializable> = {};
-      i.inInspector = true;
+      const prevScope = i.readOnlyScope;
+      i.readOnlyScope = 'inspector';
       try {
         for (const [inspectorId, inspector] of i.inspectors) {
           const section = inspector.fn(ctx, id, observer);
@@ -445,7 +490,7 @@ function createSimulationFrom(i: SimInternals): Simulation {
           }
         }
       } finally {
-        i.inInspector = false;
+        i.readOnlyScope = prevScope;
       }
       return {
         handle,
@@ -477,12 +522,16 @@ export function createSimulation(config: SimConfig, modules: readonly SimModule[
   // entities exist when tick 0 runs.
   i.inOnStart = true;
   const startCtx = createContext(i);
-  for (const hook of i.onStartHooks) {
-    hook.fn(startCtx);
+  try {
+    for (const hook of i.onStartHooks) {
+      hook.fn(startCtx);
+    }
+  } finally {
+    i.inOnStart = false;
   }
-  i.inOnStart = false;
   applyStructural(i, structuralDeps(i));
   runAfterStructuralHooks(i, startCtx);
+  runPostStartHooks(i, startCtx);
   i.lastChangedLayers = i.changedLayers;
   i.changedLayers = new Set();
   const sim = createSimulationFrom(i);

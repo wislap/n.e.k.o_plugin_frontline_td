@@ -39,6 +39,8 @@ import type {
 export const CONTROLLER_STREAM_ID = 'frontline_td:controller';
 export const CARRY_IN_DOMAIN_ID = 'frontline_td:kernel.carry_in';
 
+type ReadOnlyScope = 'inspector' | 'snapshot' | 'probe';
+
 export interface LogEntry {
   seq: number;
   tick: number;
@@ -183,8 +185,12 @@ export interface SimInternals extends DomainInternals {
   afterStructuralHooks: { moduleId: string; fn: (ctx: SystemContext) => void }[];
   inAfterStructural: boolean;
 
-  // Read-only entity inspectors (Simulation.inspect); inInspector forbids
-  // every mutating context method while a callback runs.
+  // Post-start hooks run once in createSimulation after onStart -> applyStructural
+  // -> onAfterStructural (never on restoreSimulation or per tick).
+  onPostStartHooks: { moduleId: string; fn: (ctx: SystemContext) => void }[];
+  inPostStart: boolean;
+
+  // Read-only entity inspectors (Simulation.inspect).
   inspectors: Map<
     string,
     {
@@ -192,7 +198,9 @@ export interface SimInternals extends DomainInternals {
       fn: (ctx: SystemContext, entity: EntityId, observer: FactionId) => Serializable | null;
     }
   >;
-  inInspector: boolean;
+  // Active read-only observation scope (inspect / snapshot / probe): forbids
+  // every mutating context method and ctx.rng() while a callback runs.
+  readOnlyScope: ReadOnlyScope | null;
 
   modifierDomainOwners: Map<string, string>;
   issuedModifierDomains: Set<ModifierDomainWriter>;
@@ -317,8 +325,10 @@ export function createInternals(config: SimConfig): SimInternals {
     inOnStart: false,
     afterStructuralHooks: [],
     inAfterStructural: false,
+    onPostStartHooks: [],
+    inPostStart: false,
     inspectors: new Map(),
-    inInspector: false,
+    readOnlyScope: null,
     omniscientFactions,
     modifierEpoch: 1,
     unlockEpoch: 1,

@@ -8,9 +8,27 @@ import { Faction, InWorld } from '../../../kernel/index';
 import { Position } from '../../movement/sim/index';
 import { DOMAIN_GROUND } from '../protocol';
 import { Health, Targetable } from './components';
-import { elevationRangeBonus, MAX_ELEVATION_RANGE_BONUS } from './projectiles';
 
 const BUCKET = 4;
+
+// High-ground range bonus for ground attackers targeting ground units/structures:
+// +0.5 cells per height step above target, capped at +2.0 cells (air attackers
+// and air targets receive 0 since airborne units do not inherit terrain elevation).
+const MAX_ELEVATION_RANGE_BONUS = 2;
+const ELEVATION_RANGE_STEP = 0.5;
+
+export function elevationRangeBonus(
+  attackerH: number,
+  targetH: number,
+  attackerDomain: number,
+  targetDomain: number = DOMAIN_GROUND,
+): number {
+  if (attackerDomain !== DOMAIN_GROUND || targetDomain !== DOMAIN_GROUND) {
+    return 0;
+  }
+  const delta = attackerH - targetH;
+  return delta > 0 ? Math.min(MAX_ELEVATION_RANGE_BONUS, delta * ELEVATION_RANGE_STEP) : 0;
+}
 
 // Visibility gate for combat targeting (P1-16): units (radius < 1) check their
 // position cell (matching DenseUnitsChannel); multi-cell structures (radius >= 1)
@@ -46,7 +64,8 @@ export function isTargetVisible(
 
 export interface BucketGrid {
   ensureFresh(ctx: SystemContext): void;
-  rebuild(ctx: SystemContext): void;
+  ensurePostMovement(ctx: SystemContext): void;
+  rebuild(ctx: SystemContext, afterMovement?: boolean): void;
   findNearest(
     ctx: SystemContext,
     faction: FactionId,
@@ -60,15 +79,34 @@ export interface BucketGrid {
     excludeId: number,
     filter?: (id: EntityId) => boolean,
   ): EntityId | null;
+  // Physical-radius hostile scan without FoW gating (for projectile impacts).
+  forEachHostileInRadius(
+    ctx: SystemContext,
+    faction: FactionId,
+    cx: number,
+    cy: number,
+    radius: number,
+    targetDomains: number,
+    visit: (id: EntityId, dist: number) => void,
+  ): void;
+}
+
+interface BucketEntry {
+  gx: number;
+  gy: number;
+  list: number[];
 }
 
 interface BucketState {
-  buckets: Map<number, number[]>;
+  buckets: Map<number, BucketEntry>;
+  nonEmptyBuckets: BucketEntry[];
   builtTick: number;
+  builtAfterMovement: boolean;
   minBucketX: number;
   maxBucketX: number;
   minBucketY: number;
   maxBucketY: number;
+  maxTargetRadius: number;
   bucketCount: number;
 }
 
@@ -82,12 +120,15 @@ export function createBucketGrid(
     let st = states.get(ctx);
     if (st === undefined) {
       st = {
-        buckets: new Map<number, number[]>(),
+        buckets: new Map<number, BucketEntry>(),
+        nonEmptyBuckets: [],
         builtTick: -1,
+        builtAfterMovement: false,
         minBucketX: 0,
         maxBucketX: -1,
         minBucketY: 0,
         maxBucketY: -1,
+        maxTargetRadius: 0,
         bucketCount: 0,
       };
       states.set(ctx, st);
@@ -95,21 +136,28 @@ export function createBucketGrid(
     return st;
   }
 
-  function rebuild(ctx: SystemContext): void {
+  function rebuild(ctx: SystemContext, afterMovement = true): void {
     const st = stateOf(ctx);
     const pos = ctx.read(Position);
-    for (const list of st.buckets.values()) {
-      list.length = 0;
+    const tar = ctx.read(Targetable);
+    for (const entry of st.nonEmptyBuckets) {
+      entry.list.length = 0;
     }
+    st.nonEmptyBuckets.length = 0;
     st.minBucketX = Infinity;
     st.maxBucketX = -Infinity;
     st.minBucketY = Infinity;
     st.maxBucketY = -Infinity;
+    st.maxTargetRadius = 0;
     st.bucketCount = 0;
     const targets = ctx.query([Health, Targetable, Position, InWorld, Faction]);
     for (const id of targets) {
       if (ctx.isPendingDespawn(id as EntityId)) {
         continue;
+      }
+      const r = tar.radius[id] ?? 0;
+      if (r > st.maxTargetRadius) {
+        st.maxTargetRadius = r;
       }
       const gx = Math.floor((pos.x[id] ?? 0) / BUCKET);
       const gy = Math.floor((pos.y[id] ?? 0) / BUCKET);
@@ -119,20 +167,75 @@ export function createBucketGrid(
       if (gy > st.maxBucketY) st.maxBucketY = gy;
       st.bucketCount += 1;
       const key = gy * 65536 + gx;
-      const list = st.buckets.get(key);
-      if (list === undefined) {
-        st.buckets.set(key, [id]);
+      let entry = st.buckets.get(key);
+      if (entry === undefined) {
+        entry = { gx, gy, list: [id] };
+        st.buckets.set(key, entry);
+        st.nonEmptyBuckets.push(entry);
       } else {
-        list.push(id);
+        if (entry.list.length === 0) {
+          st.nonEmptyBuckets.push(entry);
+        }
+        entry.list.push(id);
       }
     }
     st.builtTick = ctx.tick;
+    st.builtAfterMovement = afterMovement;
+  }
+
+  function forEachCandidate(
+    st: BucketState,
+    x: number,
+    y: number,
+    searchRadius: number,
+    visit: (id: number) => void,
+  ): void {
+    if (st.bucketCount === 0) {
+      return;
+    }
+    const maxD = Math.max(0, searchRadius) + st.maxTargetRadius;
+    const gx0 = Math.max(st.minBucketX, Math.floor((x - maxD) / BUCKET));
+    const gx1 = Math.min(st.maxBucketX, Math.floor((x + maxD) / BUCKET));
+    const gy0 = Math.max(st.minBucketY, Math.floor((y - maxD) / BUCKET));
+    const gy1 = Math.min(st.maxBucketY, Math.floor((y + maxD) / BUCKET));
+    if (gx0 > gx1 || gy0 > gy1) {
+      return;
+    }
+    const windowBuckets = (gx1 - gx0 + 1) * (gy1 - gy0 + 1);
+    if (windowBuckets > st.nonEmptyBuckets.length) {
+      for (const entry of st.nonEmptyBuckets) {
+        if (entry.gx < gx0 || entry.gx > gx1 || entry.gy < gy0 || entry.gy > gy1) {
+          continue;
+        }
+        for (const t of entry.list) {
+          visit(t);
+        }
+      }
+      return;
+    }
+    for (let gy = gy0; gy <= gy1; gy++) {
+      for (let gx = gx0; gx <= gx1; gx++) {
+        const entry = st.buckets.get(gy * 65536 + gx);
+        if (entry === undefined) {
+          continue;
+        }
+        for (const t of entry.list) {
+          visit(t);
+        }
+      }
+    }
   }
 
   return {
     ensureFresh(ctx) {
       if (stateOf(ctx).builtTick !== ctx.tick) {
-        rebuild(ctx);
+        rebuild(ctx, false);
+      }
+    },
+    ensurePostMovement(ctx) {
+      const st = stateOf(ctx);
+      if (st.builtTick !== ctx.tick || !st.builtAfterMovement) {
+        rebuild(ctx, true);
       }
     },
     rebuild,
@@ -157,67 +260,95 @@ export function createBucketGrid(
       const fac = ctx.read(Faction);
       const tar = ctx.read(Targetable);
       const useElevation =
-        applyElevation && heightAt !== undefined && attackerDomain === DOMAIN_GROUND;
+        applyElevation &&
+        heightAt !== undefined &&
+        attackerDomain === DOMAIN_GROUND &&
+        (mask & (1 << DOMAIN_GROUND)) !== 0;
       const attackerH = useElevation ? heightAt(x, y) : 0;
       const maxSearchRadius = baseRange + (useElevation ? MAX_ELEVATION_RANGE_BONUS : 0);
-      const bx = Math.floor(x / BUCKET);
-      const by = Math.floor(y / BUCKET);
-      const reach = Math.ceil(maxSearchRadius / BUCKET) + 1;
-      const gy0 = Math.max(st.minBucketY, by - reach);
-      const gy1 = Math.min(st.maxBucketY, by + reach);
-      const gx0 = Math.max(st.minBucketX, bx - reach);
-      const gx1 = Math.min(st.maxBucketX, bx + reach);
       let best: EntityId | null = null;
       let bestD = Infinity;
-      for (let gy = gy0; gy <= gy1; gy++) {
-        for (let gx = gx0; gx <= gx1; gx++) {
-          for (const t of st.buckets.get(gy * 65536 + gx) ?? []) {
-            const tid = t as EntityId;
-            // Re-validate component membership before touching fields (ADR 0040):
-            // entities may be modified or despawned between phase rebuilds.
-            if (
-              t === excludeId ||
-              ctx.isPendingDespawn(tid) ||
-              !ctx.has(Health, tid) ||
-              !ctx.has(Targetable, tid) ||
-              !ctx.has(InWorld, tid) ||
-              !ctx.has(Faction, tid)
-            ) {
-              continue;
-            }
-            if (!ctx.isHostile(faction, (fac.id[t] ?? 0) as FactionId)) {
-              continue;
-            }
-            const targetDomain = tar.domain[t] ?? DOMAIN_GROUND;
-            if ((mask & (1 << targetDomain)) === 0) {
-              continue;
-            }
-            if (filter !== undefined && !filter(tid)) {
-              continue;
-            }
-            const tx = pos.x[t] ?? 0;
-            const ty = pos.y[t] ?? 0;
-            const radius = tar.radius[t] ?? 0;
-            if (visible !== undefined && !isTargetVisible(ctx, visible, faction, tx, ty, radius)) {
-              continue;
-            }
-            const dx = tx - x;
-            const dy = ty - y;
-            const d = Math.sqrt(dx * dx + dy * dy) - radius;
-            if (minRange > 0 && d < minRange) {
-              continue;
-            }
-            const effMax =
-              baseRange +
-              (useElevation ? elevationRangeBonus(attackerH, heightAt(tx, ty), attackerDomain) : 0);
-            if (d <= effMax && (d < bestD || (d === bestD && (best === null || t < best)))) {
-              bestD = d;
-              best = tid;
-            }
-          }
+      forEachCandidate(st, x, y, maxSearchRadius, (t) => {
+        const tid = t as EntityId;
+        // Re-validate component membership before touching fields (ADR 0040):
+        // entities may be modified or despawned between phase rebuilds.
+        if (
+          t === excludeId ||
+          ctx.isPendingDespawn(tid) ||
+          !ctx.has(Health, tid) ||
+          !ctx.has(Targetable, tid) ||
+          !ctx.has(InWorld, tid) ||
+          !ctx.has(Faction, tid)
+        ) {
+          return;
         }
-      }
+        if (!ctx.isHostile(faction, (fac.id[t] ?? 0) as FactionId)) {
+          return;
+        }
+        const targetDomain = tar.domain[t] ?? DOMAIN_GROUND;
+        if ((mask & (1 << targetDomain)) === 0) {
+          return;
+        }
+        if (filter !== undefined && !filter(tid)) {
+          return;
+        }
+        const tx = pos.x[t] ?? 0;
+        const ty = pos.y[t] ?? 0;
+        const radius = tar.radius[t] ?? 0;
+        if (visible !== undefined && !isTargetVisible(ctx, visible, faction, tx, ty, radius)) {
+          return;
+        }
+        const dx = tx - x;
+        const dy = ty - y;
+        const d = Math.sqrt(dx * dx + dy * dy) - radius;
+        if (minRange > 0 && d < minRange) {
+          return;
+        }
+        const effMax =
+          baseRange +
+          (useElevation && targetDomain === DOMAIN_GROUND
+            ? elevationRangeBonus(attackerH, heightAt(tx, ty), attackerDomain, targetDomain)
+            : 0);
+        if (d <= effMax && (d < bestD || (d === bestD && (best === null || t < best)))) {
+          bestD = d;
+          best = tid;
+        }
+      });
       return best;
+    },
+    forEachHostileInRadius(ctx, faction, cx, cy, radius, targetDomains, visit) {
+      const st = stateOf(ctx);
+      if (st.bucketCount === 0) {
+        return;
+      }
+      const pos = ctx.read(Position);
+      const fac = ctx.read(Faction);
+      const tar = ctx.read(Targetable);
+      forEachCandidate(st, cx, cy, radius, (t) => {
+        const tid = t as EntityId;
+        if (
+          ctx.isPendingDespawn(tid) ||
+          !ctx.has(Health, tid) ||
+          !ctx.has(Targetable, tid) ||
+          !ctx.has(InWorld, tid) ||
+          !ctx.has(Faction, tid)
+        ) {
+          return;
+        }
+        if (!ctx.isHostile(faction, (fac.id[t] ?? 0) as FactionId)) {
+          return;
+        }
+        const targetDomain = tar.domain[t] ?? DOMAIN_GROUND;
+        if ((targetDomains & (1 << targetDomain)) === 0) {
+          return;
+        }
+        const dx = (pos.x[t] ?? 0) - cx;
+        const dy = (pos.y[t] ?? 0) - cy;
+        const dist = Math.sqrt(dx * dx + dy * dy) - (tar.radius[t] ?? 0);
+        if (dist <= radius) {
+          visit(tid, dist);
+        }
+      });
     },
   };
 }

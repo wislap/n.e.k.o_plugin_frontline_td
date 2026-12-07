@@ -2,57 +2,36 @@
 // table, and the dynamic blocker overlay (M3: buildings mark cells blocked;
 // passability stays terrain's public concept). All query methods are
 // allocation-free — this is the hot path for pathing and movement.
-import { floorDiv } from '../../../core/index';
 import type { Serializable } from '../../../core/index';
 import type { ResolvedSurface } from '../../../content/load';
 import {
-  CLEARANCE_HEAVY,
-  CLEARANCE_STANDARD,
-  type ClearanceTier,
-  heightStepPassable,
+  gridHeightAt,
+  gridInBounds,
+  gridIsRamp,
+  gridPassable,
+  gridSeparationLayer,
+  gridStaticPassable,
+  gridStepCost,
+  type MovementClassCapabilities,
+  type PassabilityGridData,
+  type PassabilityGridView,
 } from '../rules/index';
 import type { TerrainGrid } from '../content';
 
-export interface MovementClassCapabilities {
-  readonly ignoresBlockers: boolean;
-  readonly ignoresHeight: boolean;
-  readonly ignoresSurfaceSlow: boolean;
-  readonly layer: 'ground' | 'air';
-}
+export type { MovementClassCapabilities };
 
-export interface TerrainApi {
-  readonly width: number;
-  readonly height: number;
-  inBounds(x: number, y: number): boolean;
-  heightAt(x: number, y: number): number;
+export interface TerrainApi extends PassabilityGridView {
   // Surface registry index at the cell.
   surfaceAt(x: number, y: number): number;
   // Deposit cargo index on the cell's surface, -1 when none.
   depositAt(x: number, y: number): number;
-  // True on ramp cells (the only legal height transitions).
-  isRamp(x: number, y: number): boolean;
   ignoresBlockers(cls: number): boolean;
   ignoresHeight(cls: number): boolean;
-  separationLayer(cls: number): number;
-  passable(x: number, y: number, cls: number, tier?: ClearanceTier): boolean;
-  // Static passability ignoring the dynamic blocked overlay (placement
-  // rules distinguish 'terrain' from 'occupied').
-  staticPassable(x: number, y: number, cls: number, tier?: ClearanceTier): boolean;
-  // Integer step cost from (ax,ay) to (bx,by) for movement-class index cls;
-  // -1 when the step is not allowed.
-  stepCost(
-    ax: number,
-    ay: number,
-    bx: number,
-    by: number,
-    cls: number,
-    tier?: ClearanceTier,
-  ): number;
   speedBpAt(x: number, y: number, cls?: number): number;
-  // Dynamic blocker overlay: blocked cells are impassable for every class.
+  // Dynamic blocker overlay: blocked cells are impassable for classes without ignoresBlockers.
   blocked(x: number, y: number): boolean;
   setBlocked(cells: readonly { x: number; y: number }[], value: boolean): void;
-  // Wiring-time subscription (pathing registers invalidateCells); called
+  // Wiring-time subscription (pathing/logistics register invalidation hooks); called
   // synchronously from setBlocked with the cells that actually changed
   // and the value they were set to.
   onBlockedChange(
@@ -60,18 +39,12 @@ export interface TerrainApi {
   ): void;
 }
 
-// Module-facing serialization/mirror hooks for the overlay; the terrain
-// module persists it via builder.state and mirrors it into the blocked layer.
+// Module-facing serialization hooks for the overlay; the terrain module
+// persists it via builder.state without broadcasting it as a global layer.
 export interface TerrainBlockedStore {
   save(): Uint8Array;
   load(data: Serializable): void;
-  // True once after each setBlocked that changed the overlay (load does not
-  // set it: the layer is restored from the save itself).
-  takeDirty(): boolean;
 }
-
-const DIAGONAL_SCALE_NUM = 14;
-const DIAGONAL_SCALE_DEN = 10;
 
 function buildApi(
   grid: TerrainGrid,
@@ -81,157 +54,23 @@ function buildApi(
   const { width, height } = grid;
   const blockedCells = new Uint8Array(width * height);
   const listeners: ((cells: readonly { x: number; y: number }[], blocked: boolean) => void)[] = [];
-  let dirty = false;
-
-  function classCaps(cls: number): MovementClassCapabilities | undefined {
-    return classes[cls];
-  }
-
-  function clsIgnoresBlockers(cls: number): boolean {
-    return classCaps(cls)?.ignoresBlockers === true;
-  }
-
-  function clsIgnoresHeight(cls: number): boolean {
-    return classCaps(cls)?.ignoresHeight === true;
-  }
-
-  function clsIgnoresSurfaceSlow(cls: number): boolean {
-    return classCaps(cls)?.ignoresSurfaceSlow === true;
-  }
+  const data: PassabilityGridData = {
+    width,
+    height,
+    heights: grid.heights,
+    surfaces: grid.surfaces,
+    ramps: grid.ramps,
+    surfaceList: surfaces,
+    movementClasses: classes,
+    blocked: blockedCells,
+  };
 
   function idx(x: number, y: number): number {
     return y * width + x;
   }
 
   function inBounds(x: number, y: number): boolean {
-    return x >= 0 && y >= 0 && x < width && y < height;
-  }
-
-  function blockedAt(x: number, y: number): boolean {
-    return blockedCells[idx(x, y)] === 1;
-  }
-
-  function costAt(x: number, y: number, cls: number): number {
-    const surface = surfaces[grid.surfaces[idx(x, y)] ?? 0];
-    return surface?.costs[cls] ?? -1;
-  }
-
-  function staticEdgePassable(
-    ax: number,
-    ay: number,
-    bx: number,
-    by: number,
-    cls: number,
-  ): boolean {
-    if (costAt(ax, ay, cls) < 0 || costAt(bx, by, cls) < 0) {
-      return false;
-    }
-    if (clsIgnoresHeight(cls)) {
-      return true;
-    }
-    return heightStepPassable(
-      grid.heights[idx(ax, ay)] ?? 0,
-      grid.heights[idx(bx, by)] ?? 0,
-      grid.ramps[idx(ax, ay)] ?? 0,
-      grid.ramps[idx(bx, by)] ?? 0,
-    );
-  }
-
-  function edgePassable(ax: number, ay: number, bx: number, by: number, cls: number): boolean {
-    if (!clsIgnoresBlockers(cls) && (blockedAt(ax, ay) || blockedAt(bx, by))) {
-      return false;
-    }
-    return staticEdgePassable(ax, ay, bx, by, cls);
-  }
-
-  function passableHeavy(x: number, y: number, cls: number): boolean {
-    if (!inBounds(x, y) || !inBounds(x + 1, y + 1)) {
-      return false;
-    }
-    return (
-      edgePassable(x, y, x + 1, y, cls) &&
-      edgePassable(x, y, x, y + 1, cls) &&
-      edgePassable(x + 1, y, x + 1, y + 1, cls) &&
-      edgePassable(x, y + 1, x + 1, y + 1, cls)
-    );
-  }
-
-  function staticPassableHeavy(x: number, y: number, cls: number): boolean {
-    if (!inBounds(x, y) || !inBounds(x + 1, y + 1)) {
-      return false;
-    }
-    return (
-      staticEdgePassable(x, y, x + 1, y, cls) &&
-      staticEdgePassable(x, y, x, y + 1, cls) &&
-      staticEdgePassable(x + 1, y, x + 1, y + 1, cls) &&
-      staticEdgePassable(x, y + 1, x + 1, y + 1, cls)
-    );
-  }
-
-  function stepCost0(ax: number, ay: number, bx: number, by: number, cls: number): number {
-    if (ax === bx && ay === by) {
-      return -1;
-    }
-    const dx = Math.abs(bx - ax);
-    const dy = Math.abs(by - ay);
-    if (dx > 1 || dy > 1) {
-      return -1;
-    }
-    if (!inBounds(ax, ay) || !inBounds(bx, by)) {
-      return -1;
-    }
-    if (!edgePassable(ax, ay, bx, by, cls)) {
-      return -1;
-    }
-    const cost = costAt(bx, by, cls);
-    if (dx === 1 && dy === 1) {
-      // No corner cutting: all four orthogonal legs around the 2x2 quad must
-      // be passable so diagonal step cost and reachability are symmetric.
-      if (
-        !edgePassable(ax, ay, bx, ay, cls) ||
-        !edgePassable(ax, ay, ax, by, cls) ||
-        !edgePassable(bx, ay, bx, by, cls) ||
-        !edgePassable(ax, by, bx, by, cls)
-      ) {
-        return -1;
-      }
-      return floorDiv(cost * DIAGONAL_SCALE_NUM, DIAGONAL_SCALE_DEN);
-    }
-    return cost;
-  }
-
-  function stepCostHeavy(ax: number, ay: number, bx: number, by: number, cls: number): number {
-    if (ax === bx && ay === by) {
-      return -1;
-    }
-    const dx = Math.abs(bx - ax);
-    const dy = Math.abs(by - ay);
-    if (dx > 1 || dy > 1) {
-      return -1;
-    }
-    if (!passableHeavy(ax, ay, cls) || !passableHeavy(bx, by, cls)) {
-      return -1;
-    }
-    if (dx === 1 && dy === 1 && (!passableHeavy(bx, ay, cls) || !passableHeavy(ax, by, cls))) {
-      return -1;
-    }
-    const c00 = stepCost0(ax, ay, bx, by, cls);
-    if (c00 < 0) {
-      return -1;
-    }
-    const c10 = stepCost0(ax + 1, ay, bx + 1, by, cls);
-    if (c10 < 0) {
-      return -1;
-    }
-    const c01 = stepCost0(ax, ay + 1, bx, by + 1, cls);
-    if (c01 < 0) {
-      return -1;
-    }
-    const c11 = stepCost0(ax + 1, ay + 1, bx + 1, by + 1, cls);
-    if (c11 < 0) {
-      return -1;
-    }
-    return Math.max(c00, c10, c01, c11);
+    return gridInBounds(data, x, y);
   }
 
   const api: TerrainApi = {
@@ -240,56 +79,54 @@ function buildApi(
 
     inBounds,
     heightAt(x, y) {
-      return grid.heights[idx(x, y)] ?? 0;
+      return gridHeightAt(data, x, y);
     },
     surfaceAt(x, y) {
+      if (!inBounds(x, y)) {
+        return 0;
+      }
       return grid.surfaces[idx(x, y)] ?? 0;
     },
     depositAt(x, y) {
+      if (!inBounds(x, y)) {
+        return -1;
+      }
       const surface = surfaces[grid.surfaces[idx(x, y)] ?? 0];
       return surface?.deposit ?? -1;
     },
     isRamp(x, y) {
-      return inBounds(x, y) && (grid.ramps[idx(x, y)] ?? 0) !== 0;
+      return gridIsRamp(data, x, y);
     },
     ignoresBlockers(cls) {
-      return clsIgnoresBlockers(cls);
+      return classes[cls]?.ignoresBlockers === true;
     },
     ignoresHeight(cls) {
-      return clsIgnoresHeight(cls);
+      return classes[cls]?.ignoresHeight === true;
     },
     separationLayer(cls) {
-      return classCaps(cls)?.layer === 'air' ? 1 : 0;
+      return gridSeparationLayer(classes, cls);
     },
-    passable(x, y, cls, tier = CLEARANCE_STANDARD) {
-      if (tier === CLEARANCE_HEAVY) {
-        return passableHeavy(x, y, cls);
-      }
-      return (
-        inBounds(x, y) && (clsIgnoresBlockers(cls) || !blockedAt(x, y)) && costAt(x, y, cls) >= 0
-      );
+    passable(x, y, cls) {
+      return gridPassable(data, x, y, cls);
     },
-    staticPassable(x, y, cls, tier = CLEARANCE_STANDARD) {
-      if (tier === CLEARANCE_HEAVY) {
-        return staticPassableHeavy(x, y, cls);
-      }
-      return inBounds(x, y) && costAt(x, y, cls) >= 0;
+    staticPassable(x, y, cls) {
+      return gridStaticPassable(data, x, y, cls);
     },
-    stepCost(ax, ay, bx, by, cls, tier = CLEARANCE_STANDARD) {
-      if (tier === CLEARANCE_HEAVY) {
-        return stepCostHeavy(ax, ay, bx, by, cls);
-      }
-      return stepCost0(ax, ay, bx, by, cls);
+    stepCost(ax, ay, bx, by, cls) {
+      return gridStepCost(data, ax, ay, bx, by, cls);
     },
     speedBpAt(x, y, cls) {
-      if (cls !== undefined && clsIgnoresSurfaceSlow(cls)) {
+      if (!inBounds(x, y)) {
+        return 0;
+      }
+      if (cls !== undefined && classes[cls]?.ignoresSurfaceSlow === true) {
         return 10000;
       }
       const surface = surfaces[grid.surfaces[idx(x, y)] ?? 0];
       return surface?.speedBp ?? 0;
     },
     blocked(x, y) {
-      return inBounds(x, y) && blockedAt(x, y);
+      return inBounds(x, y) && blockedCells[idx(x, y)] === 1;
     },
     setBlocked(cells, value) {
       const changed: { x: number; y: number }[] = [];
@@ -307,7 +144,6 @@ function buildApi(
       if (changed.length === 0) {
         return;
       }
-      dirty = true;
       for (const listener of listeners) {
         listener(changed, value);
       }
@@ -321,17 +157,8 @@ function buildApi(
     save() {
       return blockedCells.slice();
     },
-    load(data) {
-      // Clear dirty too: the blocked layer is itself restored from the save,
-      // and reused modules from createSimulation/resolveSetup may still hold
-      // an unmirrored onStart dirty flag.
-      dirty = false;
-      blockedCells.set(data as Uint8Array);
-    },
-    takeDirty() {
-      const was = dirty;
-      dirty = false;
-      return was;
+    load(raw) {
+      blockedCells.set(raw as Uint8Array);
     },
   };
   return { api, store };
@@ -345,8 +172,8 @@ export function createTerrainApi(
   return buildApi(grid, surfaces, classes).api;
 }
 
-// The module variant additionally exposes the overlay's serialization/mirror
-// hooks; plain createTerrainApi callers get the same api without the store.
+// The module variant additionally exposes the overlay's serialization hooks;
+// plain createTerrainApi callers get the same api without the store.
 export function createTerrainApiWithStore(
   grid: TerrainGrid,
   surfaces: readonly ResolvedSurface[],

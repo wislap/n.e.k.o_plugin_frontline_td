@@ -6,9 +6,8 @@ import type { PathingApi } from '../../pathing/sim/index';
 import {
   clearanceAnchorCell,
   clearanceAnchorCenter,
-  clearanceFootprintSize,
+  separationCellKey,
   spiralOffsets,
-  type ClearanceTier,
 } from '../../terrain/rules/index';
 import type { TerrainApi } from '../../terrain/sim/index';
 
@@ -30,7 +29,6 @@ export interface FormationMemberInfo {
   radius: number;
   speed: number;
   cls: number;
-  tier: ClearanceTier;
   range: number;
 }
 
@@ -40,24 +38,14 @@ export function markFootprintCells(
   height: number,
   x: number,
   y: number,
-  tier: ClearanceTier,
+  layer = 0,
 ): void {
-  const ax = clearanceAnchorCell(x, tier);
-  const ay = clearanceAnchorCell(y, tier);
-  const size = clearanceFootprintSize(tier);
-  for (let dy = 0; dy < size; dy++) {
-    const cy = ay + dy;
-    if (cy < 0 || cy >= height) {
-      continue;
-    }
-    for (let dx = 0; dx < size; dx++) {
-      const cx = ax + dx;
-      if (cx < 0 || cx >= width) {
-        continue;
-      }
-      occupied.add(cy * width + cx);
-    }
+  const cx = clearanceAnchorCell(x);
+  const cy = clearanceAnchorCell(y);
+  if (cx < 0 || cx >= width || cy < 0 || cy >= height) {
+    return;
   }
+  occupied.add(separationCellKey(layer, cy * width + cx));
 }
 
 export function isFootprintFree(
@@ -65,19 +53,11 @@ export function isFootprintFree(
   width: number,
   x: number,
   y: number,
-  tier: ClearanceTier,
+  layer = 0,
 ): boolean {
-  const ax = clearanceAnchorCell(x, tier);
-  const ay = clearanceAnchorCell(y, tier);
-  const size = clearanceFootprintSize(tier);
-  for (let dy = 0; dy < size; dy++) {
-    for (let dx = 0; dx < size; dx++) {
-      if (occupied.has((ay + dy) * width + (ax + dx))) {
-        return false;
-      }
-    }
-  }
-  return true;
+  const cx = clearanceAnchorCell(x);
+  const cy = clearanceAnchorCell(y);
+  return !occupied.has(separationCellKey(layer, cy * width + cx));
 }
 
 export function projectFormationSlots(
@@ -100,14 +80,15 @@ export function projectFormationSlots(
   const ordered = sortFormationMembers(members);
 
   for (const m of ordered) {
+    const layer = terrain.separationLayer(m.cls);
     const off = offsets.get(m.handle) ?? { fwd: 0, right: 0 };
     const clsCenter = centerByCls?.get(m.cls);
     const baseCx = clsCenter?.x ?? centerX;
     const baseCy = clsCenter?.y ?? centerY;
     const px = baseCx + hx * off.fwd + rx * off.right;
     const py = baseCy + hy * off.fwd + ry * off.right;
-    const baseAx = Math.min(Math.max(0, clearanceAnchorCell(px, m.tier)), terrain.width - 1);
-    const baseAy = Math.min(Math.max(0, clearanceAnchorCell(py, m.tier)), terrain.height - 1);
+    const baseAx = clearanceAnchorCell(px, terrain.width);
+    const baseAy = clearanceAnchorCell(py, terrain.height);
 
     let chosen: { x: number; y: number } | null = null;
     let farChosen: { x: number; y: number } | null = null;
@@ -122,18 +103,18 @@ export function projectFormationSlots(
       }
       const ax = baseAx + dx;
       const ay = baseAy + dy;
-      if (!terrain.passable(ax, ay, m.cls, m.tier)) {
+      if (!terrain.passable(ax, ay, m.cls)) {
         continue;
       }
       if (checkNear && pathing.directionAt(memberGoalId, ax, ay) === null) {
         continue;
       }
-      const cx = clearanceAnchorCenter(ax, m.tier);
-      const cy = clearanceAnchorCenter(ay, m.tier);
+      const cx = clearanceAnchorCenter(ax);
+      const cy = clearanceAnchorCenter(ay);
       if (fallback === null) {
         fallback = { x: cx, y: cy };
       }
-      if (!isFootprintFree(usedCells, terrain.width, cx, cy, m.tier)) {
+      if (!isFootprintFree(usedCells, terrain.width, cx, cy, layer)) {
         continue;
       }
       if (checkNear) {
@@ -159,7 +140,7 @@ export function projectFormationSlots(
         x: Math.min(Math.max(0.5, baseCx), terrain.width - 0.5),
         y: Math.min(Math.max(0.5, baseCy), terrain.height - 0.5),
       };
-    markFootprintCells(usedCells, terrain.width, terrain.height, slot.x, slot.y, m.tier);
+    markFootprintCells(usedCells, terrain.width, terrain.height, slot.x, slot.y, layer);
     result.set(m.handle, slot);
   }
 
@@ -185,8 +166,9 @@ const SURROUND_ARC_FAN: readonly (readonly [number, number])[] = [
 ];
 
 // Project engaging non-shooting members onto a curved firing arc around a
-// hostile at (hx, hy) outside already-occupied front-rank cells, then uncross
-// same-tier pairs via 2-opt so flanks glide smoothly to the nearest wing.
+// hostile at (hx, hy) outside already-occupied front-rank cells (isolated by
+// separationLayer), then uncross same-class pairs via 2-opt so flanks glide
+// smoothly to the nearest wing.
 export function projectSurroundArcSlots(
   terrain: TerrainApi,
   pathing: PathingApi | null,
@@ -227,6 +209,7 @@ export function projectSurroundArcSlots(
   const slots: { x: number; y: number }[] = [];
 
   for (const m of ordered) {
+    const layer = terrain.separationLayer(m.cls);
     const memberGoalId =
       goalId === null ? null : typeof goalId === 'number' ? goalId : (goalId.get(m.cls) ?? null);
     const checkNear = memberGoalId !== null && pathing !== null;
@@ -243,17 +226,17 @@ export function projectSurroundArcSlots(
       for (const [cAng, sAng] of SURROUND_ARC_FAN) {
         const wx = hx + rad * (ux * cAng + rx * sAng);
         const wy = hy + rad * (uy * cAng + ry * sAng);
-        const ax = clearanceAnchorCell(wx, m.tier);
-        const ay = clearanceAnchorCell(wy, m.tier);
-        if (!terrain.inBounds(ax, ay) || !terrain.passable(ax, ay, m.cls, m.tier)) {
+        const ax = clearanceAnchorCell(wx);
+        const ay = clearanceAnchorCell(wy);
+        if (!terrain.inBounds(ax, ay) || !terrain.passable(ax, ay, m.cls)) {
           continue;
         }
         if (checkNear && pathing.directionAt(memberGoalId, ax, ay) === null) {
           continue;
         }
-        const cx = clearanceAnchorCenter(ax, m.tier);
-        const cy = clearanceAnchorCenter(ay, m.tier);
-        if (!isFootprintFree(usedCells, terrain.width, cx, cy, m.tier)) {
+        const cx = clearanceAnchorCenter(ax);
+        const cy = clearanceAnchorCenter(ay);
+        if (!isFootprintFree(usedCells, terrain.width, cx, cy, layer)) {
           continue;
         }
         if (checkNear) {
@@ -270,7 +253,7 @@ export function projectSurroundArcSlots(
       }
     }
     const chosen = picked ?? fallbackMap.get(m.handle) ?? { x: hx, y: hy };
-    markFootprintCells(usedCells, terrain.width, terrain.height, chosen.x, chosen.y, m.tier);
+    markFootprintCells(usedCells, terrain.width, terrain.height, chosen.x, chosen.y, layer);
     slots.push(chosen);
   }
 
@@ -289,7 +272,6 @@ export function projectSurroundArcSlots(
         if (
           mj === undefined ||
           sj === undefined ||
-          mi.tier !== mj.tier ||
           mi.cls !== mj.cls ||
           Math.abs(mi.range - mj.range) > 1.5
         ) {

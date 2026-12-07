@@ -10,7 +10,6 @@ import { Structure } from '../../construction/sim/index';
 import { createLogisticsModule } from '../../logistics/sim/index';
 import { createPathingModule } from '../../pathing/sim/index';
 import type { PathingApi } from '../../pathing/sim/index';
-import { CLEARANCE_STANDARD } from '../../terrain/rules/index';
 import { createTerrainApi } from '../../terrain/sim/index';
 import { retargetStructure, traceRoute } from './routing';
 import { DEPOT, F2, structureInit } from './test-world';
@@ -139,7 +138,6 @@ describe('retargetStructure', () => {
                 0,
                 0.5,
                 6.5,
-                CLEARANCE_STANDARD,
               );
             }
           },

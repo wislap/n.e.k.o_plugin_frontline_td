@@ -10,7 +10,7 @@ import {
   structureParts as combatStructureParts,
   Weapon,
 } from '../../combat/sim/index';
-import { createConstructionModule } from '../../construction/sim/index';
+import { createConstructionModule, Structure } from '../../construction/sim/index';
 import type { StructurePartsFn } from '../../construction/sim/index';
 import { StructuresChannel } from '../../construction/protocol';
 import type { ConstructionStructures } from '../../construction/protocol';
@@ -22,7 +22,7 @@ import {
 import { createMovementModule } from '../../movement/sim/index';
 import { createPathingModule } from '../../pathing/sim/index';
 import { createTerrainModule } from '../../terrain/sim/index';
-import { VisionRange } from '../protocol';
+import { VisionMemoryChannel, VisionRange, type VisionMemory } from '../protocol';
 import { createVisionModule, structureVisionParts, VisionLayer } from './index';
 import { Vision } from './components';
 import {
@@ -542,5 +542,196 @@ describe('VisionRange stat scaling', () => {
     const layer = sim.snapshot(F1).layers[`${VisionLayer.id}#${Number(F1)}`] ?? [];
     expect(layer[21 * W + 23]).toBe(2); // dx = 2 visible
     expect(layer[21 * W + 24]).toBe(0); // dx = 3 strictly capped despite +2 height & +3 buff
+  });
+});
+
+describe('vision Tick-0 initialization and multi-sim isolation', () => {
+  it('materializes sight discs, omniscient layers, and landmark memory on the Tick-0 pre-step snapshot', () => {
+    const w = makeWorld({
+      omniscient: new Set([2]),
+      starts: [
+        robotStart(1, 4, 4),
+        { faction: F2, structures: [{ kind: HIVE.index, x: 30, y: 30 }] },
+      ],
+    });
+    // Before ANY sim.step(): F1 already sees around its starting robot,
+    // F2 (omniscient) already has full layer=2, and F1 already has F2's hive landmark in memory.
+    const f1Layer = w.layer(F1);
+    expect(f1Layer[4 * W + 4]).toBe(2);
+    expect(f1Layer[39 * W + 39]).toBe(0);
+    const f2Layer = w.layer(F2);
+    expect(f2Layer[0]).toBe(2);
+    expect(f2Layer[39 * W + 39]).toBe(2);
+    expect(structureKinds(w.memory(F1), HIVE.index)).toBe(1);
+  });
+
+  it('exposes Tick-0 starting vision during orders phase before capture_fog runs', () => {
+    const db = loadContent();
+    const grid = {
+      width: W,
+      height: W,
+      heights: new Uint8Array(W * W),
+      surfaces: new Uint16Array(W * W),
+      ramps: new Uint8Array(W * W),
+    };
+    const surfaces: ResolvedSurface[] = [
+      {
+        id: contentId('a:g'),
+        index: 0,
+        costs: db.movementClasses.list.map(() => 10),
+        speedBp: 10000,
+        color: '#000000',
+      },
+    ];
+    const terrain = createTerrainModule(grid, surfaces, db.movementClasses.list);
+    const vision = createVisionModule(db, grid);
+    let tick0Visible = false;
+    const probeMod: SimModule = {
+      id: 'frontline_td:test.tick0_orders_vision',
+      install(builder) {
+        builder.onStart((ctx) => {
+          ctx.spawn([[Faction, { id: F1 }], [InWorld], [Vision, { radius: 6, x: 10.5, y: 10.5 }]]);
+        });
+        builder.system({
+          id: 'frontline_td:test.tick0_orders_vision.check',
+          phase: 'orders',
+          run(ctx) {
+            if (ctx.tick === 0) {
+              tick0Visible = vision.api.visible(ctx, F1, 13, 10);
+            }
+          },
+        });
+      },
+    };
+    const sim = createSimulation(
+      {
+        seed: 3,
+        factions: [{ id: F1 }, { id: F2 }],
+        relations: [{ a: F1, b: F2, relation: 'hostile' }],
+        grid: { width: W, height: W },
+        rngStreams: [],
+        controllers: [],
+      },
+      [terrain.module, probeMod, vision.module],
+    );
+    sim.step();
+    expect(tick0Visible).toBe(true);
+  });
+
+  it('isolates memory, seeded, and rememberedOccupied across concurrent simulations sharing the same modules[]', () => {
+    const db = loadContent();
+    const grid = {
+      width: W,
+      height: W,
+      heights: new Uint8Array(W * W),
+      surfaces: new Uint16Array(W * W),
+      ramps: new Uint8Array(W * W),
+    };
+    const vision = createVisionModule(db, grid);
+    const scenarioMod: SimModule = {
+      id: 'frontline_td:test.shared_vision_scenario',
+      install(builder) {
+        builder.ownComponent(Structure);
+        builder.onStart((ctx) => {
+          ctx.spawn([[Faction, { id: F1 }], [InWorld], [Vision, { radius: 8, x: 25.5, y: 30.5 }]]);
+          // Visible F2 depot at (30,30) + out-of-sight F2 hive landmark at (4,4).
+          ctx.spawn([
+            [Faction, { id: F2 }],
+            [InWorld],
+            [Structure, { kind: DEPOT.index, x: 30, y: 30 }],
+          ]);
+          ctx.spawn([
+            [Faction, { id: F2 }],
+            [InWorld],
+            [Structure, { kind: HIVE.index, x: 4, y: 4 }],
+          ]);
+        });
+        builder.system({
+          id: 'frontline_td:test.shared_vision_scenario.mutate',
+          phase: 'cleanup',
+          run(ctx) {
+            if (ctx.tick === 3) {
+              // Mid-match depot appears inside F1 sight so tick-5 recompute records it into memory.
+              ctx.spawn([
+                [Faction, { id: F2 }],
+                [InWorld],
+                [Structure, { kind: DEPOT.index, x: 22, y: 30 }],
+              ]);
+            }
+            if (ctx.tick === 7) {
+              for (const id of ctx.query([Vision, Faction, InWorld])) {
+                const h = ctx.handleOf(id as never);
+                if (h !== null) {
+                  ctx.despawn(h);
+                }
+              }
+            }
+          },
+        });
+        builder.probe('frontline_td:test.mem_mid_depot', (ctx) =>
+          vision.api.rememberedOccupied(ctx, F1, 22, 30) ? 1 : 0,
+        );
+        builder.probe('frontline_td:test.mem_hive', (ctx) =>
+          vision.api.rememberedOccupied(ctx, F1, 4, 4) ? 1 : 0,
+        );
+      },
+    };
+    const sharedModules: SimModule[] = [scenarioMod, vision.module];
+    const config = {
+      seed: 11,
+      factions: [{ id: F1 }, { id: F2 }],
+      relations: [{ a: F1, b: F2, relation: 'hostile' as const }],
+      grid: { width: W, height: W },
+      rngStreams: [],
+      controllers: [],
+    };
+
+    // sim1 saves at tick 0 (mid-match depot does not exist yet), then advances past tick 10
+    // so mid-match depot spawns (tick 3), is seen (tick 5), and enters memory when scout dies (tick 7 -> 10).
+    const sim1 = createSimulation(config, sharedModules);
+    const savedAt0 = sim1.serialize();
+    for (let t = 0; t < 11; t++) {
+      sim1.step();
+    }
+    const sim1MemBeforeRestore = sim1.snapshot(F1).channels[VisionMemoryChannel.id] as VisionMemory;
+    expect(structureKinds(sim1MemBeforeRestore, DEPOT.index)).toBe(2);
+    expect(structureKinds(sim1MemBeforeRestore, HIVE.index)).toBe(1);
+    expect(sim1.probes()['frontline_td:test.mem_mid_depot']).toBe(1);
+
+    // Restore sim2 from savedAt0 using the EXACT SAME sharedModules[].
+    // sim2.load() must NOT clear or overwrite sim1's memory!
+    const sim2 = restoreSimulation(config, sharedModules, savedAt0);
+    const sim1MemAfterRestore = sim1.snapshot(F1).channels[VisionMemoryChannel.id] as VisionMemory;
+    expect(structureKinds(sim1MemAfterRestore, DEPOT.index)).toBe(2);
+    expect(structureKinds(sim1MemAfterRestore, HIVE.index)).toBe(1);
+    expect(sim1.probes()['frontline_td:test.mem_mid_depot']).toBe(1);
+
+    // sim2 at tick 0 has NOT seen the mid-match depot, only the hive landmark in memory.
+    const sim2MemAt0 = sim2.snapshot(F1).channels[VisionMemoryChannel.id] as VisionMemory;
+    expect(structureKinds(sim2MemAt0, DEPOT.index)).toBe(0);
+    expect(structureKinds(sim2MemAt0, HIVE.index)).toBe(1);
+    expect(sim2.probes()['frontline_td:test.mem_mid_depot']).toBe(0);
+    expect(sim2.probes()['frontline_td:test.mem_hive']).toBe(1);
+
+    // Creating a fresh sim3 reusing sharedModules[] starts unseeded and cleanly seeds landmarks
+    // without inheriting sim1's mid-match depot.
+    const sim3 = createSimulation(config, sharedModules);
+    const sim3Mem = sim3.snapshot(F1).channels[VisionMemoryChannel.id] as VisionMemory;
+    expect(structureKinds(sim3Mem, HIVE.index)).toBe(1);
+    expect(structureKinds(sim3Mem, DEPOT.index)).toBe(0);
+    expect(sim3.probes()['frontline_td:test.mem_mid_depot']).toBe(0);
+    expect(sim3.probes()['frontline_td:test.mem_hive']).toBe(1);
+    // sim1 still intact!
+    expect(sim1.probes()['frontline_td:test.mem_mid_depot']).toBe(1);
+
+    // Back-to-back restoreSimulation() calls sharing sharedModules[]: before ANY
+    // snapshot() or step() runs on either restored instance, rememberedOccupied
+    // must immediately read each instance's exact restored memory with zero leakage.
+    const savedAt11 = sim1.serialize();
+    const r1 = restoreSimulation(config, sharedModules, savedAt11);
+    const r2 = restoreSimulation(config, sharedModules, savedAt0);
+    expect(r1.probes()['frontline_td:test.mem_mid_depot']).toBe(1);
+    expect(r2.probes()['frontline_td:test.mem_mid_depot']).toBe(0);
+    expect(r2.probes()['frontline_td:test.mem_hive']).toBe(1);
   });
 });

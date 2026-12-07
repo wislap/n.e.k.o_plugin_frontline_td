@@ -36,8 +36,9 @@ export interface WorkerHandlerOptions {
   resolve: ResolveFn;
   now: () => number;
   // Optional lifecycle callback fired when the handler transitions between
-  // active (live host needing pump) and idle (host === null or crashed),
-  // letting the worker entry point clear its 16 ms timer while idle.
+  // active (running host needing pump) and idle (host === null, crashed,
+  // paused, or match ended), letting the worker entry point clear its 16 ms
+  // timer while idle.
   onActiveChange?: (active: boolean) => void;
 }
 
@@ -71,6 +72,22 @@ export function createWorkerHandler(options: WorkerHandlerOptions): {
     }
     active = next;
     onActiveChange?.(next);
+  }
+
+  function isHostIdle(h: SimHost): boolean {
+    return h.paused || h.ended;
+  }
+
+  function syncActive(): void {
+    setActive(host !== null && !crashed && !isHostIdle(host));
+  }
+
+  function postStats(nowMs: number): void {
+    if (host === null) {
+      return;
+    }
+    lastStatsPost = nowMs;
+    post({ kind: 'stats', sessionId: activeSessionId, stats: host.stats(nowMs) });
   }
 
   function postError(
@@ -142,7 +159,13 @@ export function createWorkerHandler(options: WorkerHandlerOptions): {
       {
         kind: 'snapshot',
         sessionId: activeSessionId,
-        snapshot: { ...snapshot, layers, channels, events },
+        snapshot: {
+          ...snapshot,
+          layers,
+          changedLayers: Object.keys(layers).sort(),
+          channels,
+          events,
+        },
         inspection: host.inspect(inspectHandle),
       },
       transfer,
@@ -219,11 +242,13 @@ export function createWorkerHandler(options: WorkerHandlerOptions): {
       firstSnapshotPosted = false;
       lastPostedModEpoch = null;
       lastPostedUnlockEpoch = null;
-      setActive(true);
-      // Emit tick-0 snapshot unconditionally so pausing immediately after
-      // deploy/restart (or launching an already-ended sim) still delivers
-      // initial world state and enables inspect queries.
+      // Emit tick-0 snapshot and initial stats unconditionally so pausing
+      // immediately after deploy/restart (or launching an already-ended sim)
+      // delivers initial world state, enables inspect queries, and avoids a
+      // 250 ms stats === null startup window.
       postSnapshot();
+      postStats(now());
+      syncActive();
     } catch (error) {
       // Content/setup failures (bad map id, missing content) must reach
       // the main thread as an error message, not an uncaught throw.
@@ -291,10 +316,15 @@ export function createWorkerHandler(options: WorkerHandlerOptions): {
             return;
           }
           try {
+            const wasPaused = host.paused;
             host.setSpeedIndex(message.index, message.speedSeq);
             const nowMs = now();
-            lastStatsPost = nowMs;
-            post({ kind: 'stats', sessionId: activeSessionId, stats: host.stats(nowMs) });
+            if (wasPaused && !host.paused && !host.ended) {
+              // Anchor clock baseline at unpause so paused duration never counts as catch-up.
+              host.advance(nowMs);
+            }
+            postStats(nowMs);
+            syncActive();
           } catch (error) {
             postError(error instanceof Error ? error.message : String(error));
           }
@@ -307,10 +337,14 @@ export function createWorkerHandler(options: WorkerHandlerOptions): {
             return;
           }
           try {
+            const wasPaused = host.paused;
             host.togglePause(message.speedSeq);
             const nowMs = now();
-            lastStatsPost = nowMs;
-            post({ kind: 'stats', sessionId: activeSessionId, stats: host.stats(nowMs) });
+            if (wasPaused && !host.paused && !host.ended) {
+              host.advance(nowMs);
+            }
+            postStats(nowMs);
+            syncActive();
           } catch (error) {
             postError(error instanceof Error ? error.message : String(error));
           }
@@ -334,7 +368,7 @@ export function createWorkerHandler(options: WorkerHandlerOptions): {
     },
 
     pump(): void {
-      if (host === null || crashed) {
+      if (host === null || crashed || isHostIdle(host)) {
         return;
       }
       try {
@@ -342,16 +376,19 @@ export function createWorkerHandler(options: WorkerHandlerOptions): {
         if (ran > 0) {
           postSnapshot();
         }
+        const nowMs = now();
+        if (host.ended) {
+          postStats(nowMs);
+          syncActive();
+          return;
+        }
+        if (nowMs - lastStatsPost >= STATS_INTERVAL_MS) {
+          postStats(nowMs);
+        }
       } catch (error) {
         crashed = true;
         setActive(false);
         postError(error instanceof Error ? error.message : String(error));
-        return;
-      }
-      const nowMs = now();
-      if (nowMs - lastStatsPost >= STATS_INTERVAL_MS) {
-        lastStatsPost = nowMs;
-        post({ kind: 'stats', sessionId: activeSessionId, stats: host.stats(nowMs) });
       }
     },
   };

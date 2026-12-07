@@ -1,6 +1,5 @@
 // Resumable upwind Eikonal solver with pooled Dial ring bucket queues and
 // pooled GoalFields (ADR 0055). All arithmetic is integer/Math.sqrt only.
-import { CLEARANCE_STANDARD, type ClearanceTier } from '../../terrain/rules/index';
 import type { TerrainApi } from '../../terrain/sim/index';
 import { UNREACHABLE } from './dijkstra';
 import {
@@ -27,7 +26,6 @@ const RING_SLACK = 128;
 const DIAG_FALLBACK_FRACTION = 10 / 14;
 const INF = UNREACHABLE;
 const SCALE = COST_SCALE;
-const STD_TIER = CLEARANCE_STANDARD;
 
 interface FrontierQueue {
   ringSize: number;
@@ -44,7 +42,6 @@ export interface GoalField {
   gx: number;
   gy: number;
   cls: number;
-  tier: ClearanceTier;
   u: Int32Array;
   state: Uint8Array;
   dirPacked: Uint8Array;
@@ -186,7 +183,6 @@ export function acquireGoalField(
   gx: number,
   gy: number,
   cls: number,
-  tier: ClearanceTier,
 ): GoalField {
   const size = slotCache.size;
   let field = pools.fields.pop();
@@ -195,7 +191,6 @@ export function acquireGoalField(
       gx,
       gy,
       cls,
-      tier,
       u: new Int32Array(size),
       state: new Uint8Array(size),
       dirPacked: new Uint8Array(size),
@@ -213,7 +208,6 @@ export function acquireGoalField(
     field.gx = gx;
     field.gy = gy;
     field.cls = cls;
-    field.tier = tier;
   }
   field.state.fill(0, 0, size);
   field.dirPacked.fill(0, 0, size);
@@ -259,9 +253,8 @@ export function expandUntil(
     field.exhausted = true;
     return;
   }
-  const { width, height, size, baked, dirMask, enterCost, cls, tier } = slotCache;
+  const { width, height, size, baked, dirMask, enterCost, cls } = slotCache;
   const { u, state, gx, gy } = field;
-  const isStd = tier === STD_TIER;
   let head = queue.head;
   let tail = queue.tail;
   const prev = queue.prev;
@@ -315,7 +308,7 @@ export function expandUntil(
         if (nx < 0 || nx >= width || ny < 0 || ny >= height) {
           continue;
         }
-        const stepInto = terrain.stepCost(nx, ny, gx, gy, cls, tier);
+        const stepInto = terrain.stepCost(nx, ny, gx, gy, cls);
         if (stepInto < 0) {
           continue;
         }
@@ -331,8 +324,8 @@ export function expandUntil(
         if (d < 4) {
           cand = stepInto * SCALE;
         } else {
-          const cOrtho1 = terrain.stepCost(nx, gy, gx, gy, cls, tier);
-          const cOrtho2 = terrain.stepCost(gx, ny, gx, gy, cls, tier);
+          const cOrtho1 = terrain.stepCost(nx, gy, gx, gy, cls);
+          const cOrtho2 = terrain.stepCost(gx, ny, gx, gy, cls);
           const wDiagBase =
             cOrtho1 >= 0 && cOrtho2 >= 0
               ? Math.max(cOrtho1, cOrtho2)
@@ -398,22 +391,13 @@ export function expandUntil(
           continue;
         }
 
-        let nx = 0;
-        let ny = 0;
-        if (!isStd) {
-          nx = ni % width;
-          ny = (ni - nx) / width;
-        }
-
         let ux = INF;
         let wx = 0;
         let xDir = 0;
         let bestXTotal = INF;
         if ((nMask & DIR_W) !== 0 && (state[ni - 1] as number) === 2) {
           const a = ni - 1;
-          const st = isStd
-            ? (enterCost[a] as number)
-            : terrain.stepCost(nx, ny, nx - 1, ny, cls, tier) * SCALE;
+          const st = enterCost[a] as number;
           const ua = u[a] as number;
           const tot = ua + st;
           if (tot < bestXTotal) {
@@ -425,9 +409,7 @@ export function expandUntil(
         }
         if ((nMask & DIR_E) !== 0 && (state[ni + 1] as number) === 2) {
           const a = ni + 1;
-          const st = isStd
-            ? (enterCost[a] as number)
-            : terrain.stepCost(nx, ny, nx + 1, ny, cls, tier) * SCALE;
+          const st = enterCost[a] as number;
           const ua = u[a] as number;
           const tot = ua + st;
           if (tot < bestXTotal) {
@@ -444,9 +426,7 @@ export function expandUntil(
         let bestYTotal = INF;
         if ((nMask & DIR_N) !== 0 && (state[ni - width] as number) === 2) {
           const a = ni - width;
-          const st = isStd
-            ? (enterCost[a] as number)
-            : terrain.stepCost(nx, ny, nx, ny - 1, cls, tier) * SCALE;
+          const st = enterCost[a] as number;
           const ua = u[a] as number;
           const tot = ua + st;
           if (tot < bestYTotal) {
@@ -458,9 +438,7 @@ export function expandUntil(
         }
         if ((nMask & DIR_S) !== 0 && (state[ni + width] as number) === 2) {
           const a = ni + width;
-          const st = isStd
-            ? (enterCost[a] as number)
-            : terrain.stepCost(nx, ny, nx, ny + 1, cls, tier) * SCALE;
+          const st = enterCost[a] as number;
           const ua = u[a] as number;
           const tot = ua + st;
           if (tot < bestYTotal) {

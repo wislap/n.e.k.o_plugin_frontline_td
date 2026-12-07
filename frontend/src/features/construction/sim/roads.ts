@@ -8,6 +8,7 @@ import type { EntityHandle, EntityId, FactionId } from '../../../core/index';
 import { MILLI, floorDiv } from '../../../core/index';
 import type { SimBuilder, SystemContext } from '../../../kernel/index';
 import { Faction, InWorld, SubjectTags, UnderConstruction } from '../../../kernel/index';
+import { MAX_CARGO_MILLI } from '../../logistics/protocol';
 import { Position } from '../../movement/sim/index';
 import {
   BuildCost,
@@ -63,7 +64,8 @@ function spawnRoadSegment(
   const mid = cells[cells.length >> 1] ?? 0;
   const faction = p.faction as FactionId;
   const totalTicks = Math.max(1, cells.length * (lvl.ticksPerCell ?? 1));
-  const total = Math.min(2_000_000_000, totalTicks * MILLI);
+  const total = Math.min(MAX_CARGO_MILLI, totalTicks * MILLI);
+  const maxCargoBig = BigInt(MAX_CARGO_MILLI);
   const costBp = ctx.factionStat(faction, BuildCost, 10000, ROAD_SEGMENT_TAGS);
   const desc: RoadSegmentDesc = {
     level: p.level,
@@ -73,7 +75,7 @@ function spawnRoadSegment(
     cost: (lvl.cost ?? [])
       .map((c) => {
         const raw = (BigInt(c.milli) * BigInt(cells.length) * BigInt(costBp)) / 10000n;
-        const milli = Number(raw <= 0n ? 0n : raw >= 2_000_000_000n ? 2_000_000_000n : raw);
+        const milli = Number(raw <= 0n ? 0n : raw >= maxCargoBig ? maxCargoBig : raw);
         return { cargo: c.cargo, milli };
       })
       .filter((c) => c.milli > 0),

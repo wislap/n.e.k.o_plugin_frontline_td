@@ -8,7 +8,9 @@ import {
   FactionUnlocksChannel,
   s,
 } from '../core/index';
+import { createBuilder } from './builder';
 import { defineComponent } from './components';
+import { createInternals } from './internals';
 import { defineGridLayer } from './layers';
 import { createSimulation } from './simulation';
 import { Faction } from './contracts';
@@ -229,5 +231,17 @@ describe('ownComponent', () => {
       },
     };
     expect(() => createSimulation(baseConfig(), [a, c])).toThrow(/owned by/);
+  });
+
+  it('failed claimWriter on an owner conflict does not pollute writers registry', () => {
+    const internals = createInternals(baseConfig());
+    const builderA = createBuilder(internals, 'frontline_td:mf.owner_a');
+    const builderB = createBuilder(internals, 'frontline_td:mf.owner_b');
+    builderA.ownComponent(Owned);
+    expect(() => builderB.claimWriter(Owned)).toThrow(/owned by/);
+    expect(internals.writers.has(Owned)).toBe(false);
+    // The real owner can still claim writer cleanly afterwards.
+    const writer = builderA.claimWriter(Owned);
+    expect(writer.ownerId).toBe('frontline_td:mf.owner_a');
   });
 });

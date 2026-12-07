@@ -5,7 +5,7 @@ import type { ContentDb } from '../../../content/index';
 import type { EntityId } from '../../../core/index';
 import type { ComponentWriter, GridLayerWriter, SystemContext } from '../../../kernel/index';
 import type { TerrainApi } from '../../terrain/sim/index';
-import type { BurstFlowLedger, ProducerFlowFn } from './flow-rates';
+import type { ProducerFlowFn } from './flow-rates';
 import type { CargoFields, ModWriter, TagWriter } from './slots';
 import type { FactionTopo } from './topology';
 
@@ -48,7 +48,6 @@ export interface LogisticsEnv {
   healthBp: (ctx: SystemContext, id: EntityId) => number;
   hasWeapon: (ctx: SystemContext, id: EntityId) => boolean;
   producerFlow: ProducerFlowFn;
-  burstLedgers: Map<number, BurstFlowLedger>;
   cargoW: ComponentWriter<CargoFields>;
   siteW: ComponentWriter<{ kind: 'u16'; converted: 'u8' }>;
   lowW: ModWriter;
@@ -56,10 +55,8 @@ export interface LogisticsEnv {
   powerOutW: ModWriter;
   powerOfflineW: TagWriter;
   layerW: GridLayerWriter;
-  // Derived topology per faction (never serialized).
-  topos: Map<number, FactionTopo>;
-  // Node entity handles behind each faction's topology (change detection; generational).
-  topoNodeHandles: Map<number, number[]>;
+  // Cycle-aligned topology for a faction (never serialized).
+  cycleTopo(faction: number): FactionTopo | undefined;
   // Pure in-memory post-restore hydration for views/queries before the next cycle.
   ensureToposHydrated(ctx: SystemContext): void;
   // Pure read-only up-to-date topology for mid-cycle queries without perturbing cycle state.
@@ -67,6 +64,8 @@ export interface LogisticsEnv {
   // Per-tick ServiceLayer sync when live operational nodes change mid-cycle.
   syncServiceLayer(ctx: SystemContext): void;
   stateOf(faction: number): FactionState;
+  // Pure read-only faction state lookup (never mutates the serialized map).
+  peekState(faction: number): FactionState;
   attachOf(
     ctx: SystemContext,
     topo: FactionTopo,

@@ -20,6 +20,20 @@ export interface ComponentRef<F extends FieldMap = FieldMap> {
 // ref was touched in the new process (ADR 0022 ids are stable).
 export const COMPONENT_REGISTRY = new Map<string, ComponentRef>();
 
+function sameFields(a: FieldMap, b: FieldMap): boolean {
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  if (keysA.length !== keysB.length) {
+    return false;
+  }
+  for (const key of keysA) {
+    if (!Object.hasOwn(b, key) || a[key] !== b[key]) {
+      return false;
+    }
+  }
+  return true;
+}
+
 // Components are static, module-level constants. The ref doubles as the
 // bitecs component term used for membership masks and queries; field values
 // live in kernel-owned SoA storage, never inside bitecs.
@@ -28,8 +42,11 @@ export function defineComponent<F extends FieldMap>(id: string, fields: F): Comp
     throw new Error(`invalid component id '${id}'`);
   }
   const existing = COMPONENT_REGISTRY.get(id);
-  if (existing !== undefined && JSON.stringify(existing.fields) !== JSON.stringify(fields)) {
-    throw new Error(`component id '${id}' already defined with different fields`);
+  if (existing !== undefined) {
+    if (!sameFields(existing.fields, fields)) {
+      throw new Error(`component id '${id}' already defined with different fields`);
+    }
+    return existing as ComponentRef<F>;
   }
   const ref: ComponentRef<F> = { id, fields };
   COMPONENT_REGISTRY.set(id, ref);

@@ -21,7 +21,7 @@ import {
 import {
   INF,
   effectiveVehicles,
-  firstBrokePayer,
+  firstBlockedPayer,
   fullTree,
   qMax,
   travelCost,
@@ -85,15 +85,27 @@ function applySlotRates(ctx: SystemContext, store: CargoView, faction: number, t
         baseRate < 0 ? -ctx.stat(SupplyUpkeep, id as EntityId, Math.abs(baseRate)) : baseRate;
       const next = Math.min(cap, Math.max(0, amt + rate));
       sset(store, 'amt', i, id, next);
-      // since = first drop below full, encoded tick + 1 (0 = none).
-      if (amt >= cap && next < cap) {
-        sset(store, 'since', i, id, tick + 1);
-      } else if (next >= cap) {
-        sset(store, 'since', i, id, 0);
+      const isExport = (sget(store, 'flags', i, id) & SLOT_EXPORT) !== 0;
+      if (isExport) {
+        // Export slot: since = first transition from empty to non-empty, encoded tick + 1.
+        if (amt <= 0 && next > 0) {
+          sset(store, 'since', i, id, tick + 1);
+        } else if (next <= 0) {
+          sset(store, 'since', i, id, 0);
+        }
+      } else {
+        // Demand slot: since = first drop below full, encoded tick + 1 (0 = none).
+        if (amt >= cap && next < cap) {
+          sset(store, 'since', i, id, tick + 1);
+        } else if (next >= cap) {
+          sset(store, 'since', i, id, 0);
+        }
       }
     }
   }
 }
+
+const MAX_SAFE_BIG = BigInt(Number.MAX_SAFE_INTEGER);
 
 // Per-link, per-endpoint-payer intercepted volume caps:
 // capBySide[i * 2 + 0] = cap when link.a pays, capBySide[i * 2 + 1] = cap when link.b pays.
@@ -111,12 +123,13 @@ function linkSideCaps(
     if (l === undefined) {
       continue;
     }
-    const factor = Math.max(0, 10000 - (red[i] ?? 0));
-    out[i * 2] = floorDiv(qMax(fullB[l.a] ?? 0, l.cost, nodeLoads[l.a] ?? 1, l.m) * factor, 10000);
-    out[i * 2 + 1] = floorDiv(
-      qMax(fullB[l.b] ?? 0, l.cost, nodeLoads[l.b] ?? 1, l.m) * factor,
-      10000,
-    );
+    const factor = BigInt(Math.max(0, 10000 - (red[i] ?? 0)));
+    const capA =
+      (BigInt(qMax(fullB[l.a] ?? 0, l.cost, nodeLoads[l.a] ?? 1, l.m)) * factor) / 10000n;
+    const capB =
+      (BigInt(qMax(fullB[l.b] ?? 0, l.cost, nodeLoads[l.b] ?? 1, l.m)) * factor) / 10000n;
+    out[i * 2] = capA > MAX_SAFE_BIG ? Number.MAX_SAFE_INTEGER : Number(capA);
+    out[i * 2 + 1] = capB > MAX_SAFE_BIG ? Number.MAX_SAFE_INTEGER : Number(capB);
   }
   return out;
 }
@@ -311,7 +324,7 @@ function allocateInbound(
 ): void {
   const { dirt } = env;
   const pos = ctx.read(Position);
-  for (const e of collectExports(ctx, store, faction)) {
+  for (const e of collectExports(ctx, store, faction, ctx.tick)) {
     const attaches = ctx.has(Position, e.id as EntityId)
       ? candidateAttaches(env, ctx, topo, e.id, pos.x[e.id] ?? 0, pos.y[e.id] ?? 0)
       : (() => {
@@ -330,14 +343,23 @@ function allocateInbound(
         break;
       }
       while (sget(store, 'amt', e.slot, e.id) > 0) {
-        const tree = flowTree(inF, topo, true);
+        const tree = flowTree(inF, topo, true, capBySide);
         if (tree.reachable[attach.node] !== 1) {
           if (full.reachable[attach.node] === 1) {
-            const broke = firstBrokePayer(topo, full, attach.node, true, inF.budgets);
+            const blocked = firstBlockedPayer(
+              topo,
+              full,
+              attach.node,
+              true,
+              inF.budgets,
+              capBySide,
+              inF.sideVol,
+              red,
+            );
             failure = pickBetterFailure(
               failure,
-              UNMET_NO_CAPACITY,
-              topo.nodes[broke < 0 ? attach.node : broke]?.id ?? 0,
+              blocked.intercepted ? UNMET_INTERCEPTED : UNMET_NO_CAPACITY,
+              topo.nodes[blocked.payer < 0 ? attach.node : blocked.payer]?.id ?? 0,
             );
           } else {
             failure = pickBetterFailure(
@@ -384,7 +406,15 @@ function allocateInbound(
             continue;
           }
           const side: 0 | 1 = payer === l.a ? 0 : 1;
-          chargeLink(inF, payer, link, side, travelCost(l.cost, q, nodeLoads[payer] ?? 1, l.m), q);
+          chargeLink(
+            inF,
+            payer,
+            link,
+            side,
+            travelCost(l.cost, q, nodeLoads[payer] ?? 1, l.m),
+            q,
+            capBySide,
+          );
         }
         if (attach.lastMile > 0) {
           chargeLastMile(
@@ -398,6 +428,7 @@ function allocateInbound(
 
     if (sget(store, 'amt', e.slot, e.id) <= 0) {
       sset(store, 'unmet', e.slot, e.id, UNMET_NONE);
+      sset(store, 'since', e.slot, e.id, 0);
     } else {
       const unmet = failure.unmet === UNMET_NONE ? UNMET_NO_CAPACITY : failure.unmet;
       sset(store, 'unmet', e.slot, e.id, unmet);
@@ -507,7 +538,7 @@ function syncEnergyModifiers(
 
 export function runCycle(env: LogisticsEnv, ctx: SystemContext, faction: number): void {
   const { cfg, healthBp, cargoW } = env;
-  const topo = env.topos.get(faction);
+  const topo = env.cycleTopo(faction);
   const state = env.stateOf(faction);
   state.unmet.fill(0);
   state.unmetExport.fill(0);

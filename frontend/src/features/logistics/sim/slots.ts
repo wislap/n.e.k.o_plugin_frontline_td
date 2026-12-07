@@ -1,5 +1,6 @@
 // Slot-array helpers: a CargoStore carries 4 slots exposed as per-slot
 // field groups (cargo0..3, cap0..3, ...). sget/sset index them by slot.
+import type { ResolvedStructure } from '../../../content/index';
 import type { EntityId, StatDef } from '../../../core/index';
 import type {
   ComponentWriter,
@@ -57,6 +58,20 @@ export function readLiveSlot(
   }
   const cap = Math.max(1, ctx.stat(CargoCapacity, id, baseCap));
   return { cap, amt: Math.min(rawAmt, cap) };
+}
+
+// True when a structure definition declares a non-export lifeline energy slot.
+// Shared by logistics completion power sync and construction faction grants.
+export function structureHasLifelineEnergy(
+  structure: ResolvedStructure,
+  energyIdx: number,
+): boolean {
+  if (energyIdx < 0) {
+    return false;
+  }
+  return (structure.stores ?? []).some(
+    (s) => s.cargo === energyIdx && s.cls === 0 && !s.export && s.capacityMilli > 0,
+  );
 }
 
 // Live lifeline-energy offline predicate shared by logistics, vision, and

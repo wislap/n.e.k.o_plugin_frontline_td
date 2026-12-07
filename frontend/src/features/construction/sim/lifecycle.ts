@@ -5,6 +5,7 @@ import type { ContentDb } from '../../../content/index';
 import type { EntityHandle, EntityId, FactionId } from '../../../core/index';
 import type { SystemContext } from '../../../kernel/index';
 import { Faction } from '../../../kernel/index';
+import { MAX_CARGO_MILLI } from '../../logistics/protocol';
 import { Position } from '../../movement/sim/index';
 import { SalvageRate } from '../protocol';
 import { Blueprint, Structure } from './components';
@@ -34,7 +35,7 @@ export function startSite(
   spawnStructure(env, ctx, faction, kind, x, y, 'site');
 }
 
-const MAX_CARGO_MILLI = 2_000_000_000n;
+const MAX_CARGO_MILLI_BIG = BigInt(MAX_CARGO_MILLI);
 
 // Finish a demolition: free the footprint, spawn the salvage refund,
 // despawn the building.
@@ -58,7 +59,7 @@ export function finishDemolition(
       .map((c) => {
         const paidBig = (BigInt(c.milli) * BigInt(paidCostBp)) / 10000n;
         const maxPaid = Number(
-          paidBig <= 0n ? 0n : paidBig >= MAX_CARGO_MILLI ? MAX_CARGO_MILLI : paidBig,
+          paidBig <= 0n ? 0n : paidBig >= MAX_CARGO_MILLI_BIG ? MAX_CARGO_MILLI_BIG : paidBig,
         );
         const baseSalvage = Number((BigInt(maxPaid) * BigInt(salvageBp)) / 10000n);
         const scaled = ctx.stat(SalvageRate, id as EntityId, baseSalvage);

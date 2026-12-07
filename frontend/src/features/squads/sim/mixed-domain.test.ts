@@ -25,7 +25,13 @@ import {
   structureParts as logisticsStructureParts,
   unitParts as logisticsUnitParts,
 } from '../../logistics/sim/index';
-import { Position, createMovementModule, moverComponents } from '../../movement/sim/index';
+import {
+  FormationGuide,
+  MoveTarget,
+  Position,
+  createMovementModule,
+  moverComponents,
+} from '../../movement/sim/index';
 import { createPathingModule } from '../../pathing/sim/index';
 import {
   createProductionModule,
@@ -146,6 +152,14 @@ function buildMixedWorld(opts: {
         builder.probe(`frontline_td:test.my${i}`, (ctx) => {
           const id = ctx.resolve(handles[i] ?? (0 as EntityHandle));
           return id === null ? -1 : (ctx.read(Position).y[id] ?? -1);
+        });
+        builder.probe(`frontline_td:test.mact${i}`, (ctx) => {
+          const id = ctx.resolve(handles[i] ?? (0 as EntityHandle));
+          return id === null ? -1 : (ctx.read(MoveTarget).active[id] ?? -1);
+        });
+        builder.probe(`frontline_td:test.mguide${i}`, (ctx) => {
+          const id = ctx.resolve(handles[i] ?? (0 as EntityHandle));
+          return id === null ? -1 : (ctx.read(FormationGuide).active[id] ?? -1);
         });
       });
       builder.probe('frontline_td:test.struct0_hp', (ctx) => {
@@ -493,6 +507,40 @@ describe('M1: domain-filtered targeting and mixed air+ground squads', () => {
     expect(w.sim.probes()['frontline_td:test.mx0']).toBeGreaterThan(18);
     expect(w.squad()?.order.kind).toBe('guard');
     expect(w.squad()?.phase).toBe('holding');
+  });
+
+  it('stops blocked ground units and clears their FormationGuide when mixed squad advances across a wall', () => {
+    const rows = Array.from({ length: 14 }, () => '.'.repeat(14) + '#' + '.'.repeat(11));
+    const slowRobot = { ...ROBOT, cellsPerTick: 0.06 };
+    const fastRobot = { ...ROBOT, cellsPerTick: 0.22 };
+    const w = buildMixedWorld({
+      rows,
+      entities: [
+        { faction: 1, parts: unitSpawn(DRONE, 3, 7) },
+        { faction: 1, parts: unitSpawn(slowRobot, 3, 6) },
+        { faction: 1, parts: unitSpawn(fastRobot, 4, 8) },
+      ],
+    });
+    w.issue('frontline_td:squads.create', {
+      units: [Number(w.handles[0]), Number(w.handles[1]), Number(w.handles[2])],
+    });
+    // First march within the west half so both ground units are actively moving with FormationGuide active.
+    w.issue('frontline_td:squads.order', { squad: 1, kind: 'advance', x: 11, y: 7 });
+    w.step(20);
+    expect(w.sim.probes()['frontline_td:test.mact1']).toBe(1);
+    expect(w.sim.probes()['frontline_td:test.mact2']).toBe(1);
+    expect(w.sim.probes()['frontline_td:test.mguide2']).toBe(1);
+
+    // Re-order across the solid wall: air is reachable, ground group is blocked.
+    w.issue('frontline_td:squads.order', { squad: 1, kind: 'advance', x: 22, y: 7 });
+    w.step(12);
+    // Blocked ground units must receive StopIntent (active=0) and cleared FormationGuide (active=0).
+    expect(w.sim.probes()['frontline_td:test.mact1']).toBe(0);
+    expect(w.sim.probes()['frontline_td:test.mact2']).toBe(0);
+    expect(w.sim.probes()['frontline_td:test.mguide1']).toBe(0);
+    expect(w.sim.probes()['frontline_td:test.mguide2']).toBe(0);
+    // Air drone continues across the wall.
+    expect(w.sim.probes()['frontline_td:test.mact0']).toBe(1);
   });
 
   it('serializes and restores cruiseSpeed, resupplyTarget, and blocked in SquadsState (ADR 0036)', () => {

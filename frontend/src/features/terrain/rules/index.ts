@@ -1,14 +1,26 @@
+export { clearanceAnchorCell, clearanceAnchorCenter } from './clearance';
 export {
-  CLEARANCE_HEAVY,
-  CLEARANCE_STANDARD,
-  CLEARANCE_TIERS,
-  HEAVY_COVER_OFFSETS,
-  STANDARD_RADIUS_MAX,
-  clearanceAnchorCell,
-  clearanceAnchorCenter,
-  clearanceFootprintSize,
-  clearanceTierForRadius,
-} from './clearance';
-export type { ClearanceTier } from './clearance';
+  CORRIDOR_WIDTH_GROWTH,
+  GATE_CLEAR_INSET,
+  MAX_CORRIDOR_HALF_W,
+  computeApertureProfile,
+  lineWalkableOnGrid,
+  probeLateralClearance,
+  snapPassableCell,
+} from './corridor';
 export { heightStepPassable } from './edge';
+export {
+  createPassabilityGridView,
+  gridHeightAt,
+  gridInBounds,
+  gridIsRamp,
+  gridPassable,
+  gridSeparationLayer,
+  gridStaticPassable,
+  gridStepCost,
+  separationCellKey,
+  type MovementClassCapabilities,
+  type PassabilityGridData,
+  type PassabilityGridView,
+} from './passability';
 export { spiralOffsets } from './spiral';

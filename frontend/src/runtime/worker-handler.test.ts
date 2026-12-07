@@ -172,14 +172,23 @@ describe('createWorkerHandler', () => {
     expect(snapshots()[1]?.snapshot.tick).toBe(1);
   });
 
-  it('throttles stats posts to 250 ms', () => {
+  it('throttles stats posts to 250 ms after initial launch stats', () => {
     const { handler, advance, stats } = makeHandler();
     handler.onMessage({ kind: 'start', setup: setup(), sessionId: 7 });
+    // launch() immediately posts initial stats at t=0.
+    expect(stats()).toHaveLength(1);
+    expect(stats()[0]?.stats).toMatchObject({
+      tick: 0,
+      speedIndex: 1,
+      paused: false,
+      ackedSpeedSeq: 0,
+      tickRate: 0,
+    });
     advance(0);
     advance(250);
     advance(250);
     advance(120);
-    expect(stats()).toHaveLength(2);
+    expect(stats()).toHaveLength(3);
     expect(stats().every((m) => m.sessionId === 7)).toBe(true);
   });
 
@@ -208,14 +217,45 @@ describe('createWorkerHandler', () => {
     expect(snapshots()).toHaveLength(4);
   });
 
-  it('unions changed layers across ticks skipped between posts', () => {
-    const { handler, advance, snapshots } = makeHandler();
+  it('unions changed layers across ticks skipped between posts and syncs snapshot.changedLayers without leaking enemy layers', () => {
+    const F2 = toFactionId(2);
+    const enemyWriteMod: SimModule = {
+      id: 'frontline_td:test.wh.enemy',
+      install(builder) {
+        const write = builder.claimLayerWriter(WriteLayer);
+        const read = builder.claimLayerWriter(ReadLayer);
+        builder.system({
+          id: 'frontline_td:test.wh.enemy_writer',
+          phase: 'command',
+          run(ctx) {
+            ctx.writeLayer(write)[0] = ctx.tick;
+            // Write F1's per-faction layer on tick 1 only (intermediate tick in a 2-tick pump).
+            if (ctx.tick === 1) {
+              ctx.writeLayer(read, F1)[1] = ctx.tick;
+            }
+            // Write F2's private per-faction layer every tick — must NEVER appear for observer F1.
+            ctx.writeLayer(read, F2)[0] = ctx.tick;
+          },
+        });
+      },
+    };
+    const { handler, advance, snapshots } = makeHandler([enemyWriteMod]);
     handler.onMessage({ kind: 'start', setup: setup(), sessionId: 1 });
+    // First snapshot delivers all observer-visible layers and matches changedLayers.
+    expect(snapshots()[0]?.snapshot.changedLayers).toEqual([READ_KEY, WRITE_KEY]);
+
     advance(0);
-    advance(50); // tick 0 — write only
-    advance(150); // ticks 1,2,3 in one pump; their changes must union
-    const unioned = snapshots()[2]?.snapshot.layers ?? {};
-    expect(Object.keys(unioned).sort()).toEqual([READ_KEY, WRITE_KEY]);
+    advance(50); // tick 0 — write only (F2 layer hidden from F1)
+    expect(Object.keys(snapshots()[1]?.snapshot.layers ?? {})).toEqual([WRITE_KEY]);
+    expect(snapshots()[1]?.snapshot.changedLayers).toEqual([WRITE_KEY]);
+
+    // Step ticks 1 and 2 in one pump: tick 1 wrote READ_KEY, tick 2 only wrote WRITE_KEY.
+    // The merged wire snapshot must carry both keys in layers AND in changedLayers,
+    // without leaking F2's private layer key.
+    advance(100);
+    const merged = snapshots()[2]?.snapshot;
+    expect(Object.keys(merged?.layers ?? {}).sort()).toEqual([READ_KEY, WRITE_KEY]);
+    expect(merged?.changedLayers).toEqual([READ_KEY, WRITE_KEY]);
   });
 
   it('never transfers kernel-held buffers: channel/layer arrays are copies', () => {
@@ -570,7 +610,9 @@ describe('createWorkerHandler', () => {
     advance(500);
     expect(errors()).toHaveLength(0);
     expect(snapshots()).toHaveLength(3);
-    expect(stats()).toHaveLength(0);
+    // Only the initial stats from session 2 launch; stopped session posts no stats on pump.
+    expect(stats()).toHaveLength(1);
+    expect(stats()[0]?.sessionId).toBe(2);
 
     // Starting again after stop resets layer/epoch tracking and stamps the new sessionId.
     handler.onMessage({ kind: 'start', setup: setup(), sessionId: 5 });
@@ -629,7 +671,11 @@ describe('createWorkerHandler', () => {
       entityHolder.handle,
     );
     const statsMsgs = posted.filter((m) => m.kind === 'stats');
-    expect(statsMsgs[0]?.kind === 'stats' && statsMsgs[0].stats.ackedSpeedSeq).toBe(1);
+    expect(statsMsgs).toHaveLength(2);
+    expect(statsMsgs[0]?.kind === 'stats' && statsMsgs[0].stats.ackedSpeedSeq).toBe(0);
+    expect(statsMsgs[1]?.kind === 'stats' && statsMsgs[1].stats.ackedSpeedSeq).toBe(1);
+    // Already-ended sim never activates the 62.5Hz pump.
+    expect(handler.isActive()).toBe(false);
   });
 
   it('ignores inspect while host is null and resets inspectHandle across failed start to retry', () => {
@@ -682,5 +728,117 @@ describe('createWorkerHandler', () => {
     handler.onMessage({ kind: 'stop', sessionId: 3 });
     expect(handler.isActive()).toBe(false);
     expect(activeTransitions).toEqual([true, false]);
+  });
+
+  it('stops pump and 4Hz probes when paused or match ends, resumes cleanly without catch-up burst, and never activates an already-ended launch', () => {
+    let probeCalls = 0;
+    const probeMod: SimModule = {
+      id: 'frontline_td:test.wh.probe_counter',
+      install(builder) {
+        builder.probe('frontline_td:test.wh.probe_count', () => {
+          probeCalls += 1;
+          return probeCalls;
+        });
+      },
+    };
+    let endedAtTick: number | null = 3;
+    const posted: WorkerToMain[] = [];
+    const activeTransitions: boolean[] = [];
+    let now = 0;
+    const handler = createWorkerHandler({
+      post: (m) => posted.push(m),
+      onActiveChange: (a) => activeTransitions.push(a),
+      resolve: (): Resolved => {
+        const localQueue = createQueuedController(F1);
+        const config = baseConfig({
+          factions: [{ id: F1 }, { id: toFactionId(2) }],
+          controllers: [localQueue],
+        });
+        const modules = [layerModule(), probeMod];
+        const sim = createSimulation(config, modules);
+        return {
+          sim,
+          localQueue,
+          observer: F1,
+          config,
+          modules,
+          ended: () => endedAtTick !== null && sim.tick >= endedAtTick,
+        };
+      },
+      now: () => now,
+    });
+
+    // Launch normal match: emits tick-0 snapshot + initial stats, activates pump.
+    handler.onMessage({ kind: 'start', setup: setup(), sessionId: 1 });
+    expect(handler.isActive()).toBe(true);
+    expect(activeTransitions).toEqual([true]);
+    expect(posted.filter((m) => m.kind === 'stats')).toHaveLength(1);
+
+    // Step 1 tick (tick 0 -> tick 1).
+    handler.pump();
+    now += 50;
+    handler.pump();
+    expect(posted.filter((m) => m.kind === 'snapshot')).toHaveLength(2);
+
+    // Pause: posts stats with tickRate: 0 and deactivates pump.
+    handler.onMessage({ kind: 'toggle_pause', speedSeq: 1 });
+    expect(handler.isActive()).toBe(false);
+    expect(activeTransitions).toEqual([true, false]);
+    const statsAfterPause = posted.filter((m) => m.kind === 'stats');
+    const pauseStats = statsAfterPause[statsAfterPause.length - 1];
+    expect(pauseStats?.kind === 'stats' && pauseStats.stats.paused).toBe(true);
+    expect(pauseStats?.kind === 'stats' && pauseStats.stats.tickRate).toBe(0);
+
+    // While paused for 5 seconds, manual pump() calls run 0 probes and emit 0 stats/snapshots.
+    const probesBeforeIdle = probeCalls;
+    const statsBeforeIdle = statsAfterPause.length;
+    const snapsBeforeIdle = posted.filter((m) => m.kind === 'snapshot').length;
+    for (let k = 0; k < 20; k++) {
+      now += 250;
+      handler.pump();
+    }
+    expect(probeCalls).toBe(probesBeforeIdle);
+    expect(posted.filter((m) => m.kind === 'stats')).toHaveLength(statsBeforeIdle);
+    expect(posted.filter((m) => m.kind === 'snapshot')).toHaveLength(snapsBeforeIdle);
+
+    // Commands submitted during active pause are still accepted cleanly.
+    handler.onMessage({ kind: 'command', command: { type: 'frontline_td:noop', payload: {} } });
+    expect(posted.filter((m) => m.kind === 'error')).toHaveLength(0);
+
+    // Unpause: reactivates pump and anchors clock so the 5s paused gap does not burst ticks.
+    handler.onMessage({ kind: 'toggle_pause', speedSeq: 2 });
+    expect(handler.isActive()).toBe(true);
+    expect(activeTransitions).toEqual([true, false, true]);
+    now += 50;
+    handler.pump();
+    // Only 1 tick stepped (tick 1 -> tick 2), NOT 5 catch-up ticks.
+    const snapsAfterResume = posted.filter((m) => m.kind === 'snapshot');
+    const resumeSnap = snapsAfterResume[snapsAfterResume.length - 1];
+    expect(resumeSnap?.kind === 'snapshot' && resumeSnap.snapshot.tick).toBe(1);
+
+    // Next tick (tick 2 -> tick 3) triggers matchEnded: posts final snapshot + tickRate:0 stats and stops pump.
+    now += 50;
+    handler.pump();
+    expect(handler.isActive()).toBe(false);
+    expect(activeTransitions).toEqual([true, false, true, false]);
+    const statsAtEnd = posted.filter((m) => m.kind === 'stats');
+    const endStats = statsAtEnd[statsAtEnd.length - 1];
+    expect(endStats?.kind === 'stats' && endStats.stats.tick).toBe(3);
+    expect(endStats?.kind === 'stats' && endStats.stats.tickRate).toBe(0);
+
+    // After matchEnded, pump() runs 0 probes and posts 0 stats.
+    const probesAtEnd = probeCalls;
+    const statsCountAtEnd = statsAtEnd.length;
+    now += 1000;
+    handler.pump();
+    expect(probeCalls).toBe(probesAtEnd);
+    expect(posted.filter((m) => m.kind === 'stats')).toHaveLength(statsCountAtEnd);
+
+    // Restart into an already-ended match: active stays false (never toggles to true).
+    endedAtTick = 0;
+    const transitionsBeforeRestart = activeTransitions.length;
+    handler.onMessage({ kind: 'restart', setup: setup(), sessionId: 2 });
+    expect(handler.isActive()).toBe(false);
+    expect(activeTransitions).toHaveLength(transitionsBeforeRestart);
   });
 });

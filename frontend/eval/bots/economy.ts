@@ -6,6 +6,13 @@
 import type { Serializable } from '../../src/core/index';
 import type { Controller } from '../../src/kernel/index';
 import {
+  STATE_BLUEPRINT,
+  STATE_DEMOLISHING,
+  STATE_OPERATIONAL,
+  STATE_SITE,
+  STATE_WAITING,
+} from '../../src/features/construction/protocol';
+import {
   DECIDE_PERIOD,
   formSquad,
   hasStructure,
@@ -24,7 +31,6 @@ const STATION = 'frontline_td:station';
 const MINER = 'frontline_td:miner';
 const FACTORY = 'frontline_td:robot_factory';
 const ORE = 'frontline_td:ore';
-const OPERATIONAL = 3;
 const GUARD_SIZE = 8;
 const SQUAD_SIZE = 8;
 const MINERS_WANTED = 2;
@@ -35,6 +41,7 @@ export function createEconomyBot(options: BotOptions): Controller {
   const { faction, db, map, hostile } = options;
   const ore = db.cargos.byId(ORE)?.index ?? -1;
   const minerKind = db.structures.byId(MINER)?.index ?? -1;
+  const stationKind = db.structures.byId(STATION)?.index ?? -1;
   const factoryKind = db.structures.byId(FACTORY)?.index ?? -1;
   // Static deposit cells from the map grid (surfaces never change).
   const deposits: { x: number; y: number }[] = [];
@@ -71,7 +78,7 @@ export function createEconomyBot(options: BotOptions): Controller {
       };
       const snapshot = input.snapshot;
       const own = structures(snapshot, db, (f) => f === Number(faction));
-      const base = own.find((s) => s.state === OPERATIONAL) ?? own[0];
+      const base = own.find((s) => s.state === STATE_OPERATIONAL) ?? own[0];
       if (base === undefined) {
         return;
       }
@@ -84,8 +91,20 @@ export function createEconomyBot(options: BotOptions): Controller {
           ? { x: base.x + ((hive.x - base.x) / d) * 7, y: base.y + ((hive.y - base.y) / d) * 7 }
           : base;
 
-      const miners = own.filter((s) => s.kind === minerKind && s.state === OPERATIONAL).length;
-      const factoryUp = own.some((s) => s.kind === factoryKind && s.state === OPERATIONAL);
+      const operationalMiners = own.filter(
+        (s) => s.kind === minerKind && s.state === STATE_OPERATIONAL,
+      ).length;
+      const activeMiners = own.filter(
+        (s) => s.kind === minerKind && s.state !== STATE_BLUEPRINT && s.state !== STATE_DEMOLISHING,
+      ).length;
+      const stations = own.filter(
+        (s) =>
+          s.kind === stationKind && s.state !== STATE_BLUEPRINT && s.state !== STATE_DEMOLISHING,
+      ).length;
+      const hasStationInFlight = own.some(
+        (s) => s.kind === stationKind && (s.state === STATE_SITE || s.state === STATE_WAITING),
+      );
+      const factoryUp = own.some((s) => s.kind === factoryKind && s.state === STATE_OPERATIONAL);
 
       // Expansion chain: power → station toward the field → miners →
       // factory. One build action per decide keeps the build queue sane.
@@ -93,16 +112,26 @@ export function createEconomyBot(options: BotOptions): Controller {
         if (best === null) {
           return cell;
         }
-        const d0 = (cell.x - base.x) ** 2 + (cell.y - base.y) ** 2;
-        const d1 = (best.x - base.x) ** 2 + (best.y - base.y) ** 2;
-        return d0 < d1 ? cell : best;
+        const dx0 = cell.x - base.x;
+        const dy0 = cell.y - base.y;
+        const dx1 = best.x - base.x;
+        const dy1 = best.y - base.y;
+        return dx0 * dx0 + dy0 * dy0 < dx1 * dx1 + dy1 * dy1 ? cell : best;
       }, null);
       if (!hasStructure(snapshot, db, faction, POWER)) {
         tryBuild(issue, db, map, snapshot, faction, POWER, base, 10);
-      } else if (deposit !== null && miners < MINERS_WANTED) {
-        if (!tryBuild(issue, db, map, snapshot, faction, MINER, deposit, 4)) {
-          const mid = { x: (base.x + deposit.x) / 2, y: (base.y + deposit.y) / 2 };
-          tryBuild(issue, db, map, snapshot, faction, STATION, mid, 8);
+      } else if (deposit !== null && operationalMiners < MINERS_WANTED) {
+        // Wait for in-flight miner sites instead of over-building past MINERS_WANTED,
+        // and deduplicate relay stations so construction doesn't spam stations every 20 ticks.
+        if (activeMiners < MINERS_WANTED) {
+          if (
+            !tryBuild(issue, db, map, snapshot, faction, MINER, deposit, 4) &&
+            !hasStationInFlight &&
+            stations < 2
+          ) {
+            const mid = { x: (base.x + deposit.x) / 2, y: (base.y + deposit.y) / 2 };
+            tryBuild(issue, db, map, snapshot, faction, STATION, mid, 8);
+          }
         }
       } else if (!hasStructure(snapshot, db, faction, FACTORY)) {
         tryBuild(issue, db, map, snapshot, faction, FACTORY, base, 12);
@@ -121,17 +150,24 @@ export function createEconomyBot(options: BotOptions): Controller {
       const army = squads.reduce((a, s) => a + s.memberCount, 0);
       if (
         !pushed &&
-        (input.tick >= PUSH_DEADLINE || (factoryUp && miners >= MINERS_WANTED && army >= PUSH_ARMY))
+        (input.tick >= PUSH_DEADLINE ||
+          (factoryUp && operationalMiners >= MINERS_WANTED && army >= PUSH_ARMY))
       ) {
         pushed = true;
       }
       for (const squad of squads) {
-        if (squad.order.kind !== 'idle') {
-          continue;
-        }
-        if (squad.tag === 'eco_guard' || !pushed) {
-          orderSquad(issue, squad, 'guard', guardPoint.x, guardPoint.y);
-        } else {
+        if (squad.order.kind === 'idle') {
+          if (squad.tag === 'eco_guard' || !pushed) {
+            orderSquad(issue, squad, 'guard', guardPoint.x, guardPoint.y);
+          } else {
+            const target = nearest(squad.centroid, hostileAll);
+            if (target !== null) {
+              orderSquad(issue, squad, 'advance', target.x, target.y);
+            }
+          }
+        } else if (squad.order.kind === 'guard' && pushed && squad.tag !== 'eco_guard') {
+          // Guard orders never revert to idle on their own (and advance settles
+          // into guard upon clearing a waypoint), so re-task attack squads here.
           const target = nearest(squad.centroid, hostileAll);
           if (target !== null) {
             orderSquad(issue, squad, 'advance', target.x, target.y);

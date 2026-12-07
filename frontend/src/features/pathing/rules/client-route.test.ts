@@ -10,7 +10,6 @@ import {
   StructuresChannel,
   type ConstructionStructures,
 } from '../../construction/protocol';
-import { CLEARANCE_HEAVY, CLEARANCE_STANDARD } from '../../terrain/rules/index';
 import { TERRAIN_BLOCKED_LAYER_ID } from '../../terrain/protocol';
 import { VISION_STATE_LAYER_ID } from '../../vision/protocol';
 import { predictCorridorRoute } from './client-route';
@@ -142,10 +141,10 @@ describe('pathing/rules client-route', () => {
     const snap = makeSnapshot(w, h, 1, structs, null);
     const grid = buildKnownBlockerGrid(db, map, snap, 1);
 
-    expect(knownPassable(grid, 6, 0, 0, CLEARANCE_STANDARD)).toBe(true);
-    expect(knownPassable(grid, 6, 8, 0, CLEARANCE_STANDARD)).toBe(true);
-    expect(knownPassable(grid, 6, 7, 0, CLEARANCE_STANDARD)).toBe(false);
-    expect(knownPassable(grid, 6, 4, 0, CLEARANCE_STANDARD)).toBe(false);
+    expect(knownPassable(grid, 6, 0, 0)).toBe(true);
+    expect(knownPassable(grid, 6, 8, 0)).toBe(true);
+    expect(knownPassable(grid, 6, 7, 0)).toBe(false);
+    expect(knownPassable(grid, 6, 4, 0)).toBe(false);
 
     const route = predictCorridorRoute({
       grid,
@@ -154,7 +153,6 @@ describe('pathing/rules client-route', () => {
       goalX: 10.5,
       goalY: 4.5,
       cls: 0,
-      preferredTier: CLEARANCE_STANDARD,
     });
     expect(route.reachable).toBe(true);
     expect(route.samples.length).toBeGreaterThan(2);
@@ -191,7 +189,6 @@ describe('pathing/rules client-route', () => {
       goalX: 12.5,
       goalY: 3.5,
       cls: 0,
-      preferredTier: CLEARANCE_STANDARD,
     });
     expect(route.reachable).toBe(true);
     expect(route.samples.some((s) => s.inFog)).toBe(true);
@@ -201,7 +198,7 @@ describe('pathing/rules client-route', () => {
     }
   });
 
-  it('pinches corridor width through narrow choke points and detects heavy fallback / unreachable', () => {
+  it('pinches corridor width through narrow choke points and detects unreachable', () => {
     const w = 15;
     const h = 9;
     const db = makeDb(w, h);
@@ -223,12 +220,9 @@ describe('pathing/rules client-route', () => {
       goalX: 12.5,
       goalY: 4.5,
       cls: 0,
-      preferredTier: CLEARANCE_HEAVY,
       targetHalfW: 2.5,
     });
-    // 1-cell gap forces Heavy -> Standard fallback.
     expect(route.reachable).toBe(true);
-    expect(route.usedTier).toBe(CLEARANCE_STANDARD);
     const minWidth = Math.min(...route.samples.map((s) => s.leftW + s.rightW));
     const maxWidth = Math.max(...route.samples.map((s) => s.leftW + s.rightW));
     expect(minWidth).toBeLessThan(maxWidth);
@@ -253,7 +247,6 @@ describe('pathing/rules client-route', () => {
       goalX: 12.5,
       goalY: 4.5,
       cls: 0,
-      preferredTier: CLEARANCE_STANDARD,
     });
     expect(blockedRoute.reachable).toBe(false);
   });
@@ -272,8 +265,8 @@ describe('pathing/rules client-route', () => {
     );
     const grid = buildKnownBlockerGrid(db, map, snap, 1);
     const members = [
-      { handle: 1, radius: 0.35, range: 2, cls: 0, tier: CLEARANCE_STANDARD },
-      { handle: 2, radius: 0.35, range: 5, cls: 0, tier: CLEARANCE_STANDARD },
+      { handle: 1, radius: 0.35, range: 2, cls: 0 },
+      { handle: 2, radius: 0.35, range: 5, cls: 0 },
     ] as const;
     const offsets = new Map([
       [1, { fwd: 0, right: 0 }],
@@ -369,18 +362,18 @@ describe('pathing/rules client-route', () => {
     const grid = buildKnownBlockerGrid(db, map, snap, 1);
 
     // Blocker cell (5, 3): blocked for ground (cls=0), passable for air (cls=1).
-    expect(knownPassable(grid, 5, 3, 0, CLEARANCE_STANDARD)).toBe(false);
-    expect(knownPassable(grid, 5, 3, 1, CLEARANCE_STANDARD)).toBe(true);
+    expect(knownPassable(grid, 5, 3, 0)).toBe(false);
+    expect(knownPassable(grid, 5, 3, 1)).toBe(true);
 
     // Un-ramped cliff step (5,3) -> (6,3) and wall+cliff line walkability.
-    expect(knownStepCost(grid, 5, 3, 6, 3, 0, CLEARANCE_STANDARD)).toBe(-1);
-    expect(knownStepCost(grid, 5, 3, 6, 3, 1, CLEARANCE_STANDARD)).toBe(10);
-    expect(knownLineWalkable(grid, 0, 1.5, 3.5, 10.5, 3.5, CLEARANCE_STANDARD)).toBe(false);
-    expect(knownLineWalkable(grid, 1, 1.5, 3.5, 10.5, 3.5, CLEARANCE_STANDARD)).toBe(true);
+    expect(knownStepCost(grid, 5, 3, 6, 3, 0)).toBe(-1);
+    expect(knownStepCost(grid, 5, 3, 6, 3, 1)).toBe(10);
+    expect(knownLineWalkable(grid, 0, 1.5, 3.5, 10.5, 3.5)).toBe(false);
+    expect(knownLineWalkable(grid, 1, 1.5, 3.5, 10.5, 3.5)).toBe(true);
 
     // Slow swamp cell (3,3) -> (4,3): ground pays 20, air ignores surface slow and pays flat 10.
-    expect(knownStepCost(grid, 3, 3, 4, 3, 0, CLEARANCE_STANDARD)).toBe(20);
-    expect(knownStepCost(grid, 3, 3, 4, 3, 1, CLEARANCE_STANDARD)).toBe(10);
+    expect(knownStepCost(grid, 3, 3, 4, 3, 0)).toBe(20);
+    expect(knownStepCost(grid, 3, 3, 4, 3, 1)).toBe(10);
 
     const groundRoute = predictCorridorRoute({
       grid,
@@ -389,7 +382,6 @@ describe('pathing/rules client-route', () => {
       goalX: 10.5,
       goalY: 3.5,
       cls: 0,
-      preferredTier: CLEARANCE_STANDARD,
     });
     expect(groundRoute.reachable).toBe(false);
 
@@ -400,7 +392,6 @@ describe('pathing/rules client-route', () => {
       goalX: 10.5,
       goalY: 3.5,
       cls: 1,
-      preferredTier: CLEARANCE_STANDARD,
     });
     expect(airRoute.reachable).toBe(true);
     for (const s of airRoute.samples) {

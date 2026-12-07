@@ -234,8 +234,8 @@ export function ringDistances(
   if (ring.length === 0) {
     return null;
   }
-  // Copy out: callers keep the field while later searches reuse it.
-  return ringSearch(terrain, cls, ring, maxCost).dist.slice();
+  // Copy out only the active map slice: callers keep the field while later searches reuse scratch.
+  return ringSearch(terrain, cls, ring, maxCost).dist.slice(0, terrain.width * terrain.height);
 }
 
 // Greedy descent on the distance field from `start` (a cell of b's ring)

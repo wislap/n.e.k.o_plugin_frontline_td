@@ -507,36 +507,26 @@ describe('collectCommandOverlay', () => {
       blocked: new Uint8Array(64),
       fogLayer: null,
     };
-    const mk = (handle: number, cls: number, tier: 0 | 1) => ({
+    const mk = (handle: number, cls: number, radius = 0.35) => ({
       handle,
       x: 2,
       y: 2,
-      radius: tier === 1 ? 0.6 : 0.35,
+      radius,
       range: 4,
       speed: 0.12,
       cls,
-      tier,
       energyBp: 10000,
       hpBp: 10000,
       moving: 0,
       drainBpPerTick: 0,
     });
     // Mixed squad with air last (was overwriting cls = 0) -> must pick ground (cls 1).
-    expect(selectRepresentativePreviewClass(grid, [mk(1, 1, 1), mk(2, 0, 0)])).toEqual({
-      cls: 1,
-      tier: 1,
-    });
+    expect(selectRepresentativePreviewClass(grid, [mk(1, 1, 0.6), mk(2, 0)])).toEqual({ cls: 1 });
     // Mixed squad with air first -> still picks ground (cls 1).
-    expect(selectRepresentativePreviewClass(grid, [mk(2, 0, 0), mk(1, 1, 0)])).toEqual({
-      cls: 1,
-      tier: 0,
-    });
+    expect(selectRepresentativePreviewClass(grid, [mk(2, 0), mk(1, 1)])).toEqual({ cls: 1 });
     // Pure air squad -> picks air (cls 0).
-    expect(selectRepresentativePreviewClass(grid, [mk(2, 0, 0), mk(3, 0, 0)])).toEqual({
-      cls: 0,
-      tier: 0,
-    });
+    expect(selectRepresentativePreviewClass(grid, [mk(2, 0), mk(3, 0)])).toEqual({ cls: 0 });
     // Empty infos fallback -> picks ground (cls 1), not air (0).
-    expect(selectRepresentativePreviewClass(grid, [])).toEqual({ cls: 1, tier: 0 });
+    expect(selectRepresentativePreviewClass(grid, [])).toEqual({ cls: 1 });
   });
 });

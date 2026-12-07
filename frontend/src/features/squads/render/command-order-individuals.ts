@@ -6,7 +6,6 @@
 import type { ContentDb } from '../../../content/index';
 import { readChannel, type Snapshot } from '../../../core/index';
 import type { CorridorSample, KnownFormationMember, KnownGrid } from '../../pathing/rules/index';
-import { CLEARANCE_HEAVY, clearanceTierForRadius } from '../../terrain/rules/index';
 import { DenseUnitsChannel } from '../../units/protocol';
 import type { SquadView } from '../protocol';
 import { resolveCommittedRoute } from './command-order-commit';
@@ -81,7 +80,6 @@ export function buildUnitDenseInfoMap(
       radius,
       range: uDef?.weapon?.range ?? 0,
       cls: uDef?.movementClass ?? 0,
-      tier: clearanceTierForRadius(radius),
       speed: uDef?.cellsPerTick ?? DEFAULT_UNIT_SPEED,
       hpBp: dense.hpBp[i] ?? 10000,
       energyBp: dense.energyBp[i] ?? 0xffff,
@@ -172,11 +170,10 @@ export function pushIndividualSlotPips(
 
   for (const s of slots) {
     const info = infoByHandle.get(s.handle);
-    const isHeavy = info?.tier === CLEARANCE_HEAVY;
     const isVan = vanguardHandles.has(s.handle);
     const isFocused = focusedHandle !== null && s.handle === focusedHandle;
-    const shape = isHeavy ? 2 : isVan ? 1 : 0;
-    const baseR = isHeavy ? 0.195 : isVan ? 0.138 : 0.105;
+    const shape = isVan ? 1 : 0;
+    const baseR = isVan ? 0.138 : 0.105;
     let color = lineColor;
     if (isFocused) {
       color = '#ffffff';
@@ -195,7 +192,7 @@ export function pushIndividualSlotPips(
       y: centerY + (s.y - centerY) * scale,
       radius: isFocused ? baseR * 1.38 : baseR,
       color,
-      opacity: isFocused ? 1.0 : isHeavy ? 0.88 : isVan ? 0.86 : 0.56,
+      opacity: isFocused ? 1.0 : isVan ? 0.86 : 0.56,
       diamond: shape,
     });
   }
@@ -238,7 +235,6 @@ export function pushJoinBranches(
       target.x,
       target.y,
       m.cls,
-      m.tier,
       Math.max(0.5, m.radius * 1.4),
     );
     const pts =
@@ -407,13 +403,12 @@ export function pushFocusedIndividualOverlay(
 ): void {
   const { predicted, arcOffset } = resolveCommittedRoute(cache, grid, {
     key: `focus:${focusedInfo.handle}`,
-    goalKey: `${Math.round(focusedSlot.x * 2)},${Math.round(focusedSlot.y * 2)}|${focusedInfo.cls}|${focusedInfo.tier}`,
+    goalKey: `${Math.round(focusedSlot.x * 2)},${Math.round(focusedSlot.y * 2)}|${focusedInfo.cls}`,
     startX: focusedInfo.x,
     startY: focusedInfo.y,
     goalX: focusedSlot.x,
     goalY: focusedSlot.y,
     cls: focusedInfo.cls,
-    preferredTier: focusedInfo.tier,
     targetHalfW: Math.max(0.45, focusedInfo.radius * 1.3),
     consumePrefix: true,
   });

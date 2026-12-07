@@ -8,6 +8,7 @@ import type { LogisticsInspection, LogisticsNetwork, LogisticsSlotInspection } f
 import {
   CARGO_CLASSES,
   CARGO_RESERVE,
+  CARGO_SURPLUS,
   MAX_CARGO_MILLI,
   SLOT_EXPORT,
   SLOT_FROM_RESERVE,
@@ -113,14 +114,13 @@ export function networkSnapshot(
   observer: number,
 ): LogisticsNetwork {
   env.ensureToposHydrated(ctx);
-  const state = env.stateOf(observer);
-  const topo = env.topos.get(observer);
+  const state = env.peekState(observer);
+  const topo = env.cycleTopo(observer);
   const { prodRate, consRate, netRate } = computeEconomicRates(
     {
       cargoCount: env.db.cargos.list.length,
       cycleTicks: env.cfg.cycleTicks,
       producerFlow: env.producerFlow,
-      burstLedgers: env.burstLedgers,
     },
     ctx,
     observer,
@@ -129,6 +129,7 @@ export function networkSnapshot(
     CARGO_CLASSES[0] as string,
     ...state.priorities.map((c) => CARGO_CLASSES[c] ?? 'reserve'),
     CARGO_CLASSES[CARGO_RESERVE] as string,
+    CARGO_CLASSES[CARGO_SURPLUS] as string,
   ];
   const links = {
     a: new Uint16Array(0),
@@ -205,7 +206,7 @@ export function networkSnapshot(
     links.quotaIn[i] = clampI32Milli(state.quotaIn[i] ?? 0);
     links.volOut[i] = clampI32Milli(state.volOut[i] ?? 0);
     links.volIn[i] = clampI32Milli(state.volIn[i] ?? 0);
-    links.intercept[i] = state.intercept[i] ?? 0;
+    links.intercept[i] = Math.min(65535, state.intercept[i] ?? 0);
     links.pathOffsets[i] = off;
     for (const c of l.cells) {
       links.pathCells[off] = c;

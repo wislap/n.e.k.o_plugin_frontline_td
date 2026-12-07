@@ -5,9 +5,8 @@
 import { distance } from '../../../core/index';
 import type { EntityHandle, EntityId, FactionId } from '../../../core/index';
 import type { SystemContext } from '../../../kernel/index';
-import { MoveIntent } from '../../movement/protocol';
-import { Position } from '../../movement/sim/index';
-import { CLEARANCE_HEAVY, CLEARANCE_STANDARD } from '../../terrain/rules/index';
+import { FormationGuideIntent, MoveIntent, StopIntent } from '../../movement/protocol';
+import { FormationGuide, MoveTarget, Position } from '../../movement/sim/index';
 import { SquadsLaunched } from '../protocol';
 import type { SquadsDeps } from './deps';
 import { tryEngageHostile } from './engage';
@@ -20,12 +19,15 @@ import {
   SQUAD_PERIOD,
   STRAY_DIST,
   collectMemberInfos,
+  effectiveGoalCenter,
   emitTransitGuide,
   groupByMoveClass,
-  isGoalReachableWithFallback,
   pickPassableRef,
   releaseGuideIfActive,
+  resolveEffectiveGoalCenter,
+  resolveGoalCell,
   type MoveClassGroup,
+  type ResolvedSquadGoal,
 } from './transit';
 import { ensureSquadSlotsAndEmitMove } from './slot-emit';
 
@@ -93,23 +95,32 @@ function partitionReachableGroups(
   classGroups: readonly MoveClassGroup[],
   goalX: number,
   goalY: number,
-): { reachableGroups: MoveClassGroup[]; blockedGroups: MoveClassGroup[] } {
+): {
+  reachableGroups: MoveClassGroup[];
+  blockedGroups: MoveClassGroup[];
+  resolvedByCls: Map<number, ResolvedSquadGoal>;
+} {
   const reachableGroups: MoveClassGroup[] = [];
   const blockedGroups: MoveClassGroup[] = [];
+  const resolvedByCls = new Map<number, ResolvedSquadGoal>();
   for (const g of classGroups) {
-    const ok = isGoalReachableWithFallback(
+    const resolved = resolveGoalCell(
       deps.terrain,
       deps.pathing,
       g.cls,
-      g.tier,
       goalX,
       goalY,
       g.members,
       g.c,
     );
-    (ok ? reachableGroups : blockedGroups).push(g);
+    if (resolved !== null) {
+      reachableGroups.push(g);
+      resolvedByCls.set(g.cls, resolved);
+    } else {
+      blockedGroups.push(g);
+    }
   }
-  return { reachableGroups, blockedGroups };
+  return { reachableGroups, blockedGroups, resolvedByCls };
 }
 
 function findBlockedRetarget(
@@ -119,12 +130,8 @@ function findBlockedRetarget(
   blockedGroups: readonly MoveClassGroup[],
 ): { x: number; y: number } | null {
   for (const g of blockedGroups) {
-    const ref = pickPassableRef(deps.terrain, g.members, g.cls, g.tier, g.c);
-    let next = retargetStructure(ctx, deps, faction, g.cls, ref.x, ref.y, g.tier);
-    if (next === null && g.tier === CLEARANCE_HEAVY) {
-      const stdRef = pickPassableRef(deps.terrain, g.members, g.cls, CLEARANCE_STANDARD, g.c);
-      next = retargetStructure(ctx, deps, faction, g.cls, stdRef.x, stdRef.y, CLEARANCE_STANDARD);
-    }
+    const ref = pickPassableRef(deps.terrain, g.members, g.cls, g.c);
+    const next = retargetStructure(ctx, deps, faction, g.cls, ref.x, ref.y);
     if (next !== null) {
       return next;
     }
@@ -141,6 +148,72 @@ function markBlockedHandles(
       blockedHandles.add(m.handle);
     }
   }
+}
+
+// Halt blocked movement classes and clear any lingering FormationGuide cruise
+// speed cap so blocked ground members in mixed air+ground squads do not keep
+// drifting on stale routes or stay permanently speed-capped.
+function stopAndClearBlockedGroups(
+  ctx: SystemContext,
+  blockedGroups: readonly MoveClassGroup[],
+): void {
+  const tgt = ctx.read(MoveTarget);
+  const guide = ctx.read(FormationGuide);
+  const stopHandles: number[] = [];
+  const clearGuideHandles: number[] = [];
+  for (const g of blockedGroups) {
+    for (const m of g.members) {
+      if ((tgt.active[m.id] ?? 0) !== 0) {
+        stopHandles.push(m.handle);
+      }
+      if ((guide.active[m.id] ?? 0) !== 0) {
+        clearGuideHandles.push(m.handle);
+      }
+    }
+  }
+  if (stopHandles.length > 0) {
+    ctx.emit(StopIntent, { units: stopHandles });
+  }
+  if (clearGuideHandles.length > 0) {
+    ctx.emit(FormationGuideIntent, { units: clearGuideHandles, active: false });
+  }
+}
+
+// Secondary arrival check for large wall-hugging formations: if every active
+// member has an assigned slot for the current goal, entered MoveTarget.active=2
+// (holding), and sits within ARRIVE_DIST of its slot, the formation has settled.
+function allMembersHoldingAtSlots(
+  ctx: SystemContext,
+  squad: Squad,
+  members: readonly FormationMemberInfo[],
+  goalX: number,
+  goalY: number,
+): boolean {
+  if (
+    members.length === 0 ||
+    squad.slots === undefined ||
+    squad.lastGoal === undefined ||
+    squad.lastGoal.x !== goalX ||
+    squad.lastGoal.y !== goalY
+  ) {
+    return false;
+  }
+  const slotByHandle = new Map<number, SquadSlot>();
+  for (const s of squad.slots) {
+    slotByHandle.set(s.handle, s);
+  }
+  const tgt = ctx.read(MoveTarget);
+  for (const m of members) {
+    const s = slotByHandle.get(m.handle);
+    if (
+      s === undefined ||
+      (tgt.active[m.id] ?? 0) !== 2 ||
+      distance(m.x, m.y, s.destX, s.destY) > ARRIVE_DIST
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 // One staggered update of a single squad. Emits movement intents only.
@@ -226,7 +299,7 @@ export function updateSquad(
     const classGroups = groupByMoveClass(activeInfos);
     const moveClasses = classGroups.map((g) => g.cls);
     const classRefs = classGroups.map((g) => {
-      const ref = pickPassableRef(deps.terrain, g.members, g.cls, CLEARANCE_STANDARD, g.c);
+      const ref = pickPassableRef(deps.terrain, g.members, g.cls, g.c);
       return { cls: g.cls, x: ref.x, y: ref.y };
     });
     const cell = nearestCovered(
@@ -255,7 +328,18 @@ export function updateSquad(
     if (squad.phase !== 'holding') {
       squad.phase = 'moving';
     }
-    if (distance(0, 0, order.x - c.x, order.y - c.y) > ARRIVE_DIST) {
+    const gatherGroups = groupByMoveClass(activeInfos);
+    const gatherTarget = resolveEffectiveGoalCenter(
+      deps.terrain,
+      deps.pathing,
+      gatherGroups,
+      order.x,
+      order.y,
+    );
+    const arrivedGather =
+      distance(0, 0, gatherTarget.x - c.x, gatherTarget.y - c.y) <= ARRIVE_DIST ||
+      allMembersHoldingAtSlots(ctx, squad, activeInfos, order.x, order.y);
+    if (!arrivedGather) {
       ensureSquadSlotsAndEmitMove(ctx, deps, squad, activeInfos, c, order.x, order.y);
       emitTransitGuide(ctx, deps, squad, activeInfos, c, order.x, order.y);
     } else {
@@ -269,11 +353,18 @@ export function updateSquad(
   const wasReturning = squad.phase === 'returning';
   const classGroups = groupByMoveClass(activeInfos);
   let engageC = c;
+  let wpGroups = classGroups;
+  let wpMembers = activeInfos;
+  let prePartition: ReturnType<typeof partitionReachableGroups> | null = null;
   if (squad.order.kind === 'advance' && squad.blocked === true && classGroups.length > 1) {
-    const pre = partitionReachableGroups(deps, classGroups, squad.order.x, squad.order.y);
-    if (pre.blockedGroups.length > 0 && pre.reachableGroups.length > 0) {
-      const reachIds = pre.reachableGroups.flatMap((g) => g.members.map((m) => m.id));
-      engageC = centroid(ctx, reachIds);
+    prePartition = partitionReachableGroups(deps, classGroups, squad.order.x, squad.order.y);
+    if (prePartition.blockedGroups.length > 0 && prePartition.reachableGroups.length > 0) {
+      wpGroups = prePartition.reachableGroups;
+      wpMembers = prePartition.reachableGroups.flatMap((g) => g.members);
+      engageC = centroid(
+        ctx,
+        wpMembers.map((m) => m.id),
+      );
     }
   }
   if (tryEngageHostile(ctx, deps, squad, activeIds, activeInfos, engageC)) {
@@ -283,14 +374,30 @@ export function updateSquad(
   let movedHandles = new Set<number>();
   const blockedHandles = new Set<number>();
 
-  // Waypoint lookahead promotion: when approaching an intermediate waypoint
-  // with follow-up legs queued, hand off smoothly before hitting ARRIVE_DIST.
+  // Waypoint lookahead promotion: when approaching an intermediate waypoint's
+  // snapped effective target with follow-up legs queued, hand off smoothly
+  // before hitting ARRIVE_DIST.
+  let waypointAdvanced = false;
   if (
     (squad.order.kind === 'advance' || squad.order.kind === 'guard') &&
-    (squad.waypoints?.length ?? 0) > 0 &&
-    distance(0, 0, squad.order.x - engageC.x, squad.order.y - engageC.y) <= WAYPOINT_PASS_DIST
+    (squad.waypoints?.length ?? 0) > 0
   ) {
-    advanceToNextWaypoint(squad);
+    const wpTarget =
+      prePartition !== null
+        ? effectiveGoalCenter(wpGroups, prePartition.resolvedByCls, squad.order.x, squad.order.y)
+        : resolveEffectiveGoalCenter(
+            deps.terrain,
+            deps.pathing,
+            wpGroups,
+            squad.order.x,
+            squad.order.y,
+          );
+    if (
+      distance(0, 0, wpTarget.x - engageC.x, wpTarget.y - engageC.y) <= WAYPOINT_PASS_DIST ||
+      allMembersHoldingAtSlots(ctx, squad, wpMembers, squad.order.x, squad.order.y)
+    ) {
+      waypointAdvanced = advanceToNextWaypoint(squad);
+    }
   }
 
   const curOrder = squad.order;
@@ -303,15 +410,23 @@ export function updateSquad(
     // Re-check reachability per movement class in O(1) via component
     // connectivity so mixed air+ground squads never miss a walled-off ground
     // member just because an air member leads activeIds.
-    const { reachableGroups, blockedGroups } = partitionReachableGroups(
-      deps,
-      classGroups,
-      curGoalX,
-      curGoalY,
-    );
+    const { reachableGroups, blockedGroups, resolvedByCls } =
+      !waypointAdvanced && prePartition !== null
+        ? prePartition
+        : partitionReachableGroups(deps, classGroups, curGoalX, curGoalY);
     if (blockedGroups.length === 0) {
-      if (distance(0, 0, curOrder.x - c.x, curOrder.y - c.y) <= ARRIVE_DIST) {
-        squad.order = { kind: 'guard', x: curOrder.x, y: curOrder.y, radius: 6 };
+      const effGoal = effectiveGoalCenter(reachableGroups, resolvedByCls, curOrder.x, curOrder.y);
+      if (
+        distance(0, 0, effGoal.x - c.x, effGoal.y - c.y) <= ARRIVE_DIST ||
+        allMembersHoldingAtSlots(ctx, squad, activeInfos, curOrder.x, curOrder.y)
+      ) {
+        squad.order = {
+          kind: 'guard',
+          x: curOrder.x,
+          y: curOrder.y,
+          radius: 6,
+          ...(curOrder.facing !== undefined ? { facing: curOrder.facing } : {}),
+        };
         squad.phase = 'holding';
         delete squad.blocked;
         releaseGuideIfActive(ctx, squad);
@@ -362,8 +477,19 @@ export function updateSquad(
           reachMembers.map((m) => m.id),
         );
         markBlockedHandles(blockedHandles, blockedGroups);
-        if (distance(0, 0, curOrder.x - reachC.x, curOrder.y - reachC.y) <= ARRIVE_DIST) {
-          squad.order = { kind: 'guard', x: curOrder.x, y: curOrder.y, radius: 6 };
+        stopAndClearBlockedGroups(ctx, blockedGroups);
+        const effGoal = effectiveGoalCenter(reachableGroups, resolvedByCls, curOrder.x, curOrder.y);
+        if (
+          distance(0, 0, effGoal.x - reachC.x, effGoal.y - reachC.y) <= ARRIVE_DIST ||
+          allMembersHoldingAtSlots(ctx, squad, reachMembers, curOrder.x, curOrder.y)
+        ) {
+          squad.order = {
+            kind: 'guard',
+            x: curOrder.x,
+            y: curOrder.y,
+            radius: 6,
+            ...(curOrder.facing !== undefined ? { facing: curOrder.facing } : {}),
+          };
           squad.phase = 'holding';
           releaseGuideIfActive(ctx, squad);
           return;
@@ -382,6 +508,7 @@ export function updateSquad(
         );
         emitTransitGuide(ctx, deps, squad, reachMembers, reachC, curGoalX, curGoalY);
       } else {
+        stopAndClearBlockedGroups(ctx, blockedGroups);
         squad.phase = 'holding';
         squad.blocked = true;
         delete squad.lastGoal;
@@ -390,17 +517,21 @@ export function updateSquad(
     }
   } else if (curOrder.kind === 'guard') {
     delete squad.blocked;
-    const { reachableGroups, blockedGroups } = partitionReachableGroups(
+    const { reachableGroups, blockedGroups, resolvedByCls } = partitionReachableGroups(
       deps,
       classGroups,
       curOrder.x,
       curOrder.y,
     );
     markBlockedHandles(blockedHandles, blockedGroups);
+    if (blockedGroups.length > 0) {
+      stopAndClearBlockedGroups(ctx, blockedGroups);
+    }
     if (blockedGroups.length > 0 && reachableGroups.length === 0) {
       squad.phase = 'holding';
       releaseGuideIfActive(ctx, squad);
     } else {
+      const guardGroups = blockedGroups.length > 0 ? reachableGroups : classGroups;
       const guardInfos =
         blockedGroups.length > 0 ? reachableGroups.flatMap((g) => g.members) : activeInfos;
       const guardC =
@@ -410,13 +541,17 @@ export function updateSquad(
               guardInfos.map((m) => m.id),
             )
           : c;
+      const effGoal = effectiveGoalCenter(guardGroups, resolvedByCls, curOrder.x, curOrder.y);
       const far = guardInfos.some(
         (m) =>
-          distance(0, 0, (pos.x[m.id] ?? 0) - curOrder.x, (pos.y[m.id] ?? 0) - curOrder.y) >
+          distance(0, 0, (pos.x[m.id] ?? 0) - effGoal.x, (pos.y[m.id] ?? 0) - effGoal.y) >
           curOrder.radius,
       );
       if (far || forceResume) {
-        if (distance(0, 0, curOrder.x - guardC.x, curOrder.y - guardC.y) > ARRIVE_DIST) {
+        const arrivedGuard =
+          distance(0, 0, effGoal.x - guardC.x, effGoal.y - guardC.y) <= ARRIVE_DIST ||
+          allMembersHoldingAtSlots(ctx, squad, guardInfos, curOrder.x, curOrder.y);
+        if (!arrivedGuard) {
           squad.phase = 'moving';
           movedHandles = ensureSquadSlotsAndEmitMove(
             ctx,
@@ -444,6 +579,7 @@ export function updateSquad(
   // a move to their persistent squad slot. Idle squads and blocked
   // advances with no resolved lastGoal have no recall target, so skip.
   if (curOrder.kind === 'idle') {
+    squad.phase = 'holding';
     releaseGuideIfActive(ctx, squad);
     return;
   }

@@ -34,7 +34,6 @@ import {
   collectNodeIds,
   handlesEqual,
   nodeListOf,
-  rebuildTopo,
   writeServiceLayerIfChanged,
 } from './attach';
 import { runCycle } from './cycle';
@@ -64,7 +63,7 @@ import {
 import { isCellResupplyLive } from './cascade';
 import { buildFactionTopo } from './topology';
 import type { FactionState, LogisticsEnv } from './env';
-import type { BurstFlowLedger, ProducerFlowFn } from './flow-rates';
+import type { ProducerFlowFn } from './flow-rates';
 import type { CargoFields, ModWriter, TagWriter } from './slots';
 import { sget } from './slots';
 import type { FactionTopo, TopoNode } from './topology';
@@ -145,67 +144,73 @@ export function createLogisticsModule(
     throw new Error(`logistics: content db is missing cargo '${ENERGY_ID}'`);
   }
   const states = new Map<number, FactionState>();
+  function createEmptyState(): FactionState {
+    return {
+      stock: new Array<number>(cargoCount).fill(0),
+      priorities: ADJUSTABLE_CLASSES.map((c) => cargoClassCode(c)),
+      unmet: new Array<number>(UNMET_COUNT).fill(0),
+      unmetExport: new Array<number>(UNMET_COUNT).fill(0),
+      outBp: [],
+      inBp: [],
+      outSat: [],
+      inSat: [],
+      quotaOut: [],
+      quotaIn: [],
+      volOut: [],
+      volIn: [],
+      intercept: [],
+    };
+  }
   function stateOf(faction: number): FactionState {
     let s = states.get(faction);
     if (s === undefined) {
-      s = {
-        stock: new Array<number>(cargoCount).fill(0),
-        priorities: ADJUSTABLE_CLASSES.map((c) => cargoClassCode(c)),
-        unmet: new Array<number>(UNMET_COUNT).fill(0),
-        unmetExport: new Array<number>(UNMET_COUNT).fill(0),
-        outBp: [],
-        inBp: [],
-        outSat: [],
-        inSat: [],
-        quotaOut: [],
-        quotaIn: [],
-        volOut: [],
-        volIn: [],
-        intercept: [],
-      };
+      s = createEmptyState();
       states.set(faction, s);
     }
     return s;
   }
-
-  const topos = new Map<number, FactionTopo>();
-  const queryTopos = new Map<number, FactionTopo>();
-  const topoNodeHandles = new Map<number, number[]>();
-  const queryTopoHandles = new Map<number, number[]>();
-  const serviceNodeHandles = new Map<number, number[]>();
-  let topoAllDirty = true;
-  const topoDirtyFactions = new Set<number>();
-  const burstLedgers = new Map<number, BurstFlowLedger>();
-  let needsPostRestoreTopo = false;
-
-  let env: LogisticsEnv;
-
-  function resetDerivedTopos(markRestore: boolean): void {
-    topos.clear();
-    queryTopos.clear();
-    topoNodeHandles.clear();
-    queryTopoHandles.clear();
-    serviceNodeHandles.clear();
-    topoDirtyFactions.clear();
-    topoAllDirty = true;
-    if (markRestore) {
-      needsPostRestoreTopo = true;
-    }
+  function peekState(faction: number): FactionState {
+    return states.get(faction) ?? createEmptyState();
   }
 
-  function ensureToposHydrated(ctx: SystemContext): void {
-    if (!needsPostRestoreTopo) {
-      return;
+  interface TopoEntry {
+    topo: FactionTopo;
+    handles: number[];
+    blockerVer: number;
+    dirty: boolean;
+  }
+
+  interface FactionTopoSlot {
+    cycle?: TopoEntry | undefined;
+    live?: TopoEntry | undefined;
+    serviceHandles?: number[] | undefined;
+  }
+
+  class TopoCache {
+    private readonly slots = new Map<number, FactionTopoSlot>();
+    private blockerVer = 0;
+    private needsPostRestoreHydrate = false;
+
+    private slotOf(faction: number): FactionTopoSlot {
+      let slot = this.slots.get(faction);
+      if (slot === undefined) {
+        slot = {};
+        this.slots.set(faction, slot);
+      }
+      return slot;
     }
-    needsPostRestoreTopo = false;
-    topos.clear();
-    queryTopos.clear();
-    topoNodeHandles.clear();
-    queryTopoHandles.clear();
-    for (const f of ctx.factions()) {
-      const ids = collectNodeIds(ctx, f);
-      const handles = collectNodeHandles(ctx, ids);
-      const topo = buildFactionTopo(
+
+    private isClean(entry: TopoEntry | undefined, handles: readonly number[]): entry is TopoEntry {
+      return (
+        entry !== undefined &&
+        !entry.dirty &&
+        entry.blockerVer === this.blockerVer &&
+        handlesEqual(entry.handles, handles)
+      );
+    }
+
+    private build(ctx: SystemContext, ids: readonly number[]): FactionTopo {
+      return buildFactionTopo(
         nodeListOf(ctx, ids),
         terrain,
         env.groundCls,
@@ -213,102 +218,140 @@ export function createLogisticsModule(
         env.roadMult,
         env.roadVersion,
       );
-      refreshMultipliers(env, topo);
-      topos.set(f, topo);
-      topoNodeHandles.set(f, handles);
     }
-  }
 
-  function freshTopo(ctx: SystemContext, faction: number): FactionTopo | undefined {
-    ensureToposHydrated(ctx);
-    const ids = collectNodeIds(ctx, faction);
-    const handles = collectNodeHandles(ctx, ids);
-    const prev = topoNodeHandles.get(faction);
-    const cached = topos.get(faction);
-    const stale =
-      cached === undefined ||
-      topoAllDirty ||
-      topoDirtyFactions.has(faction) ||
-      !handlesEqual(prev, handles);
-    if (!stale) {
-      return cached;
+    reset(markRestore: boolean): void {
+      this.slots.clear();
+      this.blockerVer += 1;
+      this.needsPostRestoreHydrate = markRestore;
     }
-    const qCached = queryTopos.get(faction);
-    if (qCached !== undefined && handlesEqual(queryTopoHandles.get(faction), handles)) {
-      return qCached;
-    }
-    // Pure read-only lazy build: never mutate `topoNodeHandles` or write
-    // `ServiceLayer` here so `orders` before `logistics` (or post-restore)
-    // never perturbs cycle layer change tracking. When `topos` already
-    // holds the cycle-aligned topology, keep mid-cycle rebuilds in
-    // `queryTopos` so `state.quotaOut`/`volOut`/`intercept` stay aligned.
-    const topo = buildFactionTopo(
-      nodeListOf(ctx, ids),
-      terrain,
-      env.groundCls,
-      env.roads,
-      env.roadMult,
-      env.roadVersion,
-    );
-    if (topos.has(faction)) {
-      queryTopos.set(faction, topo);
-      queryTopoHandles.set(faction, handles);
-    } else {
-      topos.set(faction, topo);
-      topoDirtyFactions.add(faction);
-      queryTopos.set(faction, topo);
-      queryTopoHandles.set(faction, handles);
-    }
-    return topo;
-  }
 
-  function syncServiceLayer(ctx: SystemContext): void {
-    for (const f of ctx.factions()) {
-      const ids = collectNodeIds(ctx, f);
+    onBlockersChanged(cells: readonly { x: number; y: number }[], blocked: boolean): void {
+      if (!blocked) {
+        this.blockerVer += 1;
+        for (const slot of this.slots.values()) {
+          if (slot.cycle !== undefined) {
+            slot.cycle.dirty = true;
+          }
+          slot.live = undefined;
+        }
+        return;
+      }
+      const w = terrain.width;
+      for (const slot of this.slots.values()) {
+        if (slot.cycle !== undefined && !slot.cycle.dirty) {
+          for (const c of cells) {
+            if ((slot.cycle.topo.sensitive[c.y * w + c.x] ?? 0) !== 0) {
+              slot.cycle.dirty = true;
+              break;
+            }
+          }
+        }
+        if (slot.live !== undefined) {
+          for (const c of cells) {
+            if ((slot.live.topo.sensitive[c.y * w + c.x] ?? 0) !== 0) {
+              slot.live = undefined;
+              break;
+            }
+          }
+        }
+      }
+    }
+
+    cycleTopo(faction: number): FactionTopo | undefined {
+      return this.slots.get(faction)?.cycle?.topo;
+    }
+
+    ensureHydrated(ctx: SystemContext): void {
+      if (!this.needsPostRestoreHydrate) {
+        return;
+      }
+      this.needsPostRestoreHydrate = false;
+      this.slots.clear();
+      for (const f of ctx.factions()) {
+        const ids = collectNodeIds(ctx, f);
+        const handles = collectNodeHandles(ctx, ids);
+        const topo = this.build(ctx, ids);
+        refreshMultipliers(env, topo);
+        this.slots.set(f, {
+          cycle: { topo, handles, blockerVer: this.blockerVer, dirty: false },
+        });
+      }
+    }
+
+    // Pure read-only up-to-date topology for mid-cycle queries: never mutates
+    // `slot.cycle` or writes `ServiceLayer` so orders/inspections cannot perturb
+    // cycle-aligned snapshot stats or layer change tracking.
+    liveTopo(ctx: SystemContext, faction: number): FactionTopo | undefined {
+      this.ensureHydrated(ctx);
+      const slot = this.slotOf(faction);
+      const ids = collectNodeIds(ctx, faction);
       const handles = collectNodeHandles(ctx, ids);
-      if (handlesEqual(serviceNodeHandles.get(f), handles)) {
-        continue;
+      if (this.isClean(slot.cycle, handles)) {
+        return slot.cycle.topo;
       }
-      const topo = freshTopo(ctx, f);
-      if (topo !== undefined) {
-        writeServiceLayerIfChanged(env, ctx, f, topo.covered);
-        serviceNodeHandles.set(f, handles);
+      if (this.isClean(slot.live, handles)) {
+        return slot.live.topo;
+      }
+      const topo = this.build(ctx, ids);
+      slot.live = { topo, handles, blockerVer: this.blockerVer, dirty: false };
+      return topo;
+    }
+
+    syncServiceLayer(ctx: SystemContext): void {
+      for (const f of ctx.factions()) {
+        const slot = this.slotOf(f);
+        const ids = collectNodeIds(ctx, f);
+        const handles = collectNodeHandles(ctx, ids);
+        if (handlesEqual(slot.serviceHandles, handles)) {
+          continue;
+        }
+        const topo = this.liveTopo(ctx, f);
+        if (topo !== undefined) {
+          writeServiceLayerIfChanged(env, ctx, f, topo.covered);
+          slot.serviceHandles = handles;
+        }
+      }
+    }
+
+    rebuildAllForCycle(ctx: SystemContext): void {
+      this.needsPostRestoreHydrate = false;
+      for (const f of ctx.factions()) {
+        const slot = this.slotOf(f);
+        const ids = collectNodeIds(ctx, f);
+        const handles = collectNodeHandles(ctx, ids);
+        if (!this.isClean(slot.cycle, handles)) {
+          const entry: TopoEntry = this.isClean(slot.live, handles)
+            ? slot.live
+            : { topo: this.build(ctx, ids), handles, blockerVer: this.blockerVer, dirty: false };
+          slot.cycle = entry;
+          writeServiceLayerIfChanged(env, ctx, f, entry.topo.covered);
+          slot.serviceHandles = handles;
+        }
+        slot.live = undefined;
+      }
+      for (const slot of this.slots.values()) {
+        if (slot.cycle !== undefined) {
+          refreshMultipliers(env, slot.cycle.topo);
+        }
       }
     }
   }
+
+  const topoCache = new TopoCache();
+
+  let env: LogisticsEnv;
 
   return {
     id: 'frontline_td:logistics',
     blockersChanged(cells, blocked) {
-      if (!blocked) {
-        topoAllDirty = true;
-        queryTopos.clear();
-        queryTopoHandles.clear();
-        return;
-      }
-      for (const [f, topo] of topos) {
-        for (const c of cells) {
-          if ((topo.sensitive[c.y * terrain.width + c.x] ?? 0) !== 0) {
-            topoDirtyFactions.add(f);
-            break;
-          }
-        }
-      }
-      for (const [f, qTopo] of queryTopos) {
-        for (const c of cells) {
-          if ((qTopo.sensitive[c.y * terrain.width + c.x] ?? 0) !== 0) {
-            queryTopos.delete(f);
-            queryTopoHandles.delete(f);
-            break;
-          }
-        }
-      }
+      topoCache.onBlockersChanged(cells, blocked);
     },
     covered(ctx, faction, x, y) {
       if (!terrain.inBounds(x, y)) {
         return false;
       }
-      const topo = freshTopo(ctx, faction);
+      const topo = topoCache.liveTopo(ctx, faction);
       if (topo === undefined) {
         return false;
       }
@@ -319,7 +362,7 @@ export function createLogisticsModule(
       if (!terrain.inBounds(x, y)) {
         return false;
       }
-      const topo = freshTopo(ctx, faction);
+      const topo = topoCache.liveTopo(ctx, faction);
       if (topo === undefined) {
         return false;
       }
@@ -362,10 +405,10 @@ export function createLogisticsModule(
       return Math.min(10000, floorDiv(amt * 10000, cap));
     },
     stockOf(faction) {
-      return stateOf(faction).stock;
+      return peekState(faction).stock;
     },
     hadInterceptedLink(faction) {
-      return stateOf(faction).intercept.some((bp) => bp > 0);
+      return peekState(faction).intercept.some((bp) => bp > 0);
     },
     pave(cells, level) {
       paveRoads(env, cells, level);
@@ -378,9 +421,7 @@ export function createLogisticsModule(
     },
     install(builder) {
       states.clear();
-      burstLedgers.clear();
-      resetDerivedTopos(false);
-      needsPostRestoreTopo = false;
+      topoCache.reset(false);
       const cargoW: ComponentWriter<CargoFields> = builder.claimWriter(CargoStore);
       const siteW: ComponentWriter<{ kind: 'u16'; converted: 'u8' }> =
         builder.claimWriter(SiteStore);
@@ -436,7 +477,6 @@ export function createLogisticsModule(
         healthBp: options.healthBp ?? (() => 10000),
         hasWeapon: options.hasWeapon ?? (() => false),
         producerFlow: options.producerFlow ?? (() => undefined),
-        burstLedgers,
         cargoW,
         siteW,
         lowW,
@@ -444,12 +484,16 @@ export function createLogisticsModule(
         powerOutW,
         powerOfflineW,
         layerW,
-        topos,
-        topoNodeHandles,
-        ensureToposHydrated,
-        freshTopo,
-        syncServiceLayer,
+        cycleTopo: (faction) => topoCache.cycleTopo(faction),
+        ensureToposHydrated: (ctx) => {
+          topoCache.ensureHydrated(ctx);
+        },
+        freshTopo: (ctx, faction) => topoCache.liveTopo(ctx, faction),
+        syncServiceLayer: (ctx) => {
+          topoCache.syncServiceLayer(ctx);
+        },
         stateOf,
+        peekState,
         attachOf: (ctx, topo, id, px, py) => attachOf(env, ctx, topo, id, px, py),
         roads: new Uint8Array(terrain.width * terrain.height),
         roadVersion: 0,
@@ -491,7 +535,6 @@ export function createLogisticsModule(
         },
         load(data) {
           states.clear();
-          burstLedgers.clear();
           const record = data as unknown as Record<string, FactionState>;
           for (const [fid, raw] of Object.entries(record)) {
             states.set(Number(fid), {
@@ -510,7 +553,7 @@ export function createLogisticsModule(
               intercept: [...raw.intercept],
             });
           }
-          resetDerivedTopos(true);
+          topoCache.reset(true);
         },
       });
 
@@ -518,7 +561,7 @@ export function createLogisticsModule(
         save: () => saveRoads(env),
         load: (data) => {
           loadRoads(env, data);
-          resetDerivedTopos(true);
+          topoCache.reset(true);
         },
       });
 
@@ -543,25 +586,7 @@ export function createLogisticsModule(
         everyTicks: env.cfg.cycleTicks,
         offset: 0,
         run(ctx) {
-          needsPostRestoreTopo = false;
-          queryTopos.clear();
-          queryTopoHandles.clear();
-          for (const f of ctx.factions()) {
-            const ids = collectNodeIds(ctx, f);
-            const handles = collectNodeHandles(ctx, ids);
-            const prev = topoNodeHandles.get(f);
-            const changed =
-              topoAllDirty || topoDirtyFactions.has(f) || !handlesEqual(prev, handles);
-            if (changed) {
-              rebuildTopo(env, ctx, f, ids, handles);
-              serviceNodeHandles.set(f, handles);
-            }
-          }
-          topoAllDirty = false;
-          topoDirtyFactions.clear();
-          for (const topo of topos.values()) {
-            refreshMultipliers(env, topo);
-          }
+          topoCache.rebuildAllForCycle(ctx);
           for (const f of ctx.factions()) {
             runCycle(env, ctx, f);
           }

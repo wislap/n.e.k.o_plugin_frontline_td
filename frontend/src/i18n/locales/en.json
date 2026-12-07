@@ -481,7 +481,8 @@
     "lifeline": "lifeline",
     "construction": "construction",
     "production": "production",
-    "reserve": "reserve"
+    "reserve": "reserve",
+    "surplus": "surplus"
   },
   "mod": {
     "energy_low": "low energy",

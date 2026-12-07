@@ -15,14 +15,10 @@ import {
   type DamagePayload,
   type ShotPayload,
 } from '../protocol';
+import type { BucketGrid } from './buckets';
 import { Health, Targetable } from './components';
 
 export const IMPACT_EFFECT = 'frontline_td:combat.impact';
-
-// High-ground range bonus for ground attackers: +0.5 cells per height step
-// above target, capped at +2.0 cells (shared with buckets.ts search reach).
-export const MAX_ELEVATION_RANGE_BONUS = 2;
-const ELEVATION_RANGE_STEP = 0.5;
 
 type ScheduledImpactParams = {
   faction: number;
@@ -58,20 +54,6 @@ export function computeArmorMitigatedDamage(
   return Math.max(minFloor, amountMilli - effectiveArmor);
 }
 
-// High-ground bonus for ground attackers: +0.5 cells per height step above
-// target, capped at +2.0 cells (air attackers receive 0).
-export function elevationRangeBonus(
-  attackerH: number,
-  targetH: number,
-  attackerDomain: number,
-): number {
-  if (attackerDomain !== DOMAIN_GROUND) {
-    return 0;
-  }
-  const delta = attackerH - targetH;
-  return delta > 0 ? Math.min(MAX_ELEVATION_RANGE_BONUS, delta * ELEVATION_RANGE_STEP) : 0;
-}
-
 function buildDamagePayload(
   target: EntityHandle,
   amount: number,
@@ -94,36 +76,25 @@ function buildDamagePayload(
 
 function collectSplashTargets(
   ctx: SystemContext,
+  bucketGrid: BucketGrid,
   shooterFaction: FactionId,
   cx: number,
   cy: number,
   radius: number,
   targetDomains: number,
 ): EntityHandle[] {
-  const pos = ctx.read(Position);
-  const fac = ctx.read(Faction);
-  const tar = ctx.read(Targetable);
+  bucketGrid.ensurePostMovement(ctx);
+  const hitIds: EntityId[] = [];
+  bucketGrid.forEachHostileInRadius(ctx, shooterFaction, cx, cy, radius, targetDomains, (id) => {
+    hitIds.push(id);
+  });
+  // Sort by entity id to match query order deterministically.
+  hitIds.sort((a, b) => a - b);
   const hits: EntityHandle[] = [];
-  for (const tid of ctx.query([Health, Targetable, Position, InWorld, Faction])) {
-    const id = tid as EntityId;
-    if (ctx.isPendingDespawn(id)) {
-      continue;
-    }
-    if (!ctx.isHostile(shooterFaction, (fac.id[id] ?? 0) as FactionId)) {
-      continue;
-    }
-    const domain = tar.domain[id] ?? DOMAIN_GROUND;
-    if ((targetDomains & (1 << domain)) === 0) {
-      continue;
-    }
-    const dx = (pos.x[id] ?? 0) - cx;
-    const dy = (pos.y[id] ?? 0) - cy;
-    const dist = Math.sqrt(dx * dx + dy * dy) - (tar.radius[id] ?? 0);
-    if (dist <= radius) {
-      const h = ctx.handleOf(id);
-      if (h !== null) {
-        hits.push(h);
-      }
+  for (const id of hitIds) {
+    const h = ctx.handleOf(id);
+    if (h !== null) {
+      hits.push(h);
     }
   }
   return hits;
@@ -143,6 +114,7 @@ interface ImpactDamageSpec {
 // (cx, cy) and deduplicates primaryTarget so it is never double-hit.
 function emitImpactDamage(
   ctx: SystemContext,
+  bucketGrid: BucketGrid,
   shooterFaction: FactionId,
   cx: number,
   cy: number,
@@ -171,7 +143,15 @@ function emitImpactDamage(
     }
     return;
   }
-  const hits = collectSplashTargets(ctx, shooterFaction, cx, cy, aoeRadius, targetDomains);
+  const hits = collectSplashTargets(
+    ctx,
+    bucketGrid,
+    shooterFaction,
+    cx,
+    cy,
+    aoeRadius,
+    targetDomains,
+  );
   const emitted = new Set<number>();
   for (const h of hits) {
     emitted.add(Number(h));
@@ -187,6 +167,7 @@ function emitImpactDamage(
 // the originally targeted handle when it is still at the impact point.
 function findBallisticDirectHit(
   ctx: SystemContext,
+  bucketGrid: BucketGrid,
   shooterFaction: FactionId,
   cx: number,
   cy: number,
@@ -216,37 +197,26 @@ function findBallisticDirectHit(
       }
     }
   }
+  bucketGrid.ensurePostMovement(ctx);
   let bestHandle: EntityHandle | null = null;
   let bestId = Infinity;
   let bestDist = Infinity;
-  for (const tid of ctx.query([Health, Targetable, Position, InWorld, Faction])) {
-    const id = tid as EntityId;
-    if (ctx.isPendingDespawn(id)) {
-      continue;
-    }
-    if (!ctx.isHostile(shooterFaction, (fac.id[id] ?? 0) as FactionId)) {
-      continue;
-    }
-    if ((targetDomains & (1 << (tar.domain[id] ?? DOMAIN_GROUND))) === 0) {
-      continue;
-    }
-    const dx = (pos.x[id] ?? 0) - cx;
-    const dy = (pos.y[id] ?? 0) - cy;
-    const dist = Math.sqrt(dx * dx + dy * dy) - (tar.radius[id] ?? 0);
-    if (dist <= 0 && (dist < bestDist || (dist === bestDist && tid < bestId))) {
+  bucketGrid.forEachHostileInRadius(ctx, shooterFaction, cx, cy, 0, targetDomains, (id, dist) => {
+    if (dist < bestDist || (dist === bestDist && id < bestId)) {
       const h = ctx.handleOf(id);
       if (h !== null) {
         bestDist = dist;
-        bestId = tid;
+        bestId = id;
         bestHandle = h;
       }
     }
-  }
+  });
   return bestHandle;
 }
 
 export function handleImpactEffect(
   ctx: SystemContext,
+  bucketGrid: BucketGrid,
   params: unknown,
   handles: readonly EntityHandle[],
 ): void {
@@ -282,6 +252,7 @@ export function handleImpactEffect(
     const pos = ctx.read(Position);
     emitImpactDamage(
       ctx,
+      bucketGrid,
       shooterFaction,
       pos.x[tid] ?? p.x1,
       pos.y[tid] ?? p.y1,
@@ -296,10 +267,19 @@ export function handleImpactEffect(
   if (p.delivery === DELIVERY_BALLISTIC) {
     const primaryTarget =
       p.aoeRadius <= 0
-        ? findBallisticDirectHit(ctx, shooterFaction, p.x1, p.y1, p.targetDomains, handles[0])
+        ? findBallisticDirectHit(
+            ctx,
+            bucketGrid,
+            shooterFaction,
+            p.x1,
+            p.y1,
+            p.targetDomains,
+            handles[0],
+          )
         : null;
     emitImpactDamage(
       ctx,
+      bucketGrid,
       shooterFaction,
       p.x1,
       p.y1,
@@ -313,6 +293,7 @@ export function handleImpactEffect(
 
 export interface DispatchShotArgs {
   ctx: SystemContext;
+  bucketGrid: BucketGrid;
   shooterFaction: FactionId;
   self: EntityHandle;
   to: EntityHandle;
@@ -336,9 +317,9 @@ export interface DispatchShotArgs {
 }
 
 export function dispatchWeaponShot(a: DispatchShotArgs): void {
-  const { ctx, shooterFaction, self, to, x0, y0, x1, y1, shotDamage } = a;
+  const { ctx, bucketGrid, shooterFaction, self, to, x0, y0, x1, y1, shotDamage } = a;
   if (a.delivery === DELIVERY_INSTANT) {
-    emitImpactDamage(ctx, shooterFaction, x1, y1, a.aoeRadius, a.targetDomains, to, {
+    emitImpactDamage(ctx, bucketGrid, shooterFaction, x1, y1, a.aoeRadius, a.targetDomains, to, {
       amount: shotDamage,
       pierceBp: a.pierceBp,
       statusKind: a.statusKind,

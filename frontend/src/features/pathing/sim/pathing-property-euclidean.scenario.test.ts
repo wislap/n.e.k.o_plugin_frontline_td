@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import { loadContent } from '../../../content/load';
-import { CLEARANCE_STANDARD } from '../../terrain/rules/index';
 import { createTerrainApi } from '../../terrain/sim/index';
 import { createPathingModule } from './index';
 
@@ -29,7 +28,7 @@ describe('direction soundness (property)', () => {
 
     const step = 0.25;
     for (const c of cases) {
-      const goal = api.acquireGoal(c.gx, c.gy, ground, CLEARANCE_STANDARD);
+      const goal = api.acquireGoal(c.gx, c.gy, ground);
       const startX = c.sx + 0.5;
       const startY = c.sy + 0.5;
       const targetX = c.gx + 0.5;

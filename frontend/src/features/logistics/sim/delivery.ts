@@ -5,6 +5,8 @@ import type { EntityId } from '../../../core/index';
 import type { SystemContext } from '../../../kernel/index';
 import {
   CARGO_RESERVE,
+  CARGO_SURPLUS,
+  SLOT_EXPORT,
   SLOT_FROM_RESERVE,
   UNMET_DISCONNECTED,
   UNMET_INTERCEPTED,
@@ -12,7 +14,15 @@ import {
   UNMET_NO_CAPACITY,
   UNMET_NO_STOCK,
 } from '../protocol';
-import { INF, firstBrokePayer, qMax, travelCost, treePath, type BudgetTree } from './alloc';
+import {
+  INF,
+  firstBlockedPayer,
+  qMax,
+  qMaxCombined,
+  travelCost,
+  treePath,
+  type BudgetTree,
+} from './alloc';
 import { isLiveOperationalNode } from './attach';
 import { CARGO_SLOTS, CargoStore } from './components';
 import type { Attach, FactionState, LogisticsEnv } from './env';
@@ -57,7 +67,16 @@ export function pathAllocationCap(
   let capQ = INF;
   let bneck = attach.node;
   let intercepted = false;
-  for (const { payer, link } of path) {
+  // When inbound path[0] pays with attach.node AND lastMile > 0, both charges
+  // draw from the exact same node budget; combine them into one qMaxCombined
+  // solve so flow.budgets[attach.node] can never dip negative (2x ghost cap).
+  let combinedLastMile = false;
+  for (let idx = 0; idx < path.length; idx++) {
+    const step = path[idx];
+    if (step === undefined) {
+      continue;
+    }
+    const { payer, link } = step;
     const l = topo.links[link];
     if (l === undefined) {
       continue;
@@ -66,7 +85,14 @@ export function pathAllocationCap(
     // share AND that payer's remaining intercepted volume for the cycle.
     const side: 0 | 1 = payer === l.a ? 0 : 1;
     const slot = link * 2 + side;
-    const payerQ = qMax(flow.budgets[payer] ?? 0, l.cost, nodeLoads[payer] ?? 1, l.m);
+    const load = nodeLoads[payer] ?? 1;
+    let payerQ: number;
+    if (idx === 0 && payer === attach.node && attach.lastMile > 0) {
+      payerQ = qMaxCombined(flow.budgets[payer] ?? 0, l.cost, l.m, attach.lastMile, dirt, load);
+      combinedLastMile = true;
+    } else {
+      payerQ = qMax(flow.budgets[payer] ?? 0, l.cost, load, l.m);
+    }
     const linkLeft = Math.max(0, (capBySide[slot] ?? 0) - (flow.sideVol[slot] ?? 0));
     const qm = Math.min(payerQ, linkLeft);
     if (qm < capQ) {
@@ -75,7 +101,7 @@ export function pathAllocationCap(
       intercepted = (red[link] ?? 0) > 0 && linkLeft < payerQ;
     }
   }
-  if (attach.lastMile > 0) {
+  if (!combinedLastMile && attach.lastMile > 0) {
     const qm = qMax(
       flow.budgets[attach.node] ?? 0,
       attach.lastMile,
@@ -134,14 +160,23 @@ export function deliverDemandToTarget(
         }
         break;
       }
-      const tree = flowTree(outF, topo, false);
+      const tree = flowTree(outF, topo, false, capBySide);
       if (tree.reachable[attach.node] !== 1) {
         if (full.reachable[attach.node] === 1) {
-          const broke = firstBrokePayer(topo, full, attach.node, false, outF.budgets);
+          const blocked = firstBlockedPayer(
+            topo,
+            full,
+            attach.node,
+            false,
+            outF.budgets,
+            capBySide,
+            outF.sideVol,
+            red,
+          );
           failure = pickBetterFailure(
             failure,
-            UNMET_NO_CAPACITY,
-            topo.nodes[broke < 0 ? attach.node : broke]?.id ?? 0,
+            blocked.intercepted ? UNMET_INTERCEPTED : UNMET_NO_CAPACITY,
+            topo.nodes[blocked.payer < 0 ? attach.node : blocked.payer]?.id ?? 0,
           );
         } else {
           failure = pickBetterFailure(
@@ -185,7 +220,15 @@ export function deliverDemandToTarget(
           continue;
         }
         const side: 0 | 1 = payer === l.a ? 0 : 1;
-        chargeLink(outF, payer, link, side, travelCost(l.cost, q, nodeLoads[payer] ?? 1, l.m), q);
+        chargeLink(
+          outF,
+          payer,
+          link,
+          side,
+          travelCost(l.cost, q, nodeLoads[payer] ?? 1, l.m),
+          q,
+          capBySide,
+        );
       }
       if (attach.lastMile > 0) {
         chargeLastMile(
@@ -197,54 +240,73 @@ export function deliverDemandToTarget(
     }
   }
 
-  // Stage B: reserve fallback across all covering nodes, paying last mile only.
-  for (const attach of attaches) {
-    if (need <= 0) {
-      break;
-    }
-    const node = topo.nodes[attach.node];
-    if (
-      node === undefined ||
-      !isLiveOperationalNode(ctx, node) ||
-      !ctx.has(CargoStore, node.id as EntityId)
-    ) {
-      continue;
-    }
-    const nodeId = node.id;
-    for (let i = 0; i < CARGO_SLOTS && need > 0; i++) {
-      if (nodeId === d.id && i === d.slot) {
+  // Stage B: emergency reserve fallback across all covering nodes, paying last
+  // mile only. Never drain node emergency reserves (`CARGO_RESERVE`) to fill
+  // another reserve bank or low-priority surplus consumer (`CARGO_SURPLUS`).
+  if (d.cls !== CARGO_RESERVE && d.cls !== CARGO_SURPLUS) {
+    for (const attach of attaches) {
+      if (need <= 0) {
+        break;
+      }
+      const node = topo.nodes[attach.node];
+      if (
+        node === undefined ||
+        !isLiveOperationalNode(ctx, node) ||
+        !ctx.has(CargoStore, node.id as EntityId)
+      ) {
         continue;
       }
-      if (sget(store, 'cargo', i, nodeId) !== d.cargo) {
-        continue;
+      const nodeId = node.id;
+      for (let i = 0; i < CARGO_SLOTS && need > 0; i++) {
+        if (nodeId === d.id && i === d.slot) {
+          continue;
+        }
+        if (sget(store, 'cargo', i, nodeId) !== d.cargo) {
+          continue;
+        }
+        if (
+          sget(store, 'cls', i, nodeId) !== CARGO_RESERVE ||
+          (sget(store, 'flags', i, nodeId) & SLOT_EXPORT) !== 0
+        ) {
+          continue;
+        }
+        const avail = sget(store, 'amt', i, nodeId);
+        if (avail <= 0) {
+          continue;
+        }
+        const qm =
+          attach.lastMile > 0
+            ? qMax(
+                outF.budgets[attach.node] ?? 0,
+                attach.lastMile,
+                nodeLoads[attach.node] ?? 1,
+                dirt,
+              )
+            : INF;
+        const q2 = Math.min(need, avail, qm);
+        if (q2 <= 0) {
+          failure = pickBetterFailure(failure, UNMET_NO_CAPACITY, nodeId);
+          continue;
+        }
+        const nextReserveAmt = avail - q2;
+        sset(store, 'amt', i, nodeId, nextReserveAmt);
+        if (
+          nextReserveAmt < sget(store, 'cap', i, nodeId) &&
+          sget(store, 'since', i, nodeId) === 0
+        ) {
+          sset(store, 'since', i, nodeId, ctx.tick + 1);
+        }
+        sset(store, 'amt', d.slot, d.id, sget(store, 'amt', d.slot, d.id) + q2);
+        sset(store, 'flags', d.slot, d.id, sget(store, 'flags', d.slot, d.id) | SLOT_FROM_RESERVE);
+        if (attach.lastMile > 0) {
+          chargeLastMile(
+            outF,
+            attach.node,
+            travelCost(attach.lastMile, q2, nodeLoads[attach.node] ?? 1, dirt),
+          );
+        }
+        need -= q2;
       }
-      if (sget(store, 'cls', i, nodeId) !== CARGO_RESERVE) {
-        continue;
-      }
-      const avail = sget(store, 'amt', i, nodeId);
-      if (avail <= 0) {
-        continue;
-      }
-      const qm =
-        attach.lastMile > 0
-          ? qMax(outF.budgets[attach.node] ?? 0, attach.lastMile, nodeLoads[attach.node] ?? 1, dirt)
-          : INF;
-      const q2 = Math.min(need, avail, qm);
-      if (q2 <= 0) {
-        failure = pickBetterFailure(failure, UNMET_NO_CAPACITY, nodeId);
-        continue;
-      }
-      sset(store, 'amt', i, nodeId, avail - q2);
-      sset(store, 'amt', d.slot, d.id, sget(store, 'amt', d.slot, d.id) + q2);
-      sset(store, 'flags', d.slot, d.id, sget(store, 'flags', d.slot, d.id) | SLOT_FROM_RESERVE);
-      if (attach.lastMile > 0) {
-        chargeLastMile(
-          outF,
-          attach.node,
-          travelCost(attach.lastMile, q2, nodeLoads[attach.node] ?? 1, dirt),
-        );
-      }
-      need -= q2;
     }
   }
 
@@ -262,6 +324,7 @@ export function finalizeDemandUnmet(
   const amt = sget(store, 'amt', d.slot, d.id);
   if (amt >= cap) {
     sset(store, 'unmet', d.slot, d.id, UNMET_NONE);
+    sset(store, 'since', d.slot, d.id, 0);
     return;
   }
   const unmet = failure.unmet === UNMET_NONE ? UNMET_NO_STOCK : failure.unmet;

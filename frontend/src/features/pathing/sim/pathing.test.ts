@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import type { ResolvedSurface } from '../../../content/load';
 import { contentId } from '../../../core/index';
 import { makeGrid } from '../../../testing/index';
-import { CLEARANCE_HEAVY, CLEARANCE_STANDARD } from '../../terrain/rules/index';
 import { createTerrainApi } from '../../terrain/sim/index';
 import { createPathingModule } from './index';
 import { CLS, makePathing } from './test-world';
@@ -165,78 +164,11 @@ describe('pathing flow fields', () => {
   });
 });
 
-describe('clearance tiers and smoothDirectionAt', () => {
-  it('routes tier=1 through a 2-cell corridor while tier=0 uses a 1-cell shortcut', () => {
-    // 16x10 map, wall at x=8 with:
-    // - 1-cell narrow gap at y=1
-    // - 2-cell wide gap at y=6..7
-    const rows = Array.from({ length: 10 }, (_, y) => {
-      const line = '.'.repeat(16).split('');
-      if (y !== 1 && y !== 6 && y !== 7) {
-        line[8] = '#';
-      }
-      return line.join('');
-    });
-    const { api } = makePathing(rows);
-    const goal0 = api.acquireGoal(12, 1, CLS, CLEARANCE_STANDARD);
-    const goal1 = api.acquireGoal(12, 1, CLS, CLEARANCE_HEAVY);
-
-    // (x, y, cls, 0) and (x, y, cls, 1) keep independent ref-counted IDs.
-    expect(goal0).not.toBe(goal1);
-    expect(api.goalRefCount(goal0)).toBe(1);
-    expect(api.goalRefCount(goal1)).toBe(1);
-    const goal0Again = api.acquireGoal(12, 1, CLS, CLEARANCE_STANDARD);
-    expect(goal0Again).toBe(goal0);
-    expect(api.goalRefCount(goal0)).toBe(2);
-    expect(api.goalRefCount(goal1)).toBe(1);
-    api.releaseGoal(goal0Again);
-
-    // Walk tier=0 from (4, 1): takes the 1-cell gap at y=1.
-    let x0 = 4;
-    let y0 = 1;
-    const path0: [number, number][] = [[x0, y0]];
-    for (let k = 0; k < 32; k++) {
-      const d = api.directionAt(goal0, x0, y0);
-      expect(d).not.toBeNull();
-      if (d === null || (d.dx === 0 && d.dy === 0)) {
-        break;
-      }
-      x0 += d.dx;
-      y0 += d.dy;
-      path0.push([x0, y0]);
-    }
-    expect([x0, y0]).toEqual([12, 1]);
-    expect(path0.some(([x, y]) => x === 8 && y === 1)).toBe(true);
-    expect(path0.every(([, y]) => y <= 2)).toBe(true);
-
-    // Walk tier=1 from (4, 1): cannot fit through y=1, detours via y=6..7.
-    let x1 = 4;
-    let y1 = 1;
-    const path1: [number, number][] = [[x1, y1]];
-    for (let k = 0; k < 64; k++) {
-      const d = api.directionAt(goal1, x1, y1);
-      expect(d).not.toBeNull();
-      if (d === null || (d.dx === 0 && d.dy === 0)) {
-        break;
-      }
-      x1 += d.dx;
-      y1 += d.dy;
-      path1.push([x1, y1]);
-    }
-    expect([x1, y1]).toEqual([12, 1]);
-    expect(path1.some(([x, y]) => x === 8 && y === 6)).toBe(true);
-
-    // Releasing goal0 does not affect goal1.
-    api.releaseGoal(goal0);
-    expect(api.goalRefCount(goal0)).toBe(0);
-    expect(api.goalRefCount(goal1)).toBe(1);
-    expect(api.directionAt(goal1, 4, 1)).not.toBeNull();
-  });
-
+describe('smoothDirectionAt and connected components', () => {
   it('smoothDirectionAt returns continuous off-axis unit vectors without mutating directionAt', () => {
     const rows = Array.from({ length: 16 }, () => '.'.repeat(16));
     const { api } = makePathing(rows);
-    const goal = api.acquireGoal(13, 10, CLS, CLEARANCE_STANDARD);
+    const goal = api.acquireGoal(13, 10, CLS);
 
     // Off-axis point (3.5, 4.5): vector should be unit-length and not quantized to 45 deg.
     const d = api.smoothDirectionAt(goal, 3.5, 4.5);
@@ -292,11 +224,8 @@ describe('clearance tiers and smoothDirectionAt', () => {
       expect(smooth.dy).toBe(savedSmooth.dy);
     }
 
-    // Returns { 0, 0 } on goal cell for both tier=0 and tier=1.
+    // Returns { 0, 0 } on goal cell.
     expect(api.smoothDirectionAt(goal, 13.2, 10.8)).toEqual({ dx: 0, dy: 0 });
-    const goalHeavy = api.acquireGoal(12, 10, CLS, CLEARANCE_HEAVY);
-    expect(api.smoothDirectionAt(goalHeavy, 12.6, 10.6)).toEqual({ dx: 0, dy: 0 });
-    expect(api.smoothDirectionAt(goalHeavy, 13.4, 11.4)).toEqual({ dx: 0, dy: 0 });
   });
 
   it('smoothDirectionAt returns null when unreachable and never points into walls or cliffs', () => {
@@ -351,8 +280,8 @@ describe('clearance tiers and smoothDirectionAt', () => {
     }
   });
 
-  it('reachable checks connected components for both tiers, impassable/OOB cells, dynamic blockers, and matches directionAt', () => {
-    // 16x8 map with a vertical wall at x=8 that has a 1-cell gap at y=4 (passable for standard, not heavy).
+  it('reachable checks connected components, impassable/OOB cells, dynamic blockers, and matches directionAt', () => {
+    // 16x8 map with a vertical wall at x=8 that has a 1-cell gap at y=4.
     const rows = Array.from({ length: 8 }, (_, y) => {
       const line = '.'.repeat(16).split('');
       if (y !== 4) {
@@ -362,43 +291,31 @@ describe('clearance tiers and smoothDirectionAt', () => {
     });
     const { api, terrain } = makePathing(rows);
 
-    // Connected for standard tier, disconnected across 1-cell gap for heavy tier.
-    expect(api.reachable(2, 2, 13, 5, CLS, CLEARANCE_STANDARD)).toBe(true);
-    expect(api.reachable(2, 2, 13, 5, CLS, CLEARANCE_HEAVY)).toBe(false);
-    // Same side of wall is connected for heavy tier when anchors are passable.
-    expect(api.reachable(1, 1, 5, 4, CLS, CLEARANCE_HEAVY)).toBe(true);
-    // Impassable anchors (wall cell or heavy anchor touching wall/border).
-    expect(api.reachable(8, 1, 13, 5, CLS, CLEARANCE_STANDARD)).toBe(false);
-    expect(api.reachable(7, 1, 5, 4, CLS, CLEARANCE_HEAVY)).toBe(false);
-    expect(api.reachable(15, 1, 13, 5, CLS, CLEARANCE_HEAVY)).toBe(false);
+    expect(api.reachable(2, 2, 13, 5, CLS)).toBe(true);
+    // Impassable wall cell.
+    expect(api.reachable(8, 1, 13, 5, CLS)).toBe(false);
     // Out-of-bounds.
-    expect(api.reachable(-1, 2, 13, 5, CLS, CLEARANCE_STANDARD)).toBe(false);
-    expect(api.reachable(2, 2, 16, 5, CLS, CLEARANCE_STANDARD)).toBe(false);
-    expect(api.reachable(2, 2, 13, 8, CLS, CLEARANCE_STANDARD)).toBe(false);
+    expect(api.reachable(-1, 2, 13, 5, CLS)).toBe(false);
+    expect(api.reachable(2, 2, 16, 5, CLS)).toBe(false);
+    expect(api.reachable(2, 2, 13, 8, CLS)).toBe(false);
 
     // Matches directionAt(goal, x, y) !== null across the grid.
-    const stdGoal = api.acquireGoal(13, 5, CLS, CLEARANCE_STANDARD);
-    const heavyGoal = api.acquireGoal(13, 5, CLS, CLEARANCE_HEAVY);
+    const stdGoal = api.acquireGoal(13, 5, CLS);
     for (let y = 0; y < terrain.height; y++) {
       for (let x = 0; x < terrain.width; x++) {
-        expect(api.reachable(x, y, 13, 5, CLS, CLEARANCE_STANDARD)).toBe(
-          api.directionAt(stdGoal, x, y) !== null,
-        );
-        expect(api.reachable(x, y, 13, 5, CLS, CLEARANCE_HEAVY)).toBe(
-          api.directionAt(heavyGoal, x, y) !== null,
-        );
+        expect(api.reachable(x, y, 13, 5, CLS)).toBe(api.directionAt(stdGoal, x, y) !== null);
       }
     }
 
     // Dynamic update via setBlocked + invalidateCells.
     terrain.setBlocked([{ x: 8, y: 4 }], true);
     api.invalidateCells([{ x: 8, y: 4 }]);
-    expect(api.reachable(2, 2, 13, 5, CLS, CLEARANCE_STANDARD)).toBe(false);
+    expect(api.reachable(2, 2, 13, 5, CLS)).toBe(false);
     expect(api.directionAt(stdGoal, 2, 2)).toBeNull();
 
     terrain.setBlocked([{ x: 8, y: 4 }], false);
     api.invalidateCells([{ x: 8, y: 4 }]);
-    expect(api.reachable(2, 2, 13, 5, CLS, CLEARANCE_STANDARD)).toBe(true);
+    expect(api.reachable(2, 2, 13, 5, CLS)).toBe(true);
     expect(api.directionAt(stdGoal, 2, 2)).not.toBeNull();
   });
 
@@ -416,7 +333,7 @@ describe('clearance tiers and smoothDirectionAt', () => {
 
     const gx = 24;
     const gy = 24;
-    const openGoal = openApi.acquireGoal(gx, gy, CLS, CLEARANCE_STANDARD);
+    const openGoal = openApi.acquireGoal(gx, gy, CLS);
     expect(openApi.distanceAt(openGoal, gx + 0.5, gy + 0.5)).toBe(0);
 
     const cardinalDist = openApi.distanceAt(openGoal, gx - 10 + 0.5, gy + 0.5);
@@ -440,7 +357,7 @@ describe('clearance tiers and smoothDirectionAt', () => {
     forestGrid.surfaces.fill(2);
     const forestTerrain = createTerrainApi(forestGrid, surfaces);
     const { api: forestApi } = createPathingModule(forestTerrain, 1);
-    const forestGoal = forestApi.acquireGoal(gx, gy, CLS, CLEARANCE_STANDARD);
+    const forestGoal = forestApi.acquireGoal(gx, gy, CLS);
     const forestCardinal = forestApi.distanceAt(forestGoal, gx - 10 + 0.5, gy + 0.5);
     expect(forestCardinal).not.toBeNull();
     if (forestCardinal !== null && cardinalDist !== null) {
@@ -461,8 +378,8 @@ describe('clearance tiers and smoothDirectionAt', () => {
     const worldA = makePathing(rows);
     const worldB = makePathing(rows);
 
-    const goalA = worldA.api.acquireGoal(2, 2, CLS, CLEARANCE_STANDARD);
-    const goalB = worldB.api.acquireGoal(2, 2, CLS, CLEARANCE_STANDARD);
+    const goalA = worldA.api.acquireGoal(2, 2, CLS);
+    const goalB = worldB.api.acquireGoal(2, 2, CLS);
 
     // Cold-cache query in A.
     const resA = worldA.api.smoothDirectionAt(goalA, 4.3, 5.7);
@@ -483,40 +400,38 @@ describe('clearance tiers and smoothDirectionAt', () => {
     // 2x2 grid: (0,0) is ramp h=0, (1,0) & (0,1) are flat h=0, (1,1) is cliff h=1.
     const rows = ['r.', '.1'];
     const cold = makePathing(rows);
-    const goalCold = cold.api.acquireGoal(1, 1, CLS, CLEARANCE_STANDARD);
+    const goalCold = cold.api.acquireGoal(1, 1, CLS);
     // Before reachable() (compValid === false): must still return null.
     expect(cold.api.directionAt(goalCold, 0, 0)).toBeNull();
     // After reachable() (compValid === true): identical null result.
-    expect(cold.api.reachable(0, 0, 1, 1, CLS, CLEARANCE_STANDARD)).toBe(false);
+    expect(cold.api.reachable(0, 0, 1, 1, CLS)).toBe(false);
     expect(cold.api.directionAt(goalCold, 0, 0)).toBeNull();
 
     // Reverse query (goal at (0,0), start at (1,1)) is also null both before & after.
     const warm = makePathing(rows);
-    const goalWarm = warm.api.acquireGoal(0, 0, CLS, CLEARANCE_STANDARD);
+    const goalWarm = warm.api.acquireGoal(0, 0, CLS);
     expect(warm.api.directionAt(goalWarm, 1, 1)).toBeNull();
-    expect(warm.api.reachable(1, 1, 0, 0, CLS, CLEARANCE_STANDARD)).toBe(false);
+    expect(warm.api.reachable(1, 1, 0, 0, CLS)).toBe(false);
     expect(warm.api.directionAt(goalWarm, 1, 1)).toBeNull();
   });
 
-  it('clamps out-of-bounds acquireGoal coordinates so negative heavy anchors never alias other tiers', () => {
+  it('clamps out-of-bounds acquireGoal coordinates to valid grid bounds', () => {
     const rows = Array.from({ length: 6 }, () => '.'.repeat(8));
     const { api } = makePathing(rows);
-    const cornerStd = api.acquireGoal(7, 5, CLS, CLEARANCE_STANDARD);
-    const negHeavy = api.acquireGoal(-1, 0, CLS, CLEARANCE_HEAVY);
+    const corner = api.acquireGoal(7, 5, CLS);
+    const neg = api.acquireGoal(-1, 0, CLS);
 
-    // Must not collide on flat key: distinct IDs, each refcount 1.
-    expect(negHeavy).not.toBe(cornerStd);
-    expect(api.goalRefCount(cornerStd)).toBe(1);
-    expect(api.goalRefCount(negHeavy)).toBe(1);
-    // Clamped (-1, 0) heavy anchor shares the same key as (0, 0) heavy anchor.
-    const originHeavy = api.acquireGoal(0, 0, CLS, CLEARANCE_HEAVY);
-    expect(originHeavy).toBe(negHeavy);
-    expect(api.goalRefCount(negHeavy)).toBe(2);
+    expect(neg).not.toBe(corner);
+    expect(api.goalRefCount(corner)).toBe(1);
+    expect(api.goalRefCount(neg)).toBe(1);
+    const origin = api.acquireGoal(0, 0, CLS);
+    expect(origin).toBe(neg);
+    expect(api.goalRefCount(neg)).toBe(2);
 
-    api.releaseGoal(originHeavy);
-    api.releaseGoal(negHeavy);
-    expect(api.goalRefCount(negHeavy)).toBe(0);
-    expect(api.goalRefCount(cornerStd)).toBe(1);
+    api.releaseGoal(origin);
+    api.releaseGoal(neg);
+    expect(api.goalRefCount(neg)).toBe(0);
+    expect(api.goalRefCount(corner)).toBe(1);
   });
 });
 

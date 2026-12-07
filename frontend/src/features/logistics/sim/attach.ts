@@ -8,7 +8,7 @@ import { Position } from '../../movement/sim/index';
 import type { TerrainApi } from '../../terrain/sim/index';
 import { FixedAttach, LogisticsNode, SiteStore } from './components';
 import type { Attach, LogisticsEnv } from './env';
-import { buildFactionTopo, ringCells, ringDistances } from './topology';
+import { ringCells, ringDistances } from './topology';
 import type { FactionTopo, TopoNode } from './topology';
 
 export function collectNodeIds(ctx: SystemContext, faction: number): number[] {
@@ -90,27 +90,6 @@ export function writeServiceLayerIfChanged(
   if (differed) {
     ctx.writeLayer(env.layerW, faction as FactionId).set(covered);
   }
-}
-
-export function rebuildTopo(
-  env: LogisticsEnv,
-  ctx: SystemContext,
-  faction: number,
-  ids: number[],
-  handles: number[],
-): void {
-  const nodes = nodeListOf(ctx, ids);
-  const topo = buildFactionTopo(
-    nodes,
-    env.terrain,
-    env.groundCls,
-    env.roads,
-    env.roadMult,
-    env.roadVersion,
-  );
-  env.topos.set(faction, topo);
-  env.topoNodeHandles.set(faction, handles);
-  writeServiceLayerIfChanged(env, ctx, faction, topo.covered);
 }
 
 // The best completed node a hypothetical site `site` would link to:

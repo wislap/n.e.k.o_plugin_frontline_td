@@ -1,15 +1,9 @@
-// Pathing module (ADR 0010, ADR 0052, ADR 0055): ref-counted goals,
-// per-(cls, tier) lazy terrain baking & connected components, and resumable
-// upwind Eikonal distance/flow fields. Caches are derived data — recomputed
-// on demand, never serialized.
+// Pathing module (ADR 0010, ADR 0055): ref-counted goals, per-class lazy
+// terrain baking & connected components, and resumable upwind Eikonal
+// distance/flow fields. Caches are derived data — recomputed on demand,
+// never serialized.
 import type { Serializable } from '../../../core/index';
 import type { SimModule } from '../../../kernel/index';
-import {
-  CLEARANCE_HEAVY,
-  CLEARANCE_STANDARD,
-  CLEARANCE_TIERS,
-  type ClearanceTier,
-} from '../../terrain/rules/index';
 import type { TerrainApi } from '../../terrain/sim/index';
 import { UNREACHABLE } from './dijkstra';
 import {
@@ -40,9 +34,6 @@ import { wallParallelDirection } from './smooth';
 const INF = UNREACHABLE;
 const SCALE = COST_SCALE;
 const GROUND_SCALED = GROUND_COST_SCALED;
-const STD_TIER = CLEARANCE_STANDARD;
-const HEAVY_TIER = CLEARANCE_HEAVY;
-const TIER_COUNT = CLEARANCE_TIERS;
 const DIR_DX = new Int8Array([0, 1, 0, -1, 1, 1, -1, -1]);
 const DIR_DY = new Int8Array([-1, 0, 1, 0, -1, 1, 1, -1]);
 
@@ -52,17 +43,10 @@ interface Direction {
 }
 
 export interface PathingApi {
-  acquireGoal(x: number, y: number, cls: number, tier?: ClearanceTier): number;
+  acquireGoal(x: number, y: number, cls: number): number;
   releaseGoal(goalId: number): void;
   goalRefCount(goalId: number): number;
-  reachable(
-    sx: number,
-    sy: number,
-    gx: number,
-    gy: number,
-    cls: number,
-    tier?: ClearanceTier,
-  ): boolean;
+  reachable(sx: number, sy: number, gx: number, gy: number, cls: number): boolean;
   distanceAt(goalId: number, px: number, py: number): number | null;
   // Reuses an internal scratch object — do not hold the result across calls.
   directionAt(goalId: number, x: number, y: number): Direction | null;
@@ -75,7 +59,6 @@ interface Goal {
   x: number;
   y: number;
   cls: number;
-  tier: ClearanceTier;
   refcount: number;
 }
 
@@ -132,20 +115,18 @@ export function createPathingModule(
   const MAX_PARKED_FIELDS = 16;
   let parkedFields = new Map<number, GoalField>();
   let expiringFields = new Map<number, GoalField>();
-  const totalSlots = classCount * TIER_COUNT;
-  const slotCaches: (SlotCache | undefined)[] = Array.from({ length: totalSlots }, () => undefined);
+  const slotCaches: (SlotCache | undefined)[] = Array.from({ length: classCount }, () => undefined);
   const scratch: Direction = { dx: 0, dy: 0 };
   const smoothScratch: Direction = { dx: 0, dy: 0 };
 
-  function ensureSlotCache(cls: number, tier: ClearanceTier): SlotCache {
+  function ensureSlotCache(cls: number): SlotCache {
     if (cls < 0 || cls >= classCount) {
       throw new RangeError(`unknown movement class ${cls}`);
     }
-    const slot = tier * classCount + cls;
-    let sc = slotCaches[slot];
+    let sc = slotCaches[cls];
     if (sc === undefined) {
-      sc = createSlotCache(terrain, cls, tier);
-      slotCaches[slot] = sc;
+      sc = createSlotCache(terrain, cls);
+      slotCaches[cls] = sc;
     }
     return sc;
   }
@@ -226,18 +207,18 @@ export function createPathingModule(
     }
   }
 
-  function goalKey(x: number, y: number, cls: number, tier: ClearanceTier): number {
-    return ((tier * classCount + cls) * terrain.height + y) * terrain.width + x;
+  function goalKey(x: number, y: number, cls: number): number {
+    return (cls * terrain.height + y) * terrain.width + x;
   }
 
   function ensureGoalField(goalId: number, goal: Goal): GoalField {
     let field = fieldSlots[goalId];
     if (field === undefined) {
-      const key = goalKey(goal.x, goal.y, goal.cls, goal.tier);
+      const key = goalKey(goal.x, goal.y, goal.cls);
       field = takeParkedField(key);
       if (field === undefined) {
-        const sc = ensureSlotCache(goal.cls, goal.tier);
-        field = acquireGoalField(pools, terrain, sc, goal.x, goal.y, goal.cls, goal.tier);
+        const sc = ensureSlotCache(goal.cls);
+        field = acquireGoalField(pools, terrain, sc, goal.x, goal.y, goal.cls);
       }
       fieldSlots[goalId] = field;
     }
@@ -349,9 +330,7 @@ export function createPathingModule(
         continue;
       }
       const step =
-        goal.tier === STD_TIER && d < 4
-          ? (sc.enterCost[ni] as number)
-          : terrain.stepCost(cx, cy, nx, ny, goal.cls, goal.tier) * SCALE;
+        d < 4 ? (sc.enterCost[ni] as number) : terrain.stepCost(cx, cy, nx, ny, goal.cls) * SCALE;
       const total = uNext + step;
       if (total < bestTotal) {
         bestTotal = total;
@@ -367,14 +346,12 @@ export function createPathingModule(
     return true;
   }
 
-  function acquireGoal(x: number, y: number, cls: number, tier: ClearanceTier = STD_TIER): number {
+  function acquireGoal(x: number, y: number, cls: number): number {
     // Goals are cells: quantize and clamp to valid grid bounds so out-of-bounds
-    // coordinates cannot collide across rows, classes, or clearance tiers in
-    // the flat goalKey space.
+    // coordinates cannot collide across rows or classes in the flat goalKey space.
     const gx = Math.max(0, Math.min(terrain.width - 1, Math.floor(x)));
     const gy = Math.max(0, Math.min(terrain.height - 1, Math.floor(y)));
-    const resolvedTier: ClearanceTier = tier === HEAVY_TIER ? HEAVY_TIER : STD_TIER;
-    const key = goalKey(gx, gy, cls, resolvedTier);
+    const key = goalKey(gx, gy, cls);
     const existing = goalByKey.get(key);
     if (existing !== undefined) {
       const goal = goalSlots[existing];
@@ -384,7 +361,7 @@ export function createPathingModule(
       return existing;
     }
     const id = freeIds.length > 0 ? (freeIds.shift() ?? 0) : nextId++;
-    goalSlots[id] = { x: gx, y: gy, cls, tier: resolvedTier, refcount: 1 };
+    goalSlots[id] = { x: gx, y: gy, cls, refcount: 1 };
     goalByKey.set(key, id);
     return id;
   }
@@ -398,7 +375,7 @@ export function createPathingModule(
     if (goal.refcount > 0) {
       return;
     }
-    const key = goalKey(goal.x, goal.y, goal.cls, goal.tier);
+    const key = goalKey(goal.x, goal.y, goal.cls);
     goalSlots[goalId] = undefined;
     goalByKey.delete(key);
     const field = fieldSlots[goalId];
@@ -423,9 +400,8 @@ export function createPathingModule(
       return goalSlots[goalId]?.refcount ?? 0;
     },
 
-    reachable(sx, sy, gx, gy, cls, tier = STD_TIER) {
-      const resolvedTier: ClearanceTier = tier === HEAVY_TIER ? HEAVY_TIER : STD_TIER;
-      const sc = ensureSlotCache(cls, resolvedTier);
+    reachable(sx, sy, gx, gy, cls) {
+      const sc = ensureSlotCache(cls);
       return sc.sameComponent(Math.floor(sx), Math.floor(sy), Math.floor(gx), Math.floor(gy));
     },
 
@@ -434,18 +410,16 @@ export function createPathingModule(
       if (goal === undefined) {
         return null;
       }
-      const isHeavy = goal.tier === HEAVY_TIER;
-      const cx = isHeavy ? Math.floor(px - 0.5) : Math.floor(px);
-      const cy = isHeavy ? Math.floor(py - 0.5) : Math.floor(py);
-      const sc = ensureSlotCache(goal.cls, goal.tier);
+      const cx = Math.floor(px);
+      const cy = Math.floor(py);
+      const sc = ensureSlotCache(goal.cls);
       const field = ensureGoalField(goalId, goal);
       const here = costAtCell(field, sc, cx, cy);
       if (here >= INF) {
         return null;
       }
-      const halfOffset = isHeavy ? 1 : 0.5;
-      const x00 = px >= cx + halfOffset ? cx : cx - 1;
-      const y00 = py >= cy + halfOffset ? cy : cy - 1;
+      const x00 = px >= cx + 0.5 ? cx : cx - 1;
+      const y00 = py >= cy + 0.5 ? cy : cy - 1;
       if (ensureStage1Quad(field, sc, x00, y00)) {
         const width = terrain.width;
         const i00 = y00 * width + x00;
@@ -453,8 +427,8 @@ export function createPathingModule(
         const c10 = field.u[i00 + 1] as number;
         const c01 = field.u[i00 + width] as number;
         const c11 = field.u[i00 + width + 1] as number;
-        const tx = Math.max(0, Math.min(1, px - (x00 + halfOffset)));
-        const ty = Math.max(0, Math.min(1, py - (y00 + halfOffset)));
+        const tx = Math.max(0, Math.min(1, px - (x00 + 0.5)));
+        const ty = Math.max(0, Math.min(1, py - (y00 + 0.5)));
         const interp = (1 - ty) * ((1 - tx) * c00 + tx * c10) + ty * ((1 - tx) * c01 + tx * c11);
         return interp / GROUND_SCALED;
       }
@@ -466,7 +440,7 @@ export function createPathingModule(
       if (goal === undefined) {
         return null;
       }
-      const sc = ensureSlotCache(goal.cls, goal.tier);
+      const sc = ensureSlotCache(goal.cls);
       const field = ensureGoalField(goalId, goal);
       return discreteDirAt(field, sc, goal, x, y, scratch) ? scratch : null;
     },
@@ -476,11 +450,10 @@ export function createPathingModule(
       if (goal === undefined) {
         return null;
       }
-      const sc = ensureSlotCache(goal.cls, goal.tier);
+      const sc = ensureSlotCache(goal.cls);
       const field = ensureGoalField(goalId, goal);
-      const isHeavy = goal.tier === HEAVY_TIER;
-      const cx = isHeavy ? Math.floor(px - 0.5) : Math.floor(px);
-      const cy = isHeavy ? Math.floor(py - 0.5) : Math.floor(py);
+      const cx = Math.floor(px);
+      const cy = Math.floor(py);
       if (!discreteDirAt(field, sc, goal, cx, cy, smoothScratch)) {
         return null;
       }
@@ -493,17 +466,16 @@ export function createPathingModule(
       const height = terrain.height;
 
       // Stage 1: Full-map seamless 2x2 dual-quad bilinear gradient.
-      const halfOffset = isHeavy ? 1 : 0.5;
-      const x00 = px >= cx + halfOffset ? cx : cx - 1;
-      const y00 = py >= cy + halfOffset ? cy : cy - 1;
+      const x00 = px >= cx + 0.5 ? cx : cx - 1;
+      const y00 = py >= cy + 0.5 ? cy : cy - 1;
       if (ensureStage1Quad(field, sc, x00, y00)) {
         const i00 = y00 * width + x00;
         const c00 = field.u[i00] as number;
         const c10 = field.u[i00 + 1] as number;
         const c01 = field.u[i00 + width] as number;
         const c11 = field.u[i00 + width + 1] as number;
-        const tx = Math.max(0, Math.min(1, px - (x00 + halfOffset)));
-        const ty = Math.max(0, Math.min(1, py - (y00 + halfOffset)));
+        const tx = Math.max(0, Math.min(1, px - (x00 + 0.5)));
+        const ty = Math.max(0, Math.min(1, py - (y00 + 0.5)));
         const gx = (1 - ty) * (c00 - c10) + ty * (c01 - c11);
         const gy = (1 - tx) * (c00 - c01) + tx * (c10 - c11);
         if (gx * d0x + gy * d0y > 0) {
@@ -546,7 +518,7 @@ export function createPathingModule(
           if (
             gx * d0x + gy * d0y > 0 &&
             (sx !== 0 || sy !== 0) &&
-            terrain.stepCost(cx, cy, cx + sx, cy + sy, goal.cls, goal.tier) >= 0
+            terrain.stepCost(cx, cy, cx + sx, cy + sy, goal.cls) >= 0
           ) {
             const len = Math.sqrt(gx * gx + gy * gy);
             if (len > 0) {
@@ -566,8 +538,6 @@ export function createPathingModule(
           field.u,
           INF,
           goal.cls,
-          goal.tier,
-          isHeavy,
           px,
           py,
           cx,
@@ -639,18 +609,13 @@ export function createPathingModule(
             y: number;
             cls: number;
             ref: number;
-            tier?: number;
           }[] = [];
           for (let id = 0; id < goalSlots.length; id++) {
             const g = goalSlots[id];
             if (g === undefined) {
               continue;
             }
-            entries.push(
-              g.tier === STD_TIER
-                ? { id, x: g.x, y: g.y, cls: g.cls, ref: g.refcount }
-                : { id, x: g.x, y: g.y, cls: g.cls, ref: g.refcount, tier: g.tier },
-            );
+            entries.push({ id, x: g.x, y: g.y, cls: g.cls, ref: g.refcount });
           }
           return { nextId, freeIds: [...freeIds], entries };
         },
@@ -664,7 +629,6 @@ export function createPathingModule(
               y: number;
               cls: number;
               ref: number;
-              tier?: number;
             }[];
           };
           goalSlots.length = 0;
@@ -673,16 +637,13 @@ export function createPathingModule(
           freeIds.push(...saved.freeIds);
           nextId = saved.nextId;
           for (const entry of saved.entries) {
-            const rawTier = entry.tier ?? STD_TIER;
-            const tier: ClearanceTier = rawTier === HEAVY_TIER ? HEAVY_TIER : STD_TIER;
             goalSlots[entry.id] = {
               x: entry.x,
               y: entry.y,
               cls: entry.cls,
-              tier,
               refcount: entry.ref,
             };
-            goalByKey.set(goalKey(entry.x, entry.y, entry.cls, tier), entry.id);
+            goalByKey.set(goalKey(entry.x, entry.y, entry.cls), entry.id);
           }
           // The blocked overlay may differ from construction time: reset all
           // derived caches against the restored terrain.

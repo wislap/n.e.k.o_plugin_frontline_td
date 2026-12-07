@@ -8,7 +8,6 @@ import {
   type KnownFormationMember,
   type KnownGrid,
 } from '../../pathing/rules/index';
-import { type ClearanceTier } from '../../terrain/rules/index';
 import {
   computeFormationHeading,
   computeFormationLayout,
@@ -63,7 +62,6 @@ export interface LiveHoverPreviewOptions {
   readonly targetX: number;
   readonly targetY: number;
   readonly cls: number;
-  readonly tier: ClearanceTier;
   readonly halfW: number;
   readonly avgSpeed: number;
   readonly activeInfos: readonly UnitDenseInfo[];
@@ -91,7 +89,6 @@ export function emitLiveHoverGhostPreview(opts: LiveHoverPreviewOptions): void {
     targetX,
     targetY,
     cls,
-    tier,
     halfW,
     avgSpeed,
     activeInfos,
@@ -117,7 +114,7 @@ export function emitLiveHoverGhostPreview(opts: LiveHoverPreviewOptions): void {
     return;
   }
 
-  const predicted = predictCached(cache, grid, startX, startY, goalX, goalY, cls, tier, halfW);
+  const predicted = predictCached(cache, grid, startX, startY, goalX, goalY, cls, halfW);
   const blocked = isStrictUnreachable(grid, goalX, goalY, predicted, cls);
   const marchCellsPerSec = Math.max(0.5, avgSpeed * TICKS_PER_SECOND);
   const ribbonFlowSpeed = Math.max(0.75, avgSpeed * 8);
@@ -133,7 +130,6 @@ export function emitLiveHoverGhostPreview(opts: LiveHoverPreviewOptions): void {
       goalX,
       goalY,
       cls,
-      tier,
       halfW,
       ribbonFlowSpeed,
       LINE_HALF_W,
@@ -174,7 +170,6 @@ export function emitLiveHoverGhostPreview(opts: LiveHoverPreviewOptions): void {
             predicted.goalX,
             predicted.goalY,
             cls,
-            tier,
             orderedMembers.map((m) => m.handle),
           )
         : projectKnownFormationSlots(
@@ -375,7 +370,6 @@ export function emitIdleLooseHoverClusters(opts: {
         radius: info.radius,
         range: info.range,
         cls: info.cls,
-        tier: info.tier,
       });
       cx += info.x;
       cy += info.y;
@@ -383,7 +377,7 @@ export function emitIdleLooseHoverClusters(opts: {
       if (info.radius > maxRadius) maxRadius = info.radius;
     }
     if (infos.length === 0) continue;
-    const { cls, tier } = selectRepresentativePreviewClass(grid, infos);
+    const { cls } = selectRepresentativePreviewClass(grid, infos);
     cx /= infos.length;
     cy /= infos.length;
     const orderedMembers = sortFormationMembers(memberInfos);
@@ -406,7 +400,6 @@ export function emitIdleLooseHoverClusters(opts: {
       targetX,
       targetY,
       cls,
-      tier,
       halfW,
       avgSpeed: speedSum / infos.length,
       activeInfos: infos,

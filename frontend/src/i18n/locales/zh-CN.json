@@ -481,7 +481,8 @@
     "lifeline": "生命线",
     "construction": "建造",
     "production": "生产",
-    "reserve": "储备"
+    "reserve": "储备",
+    "surplus": "余量"
   },
   "mod": {
     "energy_low": "能量不足",

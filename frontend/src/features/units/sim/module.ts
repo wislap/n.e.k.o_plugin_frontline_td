@@ -6,14 +6,7 @@ import type { ContentDb, ResolvedUnit } from '../../../content/index';
 import { Faction, InWorld, SubjectTags } from '../../../kernel/index';
 import type { SimModule, SpawnInit, SystemContext, VisibilityQuery } from '../../../kernel/index';
 import { MoveTarget, Mover, moverComponents, Position } from '../../movement/sim/index';
-import {
-  CLEARANCE_HEAVY,
-  clearanceAnchorCell,
-  clearanceAnchorCenter,
-  clearanceFootprintSize,
-  clearanceTierForRadius,
-  spiralOffsets,
-} from '../../terrain/rules/index';
+import { spiralOffsets } from '../../terrain/rules/index';
 import type { TerrainApi } from '../../terrain/sim/index';
 import { DenseUnitsChannel, SpawnIntent, UnitsSpawned } from '../protocol';
 import type { DenseUnits } from '../protocol';
@@ -52,44 +45,13 @@ export interface UnitReadouts {
   visible?: VisibilityQuery;
 }
 
-function isFootprintFree(
-  occupied: ReadonlySet<number>,
-  width: number,
-  x: number,
-  y: number,
-  size: 1 | 2,
-): boolean {
-  for (let oy = 0; oy < size; oy++) {
-    for (let ox = 0; ox < size; ox++) {
-      if (occupied.has((y + oy) * width + (x + ox))) {
-        return false;
-      }
-    }
+function occupiedOf(byLayer: Map<number, Set<number>>, layer: number): Set<number> {
+  let set = byLayer.get(layer);
+  if (set === undefined) {
+    set = new Set<number>();
+    byLayer.set(layer, set);
   }
-  return true;
-}
-
-function markFootprintOccupied(
-  occupied: Set<number>,
-  width: number,
-  height: number,
-  x: number,
-  y: number,
-  size: 1 | 2,
-): void {
-  for (let oy = 0; oy < size; oy++) {
-    const cy = y + oy;
-    if (cy < 0 || cy >= height) {
-      continue;
-    }
-    for (let ox = 0; ox < size; ox++) {
-      const cx = x + ox;
-      if (cx < 0 || cx >= width) {
-        continue;
-      }
-      occupied.add(cy * width + cx);
-    }
-  }
+  return set;
 }
 
 export function createUnitsModule(
@@ -109,7 +71,7 @@ export function createUnitsModule(
       // UnitKind is baked at spawn; no system writes it.
       builder.ownComponent(UnitKind);
       builder.onStart((ctx) => {
-        const occupied = new Set<number>();
+        const occupiedByLayer = new Map<number, Set<number>>();
         for (const start of starts) {
           for (const group of start.units ?? []) {
             const unit = db.units.byIndex(group.kind);
@@ -117,8 +79,7 @@ export function createUnitsModule(
               throw new Error(`units: unknown kind index ${group.kind}`);
             }
             const cls = unit.movementClass;
-            const tier = clearanceTierForRadius(unit.radius);
-            const size = clearanceFootprintSize(tier);
+            const occupied = occupiedOf(occupiedByLayer, terrain.separationLayer(cls));
             let placed = 0;
             for (const [dx, dy] of spiralOffsets(group.x, group.y, terrain.width, terrain.height)) {
               if (placed >= group.count) {
@@ -126,25 +87,17 @@ export function createUnitsModule(
               }
               const x = group.x + dx;
               const y = group.y + dy;
-              if (
-                !terrain.passable(x, y, cls, tier) ||
-                !isFootprintFree(occupied, terrain.width, x, y, size)
-              ) {
+              const cellKey = y * terrain.width + x;
+              if (!terrain.passable(x, y, cls) || occupied.has(cellKey)) {
                 continue;
               }
-              markFootprintOccupied(occupied, terrain.width, terrain.height, x, y, size);
+              occupied.add(cellKey);
               ctx.spawn([
                 [Faction, { id: start.faction }],
                 [InWorld],
                 [UnitKind, { kind: group.kind }],
                 [SubjectTags, { id: ctx.internTags(unit.tags) }],
-                ...moverComponents(
-                  clearanceAnchorCenter(x, tier),
-                  clearanceAnchorCenter(y, tier),
-                  unit.cellsPerTick,
-                  unit.radius,
-                  cls,
-                ),
+                ...moverComponents(x + 0.5, y + 0.5, unit.cellsPerTick, unit.radius, cls),
                 ...unitParts.flatMap((part) => part(unit)),
               ]);
               placed += 1;
@@ -168,65 +121,57 @@ export function createUnitsModule(
         reads: [SpawnIntent],
         emits: [UnitsSpawned],
         run(ctx) {
+          const intents = ctx.read(SpawnIntent);
+          if (intents.length === 0) {
+            return;
+          }
           const pos = ctx.read(Position);
           const mover = ctx.read(Mover);
-          // Cells holding a live entity footprint count as occupied (the
-          // blocked overlay already covers structures).
-          const occupied = new Set<number>();
+          // Partition live cell occupancy by separationLayer (ground vs air)
+          // so hovering aircraft never displace ground spawns and vice versa,
+          // skipping entities already queued for despawn this tick.
+          const occupiedByLayer = new Map<number, Set<number>>();
           for (const id of ctx.query([Position, InWorld])) {
-            const px = pos.x[id] ?? 0;
-            const py = pos.y[id] ?? 0;
-            if (
-              ctx.has(Mover, id as EntityId) &&
-              clearanceTierForRadius(mover.radius[id] ?? 0) === CLEARANCE_HEAVY
-            ) {
-              markFootprintOccupied(
-                occupied,
-                terrain.width,
-                terrain.height,
-                clearanceAnchorCell(px, CLEARANCE_HEAVY),
-                clearanceAnchorCell(py, CLEARANCE_HEAVY),
-                2,
-              );
-            } else {
-              markFootprintOccupied(
-                occupied,
-                terrain.width,
-                terrain.height,
-                Math.floor(px),
-                Math.floor(py),
-                1,
-              );
+            const eid = id as EntityId;
+            if (ctx.isPendingDespawn(eid)) {
+              continue;
             }
+            const cx = Math.floor(pos.x[id] ?? 0);
+            const cy = Math.floor(pos.y[id] ?? 0);
+            if (!terrain.inBounds(cx, cy)) {
+              continue;
+            }
+            const layer = ctx.has(Mover, eid) ? terrain.separationLayer(mover.cls[id] ?? 0) : 0;
+            occupiedOf(occupiedByLayer, layer).add(cy * terrain.width + cx);
           }
-          for (const p of ctx.read(SpawnIntent)) {
+          for (const p of intents) {
             const kind = db.units.byId(p.kind);
             if (kind === undefined) {
               continue;
             }
-            const tier = clearanceTierForRadius(kind.radius);
-            const size = clearanceFootprintSize(tier);
+            const occupied = occupiedOf(
+              occupiedByLayer,
+              terrain.separationLayer(kind.movementClass),
+            );
             const cx = Math.floor(p.x);
             const cy = Math.floor(p.y);
             let handle: EntityHandle | null = null;
             for (const [dx, dy] of spiralOffsets(cx, cy, terrain.width, terrain.height)) {
               const x = cx + dx;
               const y = cy + dy;
-              if (
-                !terrain.passable(x, y, kind.movementClass, tier) ||
-                !isFootprintFree(occupied, terrain.width, x, y, size)
-              ) {
+              const cellKey = y * terrain.width + x;
+              if (!terrain.passable(x, y, kind.movementClass) || occupied.has(cellKey)) {
                 continue;
               }
-              markFootprintOccupied(occupied, terrain.width, terrain.height, x, y, size);
+              occupied.add(cellKey);
               handle = ctx.spawn([
                 [Faction, { id: p.faction }],
                 [InWorld],
                 [UnitKind, { kind: kind.index }],
                 [SubjectTags, { id: ctx.internTags(kind.tags) }],
                 ...moverComponents(
-                  clearanceAnchorCenter(x, tier),
-                  clearanceAnchorCenter(y, tier),
+                  x + 0.5,
+                  y + 0.5,
                   kind.cellsPerTick,
                   kind.radius,
                   kind.movementClass,

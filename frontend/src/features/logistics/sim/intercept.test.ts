@@ -203,4 +203,44 @@ describe('corridor interception', () => {
     run(unintercepted.sim, CYCLE);
     expect(unintercepted.inspect(2)?.slots[0]?.unmet).toBe('no_capacity');
   });
+
+  it('reroutes outbound and inbound flow around a 100% intercepted shortcut onto a clear backup link', () => {
+    // Diamond topology:
+    //   WH (4, 6) --short--> R1 (14, 6) --short--> DEST (24, 6)   [raiders cut WH--R1 to 0 quota]
+    //   WH (4, 6) --detour-> R2 (14, 14) --detour-> DEST (24, 6)  [clear corridor]
+    // Connect bound 160 prevents direct WH--DEST link (~200 cost).
+    const tall = Array.from({ length: 20 }, () => '.'.repeat(32));
+    const w = makeWorld({
+      rows: tall,
+      factions: [1, 2],
+      relations: HOSTILE,
+      starts: [{ faction: toFactionId(1), stock: new Map([[ENERGY, 500]]) }],
+      entities: [
+        { parts: nodeParts(4, 6, { connect: 160, service: 4, vehicles: 12, warehouse: true }) },
+        { parts: nodeParts(14, 6, { connect: 160, service: 4, vehicles: 12 }) },
+        { parts: nodeParts(14, 14, { connect: 160, service: 4, vehicles: 12 }) },
+        {
+          parts: nodeParts(
+            24,
+            6,
+            { connect: 160, service: 4, vehicles: 12 },
+            storeInit([
+              demandSlot(ENERGY, 3_000, CARGO_CONSTRUCTION),
+              { cargo: ENERGY, cap: 10_000, amt: 2_000, cls: CARGO_PRODUCTION, flags: SLOT_EXPORT },
+            ]),
+          ),
+        },
+        // Two 5000-bp raiders sit on the WH--R1 corridor (100% interception -> capBySide = 0).
+        raider(9.5, 6.5),
+        raider(10.5, 6.5),
+      ],
+    });
+    run(w.sim, CYCLE);
+    // Outbound demand and inbound export both bypass the intercepted WH--R1 link via R2!
+    expect(w.inspect(3)?.slots[0]?.amount).toBe(3_000);
+    expect(w.inspect(3)?.slots[0]?.unmet).toBe('none');
+    expect(w.inspect(3)?.slots[1]?.amount).toBe(0);
+    expect(w.inspect(3)?.slots[1]?.unmet).toBe('none');
+    expect(w.network(1).stock[ENERGY]).toBe(500_000 - 3_000 + 2_000);
+  });
 });

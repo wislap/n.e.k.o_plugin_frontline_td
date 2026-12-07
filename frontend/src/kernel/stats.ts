@@ -3,7 +3,7 @@
 // registered under a stat, while faction-level modifiers live in kernel domains.
 import type { ModifierOp, StatDef } from '../core/index';
 import { allStatDefs, defineStat, evaluateStat, getStatDef } from '../core/index';
-import { defineComponent } from './components';
+import { COMPONENT_REGISTRY, defineComponent } from './components';
 import type { ComponentRef } from './components';
 
 export { allStatDefs, defineStat, evaluateStat, getStatDef };
@@ -43,6 +43,9 @@ export function defineModifier(id: string, stat: StatRef, op: ModifierOp): Modif
       throw new Error(`modifier '${id}' already defined for a different stat or op`);
     }
     return existing;
+  }
+  if (COMPONENT_REGISTRY.has(id)) {
+    throw new Error(`modifier '${id}' conflicts with an existing non-modifier component`);
   }
   const ref = defineComponent(id, { value: 'i32' });
   const modifier = Object.assign(ref, { stat, op });

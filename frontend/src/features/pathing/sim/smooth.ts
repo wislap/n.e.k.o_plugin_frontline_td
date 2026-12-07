@@ -1,7 +1,6 @@
 // Wall-parallel one-sided upwind gradient fallback (Stage 2b) when units
 // hug cliff edges or narrow 2-cell corridors where bilateral quads fail.
 // Pure deterministic math only (ADR 0006 purity zone).
-import type { ClearanceTier } from '../../terrain/rules/index';
 import type { TerrainApi } from '../../terrain/sim/index';
 import { DIR_E, DIR_N, DIR_S, DIR_W, type SlotCache } from './grid-cache';
 
@@ -16,8 +15,6 @@ export function wallParallelDirection(
   u: Int32Array,
   inf: number,
   cls: number,
-  tier: ClearanceTier,
-  isHeavy: boolean,
   px: number,
   py: number,
   cx: number,
@@ -65,9 +62,8 @@ export function wallParallelDirection(
           : 0;
   // Sub-cell position within the anchor cell; directions pointing into a
   // wall are locked out when the unit sits beyond these edges.
-  const shift = isHeavy ? 0.5 : 0;
-  const fx = px - (cx + shift);
-  const fy = py - (cy + shift);
+  const fx = px - cx;
+  const fy = py - cy;
   if (!wValid && fx < EDGE_LOCK_MIN && gx < 0) {
     gx = 0;
   }
@@ -85,7 +81,7 @@ export function wallParallelDirection(
   if (
     sx !== 0 &&
     sy !== 0 &&
-    (terrain.stepCost(cx, cy, cx + sx, cy + sy, cls, tier) < 0 || costAt(cx + sx, cy + sy) >= here)
+    (terrain.stepCost(cx, cy, cx + sx, cy + sy, cls) < 0 || costAt(cx + sx, cy + sy) >= here)
   ) {
     if (Math.abs(gx) >= Math.abs(gy)) {
       gy = 0;
@@ -98,7 +94,7 @@ export function wallParallelDirection(
   if (
     (sx !== 0 || sy !== 0) &&
     gx * d0x + gy * d0y > 0 &&
-    terrain.stepCost(cx, cy, cx + sx, cy + sy, cls, tier) >= 0 &&
+    terrain.stepCost(cx, cy, cx + sx, cy + sy, cls) >= 0 &&
     costAt(cx + sx, cy + sy) < here
   ) {
     const len = Math.sqrt(gx * gx + gy * gy);
