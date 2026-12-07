@@ -1,6 +1,6 @@
 # 0082. WebGPU/TSL 原生渲染管线、双后端生命周期与工程门禁加固
 
-- 状态：已采纳
+- 状态：已归档（见 docs/specs/stage-and-render.md）
 - 实现：已实现
 - 日期：2026-12-06
 - 决策者：wislap

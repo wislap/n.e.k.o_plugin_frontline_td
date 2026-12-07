@@ -1,6 +1,6 @@
 # 0063. 晴野（Field）视觉管线、8 槽位胶囊 HUD、Dolly-Zoom 镜头与客户端契约收口
 
-- 状态：已采纳
+- 状态：已归档（见 docs/specs/client-hud-input.md）
 - 实现：已实现
 - 日期：2026-11-28
 - 决策者：wislap

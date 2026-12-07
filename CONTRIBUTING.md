@@ -59,6 +59,7 @@
 6. 按 [.github/PULL_REQUEST_TEMPLATE.md](.github/PULL_REQUEST_TEMPLATE.md) 如实填写关联 Issue、改动范围、复用的既有抽象与验证结果。
 
 ### ADR 格式约定（仅限已在 Issue 对齐的架构级改动）
+- 常规功能迭代、评审整改、参数调优与勘误不新建 ADR，直接更新对应的 `docs/specs/*.md`、功能 `README.md` 或源码注释；仅核心选型、依赖规则与内核/协议契约变动才立 ADR。
 - 文件平铺于 `docs/adr/NNNN-<kebab-slug>.md`，编号在合入前按最新 `main` 最大编号 `+1`，日期填写当天真实日期（`YYYY-MM-DD`）。
 - 头部元数据与必填三节（`gen-index` 自动校验，生成 [docs/generated/adr-index.md](docs/generated/adr-index.md)）：
   ```md
@@ -77,4 +78,4 @@
 
   ## 后果
   ```
-- 已入库的旧 ADR **不修改正文**，仅允许更新头部元数据（`状态`、`部分取代`、`实现`）。推翻旧决策时新建一篇 ADR，通过 `已取代（见 NNNN）` 或新 ADR 头部的 `部分取代` 记录演进关系。
+- 已入库的旧 ADR **不修改正文**，仅允许更新头部元数据（`状态`、`部分取代`、`实现`）。推翻旧决策时新建一篇 ADR，通过 `已取代（见 NNNN）` 或新 ADR 头部的 `部分取代` 记录演进关系；已完整沉淀进 `docs/specs/` 的历史 ADR 标为 `已归档（见 docs/specs/<name>.md）`。

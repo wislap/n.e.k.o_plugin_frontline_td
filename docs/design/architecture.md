@@ -16,8 +16,6 @@
 当前原型范围：4 张战区地图（`proto_01`、`canyon_02`、`citadel_03`、`archipelago_04`）+ 空地双域/高地/研发所/指挥学院/合同 KPI（[ADR 0074](../adr/0074-combat-elevation-domain-grants-and-kpi-telemetry.md)–[ADR 0078](../adr/0078-multi-sector-balance-eval-and-kpi-calibration.md)）+ 三层常驻单 `<Canvas>` 低轨指挥舰桥与 WebGPU/TSL 原生渲染管线（[ADR 0079](../adr/0079-persistent-stage-deploy-portal-and-render-watchdog.md)–[ADR 0082](../adr/0082-webgpu-tsl-render-pipeline-and-tooling-guardrails.md)）。早期 MVP（M1–M4）参照团队《设计决策清单 v2》A6（2026-11-15，非正式需求；条目转写见 [ADR 0033](../adr/0033-design-checklist-referenced-items.md)）：网格地图 + 矿机 + 一种生产建筑 + 建造需物资送达；单层物流网（ADR 0025）；小队驻守 / 推进两种状态；一个敌方集结点 + 一次反攻 + 路线箭头；单摄像机 3D 观战 / 正交指挥切换；无界面对拍工具 + 4 个策略机器人 + 状态哈希测试；另加一种基础炮塔。M5 补齐底座玩法（攻占据点、敌方基地、迷雾），后续迭代陆续落地晴野视觉与 HUD、全局数值修正、建造生命周期/暂停规划、系统菜单、3D 指挥舰桥与 WebGPU 迁移。
 
 ### 1.2 里程碑
-每个里程碑完成后停下评审，通过后再开始下一个。
-
 | 里程碑 | 内容 | 验收 |
 |---|---|---|
 | **M0 工具链与治理** | 前端脚手架；TS strict / ESLint / Prettier / Vitest / dependency-cruiser / knip；纯度 lint；i18n；棘轮、gen-index、文档检查脚本（生成器随数据源出现逐步加入，M0 只有 ADR 索引）；CI（新增 `frontend.yml`，插件市场托管的 verify / release 模板不改）；AGENTS.md；初始 ADR；Python 薄壳声明 static 面板 | 空白游戏页面能在 NEKO 插件面板中打开；CI 全绿 |
@@ -33,28 +31,19 @@ M2、M3 是团队后续开发时 AI 和人都会模仿的参考实现，逐行�
 | 问题 | 现状 |
 |---|---|
 | 1. 大量单位自由寻路的性能（流场） | 有基线：`eval/baselines/perf-movement.json`（P5 后更新），开发机上 2000 单位平均约 1.3 ms/tick、5000 单位约 3.4 ms/tick；更大地图与大量阻挡变化未测 |
-| 2. 小队 AI 执行指令的可靠性 | 场景测试与 5 个对拍机器人（含 `combined_arms`）覆盖驻守 / 推进 / 集结与空地混编小队（ADR 0034、0037、0078、0081）；负责人 2026-11-22 试玩确认基础寻路明显改善，空地混编待实机复验（见 §1.4） |
+| 2. 小队 AI 执行指令的可靠性 | 场景测试与 5 个对拍机器人（含 `combined_arms`）覆盖驻守 / 推进 / 集结与空地混编小队（[locomotion.md](../specs/locomotion.md)、ADR 0037、0078、0081） |
 | 3. 物流网的状态（瓶颈、缺货原因）是否一眼能看懂 | 物流覆盖层（ADR 0025）与检查器（ADR 0031）已有；负责人实机试玩确认通过（2026-12-04） |
 | 4. 核心循环在 10 分钟内是否已经有乐趣 | 负责人实机试玩确认通过（2026-12-04），已具备推进局内内容扩充与长线系统的前提 |
 | 5. 3D 观战与正交指挥之间的切换是否顺畅、信息是否一致 | 已实现（ADR 0028、0060、0063）；负责人实机试玩确认通过（2026-12-04） |
 
 ### 1.4 下一步候选
-没有固定顺序，由负责人排优先级。开工前先确认，不要自行挑一项开始做。
+没有固定顺序，由负责人排优先级。开工前先确认，不要自行挑一项开始做。不维护形式化“待人工验证”签字清单，遵循「自动门禁通过 + 随手试玩正常即合，后续游玩发现问题再修」。
 
-- **人工验证**（e2e 覆盖不到；负责人确认后在条目后注明结论与日期）：
-  - "再来一局"能完整重置（结算画面消失、新局正常），多局重开后 WebGL 显存不持续上涨。负责人确认通过（2026-11-22）；
-  - 迷雾的视觉观感。负责人确认通过（2026-11-22）；
-  - 镜头拉远看全图、聚焦角落、自由旋转与低俯角时，建筑、屋顶图标、单位、选中圈、血条不消失、不闪烁、不被道路遮盖（ADR 0051、0060）。负责人确认通过（2026-11-22）；
-  - 寻路与集群运动手感：开阔地斜线直行、大群过障碍整团同侧绕行、点建筑或岩壁时目标吸附到己方一侧（ADR 0055–0059，2026-11-22 确认改善）；**待实机复验**：空地混编小队（`robot` / `interceptor_drone` / `vanguard_mech`）编队推进、迷雾接敌与部分被堵分流（[ADR 0075](../adr/0075-air-movement-layer-visuals-and-tactical-content-pack.md)、[ADR 0081](../adr/0081-sim-flow-rates-power-offline-fow-combat-and-p1-errata.md)）；
-  - NEKO 宿主内 `F1`–`F3`、`Tab` 能否被游戏拦截（ADR 0048）。负责人确认通过（2026-11-22）；
-  - 电量耗尽改为硬停止（`emptySpeedBp = -10000`，[ADR 0068](../adr/0068-energy-blackout-hard-stop-and-stranded-squad-isolation.md)）后，覆盖区外断电的单位无法自行移动回补（需新建覆盖充电；多人小队会自动隔离停机成员）。负责人实机试玩确认通过（2026-12-04）；
-  - 系统暂停菜单、`Esc` 逐层返回、画质工作台与三槽位改键/冲突交换手感，负责人实机试玩确认通过（2026-12-04，[ADR 0070](../adr/0070-system-pause-menu-overlay-stack-and-preferences.md)）；
-  - 指挥中心（Hub）选关部署、教条/学说切换、战后结算与指令三选一、多槽位存档/备份恢复（旧 2D Hub 卸载画布基线 2026-12-04 已签收，现演进为 `PersistentStage` 三层常驻舞台与退回卸载 `BattleSceneContent`，见 [ADR 0079](../adr/0079-persistent-stage-deploy-portal-and-render-watchdog.md)）；
-  - **待实机验收（Phase 1–3）**：四张战区（`citadel_03`/`archipelago_04`）与空地高地/迫击炮迷雾射界/研发所+指挥学院闭环（ADR 0074–0078、0081）；低轨 3D 指挥舰桥漫游、VRM 默认 `sister` 形象与本地 `.vrm` 导入、WarTable 全息沙盘聚焦/跨合同确认、全息 Deploy Portal 过渡及退局显存释放（ADR 0079–0080）；WebGPU 原生后端与 `?renderer=webgl` 回退双端观感（GTAO/Bloom/SMAA/AgX、Hub 关闭 GTAO 保护 VRM 面部、反射无鬼影、设备丢失恢复，[ADR 0082](../adr/0082-webgpu-tsl-render-pipeline-and-tooling-guardrails.md)）。
-- **玩法设计讨论**：以 `game_design.md` §8、§9.1 作为待决选题池（该文已归档无直接约束力，见 [ADR 0064](../adr/0064-downgrade-game-design-doc-to-historical-draft.md)），由负责人重新拍板后立 ADR 推进。
+- **玩法设计讨论**：以 `game_design.md` §8、§9.1 作为待决选题池（该文已归档无直接约束力，见 [ADR 0064](../adr/0064-downgrade-game-design-doc-to-historical-draft.md)），由负责人重新拍板后推进。
 - **内容扩充**：更多据点类型（目标一局 6–10 次攻占）、更多防御建筑与兵种、玩家可建据点、对拍机器人学会占点（见 §13）。
 - **ADR 缺口**：[ADR 索引](../generated/adr-index.md)「实现」列中标为"部分"或"未实现"的条目。
 - **低优先级工程项**：命令日志随对局只增不减且参与存档与哈希；性能评估缺"大量建造与阻挡变化"场景，其他性能推断等有数据再决定；NEKO 宿主隐藏面板时是否触发 `visibilitychange`（§3.1）。
+- **待事后蒸馏的高复杂度区**（仅在确实改动或难以维护时顺手重写瘦身，不做无业务产出的盲目重构）：`squads/render/command-order-*`（客户端自建轨迹模拟）、`render/hub/` 过重纯代码 3D 场景、以及 `PersistentStage` / `app/` 间散落的生命周期胶水。
 
 ---
 
@@ -255,13 +244,9 @@ frontend/src/
 - 字符串、数组、对象引用类数据放在模块内部结构（以实体句柄为键的表、图结构），不塞进组件。
 
 ### 6.8 地形模型
-- **格子**：高度层级（整数）、地表类型（陆地、浅水、深水……）、地表修正（减速等）。城墙不是地形，是占格建筑。
-- **边**：相邻格是否可通行。悬崖 = 不同高度层级之间的边不可通行（坡道例外）。
-- **移动类别与净空分档**：地面、两栖、海上（以后）、空中……每类一张代价表。寻路按「移动类别 × 净空分档」（`1×1` 标准档 / `2×2` 重型档）生成代价场与连续流向梯度（[ADR 0052](../adr/0052-terrain-clearance-tiers-and-smooth-flow-gradients.md)）。特殊怪物（如翻墙）通过代价表或"攻击障碍"逻辑表达。
-- 高地射程/视野半径修正读取高度网格，空地目标可攻击性由空间域（`Targetable.domain` 与 `Weapon.targetDomains`）判定，高地视线遮挡（LOS）待后续按需评估（[ADR 0010](../adr/0010-terrain-model-sector-flowfields.md)、[ADR 0074](../adr/0074-combat-elevation-domain-grants-and-kpi-telemetry.md)）。
-- 只有地形模块知道原始地形编码；其他模块通过其公开的格子 / 边属性与代价场读取。新增地表类型（如海域）≈ 新增类型 + 代价表数据，不改寻路算法。
-- 流场按「移动类别 × 净空分档」懒惰烘焙缓存，提供 O(1) 连通分量可达性与按需展开的连续距离/方向查询；阻挡变化触发失效后按需恢复重算（[ADR 0010](../adr/0010-terrain-model-sector-flowfields.md)、[ADR 0052](../adr/0052-terrain-clearance-tiers-and-smooth-flow-gradients.md)、[ADR 0055](../adr/0055-resumable-upwind-eikonal-and-component-reachability.md)）。
-- 流场之上运行位移结算、分离避让、走廊链与惯性平滑、小队巡航控速；遍历顺序确定、热路径零分配，细节见 [ADR 0053](../adr/0053-damped-asymmetric-avoidance-arrival-hysteresis-and-wall-margins.md)、[ADR 0054](../adr/0054-squad-leader-anchor-role-formations-and-cruise-sync.md)、[ADR 0056](../adr/0056-watershed-proof-corridor-chains-command-snap-and-rear-yielding.md)、[ADR 0057](../adr/0057-geodesic-distance-cruise-pacing-and-immediate-squad-orders.md)、[ADR 0058](../adr/0058-real-map-locomotion-hardening-and-squad-cleanup.md)、[ADR 0059](../adr/0059-damped-aperture-locomotion-mixed-cohesion-and-surround-arcs.md)。
+- **格子与边**：高度层级、地表类型（陆地、浅水、深水……）与地表修正；不同高度层级的边不可通行（坡道除外）。城墙是占格建筑，不是地形。
+- **移动类别与净空分档**：按「移动类别 × 净空分档」（`1×1` / `2×2`）生成代价场、迎风 Eikonal 连续距离场、O(1) 连通分量可达性与连续流向梯度；空中移动类跨建筑/悬崖/水体通航，两栖/海域移动类待后续接入（[ADR 0010](../adr/0010-terrain-model-sector-flowfields.md)、[ADR 0074](../adr/0074-combat-elevation-domain-grants-and-kpi-telemetry.md)、[ADR 0075](../adr/0075-air-movement-layer-visuals-and-tactical-content-pack.md)）。
+- 只有地形模块知道原始地形编码；流场、孔径走廊、阻尼避让与混编小队现行细则统一维护于 [locomotion.md](../specs/locomotion.md)。
 
 ### 6.9 弹道与效果：组合模型
 武器 = 正交维度的数据组合，不是"弹道类型"枚举：
@@ -292,13 +277,10 @@ Rogue 奖励、前哨加成、相邻加成、补给不足减益、驻防加成�
 - 原型支持开放 `ContentId` 能力标签（加载期自动派生并支持显式 `tags`）与 `requiresUnlock`，由解锁域（含 `carryIn.unlocks`）写入、建造/生产/UI 消费（[ADR 0014](../adr/0014-data-driven-boundaries.md)、[ADR 0067](../adr/0067-global-stat-curves-modifier-and-unlock-domains.md)；存档当前保存 u16 内容索引，包补丁与别名尚未实现）。
 
 ### 6.13 客户端
-- 渲染层在 `useFrame` 中直接读快照缓冲、更新 InstancedMesh 与缓冲区，**不经过 React state 或 zustand**（脏门控缓冲在 WebGPU r187 下统一使用 `StaticDrawUsage`）。R3F 组件只表达结构稳定的东西：三层常驻舞台 `PersistentStage`、舰桥与战场分组、灯光、镜头、信息层。`render/` 与 `features/*/render/` 的命令式 Three.js / WebGPU 资源（`BufferGeometry`、`Material`、`CanvasTexture`、`DataTexture`、`LineBuffer`、`RenderPipeline`/PassNode、`RTTNode`、`ReflectorNode`、PMREM 纹理与 `ImageBitmap`）遵守统一的 `.dispose()` 生命周期（[ADR 0050](../adr/0050-tactical-sandbox-rendering-and-gpu-lifecycle.md)、[ADR 0080](../adr/0080-orbital-bridge-vrm-glb-and-war-table-hologram.md)、[ADR 0082](../adr/0082-webgpu-tsl-render-pipeline-and-tooling-guardrails.md)）；全图动态 `<instancedMesh>` / `<lineSegments>` 批次统一显式声明 `frustumCulled={false}` 并由 ESLint `renderCullingBlock` 守门（[ADR 0051](../adr/0051-scene-culling-depth-precision-and-decal-stack.md)）。
-- 客户端状态遵循三态分离（[ADR 0048](../adr/0048-interaction-modes-and-inspector-contract.md)）：交互状态管理一级模式（`F1`/`F2`/`F3`）与互斥二级工具；选择状态仅持己方可控实体句柄；检视状态管理悬停与固定目标（地形格仅可悬停，严守迷雾零泄密），深查走强类型 `*Inspection` 契约。UI 面板统一经事件驱动的 `useSnapshotValue`（基于 `SimClient.subscribe` 合并，暂停零回调）订阅快照，功能贡献点（场景层、HUD 面板、检视器主体、小地图贡献、画布意图）由各功能声明、在 `app/` 统一装配（[ADR 0062](../adr/0062-client-contribution-registry.md)），跨局重置收口于 `client/session.ts`。
-- 战术 HUD 与系统菜单体系（[ADR 0049](../adr/0049-hud-design-system-and-layout.md)、[ADR 0060](../adr/0060-orbital-3d-camera-ray-anchored-controls-and-volume-picking.md)、[ADR 0063](../adr/0063-field-visual-pipeline-hud-and-camera-evolution.md)、[ADR 0070](../adr/0070-system-pause-menu-overlay-stack-and-preferences.md)、[ADR 0080](../adr/0080-orbital-bridge-vrm-glb-and-war-table-hologram.md)）：局内 `HudShell` 采用 8 槽位晴野胶囊 HUD 布局——`topLeft` 承接模式切换 `ModeTabs`、`Minimap`、`ToastsPanel` 与 `DebugPanel`，`topCenter` 承接最左含 `≡` 系统入口的 `GaugePill` 与工具/幽灵横幅，`middleLeft` 为默认收起的 `KeyGuideRail`，`middleRight` 为垂直工具栏 `RightRail`（视角锁定、2D/3D、物流覆盖、指北针等），其余槽位承接建造台、资源与检视面板；局外指挥中心采用深空 FUI 主题（`TitleOverlay` / `HubOverlay` / `WarTableFocusHud` / `HubModalShell`）；原语与主题收口于 `src/ui/kit/` 与 `src/ui/styles/`，零外部字体/图标依赖。顶层模态（系统菜单、`EndScreen`、`context-lost`、Hub 存档/邮件/强制指令/衣柜）由 `useOverlayStore` 与 `installOverlayPauseBridge` 统一托管叠加层栈、`Esc` 逐层返回、`hasInputBlocker()` 战场屏蔽与暂停归属恢复。
-- 输入与偏好体系（[ADR 0048](../adr/0048-interaction-modes-and-inspector-contract.md)、[ADR 0070](../adr/0070-system-pause-menu-overlay-stack-and-preferences.md)、[ADR 0080](../adr/0080-orbital-bridge-vrm-glb-and-war-table-hologram.md)）：按键 / 鼠标 → 意图 → 命令，由单一真源 `input/keymap.ts`（含 `WASD`/方向键/`Q`/`E` 镜头键与 `HUB_INTERACT_CHORD`）与 `keymap-conflicts.ts` 按全局层与当前模式分层解析，支持每动作最多 3 槽位改键、冲突一键 Swap 及全 HUD `<Kbd>` 实时同步（`useKeybindingStore`）；跨局用户偏好（语言、画质、改键）统一经 `host/storage.ts` + `client/preferences.ts` 持久化并在 `?capture=` 模式下隔离。
-- 建造预览由客户端依据快照网格层与 `rules/` 先行判断合法性并显示轮廓、连接/服务圈与阻塞原因，最终由模拟层裁决（拒绝时经事件提示）。
-- 镜头与三维拾取：三层常驻舞台由 `StageTransitionDirector (-510)` 先行调度转场，战场由 `CameraRig (-500)` 协同共享 `PerspectiveCamera` 与 `OrthographicCamera` 实现 3D↔2D Dolly-Zoom，舰桥由 `HubAvatarRig (-490)` 与 `hub-camera-director.ts` 复用同一共享 `PerspectiveCamera`；R2 起为全向 3D 轨道阻尼镜头（旋转、抓地平移、射线锚定缩放、三维包围体拾取、一键归北），`Tab` 手动切换、`F2`/`F3` 自动 2D（[ADR 0028](../adr/0028-rendering-camera-picking.md)、[ADR 0048](../adr/0048-interaction-modes-and-inspector-contract.md)、[ADR 0051](../adr/0051-scene-culling-depth-precision-and-decal-stack.md)、[ADR 0060](../adr/0060-orbital-3d-camera-ray-anchored-controls-and-volume-picking.md)、[ADR 0063](../adr/0063-field-visual-pipeline-hud-and-camera-evolution.md)、[ADR 0079](../adr/0079-persistent-stage-deploy-portal-and-render-watchdog.md)）。
-- WebGPU/TSL 视觉管线与常驻舞台（[ADR 0050](../adr/0050-tactical-sandbox-rendering-and-gpu-lifecycle.md)、[ADR 0051](../adr/0051-scene-culling-depth-precision-and-decal-stack.md)、[ADR 0060](../adr/0060-orbital-3d-camera-ray-anchored-controls-and-volume-picking.md)、[ADR 0063](../adr/0063-field-visual-pipeline-hud-and-camera-evolution.md)、[ADR 0079](../adr/0079-persistent-stage-deploy-portal-and-render-watchdog.md)、[ADR 0082](../adr/0082-webgpu-tsl-render-pipeline-and-tooling-guardrails.md)）：`PersistentStage` 驱动异步 `WebGPURenderer`（WebGPU 优先 + WebGL2 回退）、预编译门控与 `RenderWatchdog`；地形、建筑与散射物采用 TSL `NodeMaterial`（VRM 采用 `MToonNodeMaterial`），配合单目标原生 `RenderPipeline`（`ScenePass → Battle-only GTAO → Bloom → Grade → pre-sRGB SMAA → DeployPortal → AgX+sRGB`，软件光栅器交互模式跳过整条管线）与 `buildOutskirtsGeometry` 外围裙边地貌；`FogOfWar` 与 `LogisticsOverlay` 各自通过单纹理共享 uniform 折叠进地表/道路 TSL 着色器混合，不再叠加全屏膜片；建筑用程序化轮廓与正立屋顶图标区分状态；单位显示电量指示；高亮与贴花遵循统一 Y-lift 栈；信息层同时以颜色与形状/图案区分。
+- **快照与渲染隔离**：渲染层在 `useFrame` 中直接读快照缓冲（不经过 React state 或 zustand），UI 经事件驱动的 `useSnapshotValue` 订阅快照（暂停零轮询），功能贡献点由各功能声明、在 `app/` 统一装配（[ADR 0062](../adr/0062-client-contribution-registry.md)）。
+- **交互、HUD、输入与叠加层**：三态分离（`interaction` / `selection` / `inspector`）、双域视觉（局内 8 槽位晴野胶囊 HUD vs 局外深空 FUI）、主动暂停草稿、系统菜单与三槽位改键现行细则见 [client-hud-input.md](../specs/client-hud-input.md)。
+- **常驻舞台、3D 舰桥与 WebGPU/TSL 管线**：`PersistentStage` 三层常驻单 `<Canvas>`、`WebGPURenderer` + WebGL2 回退与原生 `RenderPipeline`、3D 轨道舰桥 / VRM / WarTable、以及 GPU 资源 `.dispose()` 与双端恢复契约见 [stage-and-render.md](../specs/stage-and-render.md)。
+- **局外成长与分槽存档**：`src/meta/` 纯域、研发所/指挥学院双货币、四战区合同 KPI 与 `SaveStorage` 现行契约见 [meta-and-saves.md](../specs/meta-and-saves.md)。
 
 ### 6.14 Python 薄壳
 只声明 static 面板与插件元数据。将来如接入 NEKO 解说 / 语音，参照 `neko_survivors` 的 `game_event → /chat → speak` 模式，经事件流驱动。
@@ -400,7 +382,7 @@ Rogue 奖励、前哨加成、相邻加成、补给不足减益、驻防加成�
 - **代码测试只管正确性**：确定性与状态哈希、场景行为、内容 schema 与引用完整性、运行时不变量（无 NaN、无悬空句柄）、阵营对称性。性能与平衡不写成代码测试，由评估框架负责（ADR 0024）。
 - **无头运行器** `runScenario(地图, 种子, 命令序列, tick 数, 探针) → 统计` 由测试与评估框架共用，不为评估另写模拟逻辑。
 - 测试直接调用 sim，不经 Worker。
-- 浏览器端到端检查由 Playwright 覆盖（[ADR 0041](../adr/0041-governance-and-indexes-v2.md)、[ADR 0082](../adr/0082-webgpu-tsl-render-pipeline-and-tooling-guardrails.md)），共 7 个套件：基础冒烟（`e2e/smoke.spec.ts`）、指挥中心与存档/邮件/设置/强制指令/衣柜（`e2e/hub.spec.ts`）、HUD/交互模式/小地图/多分辨率防重叠（`e2e/hud-and-modes.spec.ts`）、3D↔2D 镜头过渡（`e2e/camera-transition.spec.ts`）、指令路径点（`e2e/command-waypoints.spec.ts`）、系统暂停菜单与改键（`e2e/system-menu.spec.ts`）以及 WebGPU/WebGL2 设备上下文丢失恢复（`e2e/resilience.spec.ts`）；视觉回归通过 `npm run shots -- <label>` + `npm run shots:diff -- <label> base` 在同 GPU 同后端下核对逐像素差异，当前仍待实机体验的人工验证项（Human Gate）统一维护在 §1.4。
+- 浏览器端到端检查由 Playwright 覆盖（[ADR 0041](../adr/0041-governance-and-indexes-v2.md)、[client-hud-input.md](../specs/client-hud-input.md)），共 7 个套件（`smoke`、`hub`、`hud-and-modes`、`camera-transition`、`command-waypoints`、`system-menu`、`resilience`）；视觉回归通过 `npm run shots -- <label>` + `npm run shots:diff -- <label> base` 在同 GPU 同后端下核对。
 
 ---
 
@@ -415,7 +397,7 @@ TS strict、ESLint、Prettier、Vitest、dependency-cruiser、knip、Playwright�
 ### 11.3 防腐化机制
 腐化的根源是 AI 追求完成眼前任务，单次合理的改动不断累积。防线设在"累积"这一层：
 1. **参考实现**：M2、M3 写成示范代码（movement、pathing、logistics、construction 等）；仓库已有代码是最强的提示词。
-2. **棘轮指标**（基线文件 `frontend/ratchet.json` 入库，只许变好；扫描 `src/`、`tooling/`、`eval/`、`e2e/`）：`asAny`、`tsIgnore`、`tsExpectError`、`eslintDisable`、`viMockReact`（严禁 `vi.mock('react')`，`0` 基线，见 [ADR 0065](../adr/0065-third-review-remediation-and-agent-guardrails.md)）计数（所有逃生口必须附理由）与 `longFiles` 超长文件数（>800 行计入，(600, 800] 仅警告，覆盖 `.ts/.tsx` 与 `*.module.css`，见 [ADR 0082](../adr/0082-webgpu-tsl-render-pipeline-and-tooling-guardrails.md)；`*.test.ts(x)`、`*.spec.ts(x)`、`test-world.ts`、`kernel/testing/` 豁免超长文件统计）。变差即 CI 失败，放宽基线必须在 diff 中显式出现。knip（未使用的导出 / 文件 / 依赖）是另一道独立门禁。
+2. **棘轮指标**（基线文件 `frontend/ratchet.json` 入库，只许变好；扫描 `src/`、`tooling/`、`eval/`、`e2e/`）：`asAny`、`tsIgnore`、`tsExpectError`、`eslintDisable`、`viMockReact`（`0` 基线）计数与 `longFiles`（>800 行单一红线，覆盖 `.ts/.tsx` 与 `*.module.css`；`*.test.ts(x)`、`*.spec.ts(x)`、`test-world.ts`、`kernel/testing/` 及 `ratchet.ts` `LONG_FILE_EXEMPTIONS` 中具名带 `Why` 注释的资产豁免；见 [ADR 0083](../adr/0083-living-specs-adr-archival-and-ratchet-guidance.md)）。knip 是另一道独立门禁。
 3. **公共接口清单**：`docs/generated/exports.md`（各公共桶的导出名、种类、注释首句）与 `docs/generated/contracts.md`（`Simulation.describe()` 清单：系统、组件写者、消息、通道）自动生成入库；PR 改动接口、kernel、protocol、依赖规则时在 diff 中显形，单独评审（以后配 CODEOWNERS，见 [ADR 0041](../adr/0041-governance-and-indexes-v2.md)）。
 4. **场景测试**作为客观验收标准。
 5. **先查索引再动手**：AGENTS.md 第一条；PR 模板含"复用了哪些已有抽象，为什么没有复用"。
@@ -427,16 +409,15 @@ TS strict、ESLint、Prettier、Vitest、dependency-cruiser、knip、Playwright�
 
 | 类别 | 位置 | 读者 | 生命周期 | 保鲜手段 |
 |---|---|---|---|---|
-| 入口守则 | `AGENTS.md`（其他工具的守则文件只有一行指向它） | 人与 agent，动手前必读 | 长期 | 长度上限（约 150 行），超出拆分为链接 |
-| 功能说明 | `features/<x>/README.md` | 改该功能的人与 agent | 长期 | 固定章节检查（check-docs） |
-| 设计与总览 | `docs/design/` | 所有人 | `architecture.md` 长期随架构演进；`game_design.md` 冻结为早期讨论归档（无直接约束力，ADR 0064） | 架构与路线图变更更新 `architecture.md`；新玩法拍板进 ADR |
-| 架构决策 | `docs/adr/NNNN-*.md`（扁平编号，不按轮次分目录） | 想知道"为什么"的人 | 写好后不改正文；被推翻则新写一篇取代 | 头部元数据：状态、日期、决策者（GitHub ID）、批次、领域；ADR 索引自动生成，按领域分组列出当前有效的 ADR，已取代 / 已废弃单列，附批次时间线；只允许改头部元数据（状态、部分取代、实现，ADR 0044） |
+| 入口守则 | `AGENTS.md`（其他工具的守则文件只有一行指向它） | 人与 agent，动手前必读 | 长期 | 150 行上限 + 单行 ≤220 字符（`check-docs`） |
+| 现行规约 | `docs/specs/*.md` + `features/<x>/README.md` | 查"今天系统怎么运作"的人与 agent | 长期（就地覆盖更新） | `check-docs` 白名单、断链与 `README.md` 结构校验 |
+| 设计与总览 | `docs/design/` | 所有人 | `architecture.md` 长期随架构演进；`game_design.md` 冻结为早期归档（ADR 0064） | 细则下沉 `docs/specs/`，总览保留鸟瞰与链接 |
+| 架构决策 | `docs/adr/NNNN-*.md`（扁平编号） | 想知道"为什么选 A 弃 B"的人 | 写好后不改正文；已过时/沉淀进 Spec 则在头部标 `已取代` / `已归档` | 收紧准入，索引由 `gen-index` 自动生成 |
 | 生成索引 | `docs/generated/` | agent 查询、评审 | 随代码生成 | 文件头"自动生成，勿手改"；CI diff 为空 |
-| 施工计划 | 不进主分支：个人 / agent 草稿放 `.plans/`（gitignore）；共享计划走 GitHub issue | 当次执行者 | 做完即扔 | Markdown 白名单 |
+| 施工计划 | 不进主分支：草稿放 `.plans/`（gitignore）；共享计划走 GitHub issue | 当次执行者 | 做完即扔 | Markdown 白名单 |
 
-- **Markdown 白名单**：只允许根目录的 `AGENTS.md`、`CLAUDE.md`、`README.md`、`CONTRIBUTING.md`，以及 `docs/design/architecture.md`、`docs/design/game_design.md`、`docs/adr/*.md`（扁平）、`docs/generated/{adr-index,contracts,exports}.md`、`frontend/src/features/*/README.md`、`.github/**/*.md`。其他位置的 `.md`（如 agent 顺手生成的 `PLAN.md`、`NOTES.md`）由 CI 拦截。
-- **删除计划前先提炼**：架构与玩法机制决策 → ADR；总览与路线图变化 → `architecture.md`。PR 模板含勾选项。
-- **agent 阅读顺序**：`AGENTS.md` → 要改的功能的 `README.md` → `docs/generated/` 相关索引 → 按 ADR 索引查对应 ADR。给 agent 的文档要短、用祈使句、多放链接。
+- **Markdown 白名单**：只允许根目录的 `AGENTS.md`、`CLAUDE.md`、`README.md`、`CONTRIBUTING.md`，以及 `docs/design/{architecture,game_design}.md`、`docs/specs/*.md`、`docs/adr/*.md`（扁平）、`docs/generated/{adr-index,contracts,exports}.md`、`frontend/src/features/*/README.md`、`.github/**/*.md`。其他位置的 `.md` 由 CI 拦截。
+- **agent 阅读顺序**：`AGENTS.md` → `docs/specs/*.md` 或功能 `README.md` → `docs/generated/` 相关索引 → 按 `adr-index.md` 查对应有效 ADR。
 - NEKO 宿主的通用插件文档只放链接，不复制。
 
 ### 12.1 初始 ADR 清单
