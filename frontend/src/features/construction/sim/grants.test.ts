@@ -29,6 +29,7 @@ import {
 } from '../../combat/sim/index';
 import {
   CargoStore,
+  PowerOffline,
   PowerOutModifier,
   createLogisticsModule,
   structureParts as logisticsStructureParts,
@@ -44,7 +45,7 @@ import {
 import { createTerrainModule } from '../../terrain/sim/index';
 import { createUnitsModule, type FactionStart } from '../../units/sim/index';
 import { VisionRange } from '../../vision/protocol';
-import { PlaceCommand } from '../protocol';
+import { BuildCost, CancelCommand, PlaceCommand, UpgradeLinksCommand } from '../protocol';
 import type { StructurePartsFn } from './env';
 import { createConstructionModule } from './module';
 
@@ -368,8 +369,8 @@ describe('operational structure factionGrant (ADR 0074)', () => {
     expect(modsTick0.filter((m) => m.stat === VisionRange.id)).toHaveLength(1);
     expect(modsTick0.filter((m) => m.stat === WeaponRange.id)).toHaveLength(1);
 
-    // Tick 1: radar at x=2 now carries PowerOutModifier, while radar at x=8 is still powered ->
-    // unique aura stays active (still 1x, 2 mods).
+    // Tick 1: radar at x=2 is offline (carries PowerOffline, NOT combat FireRate PowerOutModifier),
+    // while radar at x=8 is still powered -> unique aura stays active (still 1x, 2 mods).
     sim.step();
     expect(radarModsOf()).toHaveLength(2);
     const stSnap = sim.snapshot(F1).channels['frontline_td:construction.structures'] as {
@@ -378,13 +379,323 @@ describe('operational structure factionGrant (ADR 0074)', () => {
     };
     const radar1Handle = stSnap.handles[stSnap.x.indexOf(2)] ?? 0;
     const radar1Insp = sim.inspect(F1, radar1Handle as EntityHandle);
-    expect(radar1Insp?.modifiers.map((m) => m.source)).toContain(PowerOutModifier.id);
+    expect(radar1Insp?.modifiers.map((m) => m.source)).not.toContain(PowerOutModifier.id);
 
     // Step past the next logistics cycle (tick 20): radar at x=8 also drains 150->0 ->
-    // both radars carry PowerOutModifier -> tick 21 command phase revokes the aura completely!
-    for (let t = 0; t < db.logistics.cycleTicks + 2; t++) {
+    // both radars are offline -> aura is revoked immediately on tick 20!
+    for (let t = 0; t < db.logistics.cycleTicks; t++) {
       sim.step();
     }
     expect(radarModsOf()).toHaveLength(0);
+  });
+
+  it('marks newly completed 0-power tactical_radar PowerOffline immediately on non-cycle tick (P1-17) and defaults grant visibility to faction (P1-18)', () => {
+    const db = loadContent();
+    const base = must(db.structures.byId('frontline_td:main_base'), 'main_base');
+    const radar = must(db.structures.byId('frontline_td:tactical_radar'), 'tactical_radar');
+    const mat = must(db.cargos.byId('frontline_td:material'), 'material');
+    const grid = makeGrid(new Array<string>(18).fill('.'.repeat(24)));
+
+    // F1 has base + material stock but ZERO energy generation/stock (zero power for newly built radar).
+    const noEnergyBaseParts: StructurePartsFn = (kind, x, y, phase, tick, costScaleBp) =>
+      logisticsStructureParts(kind, x, y, phase, tick, costScaleBp).map((entry) => {
+        const [comp, init] = entry;
+        if (comp === CargoStore && kind.id === base.id && init !== undefined) {
+          return [comp, { ...init, rate0: 0, amt0: 0 }] as const;
+        }
+        return entry;
+      });
+
+    const starts: FactionStart[] = [
+      {
+        faction: F1,
+        structures: [{ kind: base.index, x: 2, y: 2 }],
+        stock: new Map([[mat.index, 200]]),
+      },
+      {
+        faction: F2,
+        structures: [{ kind: base.index, x: 18, y: 2 }],
+      },
+    ];
+    let radarOfflineOnFirstOpTick = false;
+    let sawRadarCompleted = false;
+    const probeMod: SimModule = {
+      id: 'frontline_td:test.probe_radar_offline',
+      install(builder) {
+        builder.system({
+          id: 'frontline_td:test.probe_radar_offline.sys',
+          phase: 'command',
+          run(ctx) {
+            if (!sawRadarCompleted) return;
+            for (const id of ctx.query([PowerOffline])) {
+              if (id >= 0) {
+                radarOfflineOnFirstOpTick = true;
+              }
+            }
+          },
+        });
+      },
+    };
+    const terrain = createTerrainModule(grid, SURFACES);
+    const pathing = createPathingModule(terrain.api, db.movementClasses.list.length);
+    const movement = createMovementModule(terrain.api, pathing.api);
+    const logistics = createLogisticsModule(db, terrain.api, { starts, healthBp: healthFraction });
+    const construction = createConstructionModule(db, terrain.api, logistics, {
+      structureParts: [noEnergyBaseParts, productionStructureParts, combatStructureParts],
+      starts,
+      healthBp: healthFraction,
+    });
+    const production = createProductionModule(db);
+    const combat = createCombatModule();
+    const units = createUnitsModule(db, terrain.api, starts, [logisticsUnitParts, combatUnitParts]);
+    const sim = createSimulation(
+      {
+        seed: 17,
+        factions: [
+          {
+            id: F1,
+            vision: 'fog',
+            unlocks: [contentId('frontline_td:unlock.tactical_radar')],
+          },
+          { id: F2, vision: 'fog' },
+        ],
+        relations: [{ a: F1, b: F2, relation: 'hostile' }],
+        grid: { width: grid.width, height: grid.height },
+        rngStreams: [],
+        controllers: [],
+      },
+      [
+        terrain.module,
+        pathing.module,
+        movement,
+        logistics,
+        construction,
+        production,
+        combat,
+        units,
+        probeMod,
+      ],
+    );
+
+    sim.step();
+    // Place radar on tick 1 -> completes on a non-cycle tick with 0 energy.
+    sim.submit({
+      tick: toTick(Number(sim.tick) + 1),
+      issuer: F1,
+      type: PlaceCommand.type,
+      payload: { kind: radar.id, x: 7, y: 2, blueprint: false },
+    });
+    for (let t = 0; t < 240; t++) {
+      sim.step();
+      // Never grants a single tick of free aura while unpowered!
+      const f1Mods = readChannel(sim.snapshot(F1), FactionModifiersChannel)?.byFaction[Number(F1)];
+      expect((f1Mods ?? []).filter((m) => m.source === radar.id)).toHaveLength(0);
+      const stSnap = sim.snapshot(F1).channels['frontline_td:construction.structures'] as {
+        kind: Uint16Array;
+        state: Uint8Array;
+      };
+      for (let i = 0; i < stSnap.kind.length; i++) {
+        if (stSnap.kind[i] === radar.index && stSnap.state[i] === 3) {
+          sawRadarCompleted = true;
+        }
+      }
+      if (sawRadarCompleted) {
+        break;
+      }
+    }
+    expect(sawRadarCompleted).toBe(true);
+    sim.step();
+    expect(radarOfflineOnFirstOpTick).toBe(true);
+  });
+
+  it('hides enemy structure grants under fog, revokes on same-tick Cancel->Place, syncs UpgradeLinks BuildCost, and blocks CancelCommand on neutral Ruins (P1-18, P2-04)', () => {
+    const db = loadContent({
+      ...BASE_PACK_CONTENT,
+      structures: [
+        ...BASE_PACK_CONTENT.structures,
+        {
+          id: contentId('frontline_td:cost_beacon'),
+          vision: 6,
+          footprint: { w: 2, h: 2 },
+          visual: { height: 1 },
+          hp: 100,
+          build: {
+            cost: { 'frontline_td:material': 10 },
+            time: 1,
+            demolishTime: 5,
+            salvageBp: 5000,
+            category: 'logistics',
+          },
+          factionGrant: {
+            unlocks: [contentId('frontline_td:unlock.cost_turret')],
+            modifiers: [
+              {
+                stat: contentId(BuildCost.id),
+                op: 'rate_bp',
+                value: -2000,
+              },
+            ],
+          },
+        },
+        {
+          id: contentId('frontline_td:cost_turret'),
+          vision: 6,
+          footprint: { w: 1, h: 1 },
+          visual: { height: 1 },
+          hp: 100,
+          requiresUnlock: contentId('frontline_td:unlock.cost_turret'),
+          build: {
+            cost: { 'frontline_td:material': 10 },
+            time: 1,
+            demolishTime: 1,
+            salvageBp: 5000,
+            category: 'military',
+          },
+        },
+      ],
+    });
+    const base = must(db.structures.byId('frontline_td:main_base'), 'main_base');
+    const station = must(db.structures.byId('frontline_td:station'), 'station');
+    const outpost = must(db.structures.byId('frontline_td:outpost'), 'outpost');
+    const beacon = must(db.structures.byId('frontline_td:cost_beacon'), 'cost_beacon');
+    const gated = must(db.structures.byId('frontline_td:cost_turret'), 'cost_turret');
+    const mat = must(db.cargos.byId('frontline_td:material'), 'material');
+    const grid = makeGrid(new Array<string>(24).fill('.'.repeat(32)));
+
+    const starts: FactionStart[] = [
+      {
+        faction: F1,
+        structures: [
+          { kind: base.index, x: 2, y: 2 },
+          { kind: station.index, x: 10, y: 2 },
+          { kind: beacon.index, x: 2, y: 8 },
+        ],
+        stock: new Map([[mat.index, 200]]),
+      },
+      {
+        faction: F2,
+        structures: [{ kind: beacon.index, x: 26, y: 18 }],
+      },
+    ];
+    const terrain = createTerrainModule(grid, SURFACES);
+    const pathing = createPathingModule(terrain.api, db.movementClasses.list.length);
+    const movement = createMovementModule(terrain.api, pathing.api);
+    const logistics = createLogisticsModule(db, terrain.api, { starts, healthBp: healthFraction });
+    const construction = createConstructionModule(db, terrain.api, logistics, {
+      structureParts: [logisticsStructureParts, productionStructureParts, combatStructureParts],
+      starts,
+      neutralRuins: [{ kind: outpost.index, x: 14, y: 12 }],
+      healthBp: healthFraction,
+    });
+    const production = createProductionModule(db);
+    const combat = createCombatModule();
+    const units = createUnitsModule(db, terrain.api, starts, [logisticsUnitParts, combatUnitParts]);
+    const sim = createSimulation(
+      {
+        seed: 23,
+        factions: [
+          { id: F1, vision: 'fog' },
+          { id: F2, vision: 'fog' },
+        ],
+        relations: [{ a: F1, b: F2, relation: 'hostile' }],
+        grid: { width: grid.width, height: grid.height },
+        rngStreams: [],
+        controllers: [],
+      },
+      [
+        terrain.module,
+        pathing.module,
+        movement,
+        logistics,
+        construction,
+        production,
+        combat,
+        units,
+      ],
+    );
+
+    sim.step(); // tick 0 -> grants active for both factions
+
+    // P1-18 visibility:'faction': F1 (fogged) sees own grant but NOT F2's grant!
+    const f1ModSnap = readChannel(sim.snapshot(F1), FactionModifiersChannel);
+    expect((f1ModSnap?.byFaction[Number(F1)] ?? []).some((m) => m.source === beacon.id)).toBe(true);
+    expect((f1ModSnap?.byFaction[Number(F2)] ?? []).some((m) => m.source === beacon.id)).toBe(
+      false,
+    );
+
+    // P2-04: CancelCommand on neutral Ruin must reject 'no_targets' (never demolish neutral Ruin).
+    const stSnap0 = sim.snapshot(F1).channels['frontline_td:construction.structures'] as {
+      handles: Float64Array;
+      kind: Uint16Array;
+      faction: Uint16Array;
+      x: Uint16Array;
+    };
+    let ruinHandle = 0;
+    let beaconHandle = 0;
+    let baseHandle = 0;
+    let stationHandle = 0;
+    for (let i = 0; i < stSnap0.handles.length; i++) {
+      if (stSnap0.kind[i] === outpost.index) ruinHandle = stSnap0.handles[i] ?? 0;
+      if (stSnap0.kind[i] === beacon.index && stSnap0.faction[i] === Number(F1)) {
+        beaconHandle = stSnap0.handles[i] ?? 0;
+      }
+      if (stSnap0.kind[i] === base.index && stSnap0.faction[i] === Number(F1)) {
+        baseHandle = stSnap0.handles[i] ?? 0;
+      }
+      if (stSnap0.kind[i] === station.index && stSnap0.faction[i] === Number(F1)) {
+        stationHandle = stSnap0.handles[i] ?? 0;
+      }
+    }
+    expect(ruinHandle).toBeGreaterThan(0);
+    expect(beaconHandle).toBeGreaterThan(0);
+
+    const tCancelRuin = Number(sim.tick) + 1;
+    sim.submit({
+      tick: toTick(tCancelRuin),
+      issuer: F1,
+      type: CancelCommand.type,
+      payload: { targets: [ruinHandle] },
+    });
+    while (Number(sim.tick) <= tCancelRuin) sim.step();
+    expect(
+      sim
+        .snapshot(F1)
+        .events.some(
+          (e) =>
+            e.type === COMMAND_REJECTED.type &&
+            (e.payload as { reason?: string }).reason === 'no_targets',
+        ),
+    ).toBe(true);
+
+    // P1-18: UpgradeLinksCommand sees active BuildCost modifier from beacon, and
+    // same-tick CancelCommand(demolish beacon) -> PlaceCommand(gated) revokes unlock immediately.
+    const tSameTick = Number(sim.tick) + 1;
+    sim.submit({
+      tick: toTick(tSameTick),
+      issuer: F1,
+      type: UpgradeLinksCommand.type,
+      payload: { links: [{ a: baseHandle, b: stationHandle }], level: 1 },
+    });
+    sim.submit({
+      tick: toTick(tSameTick),
+      issuer: F1,
+      type: CancelCommand.type,
+      payload: { targets: [beaconHandle] },
+    });
+    sim.submit({
+      tick: toTick(tSameTick),
+      issuer: F1,
+      type: PlaceCommand.type,
+      payload: { kind: gated.id, x: 7, y: 2, blueprint: false },
+    });
+    while (Number(sim.tick) <= tSameTick) sim.step();
+    const placeReject = sim
+      .snapshot(F1)
+      .events.find(
+        (e) =>
+          e.type === COMMAND_REJECTED.type &&
+          (e.payload as { type?: string }).type === PlaceCommand.type,
+      );
+    expect((placeReject?.payload as { reason?: string } | undefined)?.reason).toBe('locked');
   });
 });

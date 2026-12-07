@@ -373,12 +373,14 @@ export function knownLineWalkable(
   for (let i = 0; i < maxSteps && (cx !== ex || cy !== ey); i++) {
     let nx = cx;
     let ny = cy;
-    if (Math.abs(tMaxX - tMaxY) < 1e-9) {
+    const canX = cx !== ex;
+    const canY = cy !== ey;
+    if (canX && canY && Math.abs(tMaxX - tMaxY) < 1e-9) {
       nx += stepX;
       ny += stepY;
       tMaxX += tDeltaX;
       tMaxY += tDeltaY;
-    } else if (tMaxX < tMaxY) {
+    } else if (canX && (!canY || tMaxX < tMaxY)) {
       nx += stepX;
       tMaxX += tDeltaX;
     } else {
@@ -607,14 +609,7 @@ function collectConnectedAnchorKeys(
           continue;
         }
         const nk = ny * grid.width + nx;
-        if (visited.has(nk) || !knownPassable(grid, nx, ny, cls, tier)) {
-          continue;
-        }
-        if (
-          dx !== 0 &&
-          dy !== 0 &&
-          (!knownPassable(grid, x + dx, y, cls, tier) || !knownPassable(grid, x, y + dy, cls, tier))
-        ) {
+        if (visited.has(nk) || knownStepCost(grid, x, y, nx, ny, cls, tier) < 0) {
           continue;
         }
         visited.add(nk);

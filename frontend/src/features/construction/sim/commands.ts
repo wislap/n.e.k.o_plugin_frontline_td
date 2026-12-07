@@ -23,6 +23,7 @@ import {
   MODE_DEMOLISH,
   ORIGIN_MANUAL,
   RoadSegment,
+  Ruin,
   Structure,
 } from './components';
 import type { ConstructionEnv } from './env';
@@ -45,7 +46,6 @@ export function registerConstructionCommands(
   syncGrants?: (ctx: SystemContext) => void,
 ): void {
   builder.command(PlaceCommand, (ctx, payload, issuer) => {
-    syncGrants?.(ctx);
     const kind = db.structures.byId(payload.kind);
     if (kind === undefined || kind.build === undefined) {
       ctx.reject('not_buildable');
@@ -126,7 +126,6 @@ export function registerConstructionCommands(
   });
 
   builder.command(ActivateCommand, (ctx, payload, issuer) => {
-    syncGrants?.(ctx);
     const bp = ctx.read(Blueprint);
     const fac = ctx.read(Faction);
     const targets: number[] = [];
@@ -208,7 +207,12 @@ export function registerConstructionCommands(
     for (const h of new Set(payload.targets)) {
       const handle = h as EntityHandle;
       const id = ctx.resolve(handle);
-      if (id === null || ctx.isPendingDespawn(id) || (fac.id[id] ?? -1) !== issuer) {
+      if (
+        id === null ||
+        ctx.isPendingDespawn(id) ||
+        !ctx.has(Faction, id) ||
+        (fac.id[id] ?? -1) !== issuer
+      ) {
         continue;
       }
       if (ctx.has(RoadSegment, id)) {
@@ -225,7 +229,7 @@ export function registerConstructionCommands(
         blueprints.push({ id, handle });
         continue;
       }
-      if (!ctx.has(Structure, id) || !ctx.has(InWorld, id)) {
+      if (!ctx.has(Structure, id) || !ctx.has(InWorld, id) || ctx.has(Ruin, id)) {
         continue;
       }
       // Entities without Construction have no mode field at all —
@@ -267,6 +271,12 @@ export function registerConstructionCommands(
         mode: MODE_DEMOLISH,
         startHpBp: 10000,
       });
+    }
+    // Re-sync grants immediately after accepted demolition so same-tick
+    // follow-up commands (e.g. pause-plan Cancel -> Place/UpgradeLinks) observe
+    // revoked grants without mutating global state on rejected commands.
+    if (demolish.some((t) => t.kind.factionGrant !== undefined)) {
+      syncGrants?.(ctx);
     }
   });
 }

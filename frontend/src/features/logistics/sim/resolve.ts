@@ -2,10 +2,11 @@
 // the file-length ratchet): consume/deposit intents first, then the site
 // conversion that swaps site slots for the operational store profile
 // once UnderConstruction is gone.
-import type { ContentDb } from '../../../content/index';
+import type { ContentDb, ResolvedStructure } from '../../../content/index';
 import type { EntityHandle, EntityId } from '../../../core/index';
 import type { SimBuilder, SystemContext, WriteView } from '../../../kernel/index';
 import { Faction, UnderConstruction } from '../../../kernel/index';
+import { ConstructionCompleted } from '../../construction/protocol';
 import {
   CargoCapacity,
   ConsumeIntent,
@@ -14,11 +15,27 @@ import {
   SLOT_SPAWN_FILLED,
   UNMET_NONE,
 } from '../protocol';
-import { CARGO_SLOTS, CargoStore, EMPTY_CARGO, SiteStore } from './components';
+import {
+  CARGO_SLOTS,
+  CargoStore,
+  EMPTY_CARGO,
+  PowerOffline,
+  PowerOutModifier,
+  SiteStore,
+} from './components';
 import { syncEntityEnergyModifiers } from './cycle';
 import type { LogisticsEnv } from './env';
 import { advanceAllBurstLedgers, recordBurstConsumption } from './flow-rates';
 import { sget, sset, type CargoView } from './slots';
+
+function structureHasLifelineEnergy(structure: ResolvedStructure, energyIdx: number): boolean {
+  if (energyIdx < 0) {
+    return false;
+  }
+  return (structure.stores ?? []).some(
+    (s) => s.cargo === energyIdx && s.cls === 0 && !s.export && s.capacityMilli > 0,
+  );
+}
 
 function convertCompletedSites(
   ctx: SystemContext,
@@ -208,13 +225,45 @@ export function registerResolve(builder: SimBuilder, env: LogisticsEnv, db: Cont
         }
       }
       // Remove SiteStore marker once UnderConstruction is gone and operational slots are live.
+      // Sync energy modifiers immediately as a safety net for sites that bypassed
+      // ConstructionCompleted (e.g. direct component removal in tests).
       for (const id of ctx.query([SiteStore], [UnderConstruction])) {
-        if (ctx.isPendingDespawn(id as EntityId)) {
+        const eid = id as EntityId;
+        if (ctx.isPendingDespawn(eid)) {
           continue;
         }
-        const handle = ctx.handleOf(id as EntityId);
+        syncEntityEnergyModifiers(env, ctx, store, eid);
+        const handle = ctx.handleOf(eid);
         if (handle !== null) {
           ctx.removeComponent(env.siteW, handle);
+        }
+      }
+    },
+  });
+
+  // Immediately tag newly completed 0-power structures as PowerOffline (and
+  // armed ones with PowerOutModifier) in capture_fog on their completion tick
+  // so the tags land atomically with UnderConstruction removal at tick end.
+  builder.system({
+    id: 'frontline_td:logistics.sync_completed_power',
+    phase: 'capture_fog',
+    reads: [ConstructionCompleted],
+    run(ctx) {
+      for (const ev of ctx.read(ConstructionCompleted)) {
+        const structure = db.structures.byIndex(ev.kind);
+        if (structure === undefined || !structureHasLifelineEnergy(structure, env.energyIdx)) {
+          continue;
+        }
+        const handle = ev.handle as EntityHandle;
+        const eid = ctx.resolve(handle);
+        if (eid === null || ctx.isPendingDespawn(eid)) {
+          continue;
+        }
+        if (!ctx.has(PowerOffline, eid)) {
+          ctx.addComponent(env.powerOfflineW, handle);
+        }
+        if (env.hasWeapon(ctx, eid) && !ctx.has(PowerOutModifier, eid)) {
+          ctx.addComponent(env.powerOutW, handle, { value: -10000 });
         }
       }
     },

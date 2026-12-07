@@ -4,7 +4,12 @@
 // and construction so their cleanup-phase death readers run first.
 import type { EntityHandle, EntityId, FactionId } from '../../../core/index';
 import { floorDiv } from '../../../core/index';
-import type { ReadonlyNumberArray, SimModule, SystemContext } from '../../../kernel/index';
+import type {
+  ReadonlyNumberArray,
+  SimModule,
+  SystemContext,
+  VisibilityQuery,
+} from '../../../kernel/index';
 import { Faction, InWorld, OPERATIONAL_EXCLUDE, UnderConstruction } from '../../../kernel/index';
 import { ConsumeIntent, SLOT_EXPORT, SLOT_SITE } from '../../logistics/protocol';
 import { CARGO_SLOTS, CargoStore, readLiveSlot, sget } from '../../logistics/sim/index';
@@ -26,7 +31,7 @@ import {
   WeaponShotCost,
 } from '../protocol';
 import type { DamagePayload, HealPayload } from '../protocol';
-import { createBucketGrid } from './buckets';
+import { createBucketGrid, isTargetVisible } from './buckets';
 import { FREE_COST_CARGO, FireRate, Health, StatusTimers, Targetable, Weapon } from './components';
 import { inspectCombatEntity } from './inspect';
 import {
@@ -40,9 +45,10 @@ import {
   STATUS_EXPIRE_EFFECT,
   StatusArmorShredModifier,
   StatusSlowModifier,
-  applyHitStatus,
+  applyDeferredHitEffects,
   createResolveStatusScratch,
   expireHitStatus,
+  type DeferredHitEffect,
 } from './status';
 
 export interface CombatOptions {
@@ -50,6 +56,8 @@ export interface CombatOptions {
   heightAt?: (x: number, y: number) => number;
   // Optional energy cargo index so energyDrain weapons emit ConsumeIntent.
   energyCargo?: number;
+  // Optional observer visibility gate (vision wires it in app); default all-visible.
+  visible?: VisibilityQuery;
 }
 
 // The single ordered damage pipeline: base damage -> hp.
@@ -111,7 +119,8 @@ function effectiveWeaponRange(ctx: SystemContext, id: EntityId, baseRange: numbe
 export function createCombatModule(options: CombatOptions = {}): CombatModule {
   const heightAt = options.heightAt;
   const energyCargo = options.energyCargo;
-  const bucketGrid = createBucketGrid(heightAt);
+  const visible = options.visible;
+  const bucketGrid = createBucketGrid(heightAt, visible);
 
   return {
     id: 'frontline_td:combat',
@@ -287,7 +296,7 @@ export function createCombatModule(options: CombatOptions = {}): CombatModule {
           const weapons = ctx.write(weaponW);
           const wp = ctx.read(Weapon);
           for (const id of ctx.query([Weapon, Position, Faction, InWorld], OPERATIONAL_EXCLUDE)) {
-            if ((wp.readyAt[id] ?? 0) > ctx.tick) {
+            if (ctx.isPendingDespawn(id as EntityId) || (wp.readyAt[id] ?? 0) > ctx.tick) {
               continue;
             }
             const fireRateBp = Math.floor(ctx.stat(FireRate, id as EntityId, 10000));
@@ -332,11 +341,21 @@ export function createCombatModule(options: CombatOptions = {}): CombatModule {
             // living entities and every Targetable+InWorld entity carries Position.
             if (
               target !== null &&
-              (!ctx.has(Health, target) ||
+              (ctx.isPendingDespawn(target) ||
+                !ctx.has(Health, target) ||
                 !ctx.has(Targetable, target) ||
                 !ctx.has(InWorld, target) ||
                 !ctx.isHostile(shooterFaction, (fac.id[target] ?? 0) as FactionId) ||
                 (mask & (1 << (tar.domain[target] ?? DOMAIN_GROUND))) === 0 ||
+                (visible !== undefined &&
+                  !isTargetVisible(
+                    ctx,
+                    visible,
+                    shooterFaction,
+                    pos.x[target] ?? 0,
+                    pos.y[target] ?? 0,
+                    tar.radius[target] ?? 0,
+                  )) ||
                 !inRange(target))
             ) {
               target = null;
@@ -459,8 +478,9 @@ export function createCombatModule(options: CombatOptions = {}): CombatModule {
           const tarR = ctx.read(Targetable);
           const fac = ctx.read(Faction);
           const died = new Set<number>();
+          const deferredEffects: DeferredHitEffect[] = [];
           for (const e of ordered) {
-            if (!ctx.has(Health, e.id)) {
+            if (ctx.isPendingDespawn(e.id) || !ctx.has(Health, e.id)) {
               continue;
             }
             const before = hpR.hp[e.id] ?? 0;
@@ -486,30 +506,22 @@ export function createCombatModule(options: CombatOptions = {}): CombatModule {
                 handle: Number(handle ?? 0),
                 faction: fac.id[e.id] ?? 0,
               });
-            } else if (after > 0 && handle !== null && !ctx.isPendingDespawn(e.id)) {
-              if ((e.p.statusKind ?? 0) > 0) {
-                applyHitStatus(
-                  ctx,
-                  statusWriters,
-                  statusScratch,
-                  e.id,
-                  handle,
-                  e.p.statusKind ?? 0,
-                  e.p.statusValueBp ?? 0,
-                  e.p.statusTicks ?? 0,
-                );
-              }
-              const drain = e.p.energyDrainMilli ?? 0;
-              if (drain > 0 && energyCargo !== undefined && ctx.has(CargoStore, e.id)) {
-                ctx.emit(ConsumeIntent, {
-                  handle: Number(handle),
-                  cargo: energyCargo,
-                  amount: drain,
-                  source: 'combat',
-                });
-              }
+            } else if (
+              after > 0 &&
+              handle !== null &&
+              ((e.p.statusKind ?? 0) > 0 || (e.p.energyDrainMilli ?? 0) > 0)
+            ) {
+              deferredEffects.push({ id: e.id, handle, p: e.p });
             }
           }
+          applyDeferredHitEffects(
+            ctx,
+            statusWriters,
+            statusScratch,
+            deferredEffects,
+            died,
+            energyCargo,
+          );
           statusScratch.removedSlow.clear();
           statusScratch.removedShred.clear();
           statusScratch.pendingTimers.clear();
@@ -552,7 +564,7 @@ export function createCombatModule(options: CombatOptions = {}): CombatModule {
           const hp = ctx.write(healthW);
           const hpR = ctx.read(Health);
           for (const e of ordered) {
-            if (!ctx.has(Health, e.id)) {
+            if (ctx.isPendingDespawn(e.id) || !ctx.has(Health, e.id)) {
               continue;
             }
             const before = hpR.hp[e.id] ?? 0;

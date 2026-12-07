@@ -15,7 +15,7 @@ import { Faction, InWorld, UnderConstruction } from '../../../kernel/index';
 import type { ResolvedUnit } from '../../../content/index';
 import { structureStateOf, Structure } from '../../construction/sim/index';
 import type { StructurePartsFn } from '../../construction/sim/index';
-import { PowerOutModifier } from '../../logistics/sim/index';
+import { isEntityPowerOffline } from '../../logistics/sim/index';
 import { Position } from '../../movement/sim/index';
 import { VISION_STATE_LAYER_ID, VisionMemoryChannel, VisionRange } from '../protocol';
 import type { VisionMemory } from '../protocol';
@@ -238,6 +238,8 @@ export function createVisionModule(
           },
         });
 
+        const energyIdx = db.cargos.byId('frontline_td:energy')?.index ?? -1;
+
         const stampSightDiscs = (ctx: SystemContext): void => {
           const pos = ctx.read(Position);
           const fac = ctx.read(Faction);
@@ -250,15 +252,9 @@ export function createVisionModule(
             if (ctx.has(UnderConstruction, eid) || ctx.isPendingDespawn(eid)) {
               continue;
             }
-            let baseRadius = vis.radius[id] ?? 0;
+            const baseRadius = vis.radius[id] ?? 0;
             if (baseRadius <= 0) {
               continue;
-            }
-            if (ctx.has(Structure, eid) && ctx.has(PowerOutModifier, eid)) {
-              const kind = db.structures.byIndex(st.kind[id] ?? -1);
-              if (kind !== undefined && kind.weapon === undefined) {
-                baseRadius = Math.min(baseRadius, POWER_OUT_FACILITY_VISION_RADIUS);
-              }
             }
             const cx = ctx.has(Position, eid) ? (pos.x[id] ?? 0) : (vis.x[id] ?? 0);
             const cy = ctx.has(Position, eid) ? (pos.y[id] ?? 0) : (vis.y[id] ?? 0);
@@ -269,10 +265,18 @@ export function createVisionModule(
                 ? (grid.heights[hy * grid.width + hx] ?? 0)
                 : 0;
             const heightBonus = Math.min(2, Math.floor(cellH / 2));
-            const r = Math.min(
+            let r = Math.min(
               ctx.stat(VisionRange, eid, baseRadius) + heightBonus,
               grid.width + grid.height,
             );
+            // Hard-cap blacked-out weaponless facilities after VisionRange buffs
+            // and heightBonus so high ground or faction auras cannot bypass blackout.
+            if (ctx.has(Structure, eid) && isEntityPowerOffline(ctx, eid, energyIdx)) {
+              const kind = db.structures.byIndex(st.kind[id] ?? -1);
+              if (kind !== undefined && kind.weapon === undefined) {
+                r = Math.min(r, POWER_OUT_FACILITY_VISION_RADIUS);
+              }
+            }
             sources.push({
               f: fac.id[id] ?? 0,
               cx,

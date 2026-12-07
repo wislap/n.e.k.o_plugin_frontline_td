@@ -6,7 +6,7 @@ import type { EntityId } from '../../../core/index';
 import type { ComponentWriter, GridLayerWriter, SystemContext } from '../../../kernel/index';
 import type { TerrainApi } from '../../terrain/sim/index';
 import type { BurstFlowLedger, ProducerFlowFn } from './flow-rates';
-import type { CargoFields, ModWriter } from './slots';
+import type { CargoFields, ModWriter, TagWriter } from './slots';
 import type { FactionTopo } from './topology';
 
 export interface FactionState {
@@ -54,6 +54,7 @@ export interface LogisticsEnv {
   lowW: ModWriter;
   emptyW: ModWriter;
   powerOutW: ModWriter;
+  powerOfflineW: TagWriter;
   layerW: GridLayerWriter;
   // Derived topology per faction (never serialized).
   topos: Map<number, FactionTopo>;

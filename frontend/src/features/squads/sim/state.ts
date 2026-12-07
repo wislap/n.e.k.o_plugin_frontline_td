@@ -106,6 +106,9 @@ interface SavedSquad {
   guideActive?: boolean;
   immediate?: boolean;
   waypoints?: Serializable;
+  cruiseSpeed?: number;
+  resupplyTarget?: Serializable;
+  blocked?: boolean;
 }
 
 export function saveSquads(env: SquadsEnv): Serializable {
@@ -159,6 +162,15 @@ export function saveSquads(env: SquadsEnv): Serializable {
           ...(w.facing !== undefined ? { facing: { hx: w.facing.hx, hy: w.facing.hy } } : {}),
         }));
       }
+      if (sq.cruiseSpeed !== undefined) {
+        out.cruiseSpeed = sq.cruiseSpeed;
+      }
+      if (sq.resupplyTarget !== undefined) {
+        out.resupplyTarget = { x: sq.resupplyTarget.x, y: sq.resupplyTarget.y };
+      }
+      if (sq.blocked !== undefined) {
+        out.blocked = sq.blocked;
+      }
       return out;
     }),
   };
@@ -170,6 +182,7 @@ export function loadSquads(env: SquadsEnv, data: Serializable): void {
   env.squads = new Map(
     saved.squads.map((sq) => {
       const lastGoal = sq.lastGoal as unknown as { x: number; y: number } | undefined;
+      const resupplyTarget = sq.resupplyTarget as unknown as { x: number; y: number } | undefined;
       const savedOrder = sq.order as unknown as SquadOrder;
       const orderFacing = savedOrder.facing;
       return [
@@ -210,6 +223,11 @@ export function loadSquads(env: SquadsEnv, data: Serializable): void {
                 })),
               }
             : {}),
+          ...(sq.cruiseSpeed !== undefined ? { cruiseSpeed: sq.cruiseSpeed } : {}),
+          ...(resupplyTarget !== undefined
+            ? { resupplyTarget: { x: resupplyTarget.x, y: resupplyTarget.y } }
+            : {}),
+          ...(sq.blocked !== undefined ? { blocked: sq.blocked } : {}),
         },
       ];
     }),

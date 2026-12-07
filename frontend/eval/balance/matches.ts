@@ -8,11 +8,13 @@ import { fileURLToPath } from 'node:url';
 import { loadContent, localName } from '../../src/content/index';
 import { loadMetaCatalog } from '../../src/content/meta';
 import type { ContentId } from '../../src/core/index';
-import { toFactionId, type FactionId } from '../../src/core/index';
+import { toFactionId, toTick, type FactionId } from '../../src/core/index';
+import type { MetaCatalog } from '../../src/content/meta';
 import {
   composeMatchSetup,
   createDefaultProfile,
   evaluateContractKpis,
+  resolveDefaultProject,
 } from '../../src/meta/index';
 import { AssaultChannel, assaultEnded } from '../../src/modes/assault/index';
 import type { AssaultState } from '../../src/modes/assault/index';
@@ -40,14 +42,42 @@ const BOTS: Record<string, (o: BotOptions) => ReturnType<typeof createRushBot>> 
   combined_arms: createCombinedArmsBot,
 };
 
-const SCENARIO_TO_PROJECT: Readonly<Record<string, string>> = {
-  'frontline_td:sector_proto_01': 'frontline_td:project_sector_recon',
-  'frontline_td:sector_canyon_02': 'frontline_td:project_sector_skywall',
-  'frontline_td:sector_citadel_03': 'frontline_td:project_sector_citadel',
-  'frontline_td:sector_archipelago_04': 'frontline_td:project_star_belt',
-};
-
-const DEFAULT_SCENARIO_IDS = Object.keys(SCENARIO_TO_PROJECT);
+export function resolveProjectIdForScenario(
+  meta: MetaCatalog,
+  scenarioId: string,
+  explicitProjectId?: string,
+): string {
+  if (explicitProjectId !== undefined) {
+    const normalized = explicitProjectId.includes(':')
+      ? explicitProjectId
+      : `frontline_td:${explicitProjectId}`;
+    const project = meta.projects.byId(normalized);
+    if (project === undefined) {
+      throw new Error(`unknown project '${normalized}'`);
+    }
+    if (!project.sectors.some((s) => s.scenarioId === scenarioId)) {
+      throw new Error(`project '${normalized}' does not contain scenario '${scenarioId}'`);
+    }
+    return normalized;
+  }
+  const single = meta.projects.list.find(
+    (p) => p.tier === 'single_sector' && p.sectors.some((s) => s.scenarioId === scenarioId),
+  );
+  if (single !== undefined) {
+    return single.id;
+  }
+  const anyContaining = meta.projects.list.find((p) =>
+    p.sectors.some((s) => s.scenarioId === scenarioId),
+  );
+  if (anyContaining !== undefined) {
+    return anyContaining.id;
+  }
+  const fallback = resolveDefaultProject(meta);
+  if (fallback === undefined) {
+    throw new Error(`no campaign project available for scenario '${scenarioId}'`);
+  }
+  return fallback.id;
+}
 
 interface StockSample {
   tick: number;
@@ -120,15 +150,23 @@ function stats(samples: number[]): { avg: number; p95: number } {
 
 type UnlocksMode = 'auto' | 'none' | 'foundry';
 
-function parseArgs(args: string[]): {
+export function parseArgs(args: string[]): {
   seeds: number;
   botNames: string[];
-  scenarioIds: string[];
+  scenarioIds: string[] | 'all';
+  projectId: string | undefined;
   unlocksMode: UnlocksMode;
   limitTicks: number;
 } {
   const seedsArg = args.find((a) => a.startsWith('seeds='));
-  const seeds = seedsArg !== undefined ? Math.max(1, Math.trunc(Number(seedsArg.slice(6)))) : 2;
+  let seeds = 2;
+  if (seedsArg !== undefined) {
+    const raw = Number(seedsArg.slice(6));
+    if (!Number.isFinite(raw) || raw < 1) {
+      throw new Error(`invalid seeds value '${seedsArg.slice(6)}' (expected positive integer)`);
+    }
+    seeds = Math.trunc(raw);
+  }
 
   const botsArg = args.find((a) => a.startsWith('--bots='));
   const botNames = botsArg !== undefined ? botsArg.slice(7).split(',') : Object.keys(BOTS);
@@ -140,10 +178,13 @@ function parseArgs(args: string[]): {
 
   const scenariosArg = args.find((a) => a.startsWith('--scenarios='));
   const rawScenarios = scenariosArg?.slice(12) ?? 'all';
-  const scenarioIds =
+  const scenarioIds: string[] | 'all' =
     rawScenarios === 'all'
-      ? [...DEFAULT_SCENARIO_IDS]
+      ? 'all'
       : rawScenarios.split(',').map((s) => (s.includes(':') ? s : `frontline_td:${s}`));
+
+  const projectArg = args.find((a) => a.startsWith('--project='));
+  const projectId = projectArg !== undefined ? projectArg.slice(10) : undefined;
 
   const unlocksArg = args.find((a) => a.startsWith('--unlocks='));
   const unlocksRaw = unlocksArg?.slice(10) ?? 'auto';
@@ -152,15 +193,22 @@ function parseArgs(args: string[]): {
   }
 
   const limitArg = args.find((a) => a.startsWith('--limit='));
-  const limitMinutes =
-    limitArg !== undefined ? Math.max(1, Number(limitArg.slice(8))) : DEFAULT_LIMIT_MINUTES;
+  let limitMinutes = DEFAULT_LIMIT_MINUTES;
+  if (limitArg !== undefined) {
+    const raw = Number(limitArg.slice(8));
+    if (!Number.isFinite(raw) || raw <= 0) {
+      throw new Error(`invalid --limit value '${limitArg.slice(8)}' (expected positive number)`);
+    }
+    limitMinutes = raw;
+  }
 
   return {
     seeds,
     botNames,
     scenarioIds,
+    projectId,
     unlocksMode: unlocksRaw,
-    limitTicks: Math.trunc(limitMinutes * 60 * TICKS_PER_SECOND),
+    limitTicks: Math.max(1, Math.trunc(limitMinutes * 60 * TICKS_PER_SECOND)),
   };
 }
 
@@ -242,10 +290,19 @@ function summarizeScenario(
 
 /** @public eval runner entry: eval/run.ts loads it dynamically. */
 export function main(args: string[]): void {
-  const { seeds, botNames, scenarioIds, unlocksMode, limitTicks } = parseArgs(args);
+  const {
+    seeds,
+    botNames,
+    scenarioIds: rawScenarioIds,
+    projectId: explicitProjectId,
+    unlocksMode,
+    limitTicks,
+  } = parseArgs(args);
 
   const db = loadContent();
   const meta = loadMetaCatalog(db);
+  const scenarioIds =
+    rawScenarioIds === 'all' ? meta.scenarios.list.map((s) => s.id) : rawScenarioIds;
   const allFoundryUnlocks: readonly ContentId[] = meta.foundryNodes.list.map((n) => n.unlockId);
 
   const rows: MatchRow[] = [];
@@ -260,7 +317,7 @@ export function main(args: string[]): void {
     if (map === undefined) {
       throw new Error(`map '${scenario.mapId}' missing for scenario '${scenarioId}'`);
     }
-    const projectId = SCENARIO_TO_PROJECT[scenarioId] ?? 'frontline_td:project_red_ridge';
+    const projectId = resolveProjectIdForScenario(meta, scenarioId, explicitProjectId);
     const project = meta.projects.byId(projectId);
     if (project === undefined) {
       throw new Error(`project '${projectId}' missing from meta catalog`);
@@ -331,15 +388,23 @@ export function main(args: string[]): void {
         const t = stats(tickMs);
         const summary = lastSnapshot.channels[MatchSummaryChannel.id] as MatchSummary | undefined;
         const playerSummary = summary?.factions.find((f) => Number(f.faction) === Number(PLAYER));
-        const kpiResults =
+        // Always include project KPIs in kpi_ok denominator even on limitTicks
+        // timeout draws (where summary.ended is false and matchWon is false).
+        const evalSummary: MatchSummary =
           summary?.ended === true
-            ? evaluateContractKpis(
-                project.kpis ?? [],
-                summary,
-                Number(PLAYER),
-                end?.winner === Number(PLAYER),
-              )
-            : [];
+            ? summary
+            : {
+                ended: true,
+                winner: -1,
+                tick: toTick(tick),
+                factions: [],
+              };
+        const kpiResults = evaluateContractKpis(
+          project.kpis ?? [],
+          evalSummary,
+          Number(PLAYER),
+          summary?.ended === true && end?.winner === Number(PLAYER),
+        );
 
         const row: MatchRow = {
           scenarioId,

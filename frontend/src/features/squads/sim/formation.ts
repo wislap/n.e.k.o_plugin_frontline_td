@@ -91,6 +91,7 @@ export function projectFormationSlots(
   members: readonly FormationMemberInfo[],
   offsets: ReadonlyMap<number, { fwd: number; right: number }>,
   reservedCells?: ReadonlySet<number>,
+  centerByCls?: ReadonlyMap<number, { x: number; y: number }>,
 ): Map<number, { x: number; y: number }> {
   const result = new Map<number, { x: number; y: number }>();
   const usedCells = new Set<number>(reservedCells);
@@ -100,8 +101,11 @@ export function projectFormationSlots(
 
   for (const m of ordered) {
     const off = offsets.get(m.handle) ?? { fwd: 0, right: 0 };
-    const px = centerX + hx * off.fwd + rx * off.right;
-    const py = centerY + hy * off.fwd + ry * off.right;
+    const clsCenter = centerByCls?.get(m.cls);
+    const baseCx = clsCenter?.x ?? centerX;
+    const baseCy = clsCenter?.y ?? centerY;
+    const px = baseCx + hx * off.fwd + rx * off.right;
+    const py = baseCy + hy * off.fwd + ry * off.right;
     const baseAx = Math.min(Math.max(0, clearanceAnchorCell(px, m.tier)), terrain.width - 1);
     const baseAy = Math.min(Math.max(0, clearanceAnchorCell(py, m.tier)), terrain.height - 1);
 
@@ -134,7 +138,7 @@ export function projectFormationSlots(
       }
       if (checkNear) {
         const gd = pathing.distanceAt(memberGoalId, cx, cy);
-        const euclidSq = (cx - centerX) * (cx - centerX) + (cy - centerY) * (cy - centerY);
+        const euclidSq = (cx - baseCx) * (cx - baseCx) + (cy - baseCy) * (cy - baseCy);
         const maxGeodesic = Math.sqrt(euclidSq) * MAX_GEODESIC_FACTOR + MAX_GEODESIC_BIAS;
         if (gd !== null && gd <= maxGeodesic) {
           chosen = { x: cx, y: cy };
@@ -152,8 +156,8 @@ export function projectFormationSlots(
     const slot = chosen ??
       farChosen ??
       fallback ?? {
-        x: Math.min(Math.max(0.5, centerX), terrain.width - 0.5),
-        y: Math.min(Math.max(0.5, centerY), terrain.height - 0.5),
+        x: Math.min(Math.max(0.5, baseCx), terrain.width - 0.5),
+        y: Math.min(Math.max(0.5, baseCy), terrain.height - 0.5),
       };
     markFootprintCells(usedCells, terrain.width, terrain.height, slot.x, slot.y, m.tier);
     result.set(m.handle, slot);

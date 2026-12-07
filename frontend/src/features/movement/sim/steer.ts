@@ -95,6 +95,7 @@ interface SteerFrame {
   pathing: PathingApi;
   terrain: TerrainApi;
   routes: RouteChainStore;
+  waypointQueue: MoveWaypointQueue;
   vel: VelView;
   tgt: TgtView;
   guideOut: GuideView;
@@ -137,9 +138,17 @@ interface SteerUnit {
   effSpeed: number;
 }
 
+function clearQueuedWaypoints(frame: SteerFrame, id: number): void {
+  const handle = frame.ctx.handleOf(id as EntityId);
+  if (handle !== null) {
+    frame.waypointQueue.clear(Number(handle));
+  }
+}
+
 // Release the shared goal and hold the slot: the unit steers back to its
 // slot point if separation later pushes it off.
 function holdUnit(frame: SteerFrame, unit: SteerUnit): void {
+  clearQueuedWaypoints(frame, unit.id);
   releaseHeldGoal(frame.pathing, frame.tgt, unit.id);
   clearFormationGuide(frame.guideOut, unit.id);
   releaseRouteFollow(frame.routes, frame.routeOut, unit.id);
@@ -151,6 +160,7 @@ function holdUnit(frame: SteerFrame, unit: SteerUnit): void {
 
 // Release the shared goal and stop the unit for good (unreachable target).
 function stopUnit(frame: SteerFrame, unit: SteerUnit): void {
+  clearQueuedWaypoints(frame, unit.id);
   releaseHeldGoal(frame.pathing, frame.tgt, unit.id);
   clearFormationGuide(frame.guideOut, unit.id);
   releaseRouteFollow(frame.routes, frame.routeOut, unit.id);
@@ -400,6 +410,7 @@ export function makeSteer(
     pathing,
     terrain,
     routes,
+    waypointQueue,
     vel: null as unknown as VelView,
     tgt: null as unknown as TgtView,
     guideOut: null as unknown as GuideView,
@@ -465,6 +476,7 @@ export function makeSteer(
     const vel = frame.vel;
     const velX = vel.x;
     const velY = vel.y;
+    const mapCells = terrain.width * terrain.height;
     let advancedByTarget: Map<number, { x: number; y: number; ids: number[] }> | null = null;
     for (let i = 0; i < ids.length; i++) {
       const id = ids[i] as number;
@@ -500,7 +512,12 @@ export function makeSteer(
           if (next !== undefined) {
             advancedWaypoint = true;
             advancedByTarget ??= new Map();
-            const key = next.y * terrain.width + next.x;
+            // Bucket by (cls, tier, cellKey) so one movement class/tier failing
+            // an unreachable leg never drops another class's valid waypoint handoff.
+            const cls = moverCls[id] as number;
+            const tier = clearanceTierForRadius(moverRadius[id] as number);
+            const cellKey = next.y * terrain.width + next.x;
+            const key = (cls * 2 + tier) * mapCells + cellKey;
             let bucket = advancedByTarget.get(key);
             if (bucket === undefined) {
               bucket = { x: next.x, y: next.y, ids: [] };

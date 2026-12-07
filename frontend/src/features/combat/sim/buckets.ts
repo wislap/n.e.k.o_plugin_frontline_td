@@ -3,7 +3,7 @@
 // refreshed after movement in combat_intent so target queries never read stale
 // positions or leaked state across Simulation instances.
 import type { EntityId, FactionId } from '../../../core/index';
-import type { SystemContext } from '../../../kernel/index';
+import type { SystemContext, VisibilityQuery } from '../../../kernel/index';
 import { Faction, InWorld } from '../../../kernel/index';
 import { Position } from '../../movement/sim/index';
 import { DOMAIN_GROUND } from '../protocol';
@@ -11,6 +11,38 @@ import { Health, Targetable } from './components';
 import { elevationRangeBonus, MAX_ELEVATION_RANGE_BONUS } from './projectiles';
 
 const BUCKET = 4;
+
+// Visibility gate for combat targeting (P1-16): units (radius < 1) check their
+// position cell (matching DenseUnitsChannel); multi-cell structures (radius >= 1)
+// check their center first and fall back to any visible footprint cell (matching
+// StructuresChannel) so visible edge-of-fog buildings stay targetable.
+export function isTargetVisible(
+  ctx: SystemContext,
+  visible: VisibilityQuery,
+  observer: FactionId,
+  tx: number,
+  ty: number,
+  radius: number,
+): boolean {
+  if (visible(ctx, observer, tx, ty)) {
+    return true;
+  }
+  if (radius < 1) {
+    return false;
+  }
+  const x0 = Math.floor(tx - radius);
+  const x1 = Math.ceil(tx + radius) - 1;
+  const y0 = Math.floor(ty - radius);
+  const y1 = Math.ceil(ty + radius) - 1;
+  for (let cy = y0; cy <= y1; cy++) {
+    for (let cx = x0; cx <= x1; cx++) {
+      if (visible(ctx, observer, cx, cy)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
 
 export interface BucketGrid {
   ensureFresh(ctx: SystemContext): void;
@@ -40,7 +72,10 @@ interface BucketState {
   bucketCount: number;
 }
 
-export function createBucketGrid(heightAt?: (x: number, y: number) => number): BucketGrid {
+export function createBucketGrid(
+  heightAt?: (x: number, y: number) => number,
+  visible?: VisibilityQuery,
+): BucketGrid {
   const states = new WeakMap<SystemContext, BucketState>();
 
   function stateOf(ctx: SystemContext): BucketState {
@@ -73,6 +108,9 @@ export function createBucketGrid(heightAt?: (x: number, y: number) => number): B
     st.bucketCount = 0;
     const targets = ctx.query([Health, Targetable, Position, InWorld, Faction]);
     for (const id of targets) {
+      if (ctx.isPendingDespawn(id as EntityId)) {
+        continue;
+      }
       const gx = Math.floor((pos.x[id] ?? 0) / BUCKET);
       const gy = Math.floor((pos.y[id] ?? 0) / BUCKET);
       if (gx < st.minBucketX) st.minBucketX = gx;
@@ -139,6 +177,7 @@ export function createBucketGrid(heightAt?: (x: number, y: number) => number): B
             // entities may be modified or despawned between phase rebuilds.
             if (
               t === excludeId ||
+              ctx.isPendingDespawn(tid) ||
               !ctx.has(Health, tid) ||
               !ctx.has(Targetable, tid) ||
               !ctx.has(InWorld, tid) ||
@@ -158,9 +197,13 @@ export function createBucketGrid(heightAt?: (x: number, y: number) => number): B
             }
             const tx = pos.x[t] ?? 0;
             const ty = pos.y[t] ?? 0;
+            const radius = tar.radius[t] ?? 0;
+            if (visible !== undefined && !isTargetVisible(ctx, visible, faction, tx, ty, radius)) {
+              continue;
+            }
             const dx = tx - x;
             const dy = ty - y;
-            const d = Math.sqrt(dx * dx + dy * dy) - (tar.radius[t] ?? 0);
+            const d = Math.sqrt(dx * dx + dy * dy) - radius;
             if (minRange > 0 && d < minRange) {
               continue;
             }

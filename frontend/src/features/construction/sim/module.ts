@@ -122,8 +122,14 @@ export function createConstructionModule(
         (ctx, id) => ctx.has(Structure, id) && !ctx.has(UnderConstruction, id),
       );
 
-      // Per-tick bookkeeping: cleared in capture_fog (after cleanup) so
-      // same-tick Cancel -> Place and Cancel + combat death read pendingDemolish.
+      // Register structure grants BEFORE tick_state so capture_fog's
+      // sync_grants_post observes pendingDemolish / pendingDespawn before
+      // tick_state clears them (and before vision.recompute runs).
+      const syncGrants = registerStructureGrants(builder, env, db);
+
+      // Per-tick bookkeeping: cleared in capture_fog (after cleanup and
+      // sync_grants_post) so same-tick Cancel -> Place and Cancel + combat
+      // death read pendingDemolish.
       builder.system({
         id: 'frontline_td:construction.tick_state',
         phase: 'capture_fog',
@@ -408,7 +414,6 @@ export function createConstructionModule(
         },
       });
 
-      const syncGrants = registerStructureGrants(builder, db);
       registerConstructionCommands(builder, env, db, syncGrants);
       registerRoads(builder, env, db, options.healthBp);
       registerConstructionViews(builder, env, db, options.healthBp, options.visible);

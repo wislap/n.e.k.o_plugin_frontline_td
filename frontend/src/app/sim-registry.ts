@@ -153,6 +153,7 @@ export function createSimModules(
       return terrain.api.inBounds(cx, cy) ? terrain.api.heightAt(cx, cy) : 0;
     },
     energyCargo: requireCargoIndex(db, 'frontline_td:energy'),
+    visible: vision.api.visible,
   });
   const capture = createCaptureModule(db, {
     visible: vision.api.visible,

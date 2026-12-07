@@ -17,6 +17,7 @@ import {
   structureParts as combatStructureParts,
   unitParts as combatUnitParts,
 } from '../../combat/sim/index';
+import type { VisibilityQuery } from '../../../kernel/index';
 import { Structure, createConstructionModule } from '../../construction/sim/index';
 import {
   CargoStore,
@@ -34,6 +35,7 @@ import { createTerrainModule } from '../../terrain/sim/index';
 import type { FactionStart } from '../../units/sim/index';
 import { SquadsChannel, type SquadsSnapshot } from '../protocol';
 import { createSquadsModule } from './module';
+import { createSquadsEnv, loadSquads, saveSquads } from './state';
 
 const DB = loadContent();
 const F1 = toFactionId(1);
@@ -80,6 +82,7 @@ function buildMixedWorld(opts: {
   entities: readonly { parts: SpawnInit; faction: number }[];
   starts?: readonly FactionStart[];
   factions?: readonly number[];
+  visible?: VisibilityQuery;
 }) {
   const height = opts.rows.length;
   const width = opts.rows[0]?.length ?? 0;
@@ -123,6 +126,7 @@ function buildMixedWorld(opts: {
     logistics,
     combat,
     energyCargo: ENERGY,
+    ...(opts.visible !== undefined ? { visible: opts.visible } : {}),
   });
 
   const handles: EntityHandle[] = [];
@@ -391,5 +395,126 @@ describe('M1: domain-filtered targeting and mixed air+ground squads', () => {
     expect(defaultHit).not.toBeNull();
     expect(groundOnlyHit).not.toBeNull();
     expect(defaultHit).not.toBe(groundOnlyHit);
+  });
+
+  it('SquadsGather snaps a blocked structure target so enemy squad.route is preserved', () => {
+    const flat = Array.from({ length: 16 }, () => '.'.repeat(28));
+    const w = buildMixedWorld({
+      rows: flat,
+      factions: [1, 2],
+      // Player main_base at (2, 6), 4x4 footprint covers x=2..5, y=6..9 (center 4, 8 is blocked).
+      starts: [{ faction: F1, units: [], structures: [{ kind: BASE.index, x: 2, y: 6 }] }],
+      entities: [
+        { faction: 2, parts: unitSpawn(DRONE, 24, 8) },
+        { faction: 2, parts: unitSpawn(CRAWLER, 24, 9) },
+      ],
+    });
+    w.issue(
+      'frontline_td:squads.create',
+      { units: [Number(w.handles[0]), Number(w.handles[1])] },
+      F2,
+    );
+    w.issue(
+      'frontline_td:squads.gather',
+      { squad: 1, x: 24.5, y: 8.5, targetX: 4, targetY: 8, launchTick: 100 },
+      F2,
+    );
+    w.step(5);
+    const enemySq = (w.sim.snapshot(F2).channels[SquadsChannel.id] as SquadsSnapshot).squads.find(
+      (s) => s.id === 1,
+    );
+    expect(enemySq?.route).toBeDefined();
+    expect((enemySq?.route?.length ?? 0) >= 4).toBe(true);
+  });
+
+  it('engage split stops ground-only members instead of chasing an air hostile in a mixed squad', () => {
+    const flat = Array.from({ length: 16 }, () => '.'.repeat(28));
+    const w = buildMixedWorld({
+      rows: flat,
+      entities: [
+        // Mixed squad: ground-only MECH + air-capable DRONE at (5, 8)
+        { faction: 1, parts: unitSpawn(MECH, 5, 8) },
+        { faction: 1, parts: unitSpawn(DRONE, 5, 9) },
+        // Hostile air WASP at (12, 8) — inside ENGAGE_RADIUS (8) but outside weapon range
+        { faction: 2, parts: unitSpawn(WASP, 12, 8) },
+      ],
+    });
+    w.issue('frontline_td:squads.create', { units: [Number(w.handles[0]), Number(w.handles[1])] });
+    w.issue('frontline_td:squads.order', { squad: 1, kind: 'guard', x: 5, y: 8, radius: 8 });
+    w.step(35);
+    // Air-capable drone advanced into range and damaged the wasp; ground-only mech stayed put near x=5.5.
+    expect(w.sim.probes()['frontline_td:test.mx1']).toBeGreaterThan(6.1);
+    expect(Math.abs((w.sim.probes()['frontline_td:test.mx0'] ?? 0) - 5.5)).toBeLessThan(0.3);
+    const waspInsp = w.sim.inspect(F2, must(w.handles[2], 'wasp'));
+    const waspHp = (waspInsp?.sections['frontline_td:combat'] as { hp?: number } | undefined)?.hp;
+    expect(waspHp === undefined || waspHp < WASP.hp * 1000).toBe(true);
+  });
+
+  it('engage honors VisibilityQuery FoW gate on acquisition and guard retention', () => {
+    const flat = Array.from({ length: 16 }, () => '.'.repeat(24));
+    let canSeeHostile = false;
+    const w = buildMixedWorld({
+      rows: flat,
+      visible: (_ctx, _obs, x) => (x < 10 ? true : canSeeHostile),
+      entities: [
+        { faction: 1, parts: unitSpawn(ROBOT, 6, 8) },
+        { faction: 2, parts: unitSpawn(CRAWLER, 12, 8) },
+      ],
+    });
+    w.issue('frontline_td:squads.create', { units: [Number(w.handles[0])] });
+    w.issue('frontline_td:squads.order', { squad: 1, kind: 'guard', x: 6, y: 8, radius: 8 });
+    w.step(30);
+    // Hostile at x=12 is hidden in fog -> must NOT engage.
+    expect(w.squad()?.phase).toBe('holding');
+
+    // Reveal hostile -> engages; re-fog hostile -> drops engage and returns.
+    canSeeHostile = true;
+    w.step(15);
+    expect(w.squad()?.phase).toBe('engaging');
+    canSeeHostile = false;
+    w.step(20);
+    expect(w.squad()?.phase).not.toBe('engaging');
+  });
+
+  it('partially-blocked mixed squad arrives cleanly with reachable air units and avoids RETARGET_PERIOD wedge', () => {
+    // Solid impassable rock wall at x=12 with NO enemy structures to break through.
+    const rows = Array.from({ length: 14 }, () => '.'.repeat(12) + '#' + '.'.repeat(13));
+    const w = buildMixedWorld({
+      rows,
+      entities: [
+        { faction: 1, parts: unitSpawn(DRONE, 4, 7) },
+        { faction: 1, parts: unitSpawn(ROBOT, 4, 8) },
+      ],
+    });
+    w.issue('frontline_td:squads.create', { units: [Number(w.handles[0]), Number(w.handles[1])] });
+    w.issue('frontline_td:squads.order', { squad: 1, kind: 'advance', x: 20, y: 7 });
+    w.step(300);
+    // Air drone reaches (20, 7) and squad transitions cleanly to guard holding without centroid deadlock.
+    expect(w.sim.probes()['frontline_td:test.mx0']).toBeGreaterThan(18);
+    expect(w.squad()?.order.kind).toBe('guard');
+    expect(w.squad()?.phase).toBe('holding');
+  });
+
+  it('serializes and restores cruiseSpeed, resupplyTarget, and blocked in SquadsState (ADR 0036)', () => {
+    const env = createSquadsEnv();
+    env.next = 3;
+    env.squads.set(2, {
+      id: 2,
+      faction: 1,
+      members: [10, 11],
+      strength: 2,
+      order: { kind: 'advance', x: 12, y: 8, radius: 0 },
+      phase: 'moving',
+      cruiseSpeed: 0.14,
+      resupplyTarget: { x: 4.5, y: 6.5 },
+      blocked: true,
+    });
+    const saved = saveSquads(env);
+    const restored = createSquadsEnv();
+    loadSquads(restored, saved);
+    const sq = restored.squads.get(2);
+    expect(sq?.cruiseSpeed).toBe(0.14);
+    expect(sq?.resupplyTarget).toEqual({ x: 4.5, y: 6.5 });
+    expect(sq?.blocked).toBe(true);
   });
 });

@@ -194,7 +194,8 @@ export const academyDoctrines: readonly ModifierPackDef[] = [
         target: 'player',
         stat: contentId(MoveSpeed.id),
         op: 'rate_bp',
-        value: 2000,
+        // Tanh (maxGainBp 10000, slopeBp 10000): +2027 bp -> +20.0% air move speed.
+        value: 2027,
         tags: [contentId('frontline_td:domain.air')],
       },
       {

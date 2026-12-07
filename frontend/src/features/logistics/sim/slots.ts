@@ -1,14 +1,20 @@
 // Slot-array helpers: a CargoStore carries 4 slots exposed as per-slot
 // field groups (cargo0..3, cap0..3, ...). sget/sset index them by slot.
 import type { EntityId, StatDef } from '../../../core/index';
-import type { ComponentWriter, ReadonlyNumberArray, WriteView } from '../../../kernel/index';
-import { CargoCapacity } from '../protocol';
-import type { CargoStore } from './components';
+import type {
+  ComponentWriter,
+  ReadonlyNumberArray,
+  SystemContext,
+  WriteView,
+} from '../../../kernel/index';
+import { CargoCapacity, SLOT_EXPORT, SLOT_SITE } from '../protocol';
+import { CARGO_SLOTS, CargoStore, PowerOffline } from './components';
 
 export type CargoFields = (typeof CargoStore)['fields'];
 export type CargoView = WriteView<CargoFields>;
 export type CargoRead = { [K in keyof CargoFields]: ReadonlyNumberArray };
 export type ModWriter = ComponentWriter<{ value: 'i32' }>;
+export type TagWriter = ComponentWriter<Record<string, never>>;
 
 const SLOT_FIELDS = {
   cargo: ['cargo0', 'cargo1', 'cargo2', 'cargo3'],
@@ -51,4 +57,25 @@ export function readLiveSlot(
   }
   const cap = Math.max(1, ctx.stat(CargoCapacity, id, baseCap));
   return { cap, amt: Math.min(rawAmt, cap) };
+}
+
+// Live lifeline-energy offline predicate shared by logistics, vision, and
+// construction grants: reads the live non-export lifeline energy slot amount
+// when present (so same-tick allocation/depletion takes effect immediately
+// before tick-end applyStructural), falling back to the PowerOffline tag.
+export function isEntityPowerOffline(ctx: SystemContext, id: EntityId, energyIdx: number): boolean {
+  if (energyIdx >= 0 && ctx.has(CargoStore, id)) {
+    const store = ctx.read(CargoStore);
+    for (let i = 0; i < CARGO_SLOTS; i++) {
+      if (
+        sget(store, 'cargo', i, id) === energyIdx &&
+        sget(store, 'cls', i, id) === 0 &&
+        (sget(store, 'flags', i, id) & (SLOT_EXPORT | SLOT_SITE)) === 0 &&
+        sget(store, 'cap', i, id) > 0
+      ) {
+        return sget(store, 'amt', i, id) === 0;
+      }
+    }
+  }
+  return ctx.has(PowerOffline, id);
 }

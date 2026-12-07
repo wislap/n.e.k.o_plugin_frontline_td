@@ -4,7 +4,7 @@
 import { describe, expect, it } from 'vitest';
 import { loadContent, localName } from '../../content/index';
 import type { ResolvedMap } from '../../content/index';
-import { readChannel, toFactionId, MILLI } from '../../core/index';
+import { readChannel, toFactionId, toTick, MILLI } from '../../core/index';
 import type { ContentId, EntityId, FactionId } from '../../core/index';
 import { CaptureCompleted } from '../../features/capture/protocol';
 import { DamageIntent } from '../../features/combat/protocol';
@@ -15,7 +15,14 @@ import {
   structureParts as combatStructureParts,
   unitParts as combatUnitParts,
 } from '../../features/combat/sim/index';
-import { ConstructionCompleted, RoadSegmentCompleted } from '../../features/construction/protocol';
+import {
+  CancelCommand,
+  ConstructionCompleted,
+  PlaceCommand,
+  RoadSegmentCompleted,
+  StructuresChannel,
+  type ConstructionStructures,
+} from '../../features/construction/protocol';
 import { Core, Structure, createConstructionModule } from '../../features/construction/sim/index';
 import {
   createLogisticsModule,
@@ -716,5 +723,69 @@ describe('assault summary module', () => {
       restored.step();
     }
     expect(restored.hash()).toBe(w.sim.hash());
+  });
+
+  it('excludes demolishing and under-construction structures from powerOutEntityTicks and structuresAlive (P1-24)', () => {
+    const TURRET = must(DB.structures.byId('frontline_td:turret'), 'turret');
+    const w = buildTestWorld({
+      starts: [
+        {
+          faction: F1,
+          structures: [
+            { kind: BASE.index, x: 2, y: 2 },
+            // Out of coverage -> blacked out on tick 0; we immediately start demolishing it on tick 2.
+            { kind: TURRET.index, x: 20, y: 12 },
+          ],
+          stock: new Map([[MATERIAL.index, 200]]),
+        },
+        {
+          faction: F2,
+          structures: [{ kind: HIVE.index, x: 16, y: 2 }],
+        },
+      ],
+      timeLimitTicks: 40,
+    });
+
+    // Tick 0: turret catches PowerOffline (lands at end of tick 0).
+    // Tick 1: turret is operational & offline -> powerOutEntityTicks increments by 1.
+    w.sim.step();
+    w.sim.step();
+
+    const structs = readChannel(w.sim.snapshot(F1), StructuresChannel) as
+      ConstructionStructures | undefined;
+    let turretHandle = 0;
+    for (let i = 0; i < (structs?.handles.length ?? 0); i++) {
+      if (structs?.kind[i] === TURRET.index && structs.faction[i] === Number(F1)) {
+        turretHandle = structs.handles[i] ?? 0;
+      }
+    }
+    expect(turretHandle).toBeGreaterThan(0);
+
+    // Tick 2: demolish the blacked-out turret (takes 60 ticks) AND place a build site (UnderConstruction).
+    w.sim.submit({
+      tick: toTick(Number(w.sim.tick) + 1),
+      issuer: F1,
+      type: CancelCommand.type,
+      payload: { targets: [turretHandle] },
+    });
+    w.sim.submit({
+      tick: toTick(Number(w.sim.tick) + 1),
+      issuer: F1,
+      type: PlaceCommand.type,
+      payload: { kind: TURRET.id, x: 7, y: 2, blueprint: false },
+    });
+
+    while (Number(w.sim.tick) <= 40) {
+      w.sim.step();
+    }
+    const f1 = readChannel(w.sim.snapshot(F1), MatchSummaryChannel)?.factions.find(
+      (f) => f.faction === F1,
+    );
+    expect(f1).toBeDefined();
+    // Demolishing turret must stop accumulating powerOutEntityTicks as soon as
+    // UnderConstruction attaches (tick 3) -> only ticks 1..3 count (<= 3, NOT 39!).
+    expect(f1?.powerOutEntityTicks).toBeLessThanOrEqual(3);
+    // Only operational main_base counts (neither demolishing turret nor incomplete site).
+    expect(f1?.structuresAlive).toBe(1);
   });
 });

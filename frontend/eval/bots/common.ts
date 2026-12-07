@@ -3,7 +3,7 @@
 // (features/construction/rules/placement-view.ts). Bots are controllers:
 // commands only, own snapshot only, all mutable state inside save/load.
 import type { ContentDb, ResolvedMap, ResolvedStructure } from '../../src/content/index';
-import type { FactionId, Snapshot } from '../../src/core/index';
+import { isContentUnlocked, type FactionId, type Snapshot } from '../../src/core/index';
 import type { PlacementRule, PlacementView } from '../../src/features/construction/rules/index';
 import {
   checkFootprint,
@@ -179,9 +179,34 @@ function ruleOf(kind: ResolvedStructure): PlacementRule {
   };
 }
 
+// True when any visible unit currently overlaps the [x, x+w) x [y, y+h) footprint.
+function hasUnitsInFootprint(
+  snapshot: Snapshot,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+): boolean {
+  const dense = snapshot.channels[DenseUnitsChannel.id] as DenseUnits | undefined;
+  if (dense === undefined) {
+    return false;
+  }
+  const x1 = x + w;
+  const y1 = y + h;
+  for (let i = 0; i < dense.handles.length; i++) {
+    const ux = dense.x[i] ?? -1;
+    const uy = dense.y[i] ?? -1;
+    if (ux >= x && ux < x1 && uy >= y && uy < y1) {
+      return true;
+    }
+  }
+  return false;
+}
+
 // Deterministic ring scan around `near` (ascending Chebyshev radius,
-// y-then-x order): first cell where footprint and range checks pass.
+// y-then-x order): first cell where footprint, range, and unit-clearance pass.
 function findPlacement(
+  snapshot: Snapshot,
   view: PlacementView,
   rule: PlacementRule,
   near: { x: number; y: number },
@@ -197,7 +222,11 @@ function findPlacement(
         }
         const x = cx + dx;
         const y = cy + dy;
-        if (checkFootprint(rule, x, y, view) === 'ok' && checkRange(rule, x, y, view) === 'ok') {
+        if (
+          checkFootprint(rule, x, y, view) === 'ok' &&
+          checkRange(rule, x, y, view) === 'ok' &&
+          !hasUnitsInFootprint(snapshot, x, y, rule.w, rule.h)
+        ) {
           return { x, y };
         }
       }
@@ -234,7 +263,7 @@ export function tryBuild(
     return true;
   }
   const view = makePlacementView(db, map, snapshot, Number(faction));
-  const cell = findPlacement(view, ruleOf(kind), near, maxRadius);
+  const cell = findPlacement(snapshot, view, ruleOf(kind), near, maxRadius);
   if (cell === null) {
     return false;
   }
@@ -258,12 +287,19 @@ export function canBuildStructure(
   db: ContentDb,
   kindId: string,
   unlockedIds?: ReadonlySet<string>,
+  snapshot?: Snapshot,
 ): boolean {
   const def = db.structures.byId(kindId);
   if (def === undefined) {
     return false;
   }
-  return def.requiresUnlock === undefined || unlockedIds?.has(def.requiresUnlock) === true;
+  if (def.requiresUnlock === undefined) {
+    return true;
+  }
+  if (snapshot !== undefined && isContentUnlocked(snapshot, def.requiresUnlock)) {
+    return true;
+  }
+  return unlockedIds?.has(def.requiresUnlock) === true;
 }
 
 // Creates a tagged squad from the first `size` unsquadded units.

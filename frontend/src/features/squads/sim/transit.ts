@@ -384,60 +384,83 @@ export function emitTransitGuide(
     for (const s of squad.slots) {
       fwdByHandle.set(s.handle, s.fwd);
     }
-    const distByHandle = new Map<number, number | null>();
-    const samples: GeodesicSample[] = [];
-    for (const m of memberInfos) {
-      const probe = probes.get(m.cls);
-      let d = probe !== undefined ? deps.pathing.distanceAt(probe.goalId, m.x, m.y) : null;
-      if (
-        d === null &&
-        probe !== undefined &&
-        probe.tier === CLEARANCE_HEAVY &&
-        m.tier === CLEARANCE_STANDARD
-      ) {
-        let fb = stdFallbackByCls.get(m.cls);
-        if (fb === undefined) {
-          fb = deps.pathing.acquireGoal(probe.gx, probe.gy, m.cls, CLEARANCE_STANDARD);
-          stdFallbackByCls.set(m.cls, fb);
+    const cappedUnits: number[] = [];
+    const cappedMaxSpeeds: number[] = [];
+    const uncappedUnits: number[] = [];
+    let minCruise = Infinity;
+    for (const g of groups) {
+      const probe = probes.get(g.cls);
+      if (probe === undefined || g.members.length < 2) {
+        for (const m of g.members) {
+          uncappedUnits.push(m.handle);
         }
-        d = deps.pathing.distanceAt(fb, m.x, m.y);
+        continue;
       }
-      distByHandle.set(m.handle, d);
-      if (d !== null) {
-        samples.push({
-          handle: m.handle,
-          dist: d,
-          fwd: fwdByHandle.get(m.handle) ?? 0,
-          speed: m.speed,
-        });
+      const distByHandle = new Map<number, number | null>();
+      const samples: GeodesicSample[] = [];
+      for (const m of g.members) {
+        let d = deps.pathing.distanceAt(probe.goalId, m.x, m.y);
+        if (d === null && probe.tier === CLEARANCE_HEAVY && m.tier === CLEARANCE_STANDARD) {
+          let fb = stdFallbackByCls.get(m.cls);
+          if (fb === undefined) {
+            fb = deps.pathing.acquireGoal(probe.gx, probe.gy, m.cls, CLEARANCE_STANDARD);
+            stdFallbackByCls.set(m.cls, fb);
+          }
+          d = deps.pathing.distanceAt(fb, m.x, m.y);
+        }
+        distByHandle.set(m.handle, d);
+        if (d !== null) {
+          samples.push({
+            handle: m.handle,
+            dist: d,
+            fwd: fwdByHandle.get(m.handle) ?? 0,
+            speed: m.speed,
+          });
+        }
+      }
+      // Pace each movement class on its own Eikonal field so air straight-line
+      // distances and ground detoured distances never mix in one 1D median.
+      const pacing = computeGeodesicPacing(samples, STRAY_DIST);
+      if (
+        pacing === null ||
+        (pacing.sRef <= GUIDE_RELEASE_DIST &&
+          pacing.vMax <= pacing.vCruise * GUIDE_RELEASE_CRUISE_TOLERANCE)
+      ) {
+        for (const m of g.members) {
+          uncappedUnits.push(m.handle);
+        }
+        continue;
+      }
+      if (pacing.vCruise < minCruise) {
+        minCruise = pacing.vCruise;
+      }
+      for (const m of g.members) {
+        cappedUnits.push(m.handle);
+        cappedMaxSpeeds.push(
+          computeGeodesicCruiseCap(
+            m.speed,
+            distByHandle.get(m.handle) ?? null,
+            fwdByHandle.get(m.handle) ?? 0,
+            pacing,
+            STRAY_DIST,
+          ),
+        );
       }
     }
-    const pacing = computeGeodesicPacing(samples, STRAY_DIST);
-    if (
-      pacing === null ||
-      (pacing.sRef <= GUIDE_RELEASE_DIST &&
-        pacing.vMax <= pacing.vCruise * GUIDE_RELEASE_CRUISE_TOLERANCE)
-    ) {
+    if (cappedUnits.length === 0) {
       releaseGuideIfActive(ctx, squad);
       return;
     }
-    const units: number[] = [];
-    const maxSpeeds: number[] = [];
-    for (const m of memberInfos) {
-      units.push(m.handle);
-      maxSpeeds.push(
-        computeGeodesicCruiseCap(
-          m.speed,
-          distByHandle.get(m.handle) ?? null,
-          fwdByHandle.get(m.handle) ?? 0,
-          pacing,
-          STRAY_DIST,
-        ),
-      );
+    if (uncappedUnits.length > 0 && squad.guideActive === true) {
+      ctx.emit(FormationGuideIntent, { units: uncappedUnits, active: false });
     }
-    ctx.emit(FormationGuideIntent, { units, maxSpeeds, active: true });
+    ctx.emit(FormationGuideIntent, {
+      units: cappedUnits,
+      maxSpeeds: cappedMaxSpeeds,
+      active: true,
+    });
     squad.guideActive = true;
-    squad.cruiseSpeed = pacing.vCruise;
+    squad.cruiseSpeed = minCruise;
   } finally {
     for (const fb of stdFallbackByCls.values()) {
       deps.pathing.releaseGoal(fb);

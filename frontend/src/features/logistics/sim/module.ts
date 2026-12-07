@@ -57,6 +57,7 @@ import {
   FixedAttach,
   Interceptor,
   LogisticsNode,
+  PowerOffline,
   PowerOutModifier,
   SiteStore,
 } from './components';
@@ -64,7 +65,7 @@ import { isCellResupplyLive } from './cascade';
 import { buildFactionTopo } from './topology';
 import type { FactionState, LogisticsEnv } from './env';
 import type { BurstFlowLedger, ProducerFlowFn } from './flow-rates';
-import type { CargoFields, ModWriter } from './slots';
+import type { CargoFields, ModWriter, TagWriter } from './slots';
 import { sget } from './slots';
 import type { FactionTopo, TopoNode } from './topology';
 import { inspectLogistics, networkSnapshot } from './views';
@@ -386,6 +387,7 @@ export function createLogisticsModule(
       const lowW: ModWriter = builder.claimWriter(EnergyLowModifier);
       const emptyW: ModWriter = builder.claimWriter(EnergyEmptyModifier);
       const powerOutW: ModWriter = builder.claimWriter(PowerOutModifier);
+      const powerOfflineW: TagWriter = builder.claimWriter(PowerOffline);
       const layerW: GridLayerWriter = builder.claimLayerWriter(ServiceLayer);
       const roadW: GridLayerWriter = builder.claimLayerWriter(RoadLayer);
       // Spawn-time attach only (road segment parts); no system writes it.
@@ -440,6 +442,7 @@ export function createLogisticsModule(
         lowW,
         emptyW,
         powerOutW,
+        powerOfflineW,
         layerW,
         topos,
         topoNodeHandles,

@@ -99,14 +99,52 @@ export function isDoctrineUnlocked(profile: PlayerProfileV1, pack: ModifierPackD
   return cost <= 0 || profile.permanent.metaUnlocks.includes(pack.id);
 }
 
+function foundryNodeDepth(
+  nodeId: ContentId,
+  metaCatalog: MetaCatalog,
+  memo: Map<ContentId, number>,
+  visiting: Set<ContentId>,
+): number {
+  const cached = memo.get(nodeId);
+  if (cached !== undefined) {
+    return cached;
+  }
+  if (visiting.has(nodeId)) {
+    return 0;
+  }
+  visiting.add(nodeId);
+  const node = metaCatalog.foundryNodes.byId(nodeId);
+  let depth = 0;
+  if (node !== undefined) {
+    for (const prereqId of node.prerequisites) {
+      if (metaCatalog.foundryNodes.byId(prereqId) !== undefined) {
+        depth = Math.max(depth, 1 + foundryNodeDepth(prereqId, metaCatalog, memo, visiting));
+      }
+    }
+  }
+  visiting.delete(nodeId);
+  memo.set(nodeId, depth);
+  return depth;
+}
+
 export function resolveFoundryNodes(
   profile: PlayerProfileV1,
   metaCatalog: MetaCatalog,
 ): ResolvedFoundryNode[] {
   const simUnlockSet = new Set<ContentId>(profile.permanent.simUnlocks);
   const research = profile.permanent.currencies[RESEARCH_CURRENCY_KEY] ?? 0;
+  const depthMemo = new Map<ContentId, number>();
+  const visiting = new Set<ContentId>();
+  // Topologically order by prerequisite DAG depth ascending (tie-break by id)
+  // so prerequisites always precede their dependents (e.g. tactical_radar -> heavy_bay).
+  const orderedNodes = [...metaCatalog.foundryNodes.list].sort(
+    (a, b) =>
+      foundryNodeDepth(a.id, metaCatalog, depthMemo, visiting) -
+        foundryNodeDepth(b.id, metaCatalog, depthMemo, visiting) ||
+      (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+  );
 
-  return metaCatalog.foundryNodes.list.map((node) => {
+  return orderedNodes.map((node) => {
     const missingPrerequisites: ContentId[] = [];
     for (const prereqId of node.prerequisites) {
       const prereqNode = metaCatalog.foundryNodes.byId(prereqId);

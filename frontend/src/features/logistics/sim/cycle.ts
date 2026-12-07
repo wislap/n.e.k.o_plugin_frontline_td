@@ -34,6 +34,7 @@ import {
   EMPTY_CARGO,
   EnergyEmptyModifier,
   EnergyLowModifier,
+  PowerOffline,
   PowerOutModifier,
   CargoStore,
 } from './components';
@@ -415,7 +416,7 @@ export function syncEntityEnergyModifiers(
   store: CargoView,
   eid: EntityId,
 ): void {
-  const { cfg, energyIdx, lowW, emptyW, powerOutW } = env;
+  const { cfg, energyIdx, lowW, emptyW, powerOutW, powerOfflineW } = env;
   if (
     energyIdx < 0 ||
     ctx.isPendingDespawn(eid) ||
@@ -426,7 +427,7 @@ export function syncEntityEnergyModifiers(
   }
   const id = Number(eid);
   // Scope to non-export lifeline energy slots only so depots, power plants,
-  // factories and mines never catch MoveSpeed or PowerOut penalties.
+  // factories and mines never catch MoveSpeed, PowerOut, or PowerOffline penalties.
   let eSlot = -1;
   for (let i = 0; i < CARGO_SLOTS; i++) {
     if (
@@ -451,6 +452,12 @@ export function syncEntityEnergyModifiers(
   const empty = amt === 0;
   const low = !empty && amt < floorDiv(cap * cfg.lowThresholdBp, 10000);
 
+  if (empty && !ctx.has(PowerOffline, eid)) {
+    ctx.addComponent(powerOfflineW, handle);
+  } else if (!empty && ctx.has(PowerOffline, eid)) {
+    ctx.removeComponent(powerOfflineW, handle);
+  }
+
   if (ctx.has(Mover, eid)) {
     if (empty) {
       if (!ctx.has(EnergyEmptyModifier, eid)) {
@@ -468,11 +475,10 @@ export function syncEntityEnergyModifiers(
     }
   }
 
-  // Armed entities and non-mover powered facilities (e.g. tactical_radar)
-  // catch PowerOutModifier when their lifeline energy empties, enabling
-  // blackout telemetry, structuralRevision() grant revocation, and vision
-  // fallback without altering armed-mover blackout behavior.
-  if (env.hasWeapon(ctx, eid) || !ctx.has(Mover, eid)) {
+  // Armed entities catch PowerOutModifier (FireRate -10000 mult_bp) when their
+  // lifeline energy empties; weaponless facilities use PowerOffline exclusively
+  // so their inspector never reports bogus combat FireRate penalties.
+  if (env.hasWeapon(ctx, eid)) {
     if (empty && !ctx.has(PowerOutModifier, eid)) {
       ctx.addComponent(powerOutW, handle, { value: -10000 });
     } else if (!empty && ctx.has(PowerOutModifier, eid)) {

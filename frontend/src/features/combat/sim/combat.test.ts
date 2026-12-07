@@ -9,16 +9,18 @@ import {
   InWorld,
   SubjectTags,
   UnderConstruction,
+  createSimulation,
   defineModifier,
   restoreSimulation,
 } from '../../../kernel/index';
 import type { SimModule } from '../../../kernel/index';
 import { CargoStore, EnergyEmptyModifier, PowerOutModifier } from '../../logistics/sim/index';
 import { CargoCapacity, SLOT_EXPORT, SLOT_SITE } from '../../logistics/protocol';
-import { MoveCommand, MoveTarget } from '../../movement/sim/index';
+import { MoveCommand, MoveTarget, Position } from '../../movement/sim/index';
 import { StructuresChannel } from '../../construction/protocol';
 import type { ConstructionStructures } from '../../construction/protocol';
-import { FireRate, Health, Weapon, healthFraction } from './index';
+import { FireRate, Health, Targetable, Weapon, createCombatModule, healthFraction } from './index';
+import { STATUS_EXPIRE_EFFECT } from './status';
 import {
   AttackDamage,
   CombatDied,
@@ -26,6 +28,8 @@ import {
   DamageIntent,
   DamageTaken,
   MaxHealth,
+  STATUS_ARMOR_SHRED,
+  STATUS_SLOW,
   WeaponRange,
   WeaponShotCost,
 } from '../protocol';
@@ -1218,5 +1222,282 @@ describe('ADR 0067 combat stats and MaxHealth epoch sync', () => {
       { hp: number; max: number; costCargo?: number; costStock?: number } | undefined;
     expect(turretCombat?.costCargo).toBe(AMMO);
     expect(turretCombat?.costStock).toBe(4_000);
+  });
+
+  it('gates combat.fire, inWeaponReach, and nearestHostile by optional VisibilityQuery (P1-16)', () => {
+    const F2 = toFactionId(2);
+    let allowVisible = false;
+    const combat = createCombatModule({
+      visible: (_ctx, observer, x, y) => {
+        if (Number(observer) === 2) return true;
+        return allowVisible && x >= 15 && x <= 20 && y >= 5 && y <= 10;
+      },
+    });
+    let shooterId: EntityId = 0 as EntityId;
+    const reachLog: boolean[] = [];
+    const nearestLog: (EntityId | null)[] = [];
+    const harness: SimModule = {
+      id: 'frontline_td:test.fow_combat',
+      install(builder) {
+        builder.ownComponent(Position);
+        builder.onStart((ctx) => {
+          const s = ctx.spawn([
+            [Faction, { id: 1 }],
+            [InWorld],
+            [Position, { x: 4, y: 7 }],
+            [Health, { hp: 100_000, max: 100_000, baseMax: 100_000 }],
+            [Targetable, { radius: 0.5 }],
+            [
+              Weapon,
+              {
+                range: 18,
+                damage: 5_000,
+                cooldown: 1,
+                readyAt: 0,
+                target: 0,
+                costCargo: 0xffff,
+                costAmount: 0,
+              },
+            ],
+          ]);
+          shooterId = ctx.resolve(s) ?? (0 as EntityId);
+          // Multi-cell target centered at (18, 7) with radius 2 (footprint 16..19 x 5..8).
+          ctx.spawn([
+            [Faction, { id: 2 }],
+            [InWorld],
+            [Position, { x: 18, y: 7 }],
+            [Health, { hp: 200_000, max: 200_000, baseMax: 200_000 }],
+            [Targetable, { radius: 2 }],
+          ]);
+        });
+        builder.system({
+          id: 'frontline_td:test.fow_probe',
+          phase: 'orders',
+          run(ctx) {
+            reachLog.push(combat.inWeaponReach(ctx, shooterId));
+            nearestLog.push(combat.nearestHostile(ctx, F1, 4, 7, 18));
+          },
+        });
+      },
+    };
+    const sim = createSimulation(
+      {
+        seed: 3,
+        factions: [
+          { id: F1, vision: 'fog' },
+          { id: F2, vision: 'omniscient' },
+        ],
+        relations: [{ a: F1, b: F2, relation: 'hostile' }],
+        grid: { width: 30, height: 20 },
+        rngStreams: [],
+        controllers: [],
+      },
+      [combat, harness],
+    );
+
+    // Tick 0: enemy in fog -> cannot see, cannot fire.
+    sim.step();
+    expect(reachLog[0]).toBe(false);
+    expect(nearestLog[0]).toBeNull();
+    expect(sim.snapshot(F1).events.filter((e) => e.type === CombatShot.type)).toHaveLength(0);
+
+    // Tick 1: enemy revealed -> inWeaponReach true, acquires and fires.
+    allowVisible = true;
+    sim.step();
+    expect(reachLog[1]).toBe(true);
+    expect(nearestLog[1]).not.toBeNull();
+    expect(sim.snapshot(F1).events.filter((e) => e.type === CombatShot.type)).toHaveLength(1);
+
+    // Tick 2: enemy slips back into fog -> drops retained target and ceases fire.
+    allowVisible = false;
+    sim.step();
+    expect(reachLog[2]).toBe(false);
+    expect(sim.snapshot(F1).events.filter((e) => e.type === CombatShot.type)).toHaveLength(0);
+  });
+
+  it('skips pending-despawn targets in buckets, combat.fire, and combat.resolve without bogus CombatDied (P1-19)', () => {
+    const F2 = toFactionId(2);
+    const combat = createCombatModule();
+    let targetHandle: EntityHandle = 0 as EntityHandle;
+    const harness: SimModule = {
+      id: 'frontline_td:test.pending_despawn_combat',
+      install(builder) {
+        builder.ownComponent(Position);
+        builder.onStart((ctx) => {
+          ctx.spawn([
+            [Faction, { id: 1 }],
+            [InWorld],
+            [Position, { x: 4, y: 4 }],
+            [Health, { hp: 100_000, max: 100_000, baseMax: 100_000 }],
+            [Targetable, { radius: 0.5 }],
+            [
+              Weapon,
+              {
+                range: 10,
+                damage: 50_000,
+                cooldown: 1,
+                readyAt: 0,
+                target: 0,
+                costCargo: 0xffff,
+                costAmount: 0,
+              },
+            ],
+          ]);
+          targetHandle = ctx.spawn([
+            [Faction, { id: 2 }],
+            [InWorld],
+            [Position, { x: 8, y: 4 }],
+            [Health, { hp: 10_000, max: 10_000, baseMax: 10_000 }],
+            [Targetable, { radius: 0.5 }],
+          ]);
+        });
+        builder.system({
+          id: 'frontline_td:test.cancel_in_command',
+          phase: 'command',
+          emits: [DamageIntent],
+          run(ctx) {
+            if (ctx.tick === 0) {
+              ctx.despawn(targetHandle);
+              // Even a stray DamageIntent in the same tick must be ignored.
+              ctx.emit(DamageIntent, { target: Number(targetHandle), amount: 50_000 });
+            }
+          },
+        });
+      },
+    };
+    const sim = createSimulation(
+      {
+        seed: 4,
+        factions: [
+          { id: F1, vision: 'omniscient' },
+          { id: F2, vision: 'omniscient' },
+        ],
+        relations: [{ a: F1, b: F2, relation: 'hostile' }],
+        grid: { width: 20, height: 20 },
+        rngStreams: [],
+        controllers: [],
+      },
+      [combat, harness],
+    );
+
+    sim.step();
+    const events = sim.snapshot(F1).events;
+    expect(events.filter((e) => e.type === CombatShot.type)).toHaveLength(0);
+    expect(events.filter((e) => e.type === CombatDied.type)).toHaveLength(0);
+  });
+
+  it('excludes UnderConstruction from combat inspector, dedupes status expire scheduling, and isolates same-tick shred/kill (P2-01)', () => {
+    const F2 = toFactionId(2);
+    const combat = createCombatModule();
+    let ucTurret: EntityHandle = 0 as EntityHandle;
+    let targetA: EntityHandle = 0 as EntityHandle;
+    let targetB: EntityHandle = 0 as EntityHandle;
+    const harness: SimModule = {
+      id: 'frontline_td:test.p2_01_combat',
+      install(builder) {
+        builder.ownComponent(Position);
+        builder.onStart((ctx) => {
+          ucTurret = ctx.spawn([
+            [Faction, { id: 1 }],
+            [InWorld],
+            [UnderConstruction],
+            [Position, { x: 2, y: 2 }],
+            [Health, { hp: 10_000, max: 100_000, baseMax: 100_000 }],
+            [
+              Weapon,
+              {
+                range: 8,
+                damage: 5_000,
+                cooldown: 10,
+                readyAt: 0,
+                target: 0,
+                costCargo: AMMO,
+                costAmount: 1_000,
+              },
+            ],
+          ]);
+          targetA = ctx.spawn([
+            [Faction, { id: 2 }],
+            [InWorld],
+            [Position, { x: 10, y: 10 }],
+            [Health, { hp: 100_000, max: 100_000, baseMax: 100_000 }],
+            [Targetable, { radius: 0.5 }],
+          ]);
+          targetB = ctx.spawn([
+            [Faction, { id: 2 }],
+            [InWorld],
+            [Position, { x: 12, y: 10 }],
+            [Health, { hp: 15_000, max: 15_000, baseMax: 15_000 }],
+            [Targetable, { radius: 0.5 }],
+          ]);
+        });
+        builder.system({
+          id: 'frontline_td:test.p2_01_hits',
+          phase: 'combat_intent',
+          emits: [DamageIntent],
+          run(ctx) {
+            if (ctx.tick === 0) {
+              // Two identical same-tick slow hits on targetA: must schedule only 1 expiry.
+              ctx.emit(DamageIntent, {
+                target: Number(targetA),
+                amount: 1_000,
+                statusKind: STATUS_SLOW,
+                statusValueBp: 4000,
+                statusTicks: 30,
+              });
+              ctx.emit(DamageIntent, {
+                target: Number(targetA),
+                amount: 1_000,
+                statusKind: STATUS_SLOW,
+                statusValueBp: 4000,
+                statusTicks: 30,
+              });
+              // targetB survives hit 1 (with armor shred) and dies on hit 2 in the same tick:
+              // must NOT schedule a zombie STATUS_EXPIRE_EFFECT for dead targetB!
+              ctx.emit(DamageIntent, {
+                target: Number(targetB),
+                amount: 10_000,
+                statusKind: STATUS_ARMOR_SHRED,
+                statusValueBp: 3000,
+                statusTicks: 30,
+              });
+              ctx.emit(DamageIntent, {
+                target: Number(targetB),
+                amount: 10_000,
+              });
+            }
+          },
+        });
+      },
+    };
+    const sim = createSimulation(
+      {
+        seed: 9,
+        factions: [
+          { id: F1, vision: 'omniscient' },
+          { id: F2, vision: 'omniscient' },
+        ],
+        relations: [{ a: F1, b: F2, relation: 'hostile' }],
+        grid: { width: 20, height: 20 },
+        rngStreams: [],
+        controllers: [],
+      },
+      [combat, harness],
+    );
+
+    sim.step();
+
+    // UnderConstruction turret inspection must omit weapon ready/ammo fields.
+    const ucInsp = sim.inspect(F1, ucTurret)?.sections['frontline_td:combat'] as
+      Record<string, unknown> | undefined;
+    expect(ucInsp).toEqual({ hp: 10_000, max: 100_000 });
+    expect('readyIn' in (ucInsp ?? {})).toBe(false);
+
+    // Exactly 1 STATUS_EXPIRE_EFFECT scheduled (deduped for targetA, skipped for dead targetB).
+    const serialized = sim.serialize() as { scheduled?: { queue?: { type: string }[] } };
+    const statusExpires = (serialized.scheduled?.queue ?? []).filter(
+      (e) => e.type === STATUS_EXPIRE_EFFECT,
+    );
+    expect(statusExpires).toHaveLength(1);
   });
 });

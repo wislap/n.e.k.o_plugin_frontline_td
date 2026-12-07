@@ -740,6 +740,19 @@ describe('meta/progression (Foundry, Academy, Contract KPIs)', () => {
     expect(profile.permanent.currencies[RESEARCH_CURRENCY_KEY]).toBe(5);
 
     const nodes: ResolvedFoundryNode[] = resolveFoundryNodes(profile, meta);
+    // P1-24: topological order guarantees prerequisites always precede dependents
+    // (even when lexicographic IDs invert them, e.g. heavy_bay < tactical_radar).
+    const idxOf = (id: string) => nodes.findIndex((n) => n.node.id === id);
+    for (const entry of nodes) {
+      for (const prereq of entry.node.prerequisites) {
+        expect(idxOf(prereq), `${prereq} before ${entry.node.id}`).toBeLessThan(
+          idxOf(entry.node.id),
+        );
+      }
+    }
+    expect(idxOf('frontline_td:foundry.tactical_radar')).toBeLessThan(
+      idxOf('frontline_td:foundry.heavy_bay'),
+    );
     expect(nodes.find((n) => n.node.id === hangarNodeId)?.status).toBe('unlocked');
     expect(
       nodes.find((n) => n.node.id === contentId('frontline_td:foundry.cryo_tower'))?.status,

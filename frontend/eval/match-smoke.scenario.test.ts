@@ -24,10 +24,12 @@ const TICKS = 6000; // 5 minutes
 const SAMPLE_EVERY = 20; // 1 s
 const RESUPPLY_LIMIT = 120 * TPS; // continuous resupplying budget
 
-// Golden hash (updated for frontline_td:refinery base-pack structure registry
-// expansion, which shifts alphabetically indexed structure kind IDs):
+// Golden hash (updated for P1-16 FoW combat/squad target gating, P1-17
+// PowerOffline blackout & immediate completion sync, P1-18 capture_fog
+// structure grants, P1-19 pending-despawn guards, P1-23 refinery reserve
+// stores, and P2-07 bot placement unit-footprint avoidance):
 // rule/content changes may legitimately change it — update with reason.
-const GOLDEN_HASH = '603b1986293d87e1';
+const GOLDEN_HASH = '0f7307ab371489c1';
 
 describe('match smoke (proto_01, balanced bot vs director)', () => {
   it('plays 5 minutes: hash golden, waves launch, sane unit state', () => {

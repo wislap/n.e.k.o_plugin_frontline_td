@@ -80,14 +80,20 @@ describe('proto_01', () => {
     if (map === undefined) {
       return;
     }
-    const api = createTerrainApi(map.grid, db.surfaces.list);
+    const groundCls = db.movementClasses.byId('frontline_td:ground')?.index;
+    expect(groundCls).toBeDefined();
+    if (groundCls === undefined) {
+      return;
+    }
+    const api = createTerrainApi(map.grid, db.surfaces.list, db.movementClasses.list);
     const start = map.points['player_start'];
     expect(start).toBeDefined();
     if (start === undefined) {
       return;
     }
-    // BFS over the terrain api using the same rules.
-    const seen = new Set<number>([start.y * 96 + start.x]);
+    // BFS over the terrain api using the real ground movement class.
+    const w = map.grid.width;
+    const seen = new Set<number>([start.y * w + start.x]);
     const queue = [start];
     const DIRS = [
       [0, -1],
@@ -107,19 +113,30 @@ describe('proto_01', () => {
       for (const [dx, dy] of DIRS) {
         const nx = cur.x + dx;
         const ny = cur.y + dy;
-        const key = ny * 96 + nx;
-        if (seen.has(key) || api.stepCost(cur.x, cur.y, nx, ny, CLS) < 0) {
+        const key = ny * w + nx;
+        if (seen.has(key) || api.stepCost(cur.x, cur.y, nx, ny, groundCls) < 0) {
           continue;
         }
         seen.add(key);
         queue.push({ x: nx, y: ny });
       }
     }
+    // Sanity check: ground class must actually block impassable cells on proto_01.
+    let impassableCount = 0;
+    for (let y = 0; y < map.grid.height; y++) {
+      for (let x = 0; x < w; x++) {
+        if (!api.passable(x, y, groundCls)) {
+          impassableCount += 1;
+          expect(seen.has(y * w + x)).toBe(false);
+        }
+      }
+    }
+    expect(impassableCount).toBeGreaterThan(0);
     for (const name of ['enemy_north', 'enemy_east']) {
       const p = map.points[name];
       expect(p, `point ${name}`).toBeDefined();
       if (p !== undefined) {
-        expect(seen.has(p.y * 96 + p.x), `${name} reachable`).toBe(true);
+        expect(seen.has(p.y * w + p.x), `${name} reachable`).toBe(true);
       }
     }
   });

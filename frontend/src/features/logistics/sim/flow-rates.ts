@@ -1,7 +1,7 @@
 // Purely derived economic flow ledger (passive CargoStore rates + active
 // producers + 5s sliding-window non-production consumption) for HUD readout.
 import type { EntityId } from '../../../core/index';
-import { TICKS_PER_SECOND } from '../../../core/index';
+import { floorDiv, TICKS_PER_SECOND } from '../../../core/index';
 import type { SystemContext } from '../../../kernel/index';
 import { Faction, OPERATIONAL_EXCLUDE } from '../../../kernel/index';
 import { SupplyUpkeep } from '../protocol';
@@ -11,7 +11,6 @@ import { sget } from './slots';
 const BURST_BUCKET_TICKS = 5;
 const BURST_BUCKETS = 20;
 const BURST_WINDOW_TICKS = BURST_BUCKET_TICKS * BURST_BUCKETS;
-const BURST_WINDOW_SECONDS = BURST_WINDOW_TICKS / TICKS_PER_SECOND;
 
 export interface BurstFlowLedger {
   cargoCount: number;
@@ -135,12 +134,14 @@ export function computeEconomicRates(
       if (baseRate > 0) {
         if (sget(store, 'amt', i, id) < sget(store, 'cap', i, id)) {
           prodRate[cargo] =
-            (prodRate[cargo] ?? 0) + Math.round((baseRate * TICKS_PER_SECOND) / cycleDivisor);
+            (prodRate[cargo] ?? 0) +
+            floorDiv(baseRate * TICKS_PER_SECOND * 2 + cycleDivisor, cycleDivisor * 2);
         }
       } else if (baseRate < 0) {
         const upkeep = ctx.stat(SupplyUpkeep, eid, Math.abs(baseRate));
         consRate[cargo] =
-          (consRate[cargo] ?? 0) + Math.round((upkeep * TICKS_PER_SECOND) / cycleDivisor);
+          (consRate[cargo] ?? 0) +
+          floorDiv(upkeep * TICKS_PER_SECOND * 2 + cycleDivisor, cycleDivisor * 2);
       }
     }
   }
@@ -152,7 +153,9 @@ export function computeEconomicRates(
     for (let c = 0; c < cargoCount; c++) {
       const burstMilli = ledger.totals[c] ?? 0;
       if (burstMilli > 0) {
-        consRate[c] = (consRate[c] ?? 0) + Math.round(burstMilli / BURST_WINDOW_SECONDS);
+        consRate[c] =
+          (consRate[c] ?? 0) +
+          floorDiv(burstMilli * TICKS_PER_SECOND * 2 + BURST_WINDOW_TICKS, BURST_WINDOW_TICKS * 2);
       }
     }
   }

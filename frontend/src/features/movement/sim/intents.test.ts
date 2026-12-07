@@ -378,4 +378,51 @@ describe('movement intents', () => {
       0,
     );
   });
+
+  it('clears waypointQueue in stopUnit when a queued path becomes unreachable so Shift+Move does not wedge', () => {
+    const grid = Array.from({ length: 6 }, () => '.'.repeat(16));
+    const world = makeWorld(grid, [{ x: 1, y: 2, faction: 1 }]);
+    const h0 = world.handles[0];
+    if (h0 === undefined) {
+      throw new Error('missing handle');
+    }
+
+    // Move to (12, 2) and queue a second waypoint (14, 2).
+    world.sim.submit({
+      tick: toTick(1),
+      issuer: F1,
+      type: MoveCommand.type,
+      payload: { units: [h0], x: 12, y: 2 },
+    });
+    world.sim.submit({
+      tick: toTick(2),
+      issuer: F1,
+      type: MoveCommand.type,
+      payload: { units: [h0], x: 14, y: 2, append: true },
+    });
+    run(world, 3);
+    expect(readChannel(world.sim.snapshot(F1), MoveOrdersChannel)?.orders[0]?.waypoints).toEqual([
+      { x: 14, y: 2 },
+    ]);
+
+    // Wall off x=6 completely so the unit hits flow === null -> stopUnit.
+    world.terrain.setBlocked(
+      Array.from({ length: 6 }, (_, y) => ({ x: 6, y })),
+      true,
+    );
+    run(world, 2);
+    expect(world.active(0)).toBe(0);
+    // Waypoint queue must be cleared when stopUnit runs.
+    expect(readChannel(world.sim.snapshot(F1), MoveOrdersChannel)?.orders).toHaveLength(0);
+
+    // Subsequent Shift+Move (append: true) to a reachable cell (4, 2) starts moving immediately.
+    world.sim.submit({
+      tick: toTick(world.sim.tick + 1),
+      issuer: F1,
+      type: MoveCommand.type,
+      payload: { units: [h0], x: 4, y: 2, append: true },
+    });
+    run(world, 40);
+    expect(world.pos(0).x).toBeGreaterThan(3.5);
+  });
 });

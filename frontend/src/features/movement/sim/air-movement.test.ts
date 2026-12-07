@@ -313,4 +313,57 @@ describe('air movement layer (ADR 0075)', () => {
     expect(groundStationState).toBe(STATE_WAITING);
     expect(groundStationWaiting).toBe(WAITING_UNITS_IN_WAY);
   });
+
+  it('buckets waypoint handoffs by (cls, tier, cell) so ground failure never drops air waypoints', () => {
+    const w = buildAirWorld({
+      width: 24,
+      height: 10,
+      paint(surfaces, _heights, width) {
+        for (let y = 0; y < 10; y++) {
+          surfaces[y * width + 11] = ROCK_SURF;
+        }
+      },
+    });
+    const b = w.buildModules();
+    let droneH = 0;
+    let robotH = 0;
+    const spawnMod = {
+      id: 'frontline_td:test.mixed_wp_spawn',
+      install(builder: SimBuilder) {
+        builder.onStart((ctx) => {
+          droneH = Number(ctx.spawn([[Faction, { id: F1 }], [InWorld], ...unitInit(DRONE, 7, 5)]));
+          robotH = Number(ctx.spawn([[Faction, { id: F1 }], [InWorld], ...unitInit(ROBOT, 7, 5)]));
+        });
+      },
+    };
+    const sim = createSimulation(w.config, [...b.modules, spawnMod]);
+
+    // Both start toward WP1 (9, 5) west of the rock wall, then queue WP2 (18, 5) east of the wall.
+    // Both reach LOOSE_WAYPOINT_PASS_DIST of WP1 together; ground fails WP2, air must still advance.
+    sim.submit({
+      tick: toTick(1),
+      issuer: F1,
+      type: MoveCommand.type,
+      payload: { units: [droneH, robotH], x: 9, y: 5 },
+    });
+    sim.submit({
+      tick: toTick(2),
+      issuer: F1,
+      type: MoveCommand.type,
+      payload: { units: [droneH, robotH], x: 18, y: 5, append: true },
+    });
+    for (let t = 0; t < 120; t++) {
+      sim.step();
+    }
+
+    const dense = denseUnits(sim, F1);
+    let droneX = 0;
+    let robotX = 0;
+    for (let i = 0; i < dense.handles.length; i++) {
+      if (dense.handles[i] === droneH) droneX = dense.x[i] ?? 0;
+      if (dense.handles[i] === robotH) robotX = dense.x[i] ?? 0;
+    }
+    expect(droneX).toBeGreaterThan(17);
+    expect(robotX).toBeLessThan(11);
+  });
 });

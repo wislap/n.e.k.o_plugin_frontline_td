@@ -3,7 +3,13 @@
 // mortar battery) before robot factory, guards the approach, and launches combined pushes.
 import type { Serializable } from '../../src/core/index';
 import type { Controller } from '../../src/kernel/index';
-import { STATE_BLUEPRINT, STATE_OPERATIONAL } from '../../src/features/construction/protocol';
+import {
+  STATE_BLUEPRINT,
+  STATE_DEMOLISHING,
+  STATE_OPERATIONAL,
+  STATE_SITE,
+  STATE_WAITING,
+} from '../../src/features/construction/protocol';
 import {
   canBuildStructure,
   DECIDE_PERIOD,
@@ -42,6 +48,7 @@ export function createCombinedArmsBot(options: BotOptions): Controller {
   const ore = db.cargos.byId(ORE)?.index ?? -1;
   const minerKind = db.structures.byId(MINER)?.index ?? -1;
   const powerKind = db.structures.byId(POWER)?.index ?? -1;
+  const stationKind = db.structures.byId(STATION)?.index ?? -1;
 
   const deposits: { x: number; y: number }[] = [];
   const { width, height, surfaces } = map.grid;
@@ -90,12 +97,22 @@ export function createCombinedArmsBot(options: BotOptions): Controller {
           ? { x: base.x + ((hive.x - base.x) / d) * 7, y: base.y + ((hive.y - base.y) / d) * 7 }
           : base;
 
-      const miners = own.filter(
+      const operationalMiners = own.filter(
         (s) => s.kind === minerKind && s.state === STATE_OPERATIONAL,
+      ).length;
+      const activeMiners = own.filter(
+        (s) => s.kind === minerKind && s.state !== STATE_BLUEPRINT && s.state !== STATE_DEMOLISHING,
       ).length;
       const powerPlants = own.filter(
         (s) => s.kind === powerKind && s.state !== STATE_BLUEPRINT,
       ).length;
+      const stations = own.filter(
+        (s) =>
+          s.kind === stationKind && s.state !== STATE_BLUEPRINT && s.state !== STATE_DEMOLISHING,
+      ).length;
+      const hasStationInFlight = own.some(
+        (s) => s.kind === stationKind && (s.state === STATE_SITE || s.state === STATE_WAITING),
+      );
       const deposit = deposits.reduce<{ x: number; y: number } | null>((best, cell) => {
         if (best === null) {
           return cell;
@@ -127,10 +144,18 @@ export function createCombinedArmsBot(options: BotOptions): Controller {
 
       if (powerPlants < 1) {
         tryBuild(issue, db, map, snapshot, faction, POWER, base, 10);
-      } else if (deposit !== null && miners < MINERS_WANTED) {
-        if (!tryBuild(issue, db, map, snapshot, faction, MINER, deposit, 4)) {
-          const mid = { x: (base.x + deposit.x) / 2, y: (base.y + deposit.y) / 2 };
-          tryBuild(issue, db, map, snapshot, faction, STATION, mid, 8);
+      } else if (deposit !== null && operationalMiners < MINERS_WANTED) {
+        // Wait for in-flight miner sites instead of over-building past MINERS_WANTED,
+        // and deduplicate relay stations so construction doesn't spam stations every 20 ticks.
+        if (activeMiners < MINERS_WANTED) {
+          if (
+            !tryBuild(issue, db, map, snapshot, faction, MINER, deposit, 4) &&
+            !hasStationInFlight &&
+            stations < 2
+          ) {
+            const mid = { x: (base.x + deposit.x) / 2, y: (base.y + deposit.y) / 2 };
+            tryBuild(issue, db, map, snapshot, faction, STATION, mid, 8);
+          }
         }
       } else {
         const tryBuildChain = (
@@ -138,7 +163,7 @@ export function createCombinedArmsBot(options: BotOptions): Controller {
         ): boolean => {
           for (const step of chain) {
             if (
-              canBuildStructure(db, step.id, unlockedIds) &&
+              canBuildStructure(db, step.id, unlockedIds, snapshot) &&
               !hasStructure(snapshot, db, faction, step.id) &&
               tryBuild(issue, db, map, snapshot, faction, step.id, step.anchor, step.radius)
             ) {
@@ -169,18 +194,29 @@ export function createCombinedArmsBot(options: BotOptions): Controller {
       if (
         !pushed &&
         (input.tick >= PUSH_DEADLINE ||
-          (miners >= MINERS_WANTED && army >= PUSH_ARMY && attackReady))
+          (operationalMiners >= MINERS_WANTED && army >= PUSH_ARMY && attackReady))
       ) {
         pushed = true;
       }
       const launchGroup = attackReady;
       for (const squad of squads) {
-        if (squad.order.kind !== 'idle') {
-          continue;
-        }
-        if (squad.tag === 'ca_guard' || !pushed || !launchGroup) {
-          orderSquad(issue, squad, 'guard', guardPoint.x, guardPoint.y);
-        } else {
+        if (squad.order.kind === 'idle') {
+          if (squad.tag === 'ca_guard' || !pushed || !launchGroup) {
+            orderSquad(issue, squad, 'guard', guardPoint.x, guardPoint.y);
+          } else {
+            const target = nearest(squad.centroid, hostileAll);
+            if (target !== null) {
+              orderSquad(issue, squad, 'advance', target.x, target.y);
+            }
+          }
+        } else if (
+          squad.order.kind === 'guard' &&
+          pushed &&
+          launchGroup &&
+          squad.tag !== 'ca_guard'
+        ) {
+          // Guard orders never revert to idle on their own (and advance settles
+          // into guard upon clearing a waypoint), so re-task attack squads here.
           const target = nearest(squad.centroid, hostileAll);
           if (target !== null) {
             orderSquad(issue, squad, 'advance', target.x, target.y);

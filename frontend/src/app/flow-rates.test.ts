@@ -21,7 +21,7 @@ import {
 } from '../features/construction/rules/index';
 import { LogisticsNetworkChannel } from '../features/logistics/protocol';
 import type { LogisticsNetwork } from '../features/logistics/protocol';
-import { composeMatchSetup, createDefaultProfile } from '../meta/index';
+import { composeMatchSetup, createDefaultProfile, startCampaign } from '../meta/index';
 import { must } from '../testing/index';
 import { resolveSetup } from './resolve-setup';
 
@@ -32,16 +32,25 @@ function openSector(scenarioId: string, withBorderBonuses: boolean) {
   const meta = loadMetaCatalog(db);
   const scenario = must(meta.scenarios.byId(scenarioId), `missing ${scenarioId}`);
   const profile = createDefaultProfile({ seed: 1 });
-  const enriched = withBorderBonuses
-    ? {
-        ...profile,
-        unlockedSectors: [
-          contentId('frontline_td:sector_proto_01'),
-          contentId('frontline_td:sector_canyon_02'),
-          contentId('frontline_td:sector_citadel_03'),
-        ],
-      }
-    : profile;
+  let enriched = profile;
+  if (withBorderBonuses) {
+    const started = startCampaign(profile, meta, {
+      projectId: contentId('frontline_td:project_star_belt'),
+      campaignId: 'test_border_bonuses',
+      seed: 1,
+      startedAt: '2026-12-06T00:00:00Z',
+    });
+    if (started.activeCampaign === null) {
+      throw new Error('failed to start project_star_belt campaign');
+    }
+    enriched = {
+      ...started,
+      activeCampaign: {
+        ...started.activeCampaign,
+        conqueredSectors: [contentId('frontline_td:sector_canyon_02')],
+      },
+    };
+  }
   const setup = composeMatchSetup(db, meta, scenario, enriched, { seed: 77 });
   const resolved = resolveSetup(setup);
   if ('error' in resolved) {
@@ -146,10 +155,11 @@ describe('sim-side economic flow rates (full assault match)', () => {
   it('shows zero ammo loss and positive net energy during opening supply_depot transfer', () => {
     // citadel_03 with border bonuses spawns a supply_depot (100 ammo + 100 energy slots)
     // alongside main_base and 24 robots; early cycles drain warehouse balances into depot reserves.
-    const { sim, ore, material, energy, ammo, net } = openSector(
+    const { sim, db, ore, material, energy, ammo, net } = openSector(
       contentId('frontline_td:sector_citadel_03'),
       true,
     );
+    const depotKind = must(db.structures.byId('frontline_td:supply_depot'), 'supply_depot').index;
 
     const checkpoints = [1, 10, 20, 40, 80];
     let curTick = 0;
@@ -157,6 +167,13 @@ describe('sim-side economic flow rates (full assault match)', () => {
       while (curTick < target) {
         sim.step();
         curTick += 1;
+      }
+      if (target === 1) {
+        const structs = readChannel(sim.snapshot(PLAYER), StructuresChannel);
+        const hasOperationalDepot = [...(structs?.kind ?? [])].some(
+          (k, i) => k === depotKind && structs?.state[i] === STATE_OPERATIONAL,
+        );
+        expect(hasOperationalDepot).toBe(true);
       }
       const n = net();
       // Internal warehouse -> supply_depot transfers must never make ammo appear negative.

@@ -2,9 +2,11 @@
 // missing inputs and on full outputs; miner placement requires its
 // deposit surface; recipes resolve by structure kind index.
 import { describe, expect, it } from 'vitest';
-import type { EntityHandle } from '../../../core/index';
+import { loadContent } from '../../../content/index';
+import { contentId, type EntityHandle } from '../../../core/index';
 import { restoreSimulation } from '../../../kernel/index';
 import {
+  CARGO_RESERVE,
   CargoCapacity,
   LogisticsNetworkChannel,
   type LogisticsNetwork,
@@ -12,6 +14,7 @@ import {
 import { CargoStore } from '../../logistics/sim/index';
 import { PlaceCommand } from '../../construction/protocol';
 import { PRODUCTION_INSPECTOR_ID, ProductionSpeed } from '../protocol';
+import { collectActiveProductionRates } from './module';
 import {
   CYCLE,
   ENERGY,
@@ -27,6 +30,8 @@ import {
   run,
   structureInit,
 } from './test-world';
+
+const DB = loadContent();
 
 const W = 40;
 const H = 20;
@@ -285,5 +290,85 @@ describe('ProductionSpeed stat and save/restore parity', () => {
     // Step tick 39: miner despawns in cleanup -> craft skips it -> no DepositIntent emitted.
     w.sim.step();
     expect(w.sim.snapshot(F1).events).toEqual([]);
+  });
+
+  it('caps collectActiveProductionRates at 1 craft/tick using integer ceiling cadence (P2-05)', () => {
+    const prodRate = new Array<number>(DB.cargos.list.length).fill(0);
+    const consRate = new Array<number>(DB.cargos.list.length).fill(0);
+    const w = buildWorld({
+      rows: FLAT,
+      entities: [{ parts: structureInit(MINER, 10, 10, stocked(10_000, 0)) }],
+    });
+    // Extreme +1_000_000 rate_bp ProductionSpeed buff -> stepWork >> total (40_000),
+    // yet production.craft completes at most 1 craft per tick (20 crafts/s = 20_000 ore/s).
+    w.modules.push({
+      id: 'frontline_td:test.extreme_prod_speed',
+      install(builder) {
+        const domain = builder.claimModifierDomain('frontline_td:test.extreme_prod_speed');
+        builder.onStart((ctx) => {
+          ctx.setModifierDomain(domain, F1, [
+            {
+              stat: ProductionSpeed.id,
+              op: 'rate_bp',
+              value: 1_000_000,
+              source: contentId('frontline_td:test.extreme_prod_speed'),
+            },
+          ]);
+        });
+        builder.system({
+          id: 'frontline_td:test.sample_prod_rates',
+          phase: 'capture_fog',
+          run(ctx) {
+            if (ctx.tick === 0) {
+              prodRate.fill(0);
+              consRate.fill(0);
+              collectActiveProductionRates(DB, ctx, Number(F1), prodRate, consRate);
+            }
+          },
+        });
+      },
+    });
+    w.open();
+    w.sim.step();
+    // 1 ore (1000 milli) per craft * max 20 crafts/sec = 20_000 milli/sec (NOT 101_000!).
+    expect(prodRate[ORE]).toBe(20_000);
+    // 0.2 energy (200 milli) per craft * max 20 crafts/sec = 4_000 milli/sec.
+    expect(consRate[ENERGY]).toBe(4_000);
+  });
+
+  it('keeps refinery ore and energy inputs at reserve priority so power_plant claims scarce ore first (P1-23)', () => {
+    const refinery = DB.structures.byId('frontline_td:refinery');
+    expect(refinery).toBeDefined();
+    if (refinery === undefined) return;
+    const oreSlot = refinery.stores?.find((s) => s.cargo === ORE && !s.export);
+    const energySlot = refinery.stores?.find((s) => s.cargo === ENERGY && !s.export);
+    expect(oreSlot?.cls).toBe(CARGO_RESERVE);
+    expect(energySlot?.cls).toBe(CARGO_RESERVE);
+
+    // Scarce ore (5 units in warehouse): power_plant ('production') must receive ore
+    // before refinery ('reserve'), preventing blackout starvation.
+    const w = makeWorld({
+      rows: FLAT,
+      starts: [
+        {
+          faction: F1,
+          units: [],
+          structures: [],
+          stock: new Map([
+            [ORE, 5],
+            [ENERGY, 20],
+          ]),
+        },
+      ],
+      entities: [
+        { parts: structureInit(MAIN_BASE, 2, 2) },
+        { parts: structureInit(refinery, 8, 2) },
+        { parts: structureInit(POWER_PLANT, 12, 2) },
+      ],
+    });
+    run(w, 1);
+    expect(w.storeAmount(2, ORE)).toBe(5_000);
+    expect(w.storeAmount(1, ORE)).toBe(0);
+    expect(w.storeAmount(0, ORE)).toBe(0);
   });
 });

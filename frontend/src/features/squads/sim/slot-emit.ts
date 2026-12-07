@@ -148,6 +148,9 @@ function projectSquadMembersWithProbe(
       : probes.size > 0
         ? new Map([...probes.entries()].map(([k, p]) => [k, p.goalId]))
         : null;
+    const centerByCls = singleClass
+      ? undefined
+      : new Map([...targetByCls.entries()].map(([k, t]) => [k, { x: t.effX, y: t.effY }]));
     const projected = projectFormationSlots(
       deps.terrain,
       deps.pathing,
@@ -159,6 +162,7 @@ function projectSquadMembersWithProbe(
       targetsToProject,
       layout.offsets,
       reservedCells,
+      centerByCls,
     );
     return {
       effX,

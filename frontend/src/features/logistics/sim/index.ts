@@ -2,7 +2,7 @@ export { createLogisticsModule } from './module';
 export type { LogisticsModule } from './module';
 export type { LinkPath } from './roads';
 export { exportStoreInit, roadSegmentParts, structureParts, unitParts } from './parts';
-export { readLiveSlot, sget } from './slots';
+export { isEntityPowerOffline, readLiveSlot, sget } from './slots';
 export type { CargoRead } from './slots';
 export {
   CARGO_SLOTS,
@@ -12,5 +12,6 @@ export {
   EnergyLowModifier,
   Interceptor,
   LogisticsNode,
+  PowerOffline,
   PowerOutModifier,
 } from './components';

@@ -9,6 +9,7 @@ import { Mover } from '../../movement/sim/index';
 import {
   CLEARANCE_HEAVY,
   CLEARANCE_STANDARD,
+  clearanceAnchorCenter,
   clearanceTierForRadius,
   type ClearanceTier,
 } from '../../terrain/rules/index';
@@ -25,7 +26,7 @@ import { SquadMember } from './components';
 import type { Squad, SquadsEnv } from './state';
 import type { SquadsDeps } from './deps';
 import { traceRoute } from './routing';
-import { releaseGuideIfActive } from './transit';
+import { releaseGuideIfActive, resolveGoalCellWithFallback } from './transit';
 
 type MemberWriter = ComponentWriter<{ squad: 'u16' }>;
 
@@ -345,31 +346,36 @@ export function installSquadCommands(
     }
     let tier: ClearanceTier = CLEARANCE_STANDARD;
     for (const id of liveIds) {
-      if (clearanceTierForRadius(mover.radius[id] ?? 0) === CLEARANCE_HEAVY) {
+      if (
+        (mover.cls[id] ?? 0) === cls &&
+        clearanceTierForRadius(mover.radius[id] ?? 0) === CLEARANCE_HEAVY
+      ) {
         tier = CLEARANCE_HEAVY;
         break;
       }
     }
-    let route = traceRoute(
+    const snapped = resolveGoalCellWithFallback(
+      deps.terrain,
       deps.pathing,
       cls,
-      payload.x,
-      payload.y,
+      tier,
       payload.targetX,
       payload.targetY,
-      tier,
+      [],
+      { x: payload.x, y: payload.y },
     );
-    if (route === null && tier === CLEARANCE_HEAVY) {
-      route = traceRoute(
-        deps.pathing,
-        cls,
-        payload.x,
-        payload.y,
-        payload.targetX,
-        payload.targetY,
-        CLEARANCE_STANDARD,
-      );
-    }
+    const route =
+      snapped !== null
+        ? traceRoute(
+            deps.pathing,
+            cls,
+            payload.x,
+            payload.y,
+            clearanceAnchorCenter(snapped.gx, snapped.tier),
+            clearanceAnchorCenter(snapped.gy, snapped.tier),
+            snapped.tier,
+          )
+        : null;
     if (route !== null) {
       squad.route = route;
     } else {

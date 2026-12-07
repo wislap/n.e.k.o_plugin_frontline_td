@@ -1,7 +1,7 @@
 // Vision layer + memory + channel filtering tests (M5 batch B). The
 // shared world lives in ./test-world.ts.
 import { describe, expect, it } from 'vitest';
-import { loadContent } from '../../../content/index';
+import { loadContent, type ResolvedSurface } from '../../../content/index';
 import { contentId, evaluateStat } from '../../../core/index';
 import { createSimulation, restoreSimulation, type SimModule } from '../../../kernel/index';
 import { Faction, InWorld } from '../../../kernel/index';
@@ -463,13 +463,84 @@ describe('VisionRange stat scaling', () => {
     const poweredRadar = buildPowerWorld(radar.index, false);
     expect(poweredRadar[21 * W + 39]).toBe(2);
 
-    // Blacked-out tactical_radar gets PowerOutModifier via logistics cycle -> vision drops to fallback 2.
+    // Blacked-out tactical_radar is offline immediately -> vision capped at 2 (never reveals dx=3 on tick 0).
     const blackedOutRadar = buildPowerWorld(radar.index, true);
     expect(blackedOutRadar[21 * W + 23]).toBe(2); // dx = 2 visible
-    expect(blackedOutRadar[21 * W + 24]).toBe(1); // dx = 3 downgraded to explored (no longer visible)
+    expect(blackedOutRadar[21 * W + 24]).toBe(0); // dx = 3 never revealed while unpowered
 
     // Blacked-out armed turret at (20, 20) (center 20.5, 20.5) keeps its normal vision radius 9.
     const blackedOutTurret = buildPowerWorld(turret.index, true);
     expect(blackedOutTurret[20 * W + 29]).toBe(2); // dx = 9 still visible
+  });
+
+  it('hard-caps offline weaponless facility vision at 2 even on high ground with VisionRange buffs (P1-17)', () => {
+    const db = loadContent();
+    const radar = db.structures.byId('frontline_td:tactical_radar');
+    if (radar === undefined) {
+      throw new Error('tactical_radar missing');
+    }
+    const W = 48;
+    const grid = {
+      width: W,
+      height: W,
+      // Height 4 gives +2 heightBonus on normal entities; offline facility must still cap at 2.
+      heights: new Uint8Array(W * W).fill(4),
+      surfaces: new Uint16Array(W * W).fill(0),
+      ramps: new Uint8Array(W * W).fill(0),
+    };
+    const surfaces: ResolvedSurface[] = [
+      { id: contentId('a:g'), index: 0, costs: [10, 10], speedBp: 10000, color: '#000' },
+    ];
+    const starts = [{ faction: F1, structures: [{ kind: radar.index, x: 20, y: 20 }] }];
+    const terrain = createTerrainModule(grid, surfaces, db.movementClasses.list);
+    const pathing = createPathingModule(terrain.api, db.movementClasses.list.length);
+    const movement = createMovementModule(terrain.api, pathing.api);
+    const logistics = createLogisticsModule(db, terrain.api, {
+      starts,
+      hasWeapon: (ctx, id) => ctx.has(Weapon, id),
+    });
+    const vision = createVisionModule(db, grid);
+    const emptyEnergyParts: StructurePartsFn = (kind, x, y, phase, tick, costScaleBp) =>
+      logisticsStructureParts(kind, x, y, phase, tick, costScaleBp).map((entry) => {
+        const [comp, init] = entry;
+        return comp === CargoStore && init !== undefined
+          ? ([comp, { ...init, amt0: 0 }] as const)
+          : entry;
+      });
+    const construction = createConstructionModule(db, terrain.api, logistics, {
+      structureParts: [emptyEnergyParts, combatStructureParts, structureVisionParts],
+      starts,
+      visible: vision.api.visible,
+    });
+    const combat = createCombatModule();
+    const sim = createSimulation(
+      {
+        seed: 9,
+        factions: [
+          {
+            id: F1,
+            modifiers: [
+              {
+                stat: VisionRange.id,
+                op: 'add',
+                value: 3,
+                source: contentId('frontline_td:test.vision_buff'),
+              },
+            ],
+          },
+        ],
+        relations: [],
+        grid: { width: W, height: W },
+        rngStreams: [],
+        controllers: [],
+      },
+      [terrain.module, pathing.module, movement, logistics, construction, combat, vision.module],
+    );
+    for (let t = 0; t < 6; t++) {
+      sim.step();
+    }
+    const layer = sim.snapshot(F1).layers[`${VisionLayer.id}#${Number(F1)}`] ?? [];
+    expect(layer[21 * W + 23]).toBe(2); // dx = 2 visible
+    expect(layer[21 * W + 24]).toBe(0); // dx = 3 strictly capped despite +2 height & +3 buff
   });
 });

@@ -3,6 +3,7 @@
 // members' weapon targetDomains and probes mixed movement classes separately.
 import { distance } from '../../../core/index';
 import type { EntityHandle, EntityId, FactionId } from '../../../core/index';
+import type { VisibilityQuery } from '../../../kernel/index';
 import type { SystemContext } from '../../../kernel/index';
 import { Faction } from '../../../kernel/index';
 import { DOMAIN_GROUND, DOMAIN_MASK_GROUND } from '../../combat/protocol';
@@ -23,9 +24,9 @@ import {
   acquireClassProbes,
   acquireProbeWithFallback,
   groupByMoveClass,
+  pickPassableRef,
   releaseClassProbes,
   releaseGuideIfActive,
-  squadGoalTier,
 } from './transit';
 
 const ENGAGE_RADIUS = 8;
@@ -60,6 +61,37 @@ function needsMove(ctx: SystemContext, ids: readonly number[], px: number, py: n
   return false;
 }
 
+// Match combat/sim multi-cell visibility semantics: check center cell plus
+// footprint corner cells when Targetable.radius >= 1 so partially-visible
+// multi-cell structures are retained consistently with combat.nearestHostile.
+function isTargetVisible(
+  ctx: SystemContext,
+  visible: VisibilityQuery,
+  observer: FactionId,
+  id: EntityId,
+): boolean {
+  const pos = ctx.read(Position);
+  const x = pos.x[id] ?? 0;
+  const y = pos.y[id] ?? 0;
+  if (visible(ctx, observer, x, y)) {
+    return true;
+  }
+  if (!ctx.has(Targetable, id)) {
+    return false;
+  }
+  const r = ctx.read(Targetable).radius[id] ?? 0;
+  if (r < 1) {
+    return false;
+  }
+  const inset = Math.max(0.25, r - 0.25);
+  return (
+    visible(ctx, observer, x - inset, y - inset) ||
+    visible(ctx, observer, x + inset, y - inset) ||
+    visible(ctx, observer, x - inset, y + inset) ||
+    visible(ctx, observer, x + inset, y + inset)
+  );
+}
+
 // Acquire/retain a hostile target for `squad`, emitting StopIntent / MoveIntent
 // for the engage split when a target is active. Returns true when engaged.
 export function tryEngageHostile(
@@ -78,7 +110,8 @@ export function tryEngageHostile(
   const engageMask = squadTargetDomainsMask(ctx, activeIds);
 
   // Guard retention: keep chasing the engaged target while it stays inside the
-  // leash (radius + LEASH_EXTRA) and remains targetable by alive squad weapons.
+  // leash (radius + LEASH_EXTRA), remains visible, and remains targetable.
+  const visible = deps.visible;
   let hostile: EntityId | null = null;
   if (order.kind === 'guard' && squad.engage !== undefined) {
     const id = ctx.resolve(squad.engage as EntityHandle);
@@ -91,6 +124,7 @@ export function tryEngageHostile(
       ctx.has(Faction, id) &&
       ctx.isHostile(squad.faction as FactionId, (fac.id[id] ?? 0) as FactionId) &&
       (engageMask & (1 << targetDomain)) !== 0 &&
+      (visible === undefined || isTargetVisible(ctx, visible, squad.faction as FactionId, id)) &&
       distance(0, 0, (pos.x[id] ?? 0) - order.x, (pos.y[id] ?? 0) - order.y) <=
         order.radius + LEASH_EXTRA
     ) {
@@ -101,13 +135,17 @@ export function tryEngageHostile(
     }
   }
   if (hostile === null && engageMask !== 0) {
+    const visFilter =
+      visible !== undefined
+        ? (id: EntityId) => isTargetVisible(ctx, visible, squad.faction as FactionId, id)
+        : undefined;
     hostile = deps.combat.nearestHostile(
       ctx,
       squad.faction as FactionId,
       ax,
       ay,
       engageRadius,
-      undefined,
+      visFilter,
       engageMask,
     );
     if (hostile !== null && order.kind === 'guard') {
@@ -127,12 +165,22 @@ export function tryEngageHostile(
   for (const m of activeInfos) {
     infoById.set(m.id, m);
   }
-  // Engage split: members in weapon range stop, the rest move.
+  // Engage split: members in weapon reach stop to fire; members whose weapon
+  // cannot hit this hostile's domain hold position instead of chasing it.
+  const tar = ctx.read(Targetable);
+  const wp = ctx.read(Weapon);
+  const hostileDomain = ctx.has(Targetable, hostile)
+    ? (tar.domain[hostile] ?? DOMAIN_GROUND)
+    : DOMAIN_GROUND;
+  const hostileDomainBit = 1 << hostileDomain;
   const stop: EntityId[] = [];
   const move: EntityId[] = [];
   for (const id of activeIds) {
+    const canHitHostile =
+      ctx.has(Weapon, id) &&
+      (((wp.targetDomains[id] ?? 0) || DOMAIN_MASK_GROUND) & hostileDomainBit) !== 0;
     // Same reach test combat fires with (range minus target radius).
-    (deps.combat.inWeaponReach(ctx, id) ? stop : move).push(id);
+    (deps.combat.inWeaponReach(ctx, id) || !canHitHostile ? stop : move).push(id);
   }
   // Stop only members that still hold a goal — re-stopping an idle
   // member is a no-op intent that churns nothing but the event list.
@@ -169,17 +217,28 @@ export function tryEngageHostile(
     const layout = computeFormationLayout(moveInfos);
     const moveGroups = groupByMoveClass(moveInfos);
     const moveSingleCls = moveGroups.length <= 1;
+    const singleGroup = moveSingleCls ? moveGroups[0] : undefined;
+    const singleRef =
+      singleGroup !== undefined
+        ? pickPassableRef(
+            deps.terrain,
+            singleGroup.members,
+            singleGroup.cls,
+            singleGroup.tier,
+            singleGroup.c,
+          )
+        : c;
     const singleProbe =
-      moveSingleCls && moveGroups[0] !== undefined
+      singleGroup !== undefined
         ? acquireProbeWithFallback(
             deps.terrain,
             deps.pathing,
-            moveGroups[0].cls,
-            squadGoalTier(moveInfos),
+            singleGroup.cls,
+            singleGroup.tier,
             hx,
             hy,
-            c.x,
-            c.y,
+            singleRef.x,
+            singleRef.y,
           )
         : null;
     const multiProbes = moveSingleCls

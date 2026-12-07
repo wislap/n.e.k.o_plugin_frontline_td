@@ -177,6 +177,26 @@ describe('meta-packs curve calibration against evaluateStat', () => {
         { statId: FireRate.id, base: 10_000, pct: 15 },
         { statId: CaptureSpeed.id, base: 1_000, pct: 20 },
       ],
+      'frontline_td:doctrine_zero_loss_grid': [
+        { statId: SupplyUpkeep.id, base: 500, pct: -15 },
+        { statId: CargoCapacity.id, base: 20_000, pct: 20 },
+        { statId: LogisticsLoad.id, base: 20_000, pct: 15 },
+      ],
+      'frontline_td:doctrine_armor_pierce': [
+        { statId: AttackDamage.id, base: 6_000, pct: 20 },
+        { statId: WeaponRange.id, base: 8, pct: 15 },
+        { statId: WeaponShotCost.id, base: 1_000, pct: 10 },
+      ],
+      'frontline_td:doctrine_sky_shield': [
+        { statId: WeaponRange.id, base: 8, pct: 25 },
+        { statId: FireRate.id, base: 10_000, pct: 15 },
+        { statId: BuildCost.id, base: 10_000, pct: 5 },
+      ],
+      'frontline_td:doctrine_drone_swarm': [
+        { statId: MoveSpeed.id, base: 4_000, pct: 20 },
+        { statId: ProductionSpeed.id, base: 1_000, pct: 20 },
+        { statId: DamageTaken.id, base: 6_000, pct: 10 },
+      ],
       'frontline_td:directive_rapid_fabrication': [
         { statId: ProductionSpeed.id, base: 1_000, pct: 25 },
         { statId: BuildSpeed.id, base: 1_000, pct: 20 },
@@ -194,7 +214,18 @@ describe('meta-packs curve calibration against evaluateStat', () => {
         { statId: BuildCost.id, base: 10_000, pct: -10 },
       ],
       'frontline_td:bonus_canyon_to_proto': [{ statId: LogisticsLoad.id, base: 20_000, pct: 15 }],
+      'frontline_td:bonus_citadel_to_archipelago': [{ statId: WeaponRange.id, base: 8, pct: 15 }],
     };
+
+    // Guard against forgetting new packs: every pack with a rate_bp modifier
+    // must appear in expectedRates and have every rate_bp effect verified.
+    for (const pack of meta.modifierPacks.list) {
+      const rateEffects = pack.effects.filter((e) => e.kind === 'modifier' && e.op === 'rate_bp');
+      if (rateEffects.length === 0) continue;
+      const checks = expectedRates[pack.id];
+      expect(checks, `expectedRates missing pack '${pack.id}'`).toBeDefined();
+      expect(checks?.length, `expectedRates incomplete for '${pack.id}'`).toBe(rateEffects.length);
+    }
 
     for (const [packId, checks] of Object.entries(expectedRates)) {
       const pack = meta.modifierPacks.byId(packId);
@@ -209,7 +240,7 @@ describe('meta-packs curve calibration against evaluateStat', () => {
         expect(
           Math.abs(actualPct - check.pct),
           `${packId} ${eff.stat}: ${actualPct}%`,
-        ).toBeLessThanOrEqual(1);
+        ).toBeLessThanOrEqual(0.2);
       }
     }
 
@@ -219,6 +250,12 @@ describe('meta-packs curve calibration against evaluateStat', () => {
     );
     expect(visionEff).toMatchObject({ kind: 'modifier', op: 'add', value: 1 });
     expect(evaluateStat(VisionRange, 7, 1, 0, [])).toBe(8);
+
+    const citadelBonus = meta.modifierPacks.byId('frontline_td:bonus_canyon_to_citadel');
+    const citadelVision = citadelBonus?.effects.find(
+      (e) => e.kind === 'modifier' && e.stat === VisionRange.id,
+    );
+    expect(citadelVision).toMatchObject({ kind: 'modifier', op: 'add', value: 1 });
   });
 });
 
@@ -681,6 +718,152 @@ describe('loadMetaCatalog cross-reference validation', () => {
         }),
       ),
     ).toThrow(/prerequisite cycle/);
+
+    // Cover all remaining validateFoundryNodes error branches.
+    expect(() =>
+      loadMetaCatalog(
+        simDb,
+        metaWith({
+          foundryNodes: [
+            {
+              id: contentId('frontline_td:foundry.dup_a'),
+              unlockId: contentId('frontline_td:unlock.aa_battery'),
+              branch: 'air_defense',
+              titleKey: 't.a',
+              descKey: 'd.a',
+              costResearch: 10,
+              prerequisites: [],
+            },
+            {
+              id: contentId('frontline_td:foundry.dup_b'),
+              unlockId: contentId('frontline_td:unlock.aa_battery'),
+              branch: 'air_defense',
+              titleKey: 't.b',
+              descKey: 'd.b',
+              costResearch: 10,
+              prerequisites: [],
+            },
+          ],
+        }),
+      ),
+    ).toThrow(/duplicate unlockId/);
+
+    expect(() =>
+      loadMetaCatalog(
+        simDb,
+        metaWith({
+          foundryNodes: [
+            {
+              id: contentId('frontline_td:foundry.no_unlock'),
+              unlockId: contentId('frontline_td:unlock.nonexistent'),
+              branch: 'air_defense',
+              titleKey: 't',
+              descKey: 'd',
+              costResearch: 10,
+              prerequisites: [],
+            },
+          ],
+        }),
+      ),
+    ).toThrow(/has no requiresUnlock/);
+
+    expect(() =>
+      loadMetaCatalog(
+        simDb,
+        metaWith({
+          foundryNodes: [
+            {
+              id: contentId('frontline_td:foundry.bad_struct'),
+              unlockId: contentId('frontline_td:unlock.aa_battery'),
+              branch: 'air_defense',
+              titleKey: 't',
+              descKey: 'd',
+              costResearch: 10,
+              prerequisites: [],
+              grantsStructureId: contentId('frontline_td:no_such_structure'),
+            },
+          ],
+        }),
+      ),
+    ).toThrow(/unknown grantsStructureId/);
+
+    expect(() =>
+      loadMetaCatalog(
+        simDb,
+        metaWith({
+          foundryNodes: [
+            {
+              id: contentId('frontline_td:foundry.mismatch_struct'),
+              unlockId: contentId('frontline_td:unlock.aa_battery'),
+              branch: 'air_defense',
+              titleKey: 't',
+              descKey: 'd',
+              costResearch: 10,
+              prerequisites: [],
+              grantsStructureId: contentId('frontline_td:cryo_tower'),
+            },
+          ],
+        }),
+      ),
+    ).toThrow(/requiresUnlock mismatch/);
+
+    expect(() =>
+      loadMetaCatalog(
+        simDb,
+        metaWith({
+          foundryNodes: [
+            {
+              id: contentId('frontline_td:foundry.bad_unit'),
+              unlockId: contentId('frontline_td:unlock.aa_battery'),
+              branch: 'air_defense',
+              titleKey: 't',
+              descKey: 'd',
+              costResearch: 10,
+              prerequisites: [],
+              grantsUnitId: contentId('frontline_td:no_such_unit'),
+            },
+          ],
+        }),
+      ),
+    ).toThrow(/unknown grantsUnitId/);
+
+    expect(() =>
+      loadMetaCatalog(
+        simDb,
+        metaWith({
+          foundryNodes: [
+            {
+              id: contentId('frontline_td:foundry.self_req'),
+              unlockId: contentId('frontline_td:unlock.aa_battery'),
+              branch: 'air_defense',
+              titleKey: 't',
+              descKey: 'd',
+              costResearch: 10,
+              prerequisites: [contentId('frontline_td:foundry.self_req')],
+            },
+          ],
+        }),
+      ),
+    ).toThrow(/cannot require itself/);
+
+    expect(() =>
+      loadMetaCatalog(
+        simDb,
+        metaWith({
+          foundryNodes: [
+            {
+              id: contentId('frontline_td:foundry.missing_prereq'),
+              unlockId: contentId('frontline_td:unlock.aa_battery'),
+              branch: 'air_defense',
+              titleKey: 't',
+              descKey: 'd',
+              costResearch: 10,
+              prerequisites: [contentId('frontline_td:foundry.does_not_exist')],
+            },
+          ],
+        }),
+      ),
+    ).toThrow(/unknown prerequisite/);
 
     expect(() =>
       loadMetaCatalog(

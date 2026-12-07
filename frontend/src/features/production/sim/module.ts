@@ -98,7 +98,7 @@ export function collectActiveProductionRates(
   const store = ctx.read(CargoStore);
   const fac = ctx.read(Faction);
   const targetFaction = toFactionId(faction);
-  for (const id of ctx.query([Producer, InWorld, CargoStore], OPERATIONAL_EXCLUDE)) {
+  for (const id of ctx.query([Producer, InWorld, CargoStore, Faction], OPERATIONAL_EXCLUDE)) {
     const eid = id as EntityId;
     if ((fac.id[id] ?? 0) !== faction || ctx.isPendingDespawn(eid)) {
       continue;
@@ -129,19 +129,23 @@ export function collectActiveProductionRates(
     if (!active) {
       continue;
     }
-    const denom = timeTicks * MILLI;
+    // production.craft resets progress to 0 on completion (discarding overflow)
+    // and completes at most 1 craft per tick, so real cadence is ceil(total / stepWork).
+    const ticksPerCraft = Math.max(1, -floorDiv(-total, stepWork));
     for (const input of recipe.inputs) {
       const idx = input.cargo;
       if (idx >= 0 && idx < consRate.length) {
         consRate[idx] =
-          (consRate[idx] ?? 0) + Math.round((input.milli * stepWork * TICKS_PER_SECOND) / denom);
+          (consRate[idx] ?? 0) +
+          floorDiv(input.milli * TICKS_PER_SECOND * 2 + ticksPerCraft, ticksPerCraft * 2);
       }
     }
     for (const output of recipe.outputs) {
       const idx = output.cargo;
       if (idx >= 0 && idx < prodRate.length) {
         prodRate[idx] =
-          (prodRate[idx] ?? 0) + Math.round((output.milli * stepWork * TICKS_PER_SECOND) / denom);
+          (prodRate[idx] ?? 0) +
+          floorDiv(output.milli * TICKS_PER_SECOND * 2 + ticksPerCraft, ticksPerCraft * 2);
       }
     }
   }
@@ -170,7 +174,10 @@ export function createProductionModule(db: ContentDb): SimModule {
           const store = ctx.read(CargoStore);
           const pos = ctx.read(Position);
           const fac = ctx.read(Faction);
-          for (const id of ctx.query([Producer, InWorld, CargoStore], OPERATIONAL_EXCLUDE)) {
+          for (const id of ctx.query(
+            [Producer, InWorld, CargoStore, Faction],
+            OPERATIONAL_EXCLUDE,
+          )) {
             if (ctx.isPendingDespawn(id as EntityId)) {
               continue;
             }

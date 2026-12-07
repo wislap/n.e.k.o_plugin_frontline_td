@@ -86,10 +86,16 @@ export const Interceptor = defineComponent('frontline_td:logistics.interceptor',
   strengthBp: 'i32',
 });
 
+// Orthogonal blackout state tag for operational entities whose non-export
+// lifeline energy slot is empty: decouples facility blackout (radar aura
+// revocation, vision cap, blackout KPI telemetry) from combat FireRate
+// PowerOutModifier.
+export const PowerOffline = defineComponent('frontline_td:logistics.power_offline', {});
+
 // Supply-state modifiers (Stage 3 mult_bp so -10000 blackout cannot be
 // diluted by additive rate_bp buffs; ADR 0067). Values come from the
 // pack logistics config (lowSpeedBp / emptySpeedBp) for MoveSpeed, while
-// empty non-export lifeline energy cuts weapon FireRate by -10000 bp.
+// empty non-export lifeline energy cuts armed entities' FireRate by -10000 bp.
 export const EnergyLowModifier = defineModifier(
   'frontline_td:logistics.energy_low',
   MoveSpeed,

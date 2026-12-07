@@ -575,15 +575,18 @@ export const structures = [
       category: 'production',
     },
     stores: [
+      // Reserve priority so power_plant ('production') always gets first claim
+      // on scarce ore and main_base refines baseline surplus for free before
+      // refineries scale mid/late-game material throughput beyond 1.0/s.
       {
         cargo: contentId('frontline_td:ore'),
         capacity: 12,
-        class: 'production',
+        class: 'reserve',
       },
       {
         cargo: contentId('frontline_td:energy'),
         capacity: 10,
-        class: 'production',
+        class: 'reserve',
       },
       {
         cargo: contentId('frontline_td:material'),

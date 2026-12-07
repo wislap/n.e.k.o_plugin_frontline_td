@@ -88,6 +88,61 @@ function isStrandedMember(
   return m.speed <= 0 && !deps.logistics.resupplyCovered(ctx, faction, m.x, m.y);
 }
 
+function partitionReachableGroups(
+  deps: SquadsDeps,
+  classGroups: readonly MoveClassGroup[],
+  goalX: number,
+  goalY: number,
+): { reachableGroups: MoveClassGroup[]; blockedGroups: MoveClassGroup[] } {
+  const reachableGroups: MoveClassGroup[] = [];
+  const blockedGroups: MoveClassGroup[] = [];
+  for (const g of classGroups) {
+    const ok = isGoalReachableWithFallback(
+      deps.terrain,
+      deps.pathing,
+      g.cls,
+      g.tier,
+      goalX,
+      goalY,
+      g.members,
+      g.c,
+    );
+    (ok ? reachableGroups : blockedGroups).push(g);
+  }
+  return { reachableGroups, blockedGroups };
+}
+
+function findBlockedRetarget(
+  ctx: SystemContext,
+  deps: SquadsDeps,
+  faction: FactionId,
+  blockedGroups: readonly MoveClassGroup[],
+): { x: number; y: number } | null {
+  for (const g of blockedGroups) {
+    const ref = pickPassableRef(deps.terrain, g.members, g.cls, g.tier, g.c);
+    let next = retargetStructure(ctx, deps, faction, g.cls, ref.x, ref.y, g.tier);
+    if (next === null && g.tier === CLEARANCE_HEAVY) {
+      const stdRef = pickPassableRef(deps.terrain, g.members, g.cls, CLEARANCE_STANDARD, g.c);
+      next = retargetStructure(ctx, deps, faction, g.cls, stdRef.x, stdRef.y, CLEARANCE_STANDARD);
+    }
+    if (next !== null) {
+      return next;
+    }
+  }
+  return null;
+}
+
+function markBlockedHandles(
+  blockedHandles: Set<number>,
+  blockedGroups: readonly MoveClassGroup[],
+): void {
+  for (const g of blockedGroups) {
+    for (const m of g.members) {
+      blockedHandles.add(m.handle);
+    }
+  }
+}
+
 // One staggered update of a single squad. Emits movement intents only.
 export function updateSquad(
   ctx: SystemContext,
@@ -211,7 +266,17 @@ export function updateSquad(
   }
 
   const wasEngaging = squad.phase === 'engaging';
-  if (tryEngageHostile(ctx, deps, squad, activeIds, activeInfos, c)) {
+  const wasReturning = squad.phase === 'returning';
+  const classGroups = groupByMoveClass(activeInfos);
+  let engageC = c;
+  if (squad.order.kind === 'advance' && squad.blocked === true && classGroups.length > 1) {
+    const pre = partitionReachableGroups(deps, classGroups, squad.order.x, squad.order.y);
+    if (pre.blockedGroups.length > 0 && pre.reachableGroups.length > 0) {
+      const reachIds = pre.reachableGroups.flatMap((g) => g.members.map((m) => m.id));
+      engageC = centroid(ctx, reachIds);
+    }
+  }
+  if (tryEngageHostile(ctx, deps, squad, activeIds, activeInfos, engageC)) {
     return;
   }
 
@@ -223,7 +288,7 @@ export function updateSquad(
   if (
     (squad.order.kind === 'advance' || squad.order.kind === 'guard') &&
     (squad.waypoints?.length ?? 0) > 0 &&
-    distance(0, 0, squad.order.x - c.x, squad.order.y - c.y) <= WAYPOINT_PASS_DIST
+    distance(0, 0, squad.order.x - engageC.x, squad.order.y - engageC.y) <= WAYPOINT_PASS_DIST
   ) {
     advanceToNextWaypoint(squad);
   }
@@ -231,36 +296,27 @@ export function updateSquad(
   const curOrder = squad.order;
   const curGoalX = curOrder.x;
   const curGoalY = curOrder.y;
+  const forceResume = wasEngaging || wasReturning;
 
   // No hostile: advance arrives → guard; guard returns to point.
   if (curOrder.kind === 'advance') {
-    if (distance(0, 0, curOrder.x - c.x, curOrder.y - c.y) <= ARRIVE_DIST) {
-      squad.order = { kind: 'guard', x: curOrder.x, y: curOrder.y, radius: 6 };
-      squad.phase = 'holding';
-      delete squad.blocked;
-      releaseGuideIfActive(ctx, squad);
-      return;
-    }
     // Re-check reachability per movement class in O(1) via component
     // connectivity so mixed air+ground squads never miss a walled-off ground
     // member just because an air member leads activeIds.
-    const classGroups = groupByMoveClass(activeInfos);
-    const reachableGroups: MoveClassGroup[] = [];
-    const blockedGroups: MoveClassGroup[] = [];
-    for (const g of classGroups) {
-      const ok = isGoalReachableWithFallback(
-        deps.terrain,
-        deps.pathing,
-        g.cls,
-        g.tier,
-        curGoalX,
-        curGoalY,
-        g.members,
-        g.c,
-      );
-      (ok ? reachableGroups : blockedGroups).push(g);
-    }
+    const { reachableGroups, blockedGroups } = partitionReachableGroups(
+      deps,
+      classGroups,
+      curGoalX,
+      curGoalY,
+    );
     if (blockedGroups.length === 0) {
+      if (distance(0, 0, curOrder.x - c.x, curOrder.y - c.y) <= ARRIVE_DIST) {
+        squad.order = { kind: 'guard', x: curOrder.x, y: curOrder.y, radius: 6 };
+        squad.phase = 'holding';
+        delete squad.blocked;
+        releaseGuideIfActive(ctx, squad);
+        return;
+      }
       squad.phase = 'moving';
       delete squad.retarget;
       delete squad.blocked;
@@ -272,38 +328,18 @@ export function updateSquad(
         c,
         curGoalX,
         curGoalY,
-        wasEngaging,
+        forceResume,
       );
       emitTransitGuide(ctx, deps, squad, activeInfos, c, curGoalX, curGoalY);
-    } else if (squad.retarget === undefined || ctx.tick - squad.retarget >= RETARGET_PERIOD) {
-      squad.retarget = ctx.tick;
+    } else {
+      const retargetDue =
+        forceResume || squad.retarget === undefined || ctx.tick - squad.retarget >= RETARGET_PERIOD;
       let next: { x: number; y: number } | null = null;
-      for (const g of blockedGroups) {
-        const ref = pickPassableRef(deps.terrain, g.members, g.cls, g.tier, g.c);
-        next = retargetStructure(
-          ctx,
-          deps,
-          squad.faction as FactionId,
-          g.cls,
-          ref.x,
-          ref.y,
-          g.tier,
-        );
-        if (next === null && g.tier === CLEARANCE_HEAVY) {
-          const stdRef = pickPassableRef(deps.terrain, g.members, g.cls, CLEARANCE_STANDARD, g.c);
-          next = retargetStructure(
-            ctx,
-            deps,
-            squad.faction as FactionId,
-            g.cls,
-            stdRef.x,
-            stdRef.y,
-            CLEARANCE_STANDARD,
-          );
-        }
-        if (next !== null) {
-          break;
-        }
+      if (retargetDue) {
+        squad.retarget = ctx.tick;
+        next = findBlockedRetarget(ctx, deps, squad.faction as FactionId, blockedGroups);
+      } else if (squad.blocked !== true && squad.lastGoal !== undefined) {
+        next = squad.lastGoal;
       }
       if (next !== null) {
         squad.phase = 'moving';
@@ -316,7 +352,7 @@ export function updateSquad(
           c,
           next.x,
           next.y,
-          wasEngaging,
+          forceResume,
         );
         emitTransitGuide(ctx, deps, squad, activeInfos, c, next.x, next.y);
       } else if (reachableGroups.length > 0) {
@@ -325,10 +361,12 @@ export function updateSquad(
           ctx,
           reachMembers.map((m) => m.id),
         );
-        for (const g of blockedGroups) {
-          for (const m of g.members) {
-            blockedHandles.add(m.handle);
-          }
+        markBlockedHandles(blockedHandles, blockedGroups);
+        if (distance(0, 0, curOrder.x - reachC.x, curOrder.y - reachC.y) <= ARRIVE_DIST) {
+          squad.order = { kind: 'guard', x: curOrder.x, y: curOrder.y, radius: 6 };
+          squad.phase = 'holding';
+          releaseGuideIfActive(ctx, squad);
+          return;
         }
         squad.phase = 'moving';
         squad.blocked = true;
@@ -340,7 +378,7 @@ export function updateSquad(
           reachC,
           curGoalX,
           curGoalY,
-          wasEngaging,
+          forceResume,
         );
         emitTransitGuide(ctx, deps, squad, reachMembers, reachC, curGoalX, curGoalY);
       } else {
@@ -349,45 +387,60 @@ export function updateSquad(
         delete squad.lastGoal;
         releaseGuideIfActive(ctx, squad);
       }
-    } else if (reachableGroups.length > 0) {
-      for (const g of blockedGroups) {
-        for (const m of g.members) {
-          blockedHandles.add(m.handle);
-        }
-      }
     }
   } else if (curOrder.kind === 'guard') {
     delete squad.blocked;
-    const far = activeIds.some(
-      (id) =>
-        distance(0, 0, (pos.x[id] ?? 0) - curOrder.x, (pos.y[id] ?? 0) - curOrder.y) >
-        curOrder.radius,
+    const { reachableGroups, blockedGroups } = partitionReachableGroups(
+      deps,
+      classGroups,
+      curOrder.x,
+      curOrder.y,
     );
-    if (far || squad.phase === 'returning' || wasEngaging) {
-      if (distance(0, 0, curOrder.x - c.x, curOrder.y - c.y) > ARRIVE_DIST) {
-        squad.phase = 'moving';
-        movedHandles = ensureSquadSlotsAndEmitMove(
-          ctx,
-          deps,
-          squad,
-          activeInfos,
-          c,
-          curOrder.x,
-          curOrder.y,
-          wasEngaging,
-        );
-        emitTransitGuide(ctx, deps, squad, activeInfos, c, curOrder.x, curOrder.y);
+    markBlockedHandles(blockedHandles, blockedGroups);
+    if (blockedGroups.length > 0 && reachableGroups.length === 0) {
+      squad.phase = 'holding';
+      releaseGuideIfActive(ctx, squad);
+    } else {
+      const guardInfos =
+        blockedGroups.length > 0 ? reachableGroups.flatMap((g) => g.members) : activeInfos;
+      const guardC =
+        blockedGroups.length > 0
+          ? centroid(
+              ctx,
+              guardInfos.map((m) => m.id),
+            )
+          : c;
+      const far = guardInfos.some(
+        (m) =>
+          distance(0, 0, (pos.x[m.id] ?? 0) - curOrder.x, (pos.y[m.id] ?? 0) - curOrder.y) >
+          curOrder.radius,
+      );
+      if (far || forceResume) {
+        if (distance(0, 0, curOrder.x - guardC.x, curOrder.y - guardC.y) > ARRIVE_DIST) {
+          squad.phase = 'moving';
+          movedHandles = ensureSquadSlotsAndEmitMove(
+            ctx,
+            deps,
+            squad,
+            guardInfos,
+            guardC,
+            curOrder.x,
+            curOrder.y,
+            forceResume,
+          );
+          emitTransitGuide(ctx, deps, squad, guardInfos, guardC, curOrder.x, curOrder.y);
+        } else {
+          squad.phase = 'holding';
+          releaseGuideIfActive(ctx, squad);
+        }
       } else {
         squad.phase = 'holding';
         releaseGuideIfActive(ctx, squad);
       }
-    } else {
-      squad.phase = 'holding';
-      releaseGuideIfActive(ctx, squad);
     }
   }
 
-  // Strays (>10 cells from the centroid, e.g. reinforcements) get
+  // Strays (>10 cells from the reachable centroid, e.g. reinforcements) get
   // a move to their persistent squad slot. Idle squads and blocked
   // advances with no resolved lastGoal have no recall target, so skip.
   if (curOrder.kind === 'idle') {
@@ -398,15 +451,28 @@ export function updateSquad(
   if (goalTarget === undefined) {
     return;
   }
+  const recallInfos =
+    blockedHandles.size > 0
+      ? activeInfos.filter((m) => !blockedHandles.has(m.handle))
+      : activeInfos;
+  if (recallInfos.length === 0) {
+    return;
+  }
+  const recallC =
+    blockedHandles.size > 0
+      ? centroid(
+          ctx,
+          recallInfos.map((m) => m.id),
+        )
+      : c;
   const slotByHandle = new Map<number, SquadSlot>();
   for (const s of squad.slots ?? []) {
     slotByHandle.set(s.handle, s);
   }
-  const hasUnassignedStray = activeInfos.some(
+  const hasUnassignedStray = recallInfos.some(
     (m) =>
       !movedHandles.has(m.handle) &&
-      !blockedHandles.has(m.handle) &&
-      distance(0, 0, m.x - c.x, m.y - c.y) > STRAY_DIST &&
+      distance(0, 0, m.x - recallC.x, m.y - recallC.y) > STRAY_DIST &&
       !slotByHandle.has(m.handle),
   );
   if (hasUnassignedStray) {
@@ -414,8 +480,8 @@ export function updateSquad(
       ctx,
       deps,
       squad,
-      activeInfos,
-      c,
+      recallInfos,
+      recallC,
       goalTarget.x,
       goalTarget.y,
     );
@@ -427,12 +493,16 @@ export function updateSquad(
       slotByHandle.set(s.handle, s);
     }
   }
-  const strays = activeInfos.filter(
-    (m) =>
-      !movedHandles.has(m.handle) &&
-      !blockedHandles.has(m.handle) &&
-      distance(0, 0, m.x - c.x, m.y - c.y) > STRAY_DIST,
-  );
+  const strays = recallInfos.filter((m) => {
+    if (movedHandles.has(m.handle)) {
+      return false;
+    }
+    const s = slotByHandle.get(m.handle);
+    if (s !== undefined && distance(m.x, m.y, s.destX, s.destY) <= ARRIVE_DIST) {
+      return false;
+    }
+    return distance(0, 0, m.x - recallC.x, m.y - recallC.y) > STRAY_DIST;
+  });
   if (strays.length > 0) {
     const strayHandles: number[] = [];
     const straySlots: { x: number; y: number }[] = [];

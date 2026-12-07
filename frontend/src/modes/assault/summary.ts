@@ -10,14 +10,10 @@ import { CombatDied } from '../../features/combat/protocol';
 import { healthFraction } from '../../features/combat/sim/index';
 import { ConstructionCompleted, RoadSegmentCompleted } from '../../features/construction/protocol';
 import { Core, Structure } from '../../features/construction/sim/index';
-import {
-  EnergyEmptyModifier,
-  PowerOutModifier,
-  type LogisticsModule,
-} from '../../features/logistics/sim/index';
+import { PowerOffline, type LogisticsModule } from '../../features/logistics/sim/index';
 import { SquadsLaunched } from '../../features/squads/protocol';
 import { UnitKind } from '../../features/units/sim/index';
-import { Faction, InWorld, SubjectTags } from '../../kernel/index';
+import { Faction, InWorld, OPERATIONAL_EXCLUDE, SubjectTags } from '../../kernel/index';
 import type { SimModule } from '../../kernel/index';
 import { MatchSummaryChannel } from '../../protocol/index';
 import type { FactionMatchSummary, MatchSummary } from '../../protocol/index';
@@ -216,15 +212,9 @@ export function createAssaultSummaryModule(
           }
 
           const facRead = ctx.read(Faction);
-          for (const id of ctx.query([Faction, InWorld, PowerOutModifier])) {
+          for (const id of ctx.query([Faction, InWorld, PowerOffline], OPERATIONAL_EXCLUDE)) {
             const eid = id as EntityId;
             if (!ctx.isPendingDespawn(eid)) {
-              ensureCounter(facRead.id[eid] ?? 0).powerOutEntityTicks += 1;
-            }
-          }
-          for (const id of ctx.query([Faction, InWorld, EnergyEmptyModifier])) {
-            const eid = id as EntityId;
-            if (!ctx.isPendingDespawn(eid) && !ctx.has(PowerOutModifier, eid)) {
               ensureCounter(facRead.id[eid] ?? 0).powerOutEntityTicks += 1;
             }
           }
@@ -267,7 +257,7 @@ export function createAssaultSummaryModule(
           unitsAlive.set(f, (unitsAlive.get(f) ?? 0) + 1);
         }
         const structuresAlive = new Map<number, number>();
-        for (const id of ctx.query([Structure, Faction, InWorld])) {
+        for (const id of ctx.query([Structure, Faction, InWorld], OPERATIONAL_EXCLUDE)) {
           const f = facRead.id[id as EntityId] ?? 0;
           structuresAlive.set(f, (structuresAlive.get(f) ?? 0) + 1);
         }
@@ -299,7 +289,7 @@ export function createAssaultSummaryModule(
             lowestCoreHpBp: lowestCore.get(f) ?? -1,
             powerOutEntityTicks: c.powerOutEntityTicks,
             interceptedCycles: c.interceptedCycles,
-            peakUnitsAlive: c.peakUnitsAlive,
+            peakUnitsAlive: Math.max(c.peakUnitsAlive, unitsAlive.get(f) ?? 0),
             stock,
             lossesByTag: toSortedRecord(c.lossesByTag),
             capturesByTag: toSortedRecord(c.capturesByTag),

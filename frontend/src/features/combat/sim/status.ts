@@ -5,8 +5,10 @@
 import type { EntityHandle, EntityId } from '../../../core/index';
 import { defineModifier } from '../../../kernel/index';
 import type { ComponentWriter, SystemContext } from '../../../kernel/index';
+import { ConsumeIntent } from '../../logistics/protocol';
+import { CargoStore } from '../../logistics/sim/index';
 import { MoveSpeed } from '../../movement/protocol';
-import { DamageTaken, STATUS_ARMOR_SHRED, STATUS_SLOW } from '../protocol';
+import { DamageTaken, STATUS_ARMOR_SHRED, STATUS_SLOW, type DamagePayload } from '../protocol';
 import { StatusTimers } from './components';
 
 export const STATUS_EXPIRE_EFFECT = 'frontline_td:combat.status_expire';
@@ -55,7 +57,7 @@ export function createResolveStatusScratch(): ResolveStatusScratch {
   };
 }
 
-export function applyHitStatus(
+function applyHitStatus(
   ctx: SystemContext,
   writers: StatusWriters,
   scratch: ResolveStatusScratch,
@@ -77,6 +79,7 @@ export function applyHitStatus(
   const prevPending = scratch.pendingTimers.get(id);
   let slowUntil = prevPending?.slowUntil ?? (hasTimers ? (timersR.slowUntil[id] ?? 0) : 0);
   let shredUntil = prevPending?.shredUntil ?? (hasTimers ? (timersR.shredUntil[id] ?? 0) : 0);
+  const prevUntil = kind === STATUS_SLOW ? slowUntil : shredUntil;
 
   if (kind === STATUS_SLOW) {
     slowUntil = Math.max(slowUntil, until);
@@ -113,7 +116,10 @@ export function applyHitStatus(
     ctx.addComponent(writers.timers, handle, { slowUntil, shredUntil });
   }
 
-  ctx.schedule(STATUS_EXPIRE_EFFECT, durationTicks, { kind }, [handle]);
+  const nextUntil = kind === STATUS_SLOW ? slowUntil : shredUntil;
+  if (nextUntil > prevUntil) {
+    ctx.schedule(STATUS_EXPIRE_EFFECT, durationTicks, { kind }, [handle]);
+  }
 }
 
 export function expireHitStatus(
@@ -149,6 +155,51 @@ export function expireHitStatus(
           scratch.removedShred.add(id);
         }
       }
+    }
+  }
+}
+
+export interface DeferredHitEffect {
+  id: EntityId;
+  handle: EntityHandle;
+  p: DamagePayload;
+}
+
+// Apply hit statuses and energy drain after all same-tick damage resolves so
+// same-tick StatusArmorShredModifier upgrades never leak across hits and targets
+// killed by a later hit never schedule zombie STATUS_EXPIRE_EFFECT entries.
+export function applyDeferredHitEffects(
+  ctx: SystemContext,
+  writers: StatusWriters,
+  scratch: ResolveStatusScratch,
+  effects: readonly DeferredHitEffect[],
+  died: ReadonlySet<number>,
+  energyCargo: number | undefined,
+): void {
+  for (const eff of effects) {
+    if (died.has(eff.id) || ctx.isPendingDespawn(eff.id)) {
+      continue;
+    }
+    if ((eff.p.statusKind ?? 0) > 0) {
+      applyHitStatus(
+        ctx,
+        writers,
+        scratch,
+        eff.id,
+        eff.handle,
+        eff.p.statusKind ?? 0,
+        eff.p.statusValueBp ?? 0,
+        eff.p.statusTicks ?? 0,
+      );
+    }
+    const drain = eff.p.energyDrainMilli ?? 0;
+    if (drain > 0 && energyCargo !== undefined && ctx.has(CargoStore, eff.id)) {
+      ctx.emit(ConsumeIntent, {
+        handle: Number(eff.handle),
+        cargo: energyCargo,
+        amount: drain,
+        source: 'combat',
+      });
     }
   }
 }

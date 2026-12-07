@@ -1,6 +1,7 @@
 // Inspector builder for combat entities (health + weapon ready/target/stock).
 import type { EntityId } from '../../../core/index';
 import type { SystemContext } from '../../../kernel/index';
+import { UnderConstruction } from '../../../kernel/index';
 import { SLOT_EXPORT, SLOT_SITE } from '../../logistics/protocol';
 import { CARGO_SLOTS, CargoStore, readLiveSlot, sget } from '../../logistics/sim/index';
 import type { CombatInspection } from '../protocol';
@@ -8,7 +9,7 @@ import { FREE_COST_CARGO, Health, Weapon } from './components';
 
 export function inspectCombatEntity(ctx: SystemContext, id: EntityId): CombatInspection | null {
   const hasHealth = ctx.has(Health, id);
-  const hasWeapon = ctx.has(Weapon, id);
+  const hasWeapon = ctx.has(Weapon, id) && !ctx.has(UnderConstruction, id);
   if (!hasHealth && !hasWeapon) {
     return null;
   }
