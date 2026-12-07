@@ -32,9 +32,16 @@ export function collectFailures(
     }
   });
   page.on('requestfailed', (request) => {
-    if (!request.url().includes(SDK_404)) {
-      failures.push(`requestfailed: ${request.url()}`);
+    const url = request.url();
+    if (url.includes(SDK_404)) {
+      return;
     }
+    // HubAvatarRig streams optional /static/vrm/* assets asynchronously after
+    // boot and intentionally aborts in-flight fetches on avatar switch or reload.
+    if (url.includes('/static/vrm/') && request.failure()?.errorText === 'net::ERR_ABORTED') {
+      return;
+    }
+    failures.push(`requestfailed: ${url}`);
   });
   page.on('response', (response) => {
     if (response.status() >= 400 && !response.url().includes(SDK_404)) {
