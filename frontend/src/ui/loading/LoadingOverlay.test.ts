@@ -33,7 +33,7 @@ describe('LoadingOverlay', () => {
     expect(html).toBe('');
   });
 
-  it('renders localized cold-boot progress bar and subsystem chips', () => {
+  it('renders localized cold-boot progress bar, subsystem chips, and modal focus isolation', () => {
     const sid = usePreloadStore.getState().beginBoot(false);
     usePreloadStore.getState().completeTask('storage', false, sid);
     usePreloadStore.getState().setTaskProgress('war_table_glb', 0.5, sid);
@@ -42,20 +42,27 @@ describe('LoadingOverlay', () => {
     expect(html).toContain('data-testid="loading-overlay"');
     expect(html).toContain('data-loading-mode="boot"');
     expect(html).toContain('data-loading-phase="loading"');
+    expect(html).toContain('role="dialog"');
+    expect(html).toContain('aria-modal="true"');
+    expect(html).toContain('aria-busy="true"');
+    expect(html).toContain('tabindex="0"');
     expect(html).toContain('role="progressbar"');
     expect(html).toContain('aria-valuenow="20"');
     expect(html).toContain('20%');
     expect(html).not.toContain('loading.');
   });
 
-  it('renders battle-deployment telemetry and exiting phase cleanly', () => {
-    const sid = usePreloadStore.getState().beginBattle(true);
-    usePreloadStore.getState().completeTask('worker_snapshot', false, sid);
+  it('renders exiting phase with non-blocking attributes and degraded chips after failsafe', () => {
+    const sid = usePreloadStore.getState().beginBoot(true);
+    usePreloadStore.getState().completeTask('storage', false, sid);
     usePreloadStore.getState().forceComplete('timeout', sid);
 
     const html = renderToStaticMarkup(createElement(LoadingOverlay));
-    expect(html).toContain('data-loading-mode="battle"');
+    expect(html).toContain('data-loading-mode="boot"');
     expect(html).toContain('data-loading-phase="exiting"');
+    expect(html).toContain('tabindex="-1"');
+    expect(html).not.toContain('aria-modal="true"');
+    expect(html).toContain('data-chip-status="degraded"');
     expect(html).toContain('aria-valuenow="100"');
     expect(html).toContain('100%');
     expect(html).not.toContain('loading.');

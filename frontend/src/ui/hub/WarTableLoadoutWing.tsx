@@ -7,7 +7,7 @@ import { useTranslation } from 'react-i18next';
 import type { WarTableMode } from '../../client/war-table-store';
 import type { ContentId } from '../../core/index';
 import { cx } from '../kit/index';
-import styles from './WarTableFocusHud.module.css';
+import styles from './WarTableLoadoutWing.module.css';
 import type { HubDoctrineGroupView, HubPackView, HubSectorView } from './types';
 
 export interface WarTableLoadoutWingProps {

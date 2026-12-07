@@ -3,7 +3,7 @@
 // forced return-to-claim CTA.
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { toFactionId, toTick, type Snapshot } from '../core/index';
+import { contentId, toFactionId, toTick, type Snapshot } from '../core/index';
 import { MatchSummaryChannel, type MatchSetup, type WorkerToMain } from '../protocol/index';
 import { createSimClient, type WorkerLike } from '../client/sim-client';
 
@@ -199,13 +199,28 @@ describe('EndScreen', () => {
       <EndScreen
         client={client}
         onRestart={() => undefined}
-        settlementSummary={{ rewardCredits: 0, offerGenerated: false, campaignCompleted: false }}
+        settlementSummary={{
+          rewardCredits: 0,
+          offerGenerated: false,
+          campaignCompleted: false,
+          kpiResults: [
+            {
+              kpiId: contentId('frontline_td:kpi.red_ridge.zero_blackout'),
+              titleKey: 'hub.kpi.red_ridge.zero_blackout.title',
+              descKey: 'hub.kpi.red_ridge.zero_blackout.desc',
+              threshold: 500,
+              actual: 800,
+              met: false,
+            },
+          ],
+        }}
       />,
     );
     expect(html).toContain('end.defeat');
     expect(html).toContain('end.waves:6');
     expect(html).not.toContain('end.return_to_hub');
     expect(html).not.toContain('data-testid="end-settlement-summary"');
+    expect(html).toContain('data-testid="end-kpi-list"');
   });
 
   it('renders forced Return to Claim Directive CTA and hides Play Again when offer is pending', () => {
@@ -267,7 +282,7 @@ describe('EndScreen', () => {
           campaignCompleted: true,
           kpiResults: [
             {
-              kpiId: 'frontline_td:kpi.red_ridge.zero_blackout' as never,
+              kpiId: contentId('frontline_td:kpi.red_ridge.zero_blackout'),
               titleKey: 'hub.kpi.red_ridge.zero_blackout.title',
               descKey: 'hub.kpi.red_ridge.zero_blackout.desc',
               threshold: 500,
@@ -275,7 +290,7 @@ describe('EndScreen', () => {
               met: true,
             },
             {
-              kpiId: 'frontline_td:kpi.red_ridge.rapid_clearance' as never,
+              kpiId: contentId('frontline_td:kpi.red_ridge.rapid_clearance'),
               titleKey: 'hub.kpi.red_ridge.rapid_clearance.title',
               descKey: 'hub.kpi.red_ridge.rapid_clearance.desc',
               threshold: 18000,

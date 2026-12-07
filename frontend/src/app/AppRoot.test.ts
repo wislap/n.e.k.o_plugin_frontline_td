@@ -46,7 +46,9 @@ const {
   countEquippedCorps,
   createFreshSlotProfile,
   createSandboxSlotProfile,
+  isGameInputBlocked,
   isMatchEndedSnapshot,
+  isMatchScreenActive,
   projectSaveSlots,
   sanitizeLoadedSlot,
 } = await import('./hub-view-model');
@@ -130,14 +132,14 @@ function makeSummarySnapshot(opts: { readonly ended: boolean; readonly winner: n
 
 function makeBridge(): MatchInputBridge {
   return {
-    getScreen: () => 'hub',
     isWebglContextLost: () => false,
-    setScreen: vi.fn(),
     setWebglContextLost: vi.fn(),
     setOnRestart: vi.fn(),
     setOnCancelPointer: vi.fn(),
+    setOnCancelDiveAutoResume: vi.fn(),
     triggerRestart: vi.fn(),
     cancelPointer: vi.fn(),
+    cancelDiveAutoResume: vi.fn(),
   };
 }
 
@@ -546,8 +548,28 @@ describe('hub-view-model & AppRoot', () => {
 
     const terrainData = buildHubTerrainData(simDb, metaCatalog, SECTOR_PROTO, null);
     expect(terrainData).not.toBeNull();
-    expect(terrainData?.positions.length).toBeGreaterThan(0);
-    expect(terrainData?.indices.length).toBeGreaterThan(0);
+    expect(terrainData?.heights.length).toBeGreaterThan(0);
+    expect(terrainData?.ramps.length).toBeGreaterThan(0);
+    expect(terrainData?.surfaces.length).toBeGreaterThan(0);
+    expect('positions' in (terrainData ?? {})).toBe(false);
+    expect('indices' in (terrainData ?? {})).toBe(false);
+
+    // Sandbox slot profile must not duplicate the starter onboarding mail (M-19).
+    const sandbox = createSandboxSlotProfile(metaCatalog, '2026-12-03T10:00:00Z');
+    const onboardingCount = sandbox.permanent.mailInbox.filter(
+      (m) => m.mailId === STARTER_MAIL_ID,
+    ).length;
+    expect(onboardingCount).toBe(1);
+
+    // Single screen truth via useHubStageStore: deploy-dive blocks battle input until landed (5A).
+    useHubStageStore.getState().beginDeployDive(SECTOR_PROTO, true, 1);
+    expect(isMatchScreenActive()).toBe(false);
+    expect(isGameInputBlocked(bridge, client)).toBe(true);
+    useHubStageStore.getState().finishDeployDive();
+    expect(isMatchScreenActive()).toBe(true);
+    expect(isGameInputBlocked(bridge, client)).toBe(false);
+    useHubStageStore.getState().enterHub(true);
+    useHubStageStore.getState().finishTitleToHub();
 
     const equippedProfile = equipDoctrine(
       profile,

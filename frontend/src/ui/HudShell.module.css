@@ -21,13 +21,14 @@
   grid-template-rows: minmax(0, 1fr);
   gap: var(--space-2);
   padding: var(--space-3);
-  animation: hudShellEnter 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: hudShellEnter 240ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
   transition:
     opacity 180ms cubic-bezier(0.22, 1, 0.36, 1),
     filter 180ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .receded {
+  animation: none;
   opacity: 0.14;
   filter: blur(1.5px) saturate(0.75);
 }

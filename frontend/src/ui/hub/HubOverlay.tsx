@@ -13,6 +13,7 @@ import {
   type HubStationId,
 } from '../../client/hub-stage-store';
 import { useOverlayStore, type HubOverlayId } from '../../client/overlay-store';
+import { usePreloadStore } from '../../client/preload-store';
 import { useWarTableStore } from '../../client/war-table-store';
 import { cx } from '../kit/index';
 import { AcademyModal } from './AcademyModal';
@@ -20,13 +21,14 @@ import { ContractsModal } from './ContractsModal';
 import { DirectiveOfferModal } from './DirectiveOfferModal';
 import { FoundryModal } from './FoundryModal';
 import styles from './HubOverlay.module.css';
-import { MailDrawer } from './MailDrawer';
 import {
   HubRecoveryBanners,
   HubSaveButton,
   HubSaveSlotModal,
   resolveAllHubLayers,
-} from './TitleOverlay';
+} from './HubShared';
+import { MailDrawer } from './MailDrawer';
+import { StationInteractPrompt } from './StationInteractPrompt';
 import { WardrobeModal } from './WardrobeModal';
 import { WarTableFocusHud } from './WarTableFocusHud';
 import type { HubScreenProps } from './types';
@@ -46,84 +48,12 @@ const STATIONS = [
   ['wardrobe', 'hub-wardrobe-btn', 'hub.station.wardrobe'],
 ] as const satisfies readonly (readonly [HubStationId, string, string])[];
 
-const INTERACT_KEYS: Readonly<Record<HubStationId, readonly [string, string]>> = {
-  'war-table': ['hub.interact.code_war_table', 'hub.interact.action_war_table'],
-  contracts: ['hub.interact.code_contracts', 'hub.interact.action_contracts'],
-  foundry: ['hub.interact.code_foundry', 'hub.interact.action_foundry'],
-  academy: ['hub.interact.code_academy', 'hub.interact.action_academy'],
-  wardrobe: ['hub.interact.code_wardrobe', 'hub.interact.action_wardrobe'],
-};
 const noopAsync = (): void => undefined;
-
-function StationInteractIcon({ station }: { readonly station: HubStationId }) {
-  if (station === 'war-table') {
-    return (
-      <svg viewBox="0 0 18 18" className={styles['interactIcon']} aria-hidden="true">
-        <circle cx="9" cy="9" r="3" fill="none" stroke="currentColor" strokeWidth="1.5" />
-        <ellipse
-          cx="9"
-          cy="9"
-          rx="7.5"
-          ry="3.2"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.2"
-          transform="rotate(-24 9 9)"
-        />
-        <circle cx="14.5" cy="6.2" r="1.3" fill="currentColor" />
-      </svg>
-    );
-  }
-  if (station === 'contracts') {
-    return (
-      <svg viewBox="0 0 18 18" className={styles['interactIcon']} aria-hidden="true">
-        <path d="M4 2.5h7.5L14 5v10.5H4V2.5z" fill="none" stroke="currentColor" strokeWidth="1.4" />
-        <path d="M6.5 8h5M6.5 11h5M6.5 13.5h3" stroke="currentColor" strokeWidth="1.3" />
-      </svg>
-    );
-  }
-  if (station === 'foundry') {
-    return (
-      <svg viewBox="0 0 18 18" className={styles['interactIcon']} aria-hidden="true">
-        <polygon
-          points="9,2 15,5.5 15,12.5 9,16 3,12.5 3,5.5"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.4"
-        />
-        <circle cx="9" cy="9" r="2.2" fill="none" stroke="currentColor" strokeWidth="1.3" />
-      </svg>
-    );
-  }
-  if (station === 'academy') {
-    return (
-      <svg viewBox="0 0 18 18" className={styles['interactIcon']} aria-hidden="true">
-        <path
-          d="M9 2.2l6 2.6v4.4c0 3.4-2.5 5.6-6 6.6-3.5-1-6-3.2-6-6.6V4.8l6-2.6z"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.4"
-        />
-        <path d="M9 6v5M6.8 8.5h4.4" stroke="currentColor" strokeWidth="1.3" />
-      </svg>
-    );
-  }
-  return (
-    <svg viewBox="0 0 18 18" className={styles['interactIcon']} aria-hidden="true">
-      <circle cx="9" cy="5.5" r="2.5" fill="none" stroke="currentColor" strokeWidth="1.4" />
-      <path
-        d="M4 15.5c.6-2.8 2.4-4.2 5-4.2s4.4 1.4 5 4.2"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.4"
-      />
-    </svg>
-  );
-}
 
 export function HubOverlay(props: HubOverlayProps) {
   const { t } = useTranslation();
   const stack = useOverlayStore((s) => s.stack);
+  const loadingActive = usePreloadStore((s) => s.phase === 'loading' && s.overlayVisible);
   const activeStation = useHubStageStore((s) => s.activeStation);
   const nearbyStation = useHubStageStore((s) => s.nearbyStation);
   const avatarPref = useHubStageStore((s) => s.avatarPref);
@@ -135,15 +65,29 @@ export function HubOverlay(props: HubOverlayProps) {
   const confirmAbandon = confirmSaveId !== null && confirmSaveId === activeSaveKey;
   const L = resolveAllHubLayers(stack);
   const anyOverlayOpen = stack.length > 0 || props.pendingOffer !== null;
-  const openSave = (): void => {
-    openOverlay('hub-save-manager');
-  };
+  const shellInert = anyOverlayOpen || loadingActive;
+
   useStationOverlaySync(
     activeStation,
     L.foundry.open || L.academy.open || L.contracts.open || L.wardrobe.open,
     L.wardrobe.open,
     stack.length,
   );
+
+  const openOverlay = (id: HubOverlayId): void => {
+    if (id === 'hub-save-manager') setConfirmSaveId(null);
+    useOverlayStore.getState().openHubOverlay(id, { dismissible: true });
+  };
+  const closeOverlay = (id: HubOverlayId): void => {
+    useOverlayStore.getState().closeHubOverlay(id);
+    const curStation = useHubStageStore.getState().activeStation;
+    if (curStation !== null && stationOverlayId(curStation) === id) {
+      useHubStageStore.getState().setActiveStation(null);
+    }
+  };
+  const openSave = (): void => {
+    openOverlay('hub-save-manager');
+  };
 
   const isReadOnly =
     props.readOnlyReason === 'future_version' || props.readOnlyReason === 'corrupted';
@@ -160,10 +104,19 @@ export function HubOverlay(props: HubOverlayProps) {
   const closeContracts = (): void => {
     closeOverlay('hub-contracts');
   };
-  const selectedIdRef = useRef(selectedSector?.scenarioId ?? null);
+  const selectedScenarioId = selectedSector?.scenarioId ?? null;
+  const selectedIdRef = useRef(selectedScenarioId);
   useEffect(() => {
-    selectedIdRef.current = selectedSector?.scenarioId ?? null;
-  });
+    selectedIdRef.current = selectedScenarioId;
+  }, [selectedScenarioId]);
+
+  useEffect(() => {
+    if (!confirmAbandon || anyOverlayOpen) return;
+    return useOverlayStore.getState().registerEscapeInterceptor(() => {
+      setConfirmSaveId(null);
+      return true;
+    });
+  }, [anyOverlayOpen, confirmAbandon]);
 
   useEffect(() => {
     if (activeStation === 'war-table') {
@@ -182,17 +135,6 @@ export function HubOverlay(props: HubOverlayProps) {
     };
   }, [props.onDeploy, props.onSelectSector, props.onStartProjectById]);
 
-  const openOverlay = (id: HubOverlayId): void => {
-    if (id === 'hub-save-manager') setConfirmSaveId(null);
-    useOverlayStore.getState().openHubOverlay(id, { dismissible: true });
-  };
-  const closeOverlay = (id: HubOverlayId): void => {
-    useOverlayStore.getState().closeHubOverlay(id);
-    const curStation = useHubStageStore.getState().activeStation;
-    if (curStation !== null && stationOverlayId(curStation) === id) {
-      useHubStageStore.getState().setActiveStation(null);
-    }
-  };
   const activateStation = (station: HubStationId): void => {
     const stage = useHubStageStore.getState();
     stage.requestTeleport(station);
@@ -207,8 +149,7 @@ export function HubOverlay(props: HubOverlayProps) {
   };
 
   const proj = props.activeProject;
-  const promptStation = !anyOverlayOpen && activeStation === null ? nearbyStation : null;
-  const promptKeys = promptStation !== null ? INTERACT_KEYS[promptStation] : null;
+  const promptStation = !shellInert && activeStation === null ? nearbyStation : null;
   const onSelectBuiltin = (builtinId: 'sensei' | 'sister'): void => {
     if (props.onSelectBuiltinVrm !== undefined) {
       props.onSelectBuiltinVrm(builtinId);
@@ -224,8 +165,8 @@ export function HubOverlay(props: HubOverlayProps) {
       <div
         className={c['shell']}
         data-testid="hub-screen"
-        inert={anyOverlayOpen}
-        aria-hidden={anyOverlayOpen || undefined}
+        inert={shellInert}
+        aria-hidden={shellInert || undefined}
       >
         {activeStation === 'war-table' ? (
           <WarTableFocusHud
@@ -396,45 +337,11 @@ export function HubOverlay(props: HubOverlayProps) {
               incompatibleSaveWarning={props.incompatibleSaveWarning}
               storageError={props.storageError}
               onOpenRecovery={openSave}
-              classes={c}
+              stackClassName={c['bannerStack']}
             />
 
-            {promptStation !== null && promptKeys !== null && (
-              <button
-                type="button"
-                data-testid="hub-interact-prompt"
-                className={c['interactPrompt']}
-                onClick={() => {
-                  activateStation(promptStation);
-                }}
-              >
-                <span className={c['interactKeyWrap']} aria-hidden="true">
-                  <span className={c['interactKeyHalo']} />
-                  <span className={c['interactKeyDiamond']}>
-                    <span className={c['interactKeyGlyph']}>{t('hub.interact.key_glyph')}</span>
-                  </span>
-                </span>
-                <span className={c['interactRibbon']}>
-                  <span className={c['interactBar']} aria-hidden="true" />
-                  <StationInteractIcon station={promptStation} />
-                  <span className={c['interactTextCol']}>
-                    <span className={c['interactCode']} aria-hidden="true">
-                      {t(promptKeys[0] as never)}
-                    </span>
-                    <span className={c['interactLabel']}>{t(promptKeys[1] as never)}</span>
-                  </span>
-                  <svg viewBox="0 0 16 14" className={c['interactChevrons']} aria-hidden="true">
-                    <path
-                      d="M2 2l4.5 5L2 12M8.5 2L13 7l-4.5 5"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="1.8"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    />
-                  </svg>
-                </span>
-              </button>
+            {promptStation !== null && (
+              <StationInteractPrompt station={promptStation} onActivate={activateStation} />
             )}
 
             <div className={c['bottomDock']}>

@@ -17,7 +17,7 @@ import {
   SettingsHeader,
   type SegmentedOption,
 } from './MenuControls';
-import styles from './SystemMenu.module.css';
+import styles from './MenuControls.module.css';
 
 const DPR_SCALE_LABELS = {
   half: '1.5×',

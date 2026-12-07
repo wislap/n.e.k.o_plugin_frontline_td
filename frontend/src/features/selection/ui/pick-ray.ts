@@ -62,6 +62,7 @@ export function pickSubjectByRay(
 
     let bestT = Infinity;
     let bestIsUnit = false;
+    let bestIsAirUnit = false;
     let bestIsOwnUnit = false;
     let bestPick: PickResult | null = null;
     const airHoverY = airHoverOffset(info2d);
@@ -71,7 +72,8 @@ export function pickSubjectByRay(
       const unitDef = kindIdx !== undefined ? db.units.byIndex(kindIdx) : undefined;
       const uRadius = unitDef?.radius ?? 0.35;
       const scale = unitDef?.visual.scale ?? 1;
-      const hoverY = isAirUnitDef(db, unitDef) ? airHoverY : 0;
+      const isAir = isAirUnitDef(db, unitDef);
+      const hoverY = isAir ? airHoverY : 0;
       const baseY =
         surfaceHeightAt(heights, mapDims.width, mapDims.height, u.x, u.y, heightStep, ramps) +
         hoverY;
@@ -90,6 +92,7 @@ export function pickSubjectByRay(
       if (t + 1e-6 < bestT || (Math.abs(t - bestT) <= 1e-6 && isOwn && !bestIsOwnUnit)) {
         bestT = t;
         bestIsUnit = true;
+        bestIsAirUnit = isAir;
         bestIsOwnUnit = isOwn;
         bestPick = isOwn
           ? { ownHandle: handle, subject: { kind: 'own_unit', handle } }
@@ -97,8 +100,13 @@ export function pickSubjectByRay(
       }
     }
 
+    // In 2D tactical view (info2d > 0.3), airHoverOffset compresses below tall
+    // structure roofs (0.39 vs 1.2-1.9); never let structure roofs occlude an
+    // air unit flying over them under an orthographic top-down pick ray.
+    const airWinsOverRoof = bestIsAirUnit && info2d > 0.3;
+
     const structures = readChannel(snapshot, StructuresChannel);
-    if (structures !== null) {
+    if (structures !== null && !airWinsOverRoof) {
       for (let i = 0; i < structures.handles.length; i++) {
         const kindIdx = structures.kind[i] ?? 0;
         const kind = db.structures.byIndex(kindIdx);
@@ -158,7 +166,7 @@ export function pickSubjectByRay(
       }
     }
 
-    if (pausedPlacements !== undefined) {
+    if (pausedPlacements !== undefined && !airWinsOverRoof) {
       for (const p of pausedPlacements) {
         if (p.flushed) {
           continue;

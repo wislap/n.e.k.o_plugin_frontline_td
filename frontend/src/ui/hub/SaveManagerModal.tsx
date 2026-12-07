@@ -10,15 +10,15 @@ import {
   type SyntheticEvent,
 } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useOverlayStore } from '../../client/overlay-store';
+import { isOverlayTopMost, useOverlayStore } from '../../client/overlay-store';
 import type { BackupRecord } from '../../host/storage';
-import { IconClose } from '../icons';
 import { ActionButton, cx } from '../kit/index';
-import { useModalFocusTrap } from '../use-modal-focus-trap';
+import { HubModalShell } from './HubModalShell';
 import styles from './SaveManagerModal.module.css';
 import type { SaveManagerModalProps } from './types';
 
 const MAX_DISPLAY_NAME_LEN = 40;
+const MODAL_TEST_ID = 'hub-save-manager-modal';
 type SaveErrorKey = 'hub.save.error_empty_name' | 'hub.save.error_long_name';
 
 type ActiveSlotAction =
@@ -45,7 +45,6 @@ function isIme(e: KeyboardEvent<HTMLInputElement>): boolean {
 
 export function SaveManagerModal(props: SaveManagerModalProps) {
   const { t } = useTranslation();
-  const dialogRef = useRef<HTMLDivElement>(null);
   const renameInputRef = useRef<HTMLInputElement>(null);
   const mountedRef = useRef(true);
   const [newName, setNewName] = useState('');
@@ -61,14 +60,9 @@ export function SaveManagerModal(props: SaveManagerModalProps) {
   const [busy, setBusy] = useState(false);
 
   const stack = useOverlayStore((s) => s.stack);
-  const stackIdx = stack.findIndex((e) => e.id === 'hub-save-manager');
-  const zIndex = props.zIndex ?? (stackIdx >= 0 ? 1000 + stackIdx * 10 : 1000);
+  const inStack = stack.some((e) => e.id === 'hub-save-manager');
   const isTopMost =
-    props.isTopMost ??
-    (stackIdx >= 0 ? stack[stack.length - 1]?.id === 'hub-save-manager' : stack.length === 0);
-  const isInert = props.inert ?? !isTopMost;
-
-  useModalFocusTrap({ containerRef: dialogRef, active: true, isTopMost });
+    props.isTopMost ?? (inStack ? isOverlayTopMost(stack, 'hub-save-manager') : stack.length === 0);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -137,15 +131,17 @@ export function SaveManagerModal(props: SaveManagerModalProps) {
     try {
       const err = await fn();
       if (err !== null) {
-        setActionError(err);
+        if (mountedRef.current) setActionError(err);
         return false;
       }
       return true;
     } catch (err: unknown) {
-      setActionError(err instanceof Error ? err.message : String(err));
+      if (mountedRef.current) {
+        setActionError(err instanceof Error ? err.message : String(err));
+      }
       return false;
     } finally {
-      setBusy(false);
+      if (mountedRef.current) setBusy(false);
     }
   };
 
@@ -164,7 +160,7 @@ export function SaveManagerModal(props: SaveManagerModalProps) {
     }
     setErr(null);
     void runAction(() => action(trimmed)).then((ok) => {
-      if (ok) onSuccess();
+      if (ok && mountedRef.current) onSuccess();
     });
   };
 
@@ -309,264 +305,245 @@ export function SaveManagerModal(props: SaveManagerModalProps) {
     props.storageBackend === 'noop' ? 'hub.save.noop_badge' : 'hub.save.ephemeral_badge';
 
   return (
-    <div
-      className={styles['backdrop']}
-      style={{ zIndex }}
-      inert={isInert}
-      aria-hidden={isInert || undefined}
-      role="dialog"
-      aria-modal="true"
-      aria-label={t('hub.save.manager_title')}
-      data-testid="hub-save-manager-modal"
-      onClick={(e) => {
-        if (isTopMost && e.target === e.currentTarget) props.onClose();
-      }}
+    <HubModalShell
+      overlayId="hub-save-manager"
+      size="md"
+      ariaLabel={t('hub.save.manager_title')}
+      data-testid={MODAL_TEST_ID}
+      title={t('hub.save.manager_title')}
+      headerMeta={
+        props.isEphemeralBackend ? (
+          <span className={styles['noopBadge']}>{t(backendBadgeKey)}</span>
+        ) : null
+      }
+      closeLabel={t('hub.save.close')}
+      onClose={props.onClose}
+      zIndex={props.zIndex}
+      isTopMost={props.isTopMost}
+      inert={props.inert}
     >
-      <div ref={dialogRef} className={styles['dialog']}>
-        <header className={styles['header']}>
-          <div className={styles['titleGroup']}>
-            <h2 className={styles['title']}>{t('hub.save.manager_title')}</h2>
-            {props.isEphemeralBackend && (
-              <span className={styles['noopBadge']}>{t(backendBadgeKey)}</span>
-            )}
-          </div>
-          <ActionButton
-            variant="ghost"
-            size="sm"
-            onClick={props.onClose}
-            title={t('hub.save.close')}
-          >
-            <IconClose size={14} />
-          </ActionButton>
-        </header>
-
-        <form className={styles['createForm']} onSubmit={handleCreate}>
-          <input
-            type="text"
-            className={styles['input']}
-            value={newName}
-            maxLength={MAX_DISPLAY_NAME_LEN + 8}
-            placeholder={t('hub.save.new_placeholder')}
-            aria-label={t('hub.save.new_placeholder')}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && isIme(e)) e.preventDefault();
-            }}
-            onChange={(e) => {
-              setNewName(e.target.value);
-              if (formErrorKey !== null) setFormErrorKey(null);
-            }}
-          />
-          <ActionButton type="submit" variant="primary" size="md" disabled={busy}>
-            {t('hub.save.create_btn')}
-          </ActionButton>
-          <button
-            type="button"
-            className={styles['sandboxBtn']}
-            data-testid="create-sandbox-save-btn"
-            disabled={busy}
-            onClick={handleCreateSandbox}
-          >
-            {t('hub.save.create_sandbox_btn')}
-          </button>
-          {formErrorKey !== null && (
-            <p className={styles['errorText']} role="alert">
-              {t(formErrorKey)}
-            </p>
-          )}
-        </form>
-
-        {displayedError !== null && displayedError.length > 0 && (
-          <div
-            className={styles['storageErrorAlert']}
-            role="alert"
-            data-testid="save-storage-error"
-          >
-            {t(displayedError, { defaultValue: displayedError })}
-          </div>
+      <form className={styles['createForm']} onSubmit={handleCreate}>
+        <input
+          type="text"
+          className={styles['input']}
+          value={newName}
+          maxLength={MAX_DISPLAY_NAME_LEN + 8}
+          placeholder={t('hub.save.new_placeholder')}
+          aria-label={t('hub.save.new_placeholder')}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && isIme(e)) e.preventDefault();
+          }}
+          onChange={(e) => {
+            setNewName(e.target.value);
+            if (formErrorKey !== null) setFormErrorKey(null);
+          }}
+        />
+        <ActionButton type="submit" variant="primary" size="md" disabled={busy}>
+          {t('hub.save.create_btn')}
+        </ActionButton>
+        <button
+          type="button"
+          className={styles['sandboxBtn']}
+          data-testid="create-sandbox-save-btn"
+          disabled={busy}
+          onClick={handleCreateSandbox}
+        >
+          {t('hub.save.create_sandbox_btn')}
+        </button>
+        {formErrorKey !== null && (
+          <p className={styles['errorText']} role="alert">
+            {t(formErrorKey)}
+          </p>
         )}
+      </form>
 
-        <div className={styles['body']}>
-          {props.saves.length === 0 ? (
-            <p className={styles['empty']}>{t('hub.save.empty_slots')}</p>
-          ) : (
-            props.saves.map(({ meta, backupCount, corrupted }) => {
-              const isActive = meta.saveId === props.activeSaveId;
-              const isCorrupted = corrupted || (isActive && props.readOnlyReason === 'corrupted');
-              const isSlotReadOnly =
-                isCorrupted || meta.schemaVersion > 1 || (isActive && activeReadOnly);
-              const isExpanded = expandedSaveId === meta.saveId;
-              const backupsEntry = props.backupsBySaveId[meta.saveId];
-              const knownBackupCount = Math.max(backupCount, backupsEntry?.length ?? 0);
-              const isRenaming =
-                activeAction.kind === 'rename' && activeAction.saveId === meta.saveId;
-              const isDeleting =
-                activeAction.kind === 'delete' && activeAction.saveId === meta.saveId;
+      {displayedError !== null && displayedError.length > 0 && (
+        <div className={styles['storageErrorAlert']} role="alert" data-testid="save-storage-error">
+          {t(displayedError, { defaultValue: displayedError })}
+        </div>
+      )}
 
-              return (
-                <article
-                  key={meta.saveId}
-                  data-save-corrupted={isCorrupted ? 'true' : undefined}
-                  className={cx(
-                    styles['slotCard'],
-                    isActive && styles['slotCardActive'],
-                    isCorrupted && styles['slotCardCorrupted'],
-                  )}
-                >
-                  <div className={styles['slotTop']}>
-                    <div className={styles['slotMeta']}>
-                      <div className={styles['slotTitleRow']}>
-                        <span className={styles['slotName']}>{meta.displayName}</span>
-                        {isActive && (
-                          <span className={styles['activeTag']}>{t('hub.save.active_badge')}</span>
-                        )}
-                        {isCorrupted && (
-                          <span className={styles['corruptedTag']}>
-                            {t('hub.save.corrupted_badge', { defaultValue: 'Corrupted' })}
-                          </span>
-                        )}
-                        {isSlotReadOnly && (
-                          <span className={styles['readonlyTag']}>
-                            {t('hub.save.readonly_badge')}
-                          </span>
-                        )}
-                      </div>
-                      <span className={styles['slotSub']}>
-                        {t('hub.save.slot_summary', {
-                          id: meta.saveId,
-                          rev: meta.revision,
-                          wins: meta.summary.matchesWon,
-                          conquered: meta.summary.conqueredCount,
-                        })}
-                      </span>
-                    </div>
+      <div className={styles['body']}>
+        {props.saves.length === 0 ? (
+          <p className={styles['empty']}>{t('hub.save.empty_slots')}</p>
+        ) : (
+          props.saves.map(({ meta, backupCount, corrupted }) => {
+            const isActive = meta.saveId === props.activeSaveId;
+            const isCorrupted = corrupted || (isActive && props.readOnlyReason === 'corrupted');
+            const isSlotReadOnly =
+              isCorrupted || meta.schemaVersion > 1 || (isActive && activeReadOnly);
+            const isExpanded = expandedSaveId === meta.saveId;
+            const backupsEntry = props.backupsBySaveId[meta.saveId];
+            const knownBackupCount = Math.max(backupCount, backupsEntry?.length ?? 0);
+            const isRenaming =
+              activeAction.kind === 'rename' && activeAction.saveId === meta.saveId;
+            const isDeleting =
+              activeAction.kind === 'delete' && activeAction.saveId === meta.saveId;
 
-                    <div className={styles['slotActions']}>
-                      {!isActive && (
-                        <ActionButton
-                          variant="primary"
-                          size="sm"
-                          disabled={busy}
-                          onClick={act(() => props.onSwitchSave(meta.saveId))}
-                        >
-                          {t('hub.save.switch_btn')}
-                        </ActionButton>
+            return (
+              <article
+                key={meta.saveId}
+                data-save-corrupted={isCorrupted ? 'true' : undefined}
+                className={cx(
+                  styles['slotCard'],
+                  isActive && styles['slotCardActive'],
+                  isCorrupted && styles['slotCardCorrupted'],
+                )}
+              >
+                <div className={styles['slotTop']}>
+                  <div className={styles['slotMeta']}>
+                    <div className={styles['slotTitleRow']}>
+                      <span className={styles['slotName']}>{meta.displayName}</span>
+                      {isActive && (
+                        <span className={styles['activeTag']}>{t('hub.save.active_badge')}</span>
                       )}
-                      <ActionButton
-                        variant="default"
-                        size="sm"
-                        disabled={busy || isSlotReadOnly}
-                        onClick={startRename(meta.saveId, meta.displayName)}
-                      >
-                        {t('hub.save.rename_btn')}
-                      </ActionButton>
-                      <ActionButton
-                        variant="default"
-                        size="sm"
-                        disabled={busy || isSlotReadOnly}
-                        onClick={act(() => props.onCreateBackup(meta.saveId))}
-                      >
-                        {t('hub.save.backup_now_btn')}
-                      </ActionButton>
-                      <ActionButton
-                        variant="ghost"
-                        size="sm"
-                        aria-pressed={isExpanded}
-                        onClick={() => {
-                          toggleBackups(meta.saveId);
-                        }}
-                      >
-                        {t('hub.save.backups_toggle', {
-                          count: knownBackupCount,
-                        })}
-                      </ActionButton>
-                      <ActionButton
-                        variant="danger"
-                        size="sm"
-                        disabled={busy || (props.saves.length <= 1 && !isCorrupted)}
-                        onClick={() => {
-                          setActiveAction({ kind: 'delete', saveId: meta.saveId });
-                        }}
-                      >
-                        {t('hub.save.delete_btn')}
-                      </ActionButton>
+                      {isCorrupted && (
+                        <span className={styles['corruptedTag']}>
+                          {t('hub.save.corrupted_badge', { defaultValue: 'Corrupted' })}
+                        </span>
+                      )}
+                      {isSlotReadOnly && (
+                        <span className={styles['readonlyTag']}>
+                          {t('hub.save.readonly_badge')}
+                        </span>
+                      )}
                     </div>
+                    <span className={styles['slotSub']}>
+                      {t('hub.save.slot_summary', {
+                        id: meta.saveId,
+                        rev: meta.revision,
+                        wins: meta.summary.matchesWon,
+                        conquered: meta.summary.conqueredCount,
+                      })}
+                    </span>
                   </div>
 
-                  {isRenaming && (
-                    <div className={styles['renameRow']}>
-                      <input
-                        ref={renameInputRef}
-                        type="text"
-                        className={styles['input']}
-                        value={activeAction.draft}
-                        maxLength={MAX_DISPLAY_NAME_LEN + 8}
-                        aria-label={t('hub.save.rename_input_aria')}
-                        onKeyDown={(e) => {
-                          if (!isIme(e) && e.key === 'Enter') {
-                            e.preventDefault();
-                            handleRenameSubmit(meta.saveId);
-                          }
-                        }}
-                        onChange={(e) => {
-                          const nextDraft = e.target.value;
-                          setActiveAction((prev) =>
-                            prev.kind === 'rename' && prev.saveId === meta.saveId
-                              ? { ...prev, draft: nextDraft, errorKey: null }
-                              : prev,
-                          );
-                        }}
-                      />
+                  <div className={styles['slotActions']}>
+                    {!isActive && (
                       <ActionButton
                         variant="primary"
                         size="sm"
                         disabled={busy}
-                        onClick={() => {
-                          handleRenameSubmit(meta.saveId);
-                        }}
+                        onClick={act(() => props.onSwitchSave(meta.saveId))}
                       >
-                        {t('hub.save.save_name_btn')}
+                        {t('hub.save.switch_btn')}
                       </ActionButton>
+                    )}
+                    <ActionButton
+                      variant="default"
+                      size="sm"
+                      disabled={busy || isSlotReadOnly}
+                      onClick={startRename(meta.saveId, meta.displayName)}
+                    >
+                      {t('hub.save.rename_btn')}
+                    </ActionButton>
+                    <ActionButton
+                      variant="default"
+                      size="sm"
+                      disabled={busy || isSlotReadOnly}
+                      onClick={act(() => props.onCreateBackup(meta.saveId))}
+                    >
+                      {t('hub.save.backup_now_btn')}
+                    </ActionButton>
+                    <ActionButton
+                      variant="ghost"
+                      size="sm"
+                      aria-pressed={isExpanded}
+                      onClick={() => {
+                        toggleBackups(meta.saveId);
+                      }}
+                    >
+                      {t('hub.save.backups_toggle', {
+                        count: knownBackupCount,
+                      })}
+                    </ActionButton>
+                    <ActionButton
+                      variant="danger"
+                      size="sm"
+                      disabled={busy || (props.saves.length <= 1 && !isCorrupted)}
+                      onClick={() => {
+                        setActiveAction({ kind: 'delete', saveId: meta.saveId });
+                      }}
+                    >
+                      {t('hub.save.delete_btn')}
+                    </ActionButton>
+                  </div>
+                </div>
+
+                {isRenaming && (
+                  <div className={styles['renameRow']}>
+                    <input
+                      ref={renameInputRef}
+                      type="text"
+                      className={styles['input']}
+                      value={activeAction.draft}
+                      maxLength={MAX_DISPLAY_NAME_LEN + 8}
+                      aria-label={t('hub.save.rename_input_aria')}
+                      onKeyDown={(e) => {
+                        if (!isIme(e) && e.key === 'Enter') {
+                          e.preventDefault();
+                          handleRenameSubmit(meta.saveId);
+                        }
+                      }}
+                      onChange={(e) => {
+                        const nextDraft = e.target.value;
+                        setActiveAction((prev) =>
+                          prev.kind === 'rename' && prev.saveId === meta.saveId
+                            ? { ...prev, draft: nextDraft, errorKey: null }
+                            : prev,
+                        );
+                      }}
+                    />
+                    <ActionButton
+                      variant="primary"
+                      size="sm"
+                      disabled={busy}
+                      onClick={() => {
+                        handleRenameSubmit(meta.saveId);
+                      }}
+                    >
+                      {t('hub.save.save_name_btn')}
+                    </ActionButton>
+                    <ActionButton variant="ghost" size="sm" onClick={clearActiveAction}>
+                      {t('menu.cancel')}
+                    </ActionButton>
+                    {activeAction.errorKey !== null && (
+                      <p className={styles['errorText']} role="alert">
+                        {t(activeAction.errorKey)}
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {isDeleting && (
+                  <div className={styles['inlineConfirm']} role="alert">
+                    <span>{t('hub.save.delete_confirm', { name: meta.displayName })}</span>
+                    <div className={styles['inlineBtns']}>
                       <ActionButton variant="ghost" size="sm" onClick={clearActiveAction}>
                         {t('menu.cancel')}
                       </ActionButton>
-                      {activeAction.errorKey !== null && (
-                        <p className={styles['errorText']} role="alert">
-                          {t(activeAction.errorKey)}
-                        </p>
-                      )}
+                      <ActionButton
+                        variant="danger"
+                        size="sm"
+                        disabled={busy}
+                        onClick={confirmDelete(meta.saveId)}
+                      >
+                        {t('hub.save.delete_confirm_btn')}
+                      </ActionButton>
                     </div>
-                  )}
+                  </div>
+                )}
 
-                  {isDeleting && (
-                    <div className={styles['inlineConfirm']} role="alert">
-                      <span>{t('hub.save.delete_confirm', { name: meta.displayName })}</span>
-                      <div className={styles['inlineBtns']}>
-                        <ActionButton variant="ghost" size="sm" onClick={clearActiveAction}>
-                          {t('menu.cancel')}
-                        </ActionButton>
-                        <ActionButton
-                          variant="danger"
-                          size="sm"
-                          disabled={busy}
-                          onClick={confirmDelete(meta.saveId)}
-                        >
-                          {t('hub.save.delete_confirm_btn')}
-                        </ActionButton>
-                      </div>
-                    </div>
-                  )}
-
-                  {isExpanded && (
-                    <div className={styles['backupsPanel']}>
-                      {renderBackups(meta.saveId, backupsEntry)}
-                    </div>
-                  )}
-                </article>
-              );
-            })
-          )}
-        </div>
+                {isExpanded && (
+                  <div className={styles['backupsPanel']}>
+                    {renderBackups(meta.saveId, backupsEntry)}
+                  </div>
+                )}
+              </article>
+            );
+          })
+        )}
       </div>
-    </div>
+    </HubModalShell>
   );
 }

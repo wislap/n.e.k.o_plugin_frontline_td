@@ -1,8 +1,9 @@
 // War Table Focus HUD (Plan A: Left Mission Tree · Center 3D War Table ·
 // Right Two-Level Loadout Slots · Bottom Fixed-Cardinality Action Bar).
 // Briefings/KPIs/logistics live strictly on the 3D curved holo-screens.
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useOverlayStore } from '../../client/overlay-store';
 import {
   subscribeWarTableScreenAnchors,
   useWarTableStore,
@@ -70,23 +71,34 @@ export function WarTableFocusHud(props: WarTableFocusHudProps) {
   const hoveredPoiId = useWarTableStore((s) => s.hoveredPoiId);
   const intel = useWarTableStore((s) => s.intel);
 
+  const [confirmContractId, setConfirmContractId] = useState<ContentId | null>(null);
   const calloutRefs = useRef(new Map<string, HTMLDivElement>());
 
   useEffect(() => {
     return subscribeWarTableScreenAnchors((snap) => {
+      const seen = new Set<string>();
       for (const a of snap.callouts) {
         const el = calloutRefs.current.get(a.id);
         if (el === undefined) continue;
+        seen.add(a.id);
         if (!a.visible) {
           el.style.opacity = '0';
+          el.style.visibility = 'hidden';
           continue;
         }
         const depthFade = Math.max(0.55, Math.min(1, 1.48 - (a.depth - 2.0) * 0.22));
         el.style.opacity = depthFade.toFixed(2);
+        el.style.visibility = 'visible';
         el.style.transform = `translate3d(${Math.round(a.x)}px, ${Math.round(a.y)}px, 0) translate(-50%, -100%)`;
       }
+      for (const [id, el] of calloutRefs.current.entries()) {
+        if (!seen.has(id)) {
+          el.style.opacity = '0';
+          el.style.visibility = 'hidden';
+        }
+      }
     });
-  }, []);
+  }, [mode]);
 
   const translate = t as unknown as (
     key: string,
@@ -110,6 +122,22 @@ export function WarTableFocusHud(props: WarTableFocusHudProps) {
     (activePlanet === null ||
       activePlanet.status === 'available' ||
       activePlanet.status === 'conquered');
+  const hasIncompleteActive = props.activeProject !== null && !props.activeProject.completed;
+  const switchTargetContractId =
+    activePlanet?.status === 'other_contract' ? activePlanet.contractId : null;
+  const awaitingSwitchConfirm =
+    mode === 'galaxy' &&
+    hasIncompleteActive &&
+    switchTargetContractId !== null &&
+    confirmContractId === switchTargetContractId;
+
+  useEffect(() => {
+    if (!awaitingSwitchConfirm) return;
+    return useOverlayStore.getState().registerEscapeInterceptor(() => {
+      setConfirmContractId(null);
+      return true;
+    });
+  }, [awaitingSwitchConfirm]);
 
   const handleSelectPlanet = (planet: WarTablePlanetIntel): void => {
     const alreadySelected = selectedPlanetId === planet.scenarioId;
@@ -344,21 +372,57 @@ export function WarTableFocusHud(props: WarTableFocusHudProps) {
       {/* Bottom Centered Fixed-Cardinality Action Bar */}
       <footer className={styles['bottomBar']}>
         {mode === 'galaxy' ? (
-          activePlanet?.status === 'other_contract' && activePlanet.contractId !== null ? (
-            props.onSelectProjectById !== undefined && (
+          switchTargetContractId !== null ? (
+            props.onSelectProjectById !== undefined &&
+            (awaitingSwitchConfirm ? (
+              <div
+                className={styles['confirmSwitchBar']}
+                role="alert"
+                data-testid="wt-switch-contract-confirm"
+              >
+                <span className={styles['confirmSwitchText']}>
+                  {t('hub.contracts.confirm_switch')}
+                </span>
+                <button
+                  type="button"
+                  data-testid="wt-cancel-switch-btn"
+                  className={styles['secondaryActionBtn']}
+                  onClick={() => {
+                    setConfirmContractId(null);
+                  }}
+                >
+                  {t('menu.cancel')}
+                </button>
+                <button
+                  type="button"
+                  data-testid="wt-confirm-switch-btn"
+                  className={styles['confirmDangerBtn']}
+                  disabled={props.isReadOnly}
+                  onClick={() => {
+                    setConfirmContractId(null);
+                    props.onSelectProjectById?.(switchTargetContractId);
+                  }}
+                >
+                  {t('hub.contracts.confirm_switch_btn')}
+                </button>
+              </div>
+            ) : (
               <button
                 type="button"
+                data-testid="wt-switch-contract-btn"
                 className={styles['amberActionBtn']}
                 disabled={props.isReadOnly}
                 onClick={() => {
-                  if (activePlanet.contractId !== null) {
-                    props.onSelectProjectById?.(activePlanet.contractId);
+                  if (hasIncompleteActive) {
+                    setConfirmContractId(switchTargetContractId);
+                    return;
                   }
+                  props.onSelectProjectById?.(switchTargetContractId);
                 }}
               >
                 {t('hub.wartable.switch_contract_cta')}
               </button>
-            )
+            ))
           ) : activePlanet?.status === 'locked' ||
             (activeSector !== null && !activeSector.unlocked) ? (
             <button type="button" className={styles['lockedActionBtn']} disabled>

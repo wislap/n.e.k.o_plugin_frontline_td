@@ -23,7 +23,7 @@ import { IconChevronRight, IconClose, IconLock, IconPlus, IconSearch } from '../
 import { cx } from '../kit/index';
 import styles from './ControlsSection.module.css';
 import { FieldSegmented, SettingsHeader, type SegmentedOption } from './MenuControls';
-import menuStyles from './SystemMenu.module.css';
+import menuStyles from './MenuControls.module.css';
 
 type CategoryFilter = 'all' | 'global' | 'camera' | PrimaryMode;
 

@@ -142,10 +142,7 @@ const SHARED_HUD_KEYS = [
   'loading.aria_label',
   'loading.boot_kicker',
   'loading.boot_title',
-  'loading.battle_kicker',
-  'loading.battle_title',
   'loading.badge_boot',
-  'loading.badge_battle',
   'loading.progress_pct',
   'loading.stage.storage',
   'loading.stage.bridge_scene',
@@ -153,16 +150,11 @@ const SHARED_HUD_KEYS = [
   'loading.stage.holo_props_glb',
   'loading.stage.vrm_avatar',
   'loading.stage.hub_shaders',
-  'loading.stage.worker_snapshot',
-  'loading.stage.battle_layers',
-  'loading.stage.battle_shaders',
   'loading.stage.steady_frame',
   'loading.chip.bridge',
   'loading.chip.assets',
   'loading.chip.avatar',
   'loading.chip.shaders',
-  'loading.chip.sim',
-  'loading.chip.terrain',
 ] as const;
 
 type Messages = Record<string, unknown>;

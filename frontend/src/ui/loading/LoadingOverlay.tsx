@@ -1,16 +1,18 @@
-// Full-screen aerospace loading overlay for Cold Boot & Battle Deployment:
+// Full-screen aerospace loading overlay for Cold Boot:
 // renders real weighted progress, localized stage telemetry, subsystem chips,
-// and an automatic failsafe timeout so software WebGL or slow networks never hang.
-import { useEffect } from 'react';
+// focus isolation while active, and an automatic failsafe timeout so software
+// rendering or slow networks never hang.
+import { useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useOverlayStore } from '../../client/overlay-store';
 import {
   usePreloadStore,
-  type PreloadMode,
   type PreloadTaskEntry,
   type PreloadTaskId,
   type PreloadTaskStatus,
 } from '../../client/preload-store';
 import { cx } from '../kit/index';
+import { useModalFocusTrap } from '../use-modal-focus-trap';
 import styles from './LoadingOverlay.module.css';
 
 const FAILSAFE_NORMAL_MS = 10_000;
@@ -18,12 +20,7 @@ const FAILSAFE_FAST_MS = 6_000;
 const EXIT_FADE_MS = 220;
 
 type LoadingChipKey =
-  | 'loading.chip.bridge'
-  | 'loading.chip.assets'
-  | 'loading.chip.avatar'
-  | 'loading.chip.shaders'
-  | 'loading.chip.sim'
-  | 'loading.chip.terrain';
+  'loading.chip.bridge' | 'loading.chip.assets' | 'loading.chip.avatar' | 'loading.chip.shaders';
 
 interface ChipGroupSpec {
   readonly labelKey: LoadingChipKey;
@@ -37,26 +34,23 @@ const BOOT_CHIPS: readonly ChipGroupSpec[] = [
   { labelKey: 'loading.chip.shaders', ids: ['hub_shaders', 'steady_frame'] },
 ];
 
-const BATTLE_CHIPS: readonly ChipGroupSpec[] = [
-  { labelKey: 'loading.chip.sim', ids: ['worker_snapshot'] },
-  { labelKey: 'loading.chip.terrain', ids: ['battle_layers'] },
-  { labelKey: 'loading.chip.shaders', ids: ['battle_shaders', 'steady_frame'] },
-];
-
 function resolveGroupStatus(
   ids: readonly PreloadTaskId[],
   tasks: Readonly<Record<string, PreloadTaskEntry>>,
 ): PreloadTaskStatus {
+  let found = 0;
   let hasActive = false;
   let hasPending = false;
   let hasDegraded = false;
   for (const id of ids) {
     const entry = tasks[id];
     if (entry === undefined) continue;
+    found += 1;
     if (entry.status === 'active') hasActive = true;
     else if (entry.status === 'pending') hasPending = true;
     else if (entry.status === 'degraded') hasDegraded = true;
   }
+  if (found === 0) return 'pending';
   if (hasActive) return 'active';
   if (hasPending) return 'pending';
   if (hasDegraded) return 'degraded';
@@ -78,12 +72,9 @@ function resolveChipClass(status: PreloadTaskStatus): string {
   return '';
 }
 
-function chipsForMode(mode: PreloadMode): readonly ChipGroupSpec[] {
-  return mode === 'boot' ? BOOT_CHIPS : BATTLE_CHIPS;
-}
-
 export function LoadingOverlay() {
   const { t } = useTranslation();
+  const overlayRef = useRef<HTMLDivElement>(null);
   const mode = usePreloadStore((s) => s.mode);
   const phase = usePreloadStore((s) => s.phase);
   const overlayVisible = usePreloadStore((s) => s.overlayVisible);
@@ -92,6 +83,21 @@ export function LoadingOverlay() {
   const tasks = usePreloadStore((s) => s.tasks);
   const activeStageKey = usePreloadStore((s) => s.activeStageKey);
   const progress = usePreloadStore((s) => s.progress);
+
+  const isBlocking = phase === 'loading' && mode !== null && overlayVisible;
+
+  useModalFocusTrap({
+    containerRef: overlayRef,
+    active: isBlocking,
+    isTopMost: true,
+  });
+
+  useEffect(() => {
+    if (!isBlocking) {
+      return;
+    }
+    return useOverlayStore.getState().registerEscapeInterceptor(() => true);
+  }, [isBlocking]);
 
   useEffect(() => {
     if (phase !== 'loading') {
@@ -121,7 +127,7 @@ export function LoadingOverlay() {
     if (phase !== 'exiting') {
       return;
     }
-    const instant = fast || prefersReducedMotion();
+    const instant = fast || prefersReducedMotion() || !overlayVisible;
     const id = window.setTimeout(
       () => {
         usePreloadStore.getState().finishExit(sessionId);
@@ -131,7 +137,7 @@ export function LoadingOverlay() {
     return () => {
       window.clearTimeout(id);
     };
-  }, [fast, phase, sessionId]);
+  }, [fast, overlayVisible, phase, sessionId]);
 
   if (phase === 'idle' || mode === null || !overlayVisible) {
     return null;
@@ -140,14 +146,13 @@ export function LoadingOverlay() {
   const pct = Math.max(0, Math.min(100, Math.round(progress * 100)));
   const isExiting = phase === 'exiting';
   const instantExit = isExiting && fast;
-  const deferredBattleEnter = mode === 'battle' && !isExiting && !fast;
-  const chips = chipsForMode(mode);
 
   return (
     <div
+      ref={overlayRef}
+      tabIndex={isBlocking ? 0 : -1}
       className={cx(
         styles['overlay'],
-        deferredBattleEnter && styles['deferredEnter'],
         isExiting && !instantExit && styles['exiting'],
         instantExit && styles['fastExiting'],
       )}
@@ -155,24 +160,19 @@ export function LoadingOverlay() {
       data-loading-mode={mode}
       data-loading-phase={phase}
       data-loading-progress={pct}
-      role="status"
-      aria-live="polite"
+      role="dialog"
+      aria-modal={isBlocking || undefined}
+      aria-busy={isBlocking || undefined}
       aria-label={t('loading.aria_label')}
     >
-      <div className={styles['card']}>
+      <div className={styles['card']} role="status" aria-live="polite">
         <div className={styles['kickerRow']}>
           <span className={styles['kickerDot']} aria-hidden="true" />
-          <span className={styles['kicker']}>
-            {t(mode === 'boot' ? 'loading.boot_kicker' : 'loading.battle_kicker')}
-          </span>
-          <span className={styles['badge']}>
-            {t(mode === 'boot' ? 'loading.badge_boot' : 'loading.badge_battle')}
-          </span>
+          <span className={styles['kicker']}>{t('loading.boot_kicker')}</span>
+          <span className={styles['badge']}>{t('loading.badge_boot')}</span>
         </div>
 
-        <h2 className={styles['title']}>
-          {t(mode === 'boot' ? 'loading.boot_title' : 'loading.battle_title')}
-        </h2>
+        <h2 className={styles['title']}>{t('loading.boot_title')}</h2>
 
         <div className={styles['progressSection']}>
           <div className={styles['stageRow']}>
@@ -192,7 +192,7 @@ export function LoadingOverlay() {
         </div>
 
         <div className={styles['chips']}>
-          {chips.map((group) => {
+          {BOOT_CHIPS.map((group) => {
             const status = resolveGroupStatus(group.ids, tasks);
             return (
               <span

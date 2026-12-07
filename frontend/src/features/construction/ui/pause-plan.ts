@@ -62,6 +62,7 @@ type PauseActionEntry =
     };
 
 export interface PausePlanStore {
+  readonly revision: number;
   readonly nextId: number;
   readonly placements: readonly PausedPlacement[];
   readonly cancels: readonly number[];
@@ -269,6 +270,7 @@ export function findOverlappingDraftIdForHandle(
 }
 
 export const usePausePlanStore = create<PausePlanStore>((set, get) => ({
+  revision: 0,
   nextId: 1,
   placements: [],
   cancels: [],
@@ -287,6 +289,7 @@ export const usePausePlanStore = create<PausePlanStore>((set, get) => ({
       const id = s.nextId;
       createdId = id;
       return {
+        revision: s.revision + 1,
         nextId: id + 1,
         placements: [...s.placements, { ...item, id, flushedAtTick: null, flushed: false }],
         history: pushHistory(s.history, { kind: 'add_placement', id }),
@@ -310,6 +313,7 @@ export const usePausePlanStore = create<PausePlanStore>((set, get) => ({
       return false;
     }
     set((s) => ({
+      revision: s.revision + 1,
       placements: s.placements.filter((p) => !(p.id === id && !p.flushed)),
       history: s.history.filter(
         (e) => !((e.kind === 'add_placement' || e.kind === 'toggle_placement_mode') && e.id === id),
@@ -364,6 +368,7 @@ export const usePausePlanStore = create<PausePlanStore>((set, get) => ({
         nextActivate = !canDirectPlace;
       }
       return {
+        revision: s.revision + 1,
         placements: s.placements.map((p) =>
           p.id === id
             ? {
@@ -390,6 +395,7 @@ export const usePausePlanStore = create<PausePlanStore>((set, get) => ({
       const toggled = toggleInList(s.cancels, handle);
       op = toggled.op;
       return {
+        revision: s.revision + 1,
         cancels: toggled.next,
         activates: op === 'added' ? s.activates.filter((h) => h !== handle) : s.activates,
         deactivates: op === 'added' ? s.deactivates.filter((h) => h !== handle) : s.deactivates,
@@ -410,6 +416,7 @@ export const usePausePlanStore = create<PausePlanStore>((set, get) => ({
       const toggled = toggleInList(s.activates, handle);
       op = toggled.op;
       return {
+        revision: s.revision + 1,
         activates: toggled.next,
         cancels: op === 'added' ? s.cancels.filter((h) => h !== handle) : s.cancels,
         deactivates: op === 'added' ? s.deactivates.filter((h) => h !== handle) : s.deactivates,
@@ -430,6 +437,7 @@ export const usePausePlanStore = create<PausePlanStore>((set, get) => ({
       const toggled = toggleInList(s.deactivates, handle);
       op = toggled.op;
       return {
+        revision: s.revision + 1,
         deactivates: toggled.next,
         cancels: op === 'added' ? s.cancels.filter((h) => h !== handle) : s.cancels,
         activates: op === 'added' ? s.activates.filter((h) => h !== handle) : s.activates,
@@ -454,6 +462,7 @@ export const usePausePlanStore = create<PausePlanStore>((set, get) => ({
       addedCount = merged.count;
       const setH = new Set(merged.next);
       return {
+        revision: s.revision + 1,
         cancels: merged.next,
         activates: s.activates.filter((h) => !setH.has(h)),
         deactivates: s.deactivates.filter((h) => !setH.has(h)),
@@ -478,6 +487,7 @@ export const usePausePlanStore = create<PausePlanStore>((set, get) => ({
       addedCount = merged.count;
       const setH = new Set(merged.next);
       return {
+        revision: s.revision + 1,
         activates: merged.next,
         deactivates: s.deactivates.filter((h) => !setH.has(h)),
         cancels: s.cancels.filter((h) => !setH.has(h)),
@@ -502,6 +512,7 @@ export const usePausePlanStore = create<PausePlanStore>((set, get) => ({
       addedCount = merged.count;
       const setH = new Set(merged.next);
       return {
+        revision: s.revision + 1,
         deactivates: merged.next,
         activates: s.activates.filter((h) => !setH.has(h)),
         cancels: s.cancels.filter((h) => !setH.has(h)),
@@ -532,6 +543,7 @@ export const usePausePlanStore = create<PausePlanStore>((set, get) => ({
       case 'add_placement': {
         const nextPlacements = s.placements.filter((p) => p.id !== last.id);
         set({
+          revision: s.revision + 1,
           placements: nextPlacements,
           history: nextHistory,
         });
@@ -540,6 +552,7 @@ export const usePausePlanStore = create<PausePlanStore>((set, get) => ({
       }
       case 'toggle_placement_mode':
         set({
+          revision: s.revision + 1,
           placements: s.placements.map((p) =>
             p.id === last.id
               ? { ...p, blueprint: last.prevBlueprint, activate: last.prevActivate }
@@ -550,6 +563,7 @@ export const usePausePlanStore = create<PausePlanStore>((set, get) => ({
         return true;
       case 'patch_handles':
         set({
+          revision: s.revision + 1,
           cancels: last.prevCancels,
           activates: last.prevActivates,
           deactivates: last.prevDeactivates,
@@ -621,6 +635,7 @@ export const usePausePlanStore = create<PausePlanStore>((set, get) => ({
           },
     );
     set({
+      revision: s.revision + 1,
       placements: nextPlacements,
       cancels: [],
       activates: [],
@@ -640,20 +655,22 @@ export const usePausePlanStore = create<PausePlanStore>((set, get) => ({
         return s;
       }
       return {
+        revision: s.revision + 1,
         placements: s.placements.filter(shouldKeep),
       };
     });
   },
 
   reset() {
-    set({
+    set((s) => ({
+      revision: s.revision + 1,
       nextId: 1,
       placements: [],
       cancels: [],
       activates: [],
       deactivates: [],
       history: [],
-    });
+    }));
     clearStaleDraftInspector([]);
   },
 }));

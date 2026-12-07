@@ -81,7 +81,7 @@ const buildPlace = defineCanvasIntentHandler({
     // While paused, validate locally and buffer editable drafts until unpause.
     if (latest !== null) {
       const plan = usePausePlanStore.getState();
-      const freedHandles = freedHandlesForSnapshot(latest, latest.observer, plan.cancels);
+      const freedHandles = freedHandlesForSnapshot(latest, latest.observer, plan.cancels, env.db);
       const hostileFn = env.isHostile;
       const evaluation = evaluatePlacement({
         db: env.db,

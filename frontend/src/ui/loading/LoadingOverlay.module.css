@@ -1,19 +1,10 @@
-/* Full-screen U1 Aerospace Swiss-FUI Loading Overlay for Cold Boot & Battle Deploy. */
+/* Full-screen U1 Aerospace Swiss-FUI Loading Overlay for Cold Boot. */
 @keyframes loadingPulse {
   0%,
   100% {
     opacity: 0.72;
   }
   50% {
-    opacity: 1;
-  }
-}
-
-@keyframes loadingOverlayEnter {
-  from {
-    opacity: 0;
-  }
-  to {
     opacity: 1;
   }
 }
@@ -56,13 +47,13 @@
   );
 }
 
+.overlay:focus {
+  outline: none;
+}
+
 .exiting {
   opacity: 0;
   pointer-events: none;
-}
-
-.deferredEnter {
-  animation: loadingOverlayEnter 180ms var(--ease-snap) both;
 }
 
 .fastExiting {
@@ -254,7 +245,6 @@
   .fill {
     transition: none;
   }
-  .deferredEnter,
   .kickerDot {
     animation: none;
   }

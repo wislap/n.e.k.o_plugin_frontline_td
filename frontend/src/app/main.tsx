@@ -21,7 +21,7 @@ import { createLocalSaveStorage, createNoopSaveStorage } from '../host/storage';
 import { installVisibilityPause } from '../host/visibility';
 import { loadVrmAvatarPref } from '../host/vrm-storage';
 import type { Intent } from '../input/intents';
-import { installKeyboard } from '../input/keyboard';
+import { hubIntentForKey, installKeyboard } from '../input/keyboard';
 import { createPanTracker, installPanTracking } from '../input/pan';
 import { createDefaultProfile } from '../meta/index';
 import { defaultSetup } from '../modes/assault/index';
@@ -34,12 +34,17 @@ import {
   createFreshSlotProfile,
   isGameInputBlocked,
   isMatchEndedSnapshot,
+  isMatchScreenActive,
   projectSaveSlots,
   sanitizeLoadedSlot,
   type MatchInputBridge,
 } from './hub-view-model';
 
+let activeRoot: ReturnType<typeof createRoot> | null = null;
+
 function renderBootFailure(err: unknown): void {
+  activeRoot?.unmount();
+  activeRoot = null;
   const target: HTMLElement = document.getElementById('root') ?? document.body;
   const box = document.createElement('div');
   box.setAttribute('role', 'alert');
@@ -54,17 +59,13 @@ function renderBootFailure(err: unknown): void {
   target.replaceChildren(box);
 }
 
-function createMatchInputBridge(initialScreen: 'title' | 'hub' | 'match'): MatchInputBridge {
-  let screen = initialScreen;
+function createMatchInputBridge(): MatchInputBridge {
   let webglContextLost = false;
   let onRestart: () => void = () => undefined;
   let onCancelPointer: () => void = () => undefined;
+  let onCancelDiveAutoResume: () => void = () => undefined;
   return {
-    getScreen: () => screen,
     isWebglContextLost: () => webglContextLost,
-    setScreen: (next) => {
-      screen = next;
-    },
     setWebglContextLost: (lost) => {
       webglContextLost = lost;
     },
@@ -74,29 +75,47 @@ function createMatchInputBridge(initialScreen: 'title' | 'hub' | 'match'): Match
     setOnCancelPointer: (fn) => {
       onCancelPointer = fn;
     },
+    setOnCancelDiveAutoResume: (fn) => {
+      onCancelDiveAutoResume = fn;
+    },
     triggerRestart: () => {
       onRestart();
     },
     cancelPointer: () => {
       onCancelPointer();
     },
+    cancelDiveAutoResume: () => {
+      onCancelDiveAutoResume();
+    },
   };
 }
 
-function createHubAwareKeyboardTarget(
-  bridge: MatchInputBridge,
-): Pick<HTMLElement, 'addEventListener' | 'removeEventListener'> {
+function createHubAwareKeyboardTarget(): Pick<
+  HTMLElement,
+  'addEventListener' | 'removeEventListener'
+> {
   const wrapped = new Map<EventListenerOrEventListenerObject, EventListener>();
   return {
     addEventListener(type: string, listener: EventListenerOrEventListenerObject) {
       const fn: EventListener = (event) => {
-        if (
-          type === 'keydown' &&
-          bridge.getScreen() !== 'match' &&
-          useOverlayStore.getState().stack.length === 0 &&
-          useHubStageStore.getState().activeStation === null
-        ) {
-          return;
+        if (type === 'keydown' && !isMatchScreenActive()) {
+          const ke = event as KeyboardEvent;
+          const stage = useHubStageStore.getState();
+          const overlay = useOverlayStore.getState();
+          const hasEscapeConsumer =
+            overlay.stack.length > 0 ||
+            stage.activeStation !== null ||
+            overlay.hasEscapeInterceptors();
+          const isHubInteract =
+            stage.screen === 'hub' &&
+            stage.transition.kind === 'idle' &&
+            hubIntentForKey(ke) !== null;
+          if (!hasEscapeConsumer && !isHubInteract) {
+            return;
+          }
+          if (ke.code === 'Escape' && !hasEscapeConsumer) {
+            return;
+          }
         }
         if (typeof listener === 'function') {
           listener(event);
@@ -132,9 +151,17 @@ async function boot(): Promise<void> {
     throw new Error('missing #root element');
   }
   const root = createRoot(container);
+  activeRoot = root;
   const bootSessionId = capture === null ? usePreloadStore.getState().beginBoot() : 0;
   if (capture === null) {
-    root.render(<LoadingOverlay />);
+    // Keep the Fragment slot layout identical to the post-boot render so
+    // <LoadingOverlay /> does not unmount/remount and reset its failsafe timer.
+    root.render(
+      <>
+        {null}
+        <LoadingOverlay />
+      </>,
+    );
   }
 
   const db = loadContent();
@@ -154,10 +181,10 @@ async function boot(): Promise<void> {
     () => new Worker(new URL('./sim-worker.ts', import.meta.url), { type: 'module' }),
   );
   const panTracker = createPanTracker(() => useKeybindingStore.getState().resolved.pan);
-  const bridge = createMatchInputBridge(capture !== null ? 'match' : 'title');
+  const bridge = createMatchInputBridge();
 
   const isMatchEnded = (): boolean =>
-    bridge.getScreen() === 'match' && isMatchEndedSnapshot(client.snapshots().latest);
+    isMatchScreenActive() && isMatchEndedSnapshot(client.snapshots().latest);
 
   const isInputBlocked = (): boolean => isGameInputBlocked(bridge, client);
 
@@ -167,7 +194,7 @@ async function boot(): Promise<void> {
     onInputBlocked: () => {
       bridge.cancelPointer();
     },
-    isMatchActive: () => bridge.getScreen() === 'match',
+    isMatchActive: isMatchScreenActive,
   });
 
   const router = createIntentRouter({
@@ -180,7 +207,24 @@ async function boot(): Promise<void> {
   });
 
   const dispatchKeyIntent = (intent: Intent): void => {
-    if (bridge.getScreen() !== 'match') {
+    if (intent.kind === 'hub.interact') {
+      const stage = useHubStageStore.getState();
+      if (
+        stage.screen !== 'hub' ||
+        stage.transition.kind !== 'idle' ||
+        useOverlayStore.getState().hasInputBlocker() ||
+        bridge.isWebglContextLost()
+      ) {
+        return;
+      }
+      if (stage.activeStation === 'war-table') {
+        stage.setActiveStation(null);
+      } else if (stage.activeStation === null && stage.nearbyStation !== null) {
+        stage.setActiveStation(stage.nearbyStation);
+      }
+      return;
+    }
+    if (!isMatchScreenActive()) {
       if (intent.kind === 'escape') {
         useOverlayStore.getState().consumeEscape();
       }
@@ -190,7 +234,7 @@ async function boot(): Promise<void> {
   };
 
   installKeyboard(
-    createHubAwareKeyboardTarget(bridge),
+    createHubAwareKeyboardTarget(),
     () => useInteractionStore.getState().mode,
     dispatchKeyIntent,
     (held) => {
@@ -198,16 +242,30 @@ async function boot(): Promise<void> {
     },
     () => useKeybindingStore.getState().resolved,
     isInputBlocked,
+    (ke) => {
+      const stage = useHubStageStore.getState();
+      if (
+        stage.screen !== 'hub' ||
+        stage.transition.kind !== 'idle' ||
+        useOverlayStore.getState().hasInputBlocker() ||
+        bridge.isWebglContextLost()
+      ) {
+        return null;
+      }
+      return hubIntentForKey(ke);
+    },
   );
   installPanTracking(window, panTracker, isInputBlocked);
 
   // Auto-pause when the tab hides; never auto-resumes (M3 E5 / ADR 0032).
-  // Pause even during the initial 250ms boot window before the first stats tick arrives.
+  // Gated on client.isRunning() so active matches and deploy-dive worker starts
+  // both pause cleanly even during the initial 250ms stats boot window.
   installVisibilityPause(document, () => {
     pauseBridge.onVisibilityHidden();
+    bridge.cancelDiveAutoResume();
     clearTransientInput(panTracker);
     bridge.cancelPointer();
-    if (bridge.getScreen() === 'match' && useRuntimeStore.getState().stats?.paused !== true) {
+    if (client.isRunning() && useRuntimeStore.getState().stats?.paused !== true) {
       client.setSpeedIndex(0);
     }
   });

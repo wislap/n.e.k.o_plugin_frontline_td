@@ -10,7 +10,7 @@ import type {
 } from '../../client/war-table-store';
 import type { ContentId } from '../../core/index';
 import { cx } from '../kit/index';
-import styles from './WarTableFocusHud.module.css';
+import styles from './WarTableMissionTree.module.css';
 import type { HubProjectView, HubSectorView } from './types';
 
 export interface WarTableMissionTreeProps {

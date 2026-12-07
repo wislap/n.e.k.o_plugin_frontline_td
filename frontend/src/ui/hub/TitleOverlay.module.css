@@ -146,54 +146,8 @@
 }
 
 .bannerStack {
-  display: flex;
-  flex-direction: column;
   gap: var(--space-2);
   max-width: 380px;
-}
-
-.warningBar {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: var(--space-2);
-  padding: 10px 12px;
-  border-radius: var(--radius-fui);
-  border: 1px solid var(--semantic-warn-glow);
-  border-left: 3px solid var(--semantic-warn);
-  background: var(--hub-fui-surface-strong);
-  color: var(--semantic-warn-text);
-  font-size: var(--hub-text-xs);
-  font-weight: 600;
-  line-height: 1.45;
-}
-
-.recoveryBtn {
-  height: 28px;
-  padding: 0 12px;
-  border: 0;
-  border-radius: var(--radius-fui);
-  background: var(--hub-cyan-accent);
-  color: var(--hub-deploy-ink);
-  font-family: var(--font-sans);
-  font-size: var(--hub-text-xs);
-  font-weight: 700;
-  cursor: pointer;
-}
-
-.recoveryBtn:hover {
-  background: var(--hub-deploy-hover);
-}
-
-.errorBar {
-  padding: 8px 12px;
-  border-radius: var(--radius-fui);
-  border: 1px solid var(--semantic-danger-glow);
-  border-left: 3px solid var(--semantic-danger);
-  background: var(--hub-fui-surface-strong);
-  color: var(--semantic-danger-text);
-  font-size: var(--hub-text-xs);
-  font-weight: 600;
 }
 
 .actions {
@@ -387,8 +341,7 @@
 }
 
 .enterBtn:focus-visible,
-.secondaryBtn:focus-visible,
-.recoveryBtn:focus-visible {
+.secondaryBtn:focus-visible {
   outline: 2px solid var(--hub-cyan-accent);
   outline-offset: 2px;
 }

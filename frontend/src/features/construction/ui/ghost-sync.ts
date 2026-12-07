@@ -10,9 +10,9 @@ import {
 } from '../../../client/interaction-store';
 import type { SimClient } from '../../../client/sim-client';
 import type { ContentDb, ResolvedMap } from '../../../content/index';
-import type { Snapshot } from '../../../core/index';
-import { centeredFootprint, evaluatePlacement } from '../rules/index';
-import { pickDemolishableAt } from './demolish-pick';
+import { readChannel, type Snapshot } from '../../../core/index';
+import { RoadWorksChannel, StructuresChannel } from '../protocol';
+import { centeredFootprint, classifyCancelSelection, evaluatePlacement } from '../rules/index';
 import { freedHandlesForSnapshot, usePausePlanStore } from './pause-plan';
 
 function sameGhost(a: GhostState | null, b: GhostState | null): boolean {
@@ -102,7 +102,7 @@ export function subscribeGhostSync({
     const interaction = useInteractionStore.getState();
     const freedHandles =
       latest !== null
-        ? freedHandlesForSnapshot(latest, latest.observer, currentPlan.cancels)
+        ? freedHandlesForSnapshot(latest, latest.observer, currentPlan.cancels, db)
         : undefined;
     const next = computeGhostState(
       db,
@@ -118,12 +118,34 @@ export function subscribeGhostSync({
     if (!sameGhost(interaction.ghost, next)) {
       interaction.setGhost(next);
     }
+    // Never overwrite the 3D ray-picked demolishHover handle with a 2D ground
+    // pick (selection/ui/canvas-intents.ts is the sole ray-pick writer). Only
+    // clear when leaving demolish/map or revalidate the existing handle's refunds
+    // as snapshots advance.
     const ground = cursorState.ground();
-    const nextHover: DemolishHoverState | null =
-      interaction.tool.kind === 'demolish' && latest !== null && ground.valid
-        ? pickDemolishableAt(db, latest, latest.observer, ground.x, ground.y)
-        : null;
-    if (!sameDemolishHover(interaction.demolishHover, nextHover)) {
+    const curHover = interaction.demolishHover;
+    let nextHover: DemolishHoverState | null = null;
+    if (
+      interaction.tool.kind === 'demolish' &&
+      latest !== null &&
+      ground.valid &&
+      curHover !== null
+    ) {
+      const structures = readChannel(latest, StructuresChannel);
+      const roadWorks = readChannel(latest, RoadWorksChannel);
+      const res = classifyCancelSelection(
+        db,
+        structures,
+        roadWorks,
+        latest.observer,
+        [curHover.handle],
+        latest,
+      );
+      if (res.cancellable.length > 0) {
+        nextHover = { handle: curHover.handle, refunds: res.refunds };
+      }
+    }
+    if (!sameDemolishHover(curHover, nextHover)) {
       interaction.setDemolishHover(nextHover);
     }
   };

@@ -189,4 +189,52 @@ describe('usePauseCommandStore', () => {
       },
     ]);
   });
+
+  it('bumps monotonic revision on togglePlacementMode and beyond MAX_HISTORY=128', () => {
+    const plan = usePausePlanStore.getState();
+    const id = plan.addPlacement({
+      kindId: 'frontline_td:turret',
+      x: 3,
+      y: 3,
+      w: 1,
+      h: 1,
+      blueprint: true,
+      activate: false,
+      queuedAtTick: 1,
+    });
+    expect(id).not.toBeNull();
+    const revBeforeToggle = usePausePlanStore.getState().revision;
+    if (id !== null) {
+      plan.togglePlacementMode(id);
+    }
+    expect(usePausePlanStore.getState().revision).toBeGreaterThan(revBeforeToggle);
+
+    const cmd = usePauseCommandStore.getState();
+    for (let i = 0; i < 130; i++) {
+      cmd.queueOrders({
+        snapshot: null,
+        squads: [1],
+        plainUnits: [],
+        x: 5 + (i % 10),
+        y: 5,
+        guard: false,
+        append: false,
+        tick: 1,
+      });
+    }
+    expect(usePauseCommandStore.getState().history.length).toBe(128);
+    const revAtCap = usePauseCommandStore.getState().revision;
+    cmd.queueOrders({
+      snapshot: null,
+      squads: [1],
+      plainUnits: [],
+      x: 12,
+      y: 12,
+      guard: false,
+      append: false,
+      tick: 1,
+    });
+    expect(usePauseCommandStore.getState().history.length).toBe(128);
+    expect(usePauseCommandStore.getState().revision).toBe(revAtCap + 1);
+  });
 });

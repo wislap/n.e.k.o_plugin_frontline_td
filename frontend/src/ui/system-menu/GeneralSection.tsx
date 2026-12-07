@@ -19,7 +19,7 @@ import {
 } from '../../host/display';
 import { useToastStore } from '../toast-store';
 import { FieldSegmented, FieldSwitch, SettingsHeader, type SegmentedOption } from './MenuControls';
-import styles from './SystemMenu.module.css';
+import styles from './MenuControls.module.css';
 
 export function GeneralSection() {
   const { t, i18n } = useTranslation();

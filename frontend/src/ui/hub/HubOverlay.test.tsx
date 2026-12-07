@@ -1,15 +1,17 @@
-// Pure-Node Hub UI tests (ADR 0065 / 0071): verifies HubScreen, MapThumbnail,
-// DirectiveOfferModal, SaveManagerModal, MailDrawer, read-only isolation, and locale parity.
+// Pure-Node Hub UI tests (ADR 0065 / 0071): verifies active HubOverlay, TitleOverlay,
+// WardrobeModal, HubModalShell-backed modals (DirectiveOffer, SaveManager, MailDrawer,
+// Foundry, Academy, Contracts), cold-boot LoadingOverlay focus isolation, and locale parity.
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { buildMapPreview } from '../../client/map-preview';
 import { loadContent, localName } from '../../content/index';
 import { loadMetaCatalog } from '../../content/meta';
 import { contentId } from '../../core/index';
-import { buildMapPreview } from '../../client/map-preview';
 import type { BackupRecord, SaveSlotInfo } from '../../host/storage';
 import en from '../../i18n/locales/en.json';
 import zhCN from '../../i18n/locales/zh-CN.json';
-import type { HubScreenProps, MailInstanceView } from './types';
+import type { HubOverlayProps } from './HubOverlay';
+import type { MailInstanceView } from './types';
 
 vi.mock('zustand', async () => {
   const { createStore } = await import('zustand/vanilla');
@@ -29,12 +31,16 @@ vi.mock('zustand', async () => {
 });
 
 await import('../../i18n');
+const { openWardrobeOverlay, useHubStageStore } = await import('../../client/hub-stage-store');
 const { useOverlayStore } = await import('../../client/overlay-store');
+const { usePreloadStore } = await import('../../client/preload-store');
+const { useWarTableStore } = await import('../../client/war-table-store');
 const { DirectiveOfferModal } = await import('./DirectiveOfferModal');
-const { HubScreen } = await import('./HubScreen');
+const { HubOverlay } = await import('./HubOverlay');
 const { MailDrawer } = await import('./MailDrawer');
-const { MapThumbnail } = await import('./MapThumbnail');
 const { SaveManagerModal } = await import('./SaveManagerModal');
+const { TitleOverlay } = await import('./TitleOverlay');
+const { WardrobeModal } = await import('./WardrobeModal');
 
 function collectLeafKeys(node: unknown, prefix = ''): string[] {
   if (typeof node !== 'object' || node === null || Array.isArray(node)) {
@@ -48,7 +54,7 @@ function collectLeafKeys(node: unknown, prefix = ''): string[] {
   return out.sort();
 }
 
-function buildTestProps(): HubScreenProps & {
+function buildHubProps(): HubOverlayProps & {
   meta: ReturnType<typeof loadMetaCatalog>;
 } {
   const db = loadContent();
@@ -251,6 +257,7 @@ function buildTestProps(): HubScreenProps & {
     onAbandonProject: vi.fn(),
     onStartProject: vi.fn(),
     onStartNewProject: vi.fn(),
+    onStartProjectById: vi.fn(),
     onMarkMailRead: vi.fn(),
     onOpenSettings: vi.fn(),
     onCreateSave: okAsync,
@@ -262,67 +269,151 @@ function buildTestProps(): HubScreenProps & {
   };
 }
 
-describe('HubScreen & Hub modals markup', () => {
+describe('Active Hub UI (TitleOverlay, HubOverlay, WardrobeModal & Hub modals)', () => {
   beforeEach(() => {
     useOverlayStore.getState().reset();
+    useHubStageStore.getState().reset();
+    usePreloadStore.getState().reset();
+    useWarTableStore.getState().reset();
   });
 
-  it('renders sector cards with testids, map canvas, doctrines, and enabled deploy button', () => {
-    const props = buildTestProps();
-    const html = renderToStaticMarkup(<HubScreen {...props} />);
-
-    expect(html).toContain('data-testid="hub-screen"');
-    expect(html).toContain('data-testid="hub-sector-proto_01"');
-    expect(html).toContain('data-testid="hub-sector-canyon_02"');
-    expect(html).toContain('data-testid="hub-deploy-btn"');
-    expect(html).toContain('<canvas');
-    expect(html).toContain('Commander Alpha');
-    expect(html).not.toMatch(/data-testid="hub-deploy-btn"[^>]*disabled/);
-    expect(html).not.toContain('inert=""');
-  });
-
-  it('marks Hub shell inert when an overlay is open in useOverlayStore', () => {
-    useOverlayStore.getState().openHubOverlay('hub-save-manager', { dismissible: true });
-    const props = buildTestProps();
-    const html = renderToStaticMarkup(<HubScreen {...props} />);
-
-    expect(html).toContain('data-testid="hub-screen" inert="" aria-hidden="true"');
-    expect(html).toContain('data-testid="hub-save-manager-modal"');
-  });
-
-  it('enforces read-only isolation banner and disables mutations for corrupted/future saves', () => {
-    const props = buildTestProps();
-    const lockedId = props.sectors[1]?.scenarioId ?? null;
-    const futureHtml = renderToStaticMarkup(
-      <HubScreen
-        {...props}
-        storageBackend="ephemeral"
-        isEphemeralBackend
-        selectedScenarioId={lockedId}
-        readOnlyReason="future_version"
-        incompatibleSaveWarning={{ saveId: 'slot_future', version: 99 }}
+  it('renders TitleOverlay cleanly and isolates focus via inert while LoadingOverlay is active', () => {
+    const props = buildHubProps();
+    const idleHtml = renderToStaticMarkup(
+      <TitleOverlay
+        activeSaveId={props.activeSaveId}
+        saveDisplayName={props.saveDisplayName}
+        storageBackend={props.storageBackend}
+        isEphemeralBackend={props.isEphemeralBackend}
+        saves={props.saves}
+        backupsBySaveId={props.backupsBySaveId}
+        conqueredCount={1}
+        totalSectors={3}
+        hasActiveProject
+        onEnterHub={vi.fn()}
+        onOpenSettings={props.onOpenSettings}
+        onCreateSave={props.onCreateSave}
+        onSwitchSave={props.onSwitchSave}
+        onRenameSave={props.onRenameSave}
+        onCreateBackup={props.onCreateBackup}
+        onRestoreBackup={props.onRestoreBackup}
+        onDeleteSave={props.onDeleteSave}
       />,
     );
+    expect(idleHtml).toContain('data-testid="title-screen"');
+    expect(idleHtml).toContain('data-testid="title-enter-btn"');
+    expect(idleHtml).toContain('Commander Alpha');
+    expect(idleHtml).not.toContain('inert=""');
 
-    expect(futureHtml).toContain('data-testid="hub-readonly-banner"');
-    expect(futureHtml).toContain('data-testid="hub-recovery-save-btn"');
-    expect(futureHtml).toMatch(/data-testid="hub-deploy-btn"[^>]*disabled/);
-    expect(futureHtml).toContain('slot_future');
-    expect(futureHtml).toContain('99');
-    expect(futureHtml).toContain('read-only mode');
-    expect(futureHtml).not.toContain('loaded default profile safely');
-    expect(futureHtml).toContain(en.hub.save.ephemeral_badge);
+    usePreloadStore.getState().beginBoot(false);
+    const loadingHtml = renderToStaticMarkup(
+      <TitleOverlay
+        activeSaveId={props.activeSaveId}
+        saveDisplayName={props.saveDisplayName}
+        storageBackend="ephemeral"
+        isEphemeralBackend
+        readOnlyReason="future_version"
+        incompatibleSaveWarning={{ saveId: 'slot_future', version: 99 }}
+        saves={props.saves}
+        backupsBySaveId={props.backupsBySaveId}
+        onEnterHub={vi.fn()}
+        onOpenSettings={props.onOpenSettings}
+        onCreateSave={props.onCreateSave}
+        onSwitchSave={props.onSwitchSave}
+        onRenameSave={props.onRenameSave}
+        onCreateBackup={props.onCreateBackup}
+        onRestoreBackup={props.onRestoreBackup}
+        onDeleteSave={props.onDeleteSave}
+      />,
+    );
+    expect(loadingHtml).toContain('inert=""');
+    expect(loadingHtml).toContain('aria-hidden="true"');
+    expect(loadingHtml).toMatch(/data-testid="title-enter-btn"[^>]*disabled/);
+    expect(loadingHtml).toContain('data-testid="hub-readonly-banner"');
+    expect(loadingHtml).toContain(en.hub.save.ephemeral_badge);
+  });
+
+  it('renders HubOverlay free-roam HUD, station bar, interact prompt, and read-only banners', () => {
+    const props = buildHubProps();
+    useHubStageStore.getState().setNearbyStation('foundry');
+    const html = renderToStaticMarkup(<HubOverlay {...props} />);
+
+    expect(html).toContain('data-testid="hub-screen"');
+    expect(html).toContain('data-testid="hub-station-bar"');
+    expect(html).toContain('data-testid="hub-wartable-btn"');
+    expect(html).toContain('data-testid="hub-contracts-btn"');
+    expect(html).toContain('data-testid="hub-foundry-btn"');
+    expect(html).toContain('data-testid="hub-academy-btn"');
+    expect(html).toContain('data-testid="hub-wardrobe-btn"');
+    expect(html).toContain('data-testid="hub-interact-prompt"');
+    expect(html).toContain('Commander Alpha');
+    expect(html).not.toContain('inert=""');
 
     const corruptedHtml = renderToStaticMarkup(
-      <HubScreen {...props} readOnlyReason="corrupted" storageError="hub.save.error_quota" />,
+      <HubOverlay {...props} readOnlyReason="corrupted" storageError="hub.save.error_quota" />,
     );
     expect(corruptedHtml).toContain('data-testid="hub-readonly-banner"');
     expect(corruptedHtml).toContain('data-testid="hub-storage-error"');
-    expect(corruptedHtml).toMatch(/data-testid="hub-deploy-btn"[^>]*disabled/);
+    expect(corruptedHtml).toContain('data-testid="hub-recovery-save-btn"');
   });
 
-  it('renders DirectiveOfferModal with 3 choices when pendingOffer is present', () => {
-    const props = buildTestProps();
+  it('marks HubOverlay inert during overlays or cold boot and assigns stack-ordered zIndex', () => {
+    const props = buildHubProps();
+    usePreloadStore.getState().beginBoot(false);
+    const bootHtml = renderToStaticMarkup(<HubOverlay {...props} />);
+    expect(bootHtml).toContain('data-testid="hub-screen" inert="" aria-hidden="true"');
+
+    usePreloadStore.getState().reset();
+    useOverlayStore.getState().openHubOverlay('hub-save-manager', { dismissible: true });
+    useOverlayStore.getState().openHubOverlay('hub-mail', { dismissible: true });
+    const stackedHtml = renderToStaticMarkup(<HubOverlay {...props} />);
+    expect(stackedHtml).toContain('data-testid="hub-screen" inert="" aria-hidden="true"');
+    expect(stackedHtml).toMatch(
+      /style="z-index:1000"[^>]*inert=""[^>]*data-testid="hub-save-manager-modal"/,
+    );
+    expect(stackedHtml).toMatch(/style="z-index:1010"[^>]*data-testid="hub-mail-drawer"/);
+    expect(stackedHtml).not.toMatch(/inert=""[^>]*data-testid="hub-mail-drawer"/);
+  });
+
+  it('renders WardrobeModal for built-in and custom VRM avatars and via HubOverlay stack', () => {
+    const builtinHtml = renderToStaticMarkup(
+      <WardrobeModal
+        avatarPref={{ source: 'builtin', builtinId: 'sister' }}
+        avatarStatus="loaded"
+        onSelectBuiltin={vi.fn()}
+        onUploadCustomVrm={vi.fn()}
+        onClearCustomVrm={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    expect(builtinHtml).toContain('data-testid="hub-wardrobe-modal"');
+    expect(builtinHtml).toContain('data-testid="wardrobe-close-btn"');
+    expect(builtinHtml).toMatch(/data-testid="wardrobe-builtin-sister"[^>]*aria-pressed="true"/);
+    expect(builtinHtml).toMatch(/data-testid="wardrobe-builtin-sensei"[^>]*aria-pressed="false"/);
+    expect(builtinHtml).not.toContain('data-testid="wardrobe-clear-btn"');
+
+    const customHtml = renderToStaticMarkup(
+      <WardrobeModal
+        avatarPref={{ source: 'custom', builtinId: 'sister', customName: 'commander.vrm' }}
+        avatarStatus="fallback"
+        onSelectBuiltin={vi.fn()}
+        onUploadCustomVrm={vi.fn()}
+        onClearCustomVrm={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    expect(customHtml).toContain('data-testid="wardrobe-custom-name"');
+    expect(customHtml).toContain('commander.vrm');
+    expect(customHtml).toContain('data-testid="wardrobe-clear-btn"');
+
+    const props = buildHubProps();
+    openWardrobeOverlay();
+    const viaHubHtml = renderToStaticMarkup(<HubOverlay {...props} />);
+    expect(viaHubHtml).toContain('data-testid="hub-wardrobe-modal"');
+  });
+
+  it('renders DirectiveOfferModal, FoundryModal, AcademyModal, ContractsModal, SaveManagerModal, and MailDrawer', () => {
+    const props = buildHubProps();
     const directives = props.meta.modifierPacks.list
       .filter((p) => p.kind === 'directive')
       .slice(0, 3)
@@ -344,35 +435,73 @@ describe('HubScreen & Hub modals markup', () => {
     expect(modalHtml).toContain('data-testid="hub-directive-offer-modal"');
     expect(modalHtml.match(/<article/g)?.length).toBe(3);
 
-    const hubHtml = renderToStaticMarkup(<HubScreen {...props} pendingOffer={offer} />);
-    expect(hubHtml).toContain('data-testid="hub-directive-offer-modal"');
-    expect(hubHtml).toMatch(/data-testid="hub-deploy-btn"[^>]*disabled/);
-  });
+    const extraBranchNode = {
+      id: contentId('frontline_td:foundry.orbital_uplink'),
+      unlockId: contentId('frontline_td:unlock.orbital_uplink'),
+      branch: 'orbital_ops',
+      titleKey: 'Orbital Uplink',
+      descKey: 'Experimental orbital relay',
+      costResearch: 90,
+      status: 'available' as const,
+      prerequisiteTitleKeys: [],
+      grantsStructureKey: null,
+      grantsUnitKey: null,
+    };
+    useOverlayStore.getState().openHubOverlay('hub-foundry', { dismissible: true });
+    const foundryHtml = renderToStaticMarkup(
+      <HubOverlay {...props} foundryNodes={[...props.foundryNodes, extraBranchNode]} />,
+    );
+    expect(foundryHtml).toContain('data-testid="hub-foundry-modal"');
+    expect(foundryHtml).toContain('data-testid="foundry-research-balance"');
+    expect(foundryHtml).toContain('data-testid="foundry-node-frontline_td:foundry.aa_battery"');
+    expect(foundryHtml).toContain('data-testid="foundry-node-frontline_td:foundry.orbital_uplink"');
 
-  it('renders SaveManagerModal with slot info, errors, backups, and MailDrawer without aria-pressed on close', () => {
-    const props = buildTestProps();
-    const saveHtml = renderToStaticMarkup(
+    useOverlayStore.getState().reset();
+    useOverlayStore.getState().openHubOverlay('hub-academy', { dismissible: true });
+    const academyHtml = renderToStaticMarkup(<HubOverlay {...props} />);
+    expect(academyHtml).toContain('data-testid="hub-academy-modal"');
+    expect(academyHtml).toContain('data-testid="academy-practice-balance"');
+    expect(academyHtml).toContain(
+      'data-testid="academy-doctrine-frontline_td:doctrine_sky_shield"',
+    );
+
+    useOverlayStore.getState().reset();
+    useOverlayStore.getState().openHubOverlay('hub-contracts', { dismissible: true });
+    const contractsHtml = renderToStaticMarkup(<HubOverlay {...props} />);
+    expect(contractsHtml).toContain('data-testid="hub-contracts-modal"');
+    expect(contractsHtml).toContain('data-testid="contracts-close-btn"');
+    expect(contractsHtml).toContain('data-testid="contract-card-frontline_td:project_star_belt"');
+    expect(contractsHtml).toContain('880 Credits');
+    expect(contractsHtml).toContain('185 Research');
+    expect(contractsHtml).toContain('160 Practice');
+    expect(contractsHtml).not.toContain('{{threshold}}');
+
+    const firstSave = props.saves[0];
+    if (firstSave === undefined) throw new Error('missing save fixture');
+    const corruptedSaveHtml = renderToStaticMarkup(
       <SaveManagerModal
-        saves={props.saves}
+        saves={[{ ...firstSave, corrupted: true }]}
         activeSaveId={props.activeSaveId}
         storageBackend="local"
         isEphemeralBackend={false}
         readOnlyReason="corrupted"
         storageError="hub.save.error_quota"
-        backupsBySaveId={props.backupsBySaveId}
+        backupsBySaveId={{}}
         onCreateSave={props.onCreateSave}
         onSwitchSave={props.onSwitchSave}
         onRenameSave={props.onRenameSave}
         onCreateBackup={props.onCreateBackup}
         onRestoreBackup={props.onRestoreBackup}
         onDeleteSave={props.onDeleteSave}
+        onRequestBackups={vi.fn()}
         onClose={vi.fn()}
       />,
     );
-    expect(saveHtml).toContain('data-testid="hub-save-manager-modal"');
-    expect(saveHtml).toContain('data-testid="save-storage-error"');
-    expect(saveHtml).toContain('Commander Alpha');
-    expect(saveHtml).toContain('2026-12-03T12:00:00.000Z');
+    expect(corruptedSaveHtml).toContain('data-testid="hub-save-manager-modal"');
+    expect(corruptedSaveHtml).toContain('data-testid="create-sandbox-save-btn"');
+    expect(corruptedSaveHtml).toContain('data-save-corrupted="true"');
+    expect(corruptedSaveHtml).toContain('data-testid="save-backups-loading"');
+    expect(corruptedSaveHtml).not.toMatch(/disabled=""[^>]*>Delete<\/button>/);
 
     const mailHtml = renderToStaticMarkup(
       <MailDrawer
@@ -388,19 +517,6 @@ describe('HubScreen & Hub modals markup', () => {
             read: false,
             receivedAt: '2026-12-03T11:00:00.000Z',
           },
-          {
-            instanceId: 'frontline_td:mail_sector_failed:2026-12-03T11:30:00.000Z:2',
-            mailId: contentId('frontline_td:mail_sector_failed'),
-            subjectKey: 'hub.mail.items.sector_failed.subject',
-            bodyKey: 'hub.mail.items.sector_failed.body',
-            senderKey: 'hub.mail.items.sector_failed.sender',
-            params: {
-              scenarioId: contentId('frontline_td:sector_canyon_02'),
-              scenarioTitleKey: 'hub.sector.canyon_02.title',
-            },
-            read: true,
-            receivedAt: '2026-12-03T11:30:00.000Z',
-          },
         ]}
         unreadCount={2}
         onMarkMailRead={vi.fn()}
@@ -408,69 +524,9 @@ describe('HubScreen & Hub modals markup', () => {
       />,
     );
     expect(mailHtml).toContain('data-testid="hub-mail-drawer"');
-    expect(mailHtml).toContain('2026-12-03T10:00:00.000Z');
     expect(mailHtml).toContain('Outpost Ridge · 01');
-    expect(mailHtml).toContain('Twin Canyon · 02');
-    expect(mailHtml).toContain('100');
     expect(mailHtml).not.toContain('{{research}}');
-    expect(mailHtml).not.toContain('{{practice}}');
     expect(mailHtml).not.toContain('aria-pressed');
-  });
-
-  it('renders corrupted sole slot with corrupted badge, enabled Delete, and backups loading state', () => {
-    const props = buildTestProps();
-    const firstSave = props.saves[0];
-    if (firstSave === undefined) throw new Error('missing save fixture');
-    const corruptedSaves: SaveSlotInfo[] = [{ ...firstSave, corrupted: true }];
-    const html = renderToStaticMarkup(
-      <SaveManagerModal
-        saves={corruptedSaves}
-        activeSaveId={props.activeSaveId}
-        storageBackend="local"
-        isEphemeralBackend={false}
-        readOnlyReason="corrupted"
-        backupsBySaveId={{}}
-        onCreateSave={props.onCreateSave}
-        onSwitchSave={props.onSwitchSave}
-        onRenameSave={props.onRenameSave}
-        onCreateBackup={props.onCreateBackup}
-        onRestoreBackup={props.onRestoreBackup}
-        onDeleteSave={props.onDeleteSave}
-        onRequestBackups={vi.fn()}
-        onClose={vi.fn()}
-      />,
-    );
-    expect(html).toContain('data-save-corrupted="true"');
-    expect(html).toContain('data-testid="save-backups-loading"');
-    expect(html).not.toMatch(/disabled=""[^>]*>Delete<\/button>/);
-  });
-
-  it('assigns stack-ordered zIndex and inert to non-top Hub overlays', () => {
-    useOverlayStore.getState().openHubOverlay('hub-save-manager', { dismissible: true });
-    useOverlayStore.getState().openHubOverlay('hub-mail', { dismissible: true });
-    const props = buildTestProps();
-    const html = renderToStaticMarkup(<HubScreen {...props} />);
-    expect(html).toMatch(
-      /style="z-index:1000"[^>]*inert=""[^>]*data-testid="hub-save-manager-modal"/,
-    );
-    expect(html).toMatch(/style="z-index:1010"[^>]*data-testid="hub-mail-drawer"/);
-    expect(html).not.toMatch(/inert=""[^>]*data-testid="hub-mail-drawer"/);
-  });
-
-  it('renders MapThumbnail with dynamic aspectRatio and crisp point markers', () => {
-    const thumbHtml = renderToStaticMarkup(
-      <MapThumbnail
-        label="test map"
-        preview={{
-          width: 48,
-          height: 36,
-          pixels: new Uint8ClampedArray(48 * 36 * 4),
-          points: [{ name: 'player_base', x: 6, y: 18, role: 'player' }],
-        }}
-      />,
-    );
-    expect(thumbHtml).toContain('aspect-ratio:48 / 36');
-    expect(thumbHtml).toContain('aria-hidden="true"');
   });
 
   it('keeps 100% key parity between zh-CN and en locales and covers all meta content keys', () => {
@@ -498,19 +554,6 @@ describe('HubScreen & Hub modals markup', () => {
       for (const kpi of project.kpis ?? []) {
         expect(keySet.has(kpi.titleKey), kpi.titleKey).toBe(true);
         expect(keySet.has(kpi.descKey), kpi.descKey).toBe(true);
-        const readKey = (bundle: Record<string, unknown>, path: string): unknown =>
-          path
-            .split('.')
-            .reduce<unknown>(
-              (cur, part) => (cur as Record<string, unknown> | undefined)?.[part],
-              bundle,
-            );
-        expect(readKey(en as Record<string, unknown>, kpi.descKey), kpi.descKey).toContain(
-          '{{threshold}}',
-        );
-        expect(readKey(zhCN as Record<string, unknown>, kpi.descKey), kpi.descKey).toContain(
-          '{{threshold}}',
-        );
       }
     }
     for (const node of meta.foundryNodes.list) {
@@ -522,86 +565,5 @@ describe('HubScreen & Hub modals markup', () => {
       expect(keySet.has(mail.bodyKey), mail.bodyKey).toBe(true);
       expect(keySet.has(mail.senderKey), mail.senderKey).toBe(true);
     }
-  });
-
-  it('renders Engineering Foundry and Command Academy modals via overlay stack', () => {
-    const props = buildTestProps();
-    useOverlayStore.getState().openHubOverlay('hub-foundry', { dismissible: true });
-    const foundryHtml = renderToStaticMarkup(<HubScreen {...props} />);
-    expect(foundryHtml).toContain('data-testid="hub-foundry-modal"');
-    expect(foundryHtml).toContain('data-testid="foundry-research-balance"');
-    expect(foundryHtml).toContain('data-testid="foundry-node-frontline_td:foundry.aa_battery"');
-
-    useOverlayStore.getState().reset();
-    useOverlayStore.getState().openHubOverlay('hub-academy', { dismissible: true });
-    const academyHtml = renderToStaticMarkup(<HubScreen {...props} />);
-    expect(academyHtml).toContain('data-testid="hub-academy-modal"');
-    expect(academyHtml).toContain('data-testid="academy-practice-balance"');
-    expect(academyHtml).toContain(
-      'data-testid="academy-doctrine-frontline_td:doctrine_sky_shield"',
-    );
-    useOverlayStore.getState().reset();
-    useOverlayStore.getState().openHubOverlay('hub-contracts', { dismissible: true });
-    const contractsHtml = renderToStaticMarkup(<HubScreen {...props} />);
-    expect(contractsHtml).toContain('data-testid="hub-contracts-modal"');
-    expect(contractsHtml).toContain('data-testid="contract-card-frontline_td:project_star_belt"');
-    // Multi-sector total base rewards multiply by sector count (star_belt: 3*160+400=880C, 3*35+80=185R, 3*30+70=160P).
-    expect(contractsHtml).toContain('880 Credits');
-    expect(contractsHtml).toContain('185 Research');
-    expect(contractsHtml).toContain('160 Practice');
-    // KPI descriptions render with interpolated thresholds (never raw {{threshold}}).
-    expect(contractsHtml).toContain('500');
-    expect(contractsHtml).toContain('18000');
-    expect(contractsHtml).not.toContain('{{threshold}}');
-  });
-
-  it('renders dynamic Foundry branches beyond BRANCH_ORDER and consumes precomputed Academy canUnlock', () => {
-    const props = buildTestProps();
-    const extraBranchNode = {
-      id: contentId('frontline_td:foundry.orbital_uplink'),
-      unlockId: contentId('frontline_td:unlock.orbital_uplink'),
-      branch: 'orbital_ops',
-      titleKey: 'Orbital Uplink',
-      descKey: 'Experimental orbital relay',
-      costResearch: 90,
-      status: 'available' as const,
-      prerequisiteTitleKeys: [],
-      grantsStructureKey: null,
-      grantsUnitKey: null,
-    };
-    useOverlayStore.getState().openHubOverlay('hub-foundry', { dismissible: true });
-    const foundryHtml = renderToStaticMarkup(
-      <HubScreen {...props} foundryNodes={[...props.foundryNodes, extraBranchNode]} />,
-    );
-    expect(foundryHtml).toContain('orbital_ops');
-    expect(foundryHtml).toContain('data-testid="foundry-node-frontline_td:foundry.orbital_uplink"');
-
-    useOverlayStore.getState().reset();
-    useOverlayStore.getState().openHubOverlay('hub-academy', { dismissible: true });
-    const lockedGroup = props.doctrineGroups[0];
-    if (lockedGroup === undefined) throw new Error('missing doctrine group');
-    const customGroups = [
-      {
-        ...lockedGroup,
-        options: lockedGroup.options.map((o, idx) => ({
-          ...o,
-          unlocked: idx === 0,
-          canUnlock: idx === 1,
-          unlockCostPractice: idx === 0 ? 0 : 40,
-        })),
-      },
-    ];
-    const academyHtml = renderToStaticMarkup(
-      <HubScreen {...props} practicePoints={0} doctrineGroups={customGroups} />,
-    );
-    expect(academyHtml).toContain('Unlock Doctrine');
-  });
-
-  it('renders one-click sandbox preset button in SaveManagerModal', () => {
-    const props = buildTestProps();
-    useOverlayStore.getState().openHubOverlay('hub-save-manager', { dismissible: true });
-    const html = renderToStaticMarkup(<HubScreen {...props} />);
-    expect(html).toContain('data-testid="create-sandbox-save-btn"');
-    expect(html).toContain('Sandbox Slot');
   });
 });

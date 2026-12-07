@@ -1,41 +1,7 @@
-.backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: var(--z-modal);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: var(--space-4);
-  background: var(--hub-modal-veil);
-  backdrop-filter: var(--backdrop-blur);
-}
-
-.dialog {
-  --radius-panel: var(--radius-fui);
-  --radius-btn: var(--radius-fui);
-  --mode-accent: var(--hub-cyan-accent);
-  --mode-accent-dim: var(--hub-cyan-dim);
-  --mode-accent-glow: var(--hub-cyan-glow);
-  --border-subtle: var(--hub-hud-border);
-  --border-strong: var(--hub-hud-border-strong);
-  --surface-elevated: var(--hub-fui-surface-strong);
-  --surface-panel: var(--hub-fui-surface);
-  --surface-inset: var(--hub-fui-inset);
-  width: min(800px, 100%);
-  max-height: calc(100vh - 32px);
+.offerSurface {
   overflow-y: auto;
-  display: flex;
-  flex-direction: column;
   gap: var(--space-4);
   padding: 22px 24px;
-  border-radius: var(--radius-fui);
-  border: 1px solid var(--hub-hud-border-strong);
-  border-left: 4px solid var(--hub-cyan-accent);
-  background: var(--hub-fui-surface-strong);
-  box-shadow: var(--shadow-elevated);
-  clip-path: polygon(0 0, calc(100% - 16px) 0, 100% 16px, 100% 100%, 0 100%);
-  color: var(--text-primary);
-  font-family: var(--font-sans);
 }
 
 .header {
@@ -55,7 +21,7 @@
 .title {
   margin: 0;
   font-family: var(--font-sans);
-  font-size: 20px;
+  font-size: var(--hub-text-lg);
   font-weight: 700;
   color: var(--title-ink);
 }

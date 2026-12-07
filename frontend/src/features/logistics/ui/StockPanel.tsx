@@ -40,10 +40,19 @@ function selectStock(pair: SnapshotPair): StockSlice {
   return { tick: latest.tick, network };
 }
 
+// Symmetric sign-preserving rounding to display precision (0.1/s below 10/s,
+// 1/s at >= 10/s) so negative half-steps like -50 or -150 milli/s match
+// positive symmetry and tooltip breakdown instead of rounding toward +Infinity.
+function normalizeDisplayRateMilli(milliPerSec: number): number {
+  const absPerSec = Math.abs(milliPerSec) / 1000;
+  const roundedMilli =
+    absPerSec >= 10 ? Math.round(absPerSec) * 1000 : Math.round(absPerSec * 10) * 100;
+  return roundedMilli === 0 ? 0 : Math.sign(milliPerSec) * roundedMilli;
+}
+
 function formatRateValue(milliPerSec: number): string {
-  const perSec = Math.abs(milliPerSec) / 1000;
-  const rounded = perSec >= 10 ? Math.round(perSec) : Math.round(perSec * 10) / 10;
-  return rounded >= 10 || Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
+  const perSec = Math.abs(normalizeDisplayRateMilli(milliPerSec)) / 1000;
+  return perSec >= 10 || Number.isInteger(perSec) ? String(perSec) : perSec.toFixed(1);
 }
 
 export function StockPanel({ ctx }: HudPanelProps) {
@@ -77,6 +86,7 @@ export function StockPanel({ ctx }: HudPanelProps) {
           const amount = Math.floor(milli / 1000);
           const colLabel = t('stock.column_aria', { cargo: cargoLabel, amount });
           const rateMilli = network.netRate[cargo] ?? 0;
+          const displayRateMilli = normalizeDisplayRateMilli(rateMilli);
           const prodMilli = network.prodRate[cargo] ?? 0;
           const consMilli = network.consRate[cargo] ?? 0;
           const colTooltip =
@@ -103,12 +113,9 @@ export function StockPanel({ ctx }: HudPanelProps) {
               </div>
               <div className={styles['rateSlot']}>
                 <RateBadge
-                  milliPerSec={rateMilli}
+                  milliPerSec={displayRateMilli}
                   suffix={perSec}
-                  className={cx(
-                    styles['rateBadge'],
-                    Math.abs(rateMilli) < 50 && styles['rateZero'],
-                  )}
+                  className={cx(styles['rateBadge'], displayRateMilli === 0 && styles['rateZero'])}
                 />
               </div>
             </div>

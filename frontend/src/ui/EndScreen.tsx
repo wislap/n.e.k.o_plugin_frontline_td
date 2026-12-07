@@ -111,7 +111,6 @@ export function EndScreen({
     (settlementSummary.rewardCredits > 0 ||
       (settlementSummary.rewardResearch ?? 0) > 0 ||
       (settlementSummary.rewardPractice ?? 0) > 0 ||
-      (settlementSummary.kpiResults?.length ?? 0) > 0 ||
       settlementSummary.offerGenerated ||
       settlementSummary.campaignCompleted);
   const mustClaimOffer =

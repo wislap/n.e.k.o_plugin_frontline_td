@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { useOverlayStore } from '../../client/overlay-store';
 import { IconClose } from '../icons';
 import { cx } from '../kit/index';
-import styles from './SystemMenu.module.css';
+import styles from './MenuControls.module.css';
 
 export function SettingsHeader({
   title,

@@ -650,4 +650,61 @@ describe('3D ray-volume picking', () => {
     useCameraStore.getState().reset();
     useSelectionStore.getState().clear();
   });
+
+  it('picks air units above tall structure roofs in 2D tactical view (info2d = 1)', () => {
+    const baseKind = db.structures.byId('frontline_td:main_base');
+    const droneKind = db.units.byId('frontline_td:interceptor_drone');
+    if (baseKind === undefined || droneKind === undefined) {
+      throw new Error('missing content');
+    }
+    const heights = new Uint8Array(MAP_DIMS.width * MAP_DIMS.height);
+    const snap = snapshot({
+      [StructuresChannel.id]: {
+        handles: Float64Array.from([700]),
+        kind: Uint16Array.from([baseKind.index]),
+        x: Uint16Array.from([10]),
+        y: Uint16Array.from([10]),
+        faction: Uint16Array.from([OBSERVER]),
+        state: Uint8Array.from([STATE_OPERATIONAL]),
+        progressBp: Uint16Array.from([10000]),
+        hpBp: Uint16Array.from([10000]),
+        paidCostBp: Uint32Array.from([10000]),
+      },
+      [DenseUnitsChannel.id]: {
+        handles: Float64Array.from([701]),
+        x: Float32Array.from([12]),
+        y: Float32Array.from([12]),
+        kind: Uint16Array.from([droneKind.index]),
+        faction: Uint16Array.from([OBSERVER]),
+        moving: Uint8Array.from([0]),
+        hpBp: Uint16Array.from([10000]),
+        energyBp: Uint16Array.from([10000]),
+      },
+    });
+    const units = new Map([[701, { x: 12, y: 12, faction: OBSERVER }]]);
+    // Top-down orthographic ray straight through the drone hovering over main_base (height 1.9 > airHoverOffset(1)=0.39).
+    const orthoRay = {
+      origin: { x: 12, y: 40, z: 12 },
+      dir: { x: 0, y: -1, z: 0 },
+    };
+    const picked = pickSubjectByRay(
+      db,
+      MAP_DIMS,
+      heights,
+      0.5,
+      orthoRay,
+      { x: 12, y: 12 },
+      snap,
+      OBSERVER,
+      units,
+      0.6,
+      undefined,
+      undefined,
+      1,
+    );
+    expect(picked).toEqual({
+      ownHandle: 701,
+      subject: { kind: 'own_unit', handle: 701 },
+    });
+  });
 });

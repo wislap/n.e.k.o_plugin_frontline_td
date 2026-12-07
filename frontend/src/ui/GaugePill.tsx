@@ -17,15 +17,15 @@ const SPEED_OPTIONS = SPEED_STEPS.filter((n) => n > 0);
 export function GaugePill() {
   const { t } = useTranslation();
   const router = useIntentRouter();
-  const stats = useRuntimeStore((s) => s.stats);
+  const tick = useRuntimeStore((s) => s.stats?.tick ?? -1);
+  const paused = useRuntimeStore((s) => s.stats?.paused === true);
+  const speedIndex = useRuntimeStore((s) => s.stats?.speedIndex ?? 1);
   const pauseKey = useActionPrimaryKey('global.pause');
   const menuOpen = useOverlayStore((s) =>
     s.stack.some((e) => e.id === 'pause' || e.id === 'settings'),
   );
 
-  const tick = stats?.tick ?? -1;
-  const paused = stats?.paused === true;
-  const speedValue = paused ? '0' : String(stats?.speedIndex ?? 1);
+  const speedValue = paused ? '0' : String(speedIndex);
 
   return (
     <div className={styles['root']} data-sim-tick={tick}>

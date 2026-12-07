@@ -1,0 +1,278 @@
+/* War Table Right Wing: Two-Level Loadout Slots & Active Battlefield Modifiers.
+   All colours reference src/ui/styles/tokens.css custom properties. */
+.rightWing {
+  position: absolute;
+  top: 56px;
+  right: 14px;
+  width: clamp(234px, 19vw, 272px);
+  max-height: calc(100vh - 126px);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 11px 12px;
+  border-radius: var(--radius-fui);
+  border: 1px solid var(--hub-hud-border);
+  border-right: 3px solid var(--hub-cyan-accent);
+  background: var(--hub-fui-surface);
+  backdrop-filter: var(--backdrop-blur);
+  box-shadow: var(--shadow-elevated);
+  clip-path: polygon(0 0, 100% 0, 100% 100%, 12px 100%, 0 calc(100% - 12px));
+  pointer-events: auto;
+  overflow-y: auto;
+}
+
+.wingHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--hub-hud-border);
+}
+
+.wingHeadRight {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.wingTitle {
+  margin: 0;
+  font-size: var(--hub-text-xs);
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  color: var(--title-ink);
+}
+
+.wingCode {
+  font-family: var(--font-mono);
+  font-size: var(--hub-text-2xs);
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--hub-cyan-accent);
+}
+
+.wingGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.groupHeading {
+  margin: 0;
+  font-size: var(--hub-text-2xs);
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: var(--hub-label-muted);
+}
+
+.slotCounter {
+  padding: 1px 6px;
+  border-radius: var(--radius-fui);
+  border: 1px solid var(--hub-cyan-glow);
+  background: var(--hub-cyan-dim);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--hub-text-2xs);
+  font-weight: 700;
+  color: var(--hub-kicker-ink);
+}
+
+.mutedNote {
+  font-size: var(--hub-text-2xs);
+  color: var(--hub-label-muted);
+}
+
+.slotStack {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.slotUnit {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.slotCard {
+  padding: 8px 10px;
+  border-radius: var(--radius-fui);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    border-color 120ms var(--ease-snap),
+    background-color 120ms var(--ease-snap);
+}
+
+.slotCardEquipped {
+  border: 1px solid var(--hub-hud-border-strong);
+  border-left: 3px solid var(--hub-cyan-accent);
+  background: linear-gradient(135deg, var(--hub-fui-cta-grad-start), var(--hub-fui-cta-grad-end));
+}
+
+.slotCardEmpty {
+  border: 1px dashed var(--hub-hud-border);
+  background: transparent;
+}
+
+.slotCardEmpty:hover,
+.slotCardEquipped:hover {
+  border-color: var(--hub-cyan-accent);
+}
+
+.slotCardOpen {
+  border-color: var(--hub-cyan-accent);
+  box-shadow: 0 0 12px var(--hub-cyan-shadow);
+}
+
+.slotMetaRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.slotCategory {
+  font-size: var(--hub-text-2xs);
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--hub-kicker-ink);
+}
+
+.slotActionCue {
+  font-size: var(--hub-text-2xs);
+  font-weight: 600;
+  color: var(--hub-cyan-accent);
+}
+
+.slotEquippedTitle {
+  font-size: var(--hub-text-sm);
+  font-weight: 700;
+  color: var(--title-ink);
+}
+
+.slotEquippedDesc {
+  font-size: var(--hub-text-2xs);
+  line-height: 1.38;
+  color: var(--hub-desc-ink);
+}
+
+.slotEmptyPrompt {
+  padding: 2px 0;
+  font-size: var(--hub-text-xs);
+  color: var(--hub-label-muted);
+}
+
+.slotPicker {
+  margin-left: 8px;
+  padding: 5px 0 3px 8px;
+  border-left: 2px solid var(--hub-cyan-glow);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.pickerOption {
+  padding: 6px 8px;
+  border-radius: var(--radius-fui);
+  border: 1px solid var(--hub-hud-border);
+  background: var(--hub-fui-inset);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.pickerOption:hover:not(:disabled) {
+  border-color: var(--hub-cyan-accent);
+  background: var(--hub-fui-cta-grad-start);
+}
+
+.pickerOptionActive {
+  border-color: var(--hub-cyan-accent);
+  background: var(--hub-cyan-dim);
+}
+
+.pickerOptHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.pickerOptTitle {
+  font-size: var(--hub-text-xs);
+  font-weight: 700;
+  color: var(--title-ink);
+}
+
+.equippedTag {
+  padding: 1px 5px;
+  border-radius: var(--radius-fui);
+  background: var(--hub-cyan-dim);
+  border: 1px solid var(--hub-cyan-glow);
+  font-size: var(--hub-text-2xs);
+  font-weight: 700;
+  color: var(--hub-kicker-ink);
+  flex-shrink: 0;
+}
+
+.pickerOptDesc {
+  font-size: var(--hub-text-2xs);
+  line-height: 1.35;
+  color: var(--hub-desc-ink);
+}
+
+.buffStack {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.buffCard {
+  padding: 6px 8px;
+  border-radius: var(--radius-fui);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.buffCardBonus {
+  border: 1px solid var(--semantic-ok-glow);
+  border-left: 2px solid var(--semantic-ok);
+  background: var(--semantic-ok-dim);
+}
+
+.buffCardDirective {
+  border: 1px solid var(--hub-amber-glow);
+  border-left: 2px solid var(--hub-amber-accent);
+  background: var(--hub-amber-dim);
+}
+
+.buffTitle {
+  font-size: var(--hub-text-xs);
+  font-weight: 700;
+  color: var(--title-ink);
+}
+
+.buffDesc {
+  font-size: var(--hub-text-2xs);
+  line-height: 1.35;
+  color: var(--hub-desc-ink);
+}
+
+@media (max-width: 900px), (max-height: 680px) {
+  .rightWing {
+    top: 46px;
+    right: 10px;
+    width: 196px;
+    max-height: calc(100vh - 108px);
+    padding: 8px 9px;
+    gap: 7px;
+  }
+}

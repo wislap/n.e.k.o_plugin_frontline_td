@@ -1,0 +1,409 @@
+/* War Table Left Wing: Hierarchical Mission Tree & Sector POI Jump List.
+   All colours reference src/ui/styles/tokens.css custom properties. */
+.leftWing {
+  position: absolute;
+  top: 56px;
+  left: 14px;
+  width: clamp(234px, 19vw, 272px);
+  max-height: calc(100vh - 126px);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 11px 12px;
+  border-radius: var(--radius-fui);
+  border: 1px solid var(--hub-hud-border);
+  border-left: 3px solid var(--hub-cyan-accent);
+  background: var(--hub-fui-surface);
+  backdrop-filter: var(--backdrop-blur);
+  box-shadow: var(--shadow-elevated);
+  clip-path: polygon(0 0, calc(100% - 12px) 0, 100% 12px, 100% 100%, 0 100%);
+  pointer-events: auto;
+  overflow-y: auto;
+}
+
+.wingHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--hub-hud-border);
+}
+
+.wingTitle {
+  margin: 0;
+  font-size: var(--hub-text-xs);
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  color: var(--title-ink);
+}
+
+.wingCode {
+  font-family: var(--font-mono);
+  font-size: var(--hub-text-2xs);
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--hub-cyan-accent);
+}
+
+.groupHeading {
+  margin: 0;
+  font-size: var(--hub-text-2xs);
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: var(--hub-label-muted);
+}
+
+.wingFooter {
+  padding-top: 8px;
+  border-top: 1px solid var(--hub-hud-border);
+  display: flex;
+}
+
+.wingActionBtn {
+  width: 100%;
+  padding: 6px 10px;
+  border-radius: var(--radius-fui);
+  border: 1px solid var(--hub-hud-border-strong);
+  background: var(--hub-fui-inset);
+  color: var(--hub-kicker-ink);
+  font-family: var(--font-sans);
+  font-size: var(--hub-text-xs);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.wingActionBtn:hover {
+  border-color: var(--hub-cyan-accent);
+  color: var(--ink-white);
+}
+
+.treeRoot {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.treeBranch {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.treeParentBtn {
+  padding: 7px 9px;
+  border-radius: var(--radius-fui);
+  border: 1px solid transparent;
+  background: var(--hub-fui-inset);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    border-color 120ms var(--ease-snap),
+    background-color 120ms var(--ease-snap);
+}
+
+.treeParentActive {
+  border-color: var(--hub-hud-border-strong);
+  border-left: 2px solid var(--hub-cyan-accent);
+  background: var(--hub-fui-cta-grad-start);
+}
+
+.treeParentMuted {
+  border-color: var(--hub-hud-border);
+  background: transparent;
+}
+
+.treeParentBtn:hover {
+  border-color: var(--hub-hud-border-strong);
+}
+
+.treeParentTop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.treeTagActive {
+  font-family: var(--font-mono);
+  font-size: var(--hub-text-2xs);
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--hub-cyan-accent);
+}
+
+.treeTagMuted {
+  font-family: var(--font-mono);
+  font-size: var(--hub-text-2xs);
+  font-weight: 600;
+  color: var(--hub-amber-accent);
+}
+
+.contractCount {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--hub-text-2xs);
+  font-weight: 700;
+  color: var(--semantic-ok);
+}
+
+.treeCountMuted {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--hub-text-2xs);
+  color: var(--hub-label-muted);
+}
+
+.treeParentNameRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.treeChevron {
+  color: var(--hub-label-muted);
+  flex-shrink: 0;
+  transition: transform 140ms var(--ease-snap);
+}
+
+.treeChevronOpen {
+  transform: rotate(90deg);
+  color: var(--hub-cyan-accent);
+}
+
+.treeParentTitle {
+  font-size: var(--hub-text-xs);
+  font-weight: 700;
+  color: var(--title-ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.treeParentTitleMuted {
+  font-size: var(--hub-text-xs);
+  font-weight: 600;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.treeCategoryBtn {
+  padding: 5px 4px;
+  border: 0;
+  border-radius: var(--radius-fui);
+  background: transparent;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.treeCategoryBtn:hover .groupHeading {
+  color: var(--title-ink);
+}
+
+.treeChildren {
+  margin-left: 10px;
+  padding-left: 10px;
+  border-left: 1px solid var(--hub-cyan-glow);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.treeChildrenMuted {
+  border-left: 1px dashed var(--hub-amber-glow);
+}
+
+.treeLeaf {
+  position: relative;
+  padding: 5px 8px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-fui);
+  background: transparent;
+  color: var(--text-secondary);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color 120ms var(--ease-snap),
+    border-color 120ms var(--ease-snap),
+    color 120ms var(--ease-snap);
+}
+
+.treeLeaf::before {
+  content: '';
+  position: absolute;
+  left: -10px;
+  top: 50%;
+  width: 8px;
+  height: 1px;
+  background: var(--hub-hud-border);
+}
+
+.treeLeaf:hover {
+  background: var(--hub-fui-inset);
+  color: var(--ink-white);
+}
+
+.treeLeafActive {
+  border-color: var(--hub-cyan-glow);
+  background: var(--hub-cyan-dim);
+  color: var(--ink-white);
+}
+
+.treeLeafActive::before {
+  background: var(--hub-cyan-accent);
+}
+
+.treeLeafMuted {
+  color: var(--hub-label-muted);
+}
+
+.treeLeafEnemy {
+  border-left: 2px solid var(--semantic-danger);
+}
+
+.treeLeafHq {
+  border-left: 2px solid var(--semantic-ok);
+}
+
+.treeLeafRuin {
+  border-left: 2px solid var(--hub-amber-accent);
+}
+
+.leafLeft {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.leafTitle {
+  font-size: var(--hub-text-xs);
+  font-weight: 600;
+  color: var(--title-ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.leafStatus {
+  font-size: var(--hub-text-2xs);
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.statusDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.dotOk {
+  background: var(--semantic-ok);
+  box-shadow: 0 0 6px var(--semantic-ok-glow);
+}
+
+.dotAvail {
+  background: var(--hub-cyan-accent);
+  box-shadow: 0 0 6px var(--hub-cyan-glow);
+}
+
+.dotWarn {
+  background: var(--hub-amber-accent);
+}
+
+.dotLocked {
+  background: var(--semantic-danger);
+}
+
+.statusOk {
+  color: var(--semantic-ok);
+}
+
+.statusAvail {
+  color: var(--hub-cyan-accent);
+}
+
+.statusWarn {
+  color: var(--hub-amber-accent);
+}
+
+.statusLocked {
+  color: var(--semantic-danger);
+}
+
+.microStat {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--hub-text-2xs);
+  font-weight: 700;
+  color: var(--hub-cyan-accent);
+}
+
+.sectorContextCard {
+  padding: 7px 9px;
+  border-radius: var(--radius-fui);
+  border: 1px solid var(--hub-hud-border-strong);
+  border-left: 2px solid var(--hub-cyan-accent);
+  background: var(--hub-fui-cta-grad-start);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.sectorContextTitle {
+  font-size: var(--hub-text-sm);
+  font-weight: 700;
+  color: var(--title-ink);
+}
+
+.sectorContextTags {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.topTag {
+  padding: 1px 6px;
+  border-radius: var(--radius-fui);
+  border: 1px solid var(--hub-hud-border);
+  background: var(--hub-fui-inset);
+  color: var(--hub-desc-ink);
+  font-size: var(--hub-text-2xs);
+  font-weight: 600;
+}
+
+.topAlertTag {
+  padding: 1px 6px;
+  border-radius: var(--radius-fui);
+  border: 1px solid var(--semantic-danger-glow);
+  background: var(--semantic-danger-dim);
+  color: var(--semantic-danger-text);
+  font-size: var(--hub-text-2xs);
+  font-weight: 600;
+}
+
+@media (max-width: 900px), (max-height: 680px) {
+  .leftWing {
+    top: 46px;
+    left: 10px;
+    width: 196px;
+    max-height: calc(100vh - 108px);
+    padding: 8px 9px;
+    gap: 7px;
+  }
+}

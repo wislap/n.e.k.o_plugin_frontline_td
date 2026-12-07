@@ -46,6 +46,7 @@ interface CommandHistoryEntry {
 }
 
 export interface PauseCommandStore {
+  readonly revision: number;
   readonly squadPlans: readonly PausedSquadCommandPlan[];
   readonly unitPlans: readonly PausedUnitCommandPlan[];
   readonly history: readonly CommandHistoryEntry[];
@@ -98,6 +99,7 @@ function pushHistory(
 }
 
 export const usePauseCommandStore = create<PauseCommandStore>((set, get) => ({
+  revision: 0,
   squadPlans: [],
   unitPlans: [],
   history: [],
@@ -217,6 +219,7 @@ export const usePauseCommandStore = create<PauseCommandStore>((set, get) => ({
       }
       applied = true;
       return {
+        revision: s.revision + 1,
         squadPlans: [...flushedSquads, ...nextSquads],
         unitPlans: [...flushedUnits, ...nextUnits],
         history: pushHistory(s.history, s.squadPlans, s.unitPlans),
@@ -237,6 +240,7 @@ export const usePauseCommandStore = create<PauseCommandStore>((set, get) => ({
       return false;
     }
     set({
+      revision: s.revision + 1,
       squadPlans: last.prevSquads,
       unitPlans: last.prevUnits,
       history: s.history.slice(0, -1),
@@ -333,6 +337,7 @@ export const usePauseCommandStore = create<PauseCommandStore>((set, get) => ({
     }
     const flushTick = Number(client.snapshots().latest?.tick ?? 0);
     set({
+      revision: s.revision + 1,
       squadPlans: s.squadPlans.map((p) =>
         p.flushed ? p : { ...p, flushed: true, flushedAtTick: Math.max(p.queuedAtTick, flushTick) },
       ),
@@ -353,6 +358,7 @@ export const usePauseCommandStore = create<PauseCommandStore>((set, get) => ({
         return s;
       }
       return {
+        revision: s.revision + 1,
         squadPlans: s.squadPlans.filter(keepSquad),
         unitPlans: s.unitPlans.filter(keepUnit),
       };
@@ -360,7 +366,7 @@ export const usePauseCommandStore = create<PauseCommandStore>((set, get) => ({
   },
 
   reset() {
-    set({ squadPlans: [], unitPlans: [], history: [] });
+    set((s) => ({ revision: s.revision + 1, squadPlans: [], unitPlans: [], history: [] }));
   },
 }));
 

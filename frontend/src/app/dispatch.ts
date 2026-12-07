@@ -254,6 +254,8 @@ export function createIntentRouter(deps: {
       case 'build.rebuild_all':
         rebuildAllBlueprints(client);
         return;
+      case 'hub.interact':
+        return;
       default:
         // Canvas-dependent intents (camera raycasts, cursor tracking,
         // picks, build placement, demolish clicks, road clicks, move orders)

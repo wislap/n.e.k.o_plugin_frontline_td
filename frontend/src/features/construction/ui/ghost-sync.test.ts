@@ -13,6 +13,12 @@ import {
   type Snapshot,
 } from '../../../core/index';
 import { SERVICE_LAYER_ID } from '../../logistics/protocol';
+import {
+  STATE_DEMOLISHING,
+  STATE_OPERATIONAL,
+  StructuresChannel,
+  type ConstructionStructures,
+} from '../protocol';
 import { TERRAIN_HEIGHT_LAYER_ID, TERRAIN_SURFACE_LAYER_ID } from '../../terrain/protocol';
 import { DenseUnitsChannel, type DenseUnits } from '../../units/protocol';
 import { computeGhostState, subscribeGhostSync } from './ghost-sync';
@@ -335,6 +341,49 @@ describe('computeGhostState & subscribeGhostSync', () => {
     expect(useInteractionStore.getState().ghost).toEqual({ x: 19, y: 39, code: 'ok' });
     cursorState.setShift(false);
     expect(useInteractionStore.getState().ghost).toEqual({ x: 19, y: 39, code: 'not_covered' });
+    unsub();
+  });
+
+  it('preserves 3D ray-picked demolishHover across 20Hz snapshot ticks and clears it when uncancellable', () => {
+    const turret = db.structures.byId('frontline_td:turret');
+    if (turret === undefined) {
+      throw new Error('turret missing');
+    }
+    const makeStructSnap = (state: number): Snapshot => {
+      const structs: ConstructionStructures = {
+        handles: Float64Array.from([501]),
+        kind: Uint16Array.from([turret.index]),
+        x: Uint16Array.from([10]),
+        y: Uint16Array.from([10]),
+        faction: Uint16Array.from([OBSERVER]),
+        state: Uint8Array.from([state]),
+        progressBp: Uint16Array.from([10000]),
+        hpBp: Uint16Array.from([10000]),
+        paidCostBp: Uint32Array.from([10000]),
+      };
+      return {
+        ...snapshotWith(),
+        channels: { [StructuresChannel.id]: structs },
+      };
+    };
+
+    const { client, push } = makeFakeClient(makeStructSnap(STATE_OPERATIONAL));
+    const unsub = subscribeGhostSync({ client, db, map, isHostile });
+
+    useInteractionStore.getState().enterDemolish();
+    // Cursor 2D ground point falls BEHIND the tall building at (10, 7) (outside footprint 10..12, 10..12),
+    // while 3D ray-pick in selection/ui/canvas-intents.ts selected handle 501.
+    cursorState.setGround({ x: 10.5, y: 7.2 });
+    useInteractionStore.getState().setDemolishHover({ handle: 501, refunds: [] });
+
+    // 20Hz snapshot arrives: ghost-sync must NOT overwrite handle 501 with null from 2D ground point!
+    push(makeStructSnap(STATE_OPERATIONAL));
+    expect(useInteractionStore.getState().demolishHover?.handle).toBe(501);
+
+    // Once the structure starts demolishing (no longer cancellable), ghost-sync clears demolishHover.
+    push(makeStructSnap(STATE_DEMOLISHING));
+    expect(useInteractionStore.getState().demolishHover).toBeNull();
+
     unsub();
   });
 });
