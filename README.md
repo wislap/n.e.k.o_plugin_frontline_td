@@ -33,8 +33,10 @@ NEKO 插件。游戏本体是 `frontend/` 下的网页游戏，构建产物在 `
 ```bash
 cd frontend
 npm ci            # 安装依赖
-npm run dev       # 浏览器热更新开发
-npm run verify    # 阶段收口 / 推送前必须通过（run-parallel.ts 并行）：verify:static（类型 / lint / 格式 / 依赖规则 / knip / 索引 / 文档 / 样式 / 棘轮）、test、verify:build（构建 / 包体积，6 MiB 预警）
+npm run dev         # 浏览器热更新开发
+npm run verify:fast # 日常小步 commit 快检查（并发 typecheck / lint / test:unit）
+npm run verify      # 阶段收口 / 推送前必须通过（run-parallel.ts 并行）：verify:static（类型 / lint / 格式 / 依赖规则 / knip / 索引 / 文档 / 样式 / 棘轮）、test、verify:build（构建 / 包体积，6 MiB 预警）
+npm run perf:probe  # 基于 static/ 采集 WebGPU(Edge) + WebGL2 启动/部署里程碑、长帧与 Shader 链接归因
 npm run e2e       # Playwright 浏览器端到端 7 套件：冒烟 / 指挥中心与存档 / 系统菜单与改键 / HUD·模式·小地图·防重叠 / 3D↔2D 镜头过渡 / 指令路径点 / WebGPU+WebGL2 恢复（首次需 npx playwright install chromium）
 npm run build     # 构建到 ../static/
 ```

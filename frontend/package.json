@@ -25,6 +25,7 @@
     "ratchet": "node tooling/ratchet.ts",
     "ratchet:update": "node tooling/ratchet.ts --update",
     "verify:static": "node tooling/run-parallel.ts typecheck lint format:check depcruise knip check:index check:docs check:styles ratchet",
+    "verify:fast": "node tooling/run-parallel.ts typecheck lint test:unit",
     "verify:build": "npm run build && npm run check:size",
     "verify": "node tooling/run-parallel.ts verify:static test verify:build",
     "check:size": "node tooling/check-size.ts",
@@ -32,6 +33,7 @@
     "e2e:run": "playwright test",
     "shots": "npm run build && node tooling/shots.ts capture",
     "shots:diff": "node tooling/shots.ts diff",
+    "perf:probe": "node tooling/perf-probe.ts",
     "eval:perf": "node eval/run.ts eval/perf/movement.ts && node eval/run.ts eval/perf/logistics.ts",
     "eval:balance": "node eval/run.ts eval/balance/matches.ts",
     "eval:locomotion": "node eval/run.ts eval/locomotion/run.ts"

@@ -107,7 +107,8 @@ npm ci
 npm run verify   # = verify:static / test / verify:build 三路并发执行（阶段收口/推送前跑全量；包体积预警线 6 MiB）
 npm run e2e      # 浏览器端到端 7 套件（冒烟 / Hub 存档 / 系统菜单 / HUD 模式小地图 / 镜头过渡 / 指令路径点 / WebGPU+WebGL2 恢复，首次需 npx playwright install chromium）；不进 verify
 ```
-- **日常按轮次小步本地 commit**：先跑分段快检查（`npm run typecheck`、`npm run test:unit`、`npx vitest --changed` 及改动文件的 lint/format）；`static/` 构建产物不必每轮重复重建提交，可在阶段收口或推送前统一跑完整 `npm run gen:index` + `npm run verify` + `npm run e2e`，再单独落一笔 `chore(build): rebuild static`。
+- **日常按轮次小步本地 commit**：先跑分段快检查 `npm run verify:fast`（`typecheck + lint + test:unit` 并发）或 `npx vitest --changed` 与改动文件 format 校验；`static/` 构建产物不必每轮重复重建提交，可在阶段收口或推送前统一跑完整 `npm run gen:index` + `npm run verify` + `npm run e2e`，再单独落一笔 `chore(build): rebuild static`。
+- **启动/转场性能归因**：跑 `npm run perf:probe`（基于已构建 `static/`，在 Windows 默认同时采样 Chromium 回退与 Edge 原生 WebGPU 里程碑耗时、长帧及 `linkProgram` 计数），先拿到实测归因表再定位热点。
 - 视觉对比（本地 gitignore 基线 `frontend/.shots/base`，首次在干净 `main` 跑 `npm run shots -- base` 建立）：纯重构/优化须经 `npm run shots -- <label>` + `npm run shots:diff -- <label> base` 证明 `0%` 像素差异；修复视觉缺陷或收敛统一原语允许改变画面，须先对齐方案或实机确认，落地后同步重录 `base`（统一原语优先于为凑 `0%` 保留多套实现）。基线在同 GPU 同后端下对比，跨 GPU、跨 WebGPU/`?renderer=webgl` 或 SwiftShader（`FTD_GL=software`）的 diff 无意义。
 - 测试分两层：全对局/耗时 >~3 s 的测试命名 `*.scenario.test.ts`（`npm run test:scenario`），其余为 unit。
 - 本地 lint/format/typecheck 有缓存（`node_modules/.cache/`）；缓存不追踪跨文件类型变化，`rm -rf node_modules/.cache` 可复位，存疑以冷跑/CI 为准。
