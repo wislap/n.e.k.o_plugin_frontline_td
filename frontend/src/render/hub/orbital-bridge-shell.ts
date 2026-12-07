@@ -18,6 +18,7 @@ import {
 import { MeshStandardNodeMaterial } from 'three/webgpu';
 import { freezeLightsShadowAutoUpdate } from '../stage-renderer';
 import { mergeStaticGroupMeshes } from './merge-static-group';
+import type { BridgeFurnitureMaterials } from './orbital-bridge-materials';
 import {
   createDeckTextures,
   createHullTrimTextures,
@@ -189,13 +190,13 @@ function addTrackedMesh(
 export function createProceduralBridgeShell(
   palette: BridgeShellPalette,
   software: boolean,
+  sharedMaterials?: BridgeFurnitureMaterials,
 ): HubBridgeShellHandle {
   const group = new THREE.Group();
   const disposables: { dispose(): void }[] = [];
 
   const deckTex = createDeckTextures(palette.accentHex, palette.hazardHex);
-  const hullTex = createHullTrimTextures(palette.hullHex, palette.accentHex);
-  disposables.push(deckTex, hullTex);
+  disposables.push(deckTex);
 
   const {
     mat: deckMat,
@@ -205,31 +206,46 @@ export function createProceduralBridgeShell(
   if (reflection !== null) {
     disposables.push(reflection);
   }
-  const hullMat = new THREE.MeshStandardMaterial({
-    map: hullTex.map,
-    roughnessMap: hullTex.roughnessMap,
-    bumpMap: hullTex.bumpMap,
-    bumpScale: 0.024,
-    roughness: 0.72,
-    metalness: 0.62,
-  });
-  const darkMetalMat = new THREE.MeshStandardMaterial({
-    color: '#1a2332',
-    roughness: 0.44,
-    metalness: 0.72,
-  });
-  const warmAccentMat = new THREE.MeshStandardMaterial({
-    color: palette.hazardHex,
-    emissive: palette.hazardHex,
-    emissiveIntensity: 1.25,
-    roughness: 0.25,
-  });
-  const coolAccentMat = new THREE.MeshStandardMaterial({
-    color: palette.accentHex,
-    emissive: palette.accentHex,
-    emissiveIntensity: 1.35,
-    roughness: 0.2,
-  });
+  let hullMat: THREE.MeshStandardMaterial;
+  let darkMetalMat: THREE.MeshStandardMaterial;
+  let warmAccentMat: THREE.MeshStandardMaterial;
+  let coolAccentMat: THREE.MeshStandardMaterial;
+  if (sharedMaterials !== undefined) {
+    // Reuse caller-owned hull textures & shared bridge PBR materials so Route-A
+    // shell + furniture never bake duplicate 1024^2 hull trim canvases (~12 MB).
+    hullMat = sharedMaterials.hullMat;
+    darkMetalMat = sharedMaterials.darkMetalMat;
+    warmAccentMat = sharedMaterials.warmAccentMat;
+    coolAccentMat = sharedMaterials.coolAccentMat;
+  } else {
+    const hullTex = createHullTrimTextures(palette.hullHex, palette.accentHex);
+    hullMat = new THREE.MeshStandardMaterial({
+      map: hullTex.map,
+      roughnessMap: hullTex.roughnessMap,
+      bumpMap: hullTex.bumpMap,
+      bumpScale: 0.024,
+      roughness: 0.72,
+      metalness: 0.62,
+    });
+    darkMetalMat = new THREE.MeshStandardMaterial({
+      color: '#1a2332',
+      roughness: 0.44,
+      metalness: 0.72,
+    });
+    warmAccentMat = new THREE.MeshStandardMaterial({
+      color: palette.hazardHex,
+      emissive: palette.hazardHex,
+      emissiveIntensity: 1.25,
+      roughness: 0.25,
+    });
+    coolAccentMat = new THREE.MeshStandardMaterial({
+      color: palette.accentHex,
+      emissive: palette.accentHex,
+      emissiveIntensity: 1.35,
+      roughness: 0.2,
+    });
+    disposables.push(hullTex, hullMat, darkMetalMat, warmAccentMat, coolAccentMat);
+  }
   const ceilingStripMat = new THREE.MeshStandardMaterial({
     color: '#d8eeff',
     emissive: '#cce8ff',
@@ -245,15 +261,7 @@ export function createProceduralBridgeShell(
     depthWrite: false,
     side: THREE.DoubleSide,
   });
-  disposables.push(
-    deckMat,
-    hullMat,
-    darkMetalMat,
-    warmAccentMat,
-    coolAccentMat,
-    ceilingStripMat,
-    glassMat,
-  );
+  disposables.push(deckMat, ceilingStripMat, glassMat);
 
   // 1. Main reflective brushed-titanium deck covering the 22m x 16m walkable floor
   const floorGeo = new THREE.PlaneGeometry(ROOM_WIDTH + 1.4, ROOM_DEPTH + 1.4);

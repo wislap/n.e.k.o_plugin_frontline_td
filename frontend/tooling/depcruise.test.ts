@@ -162,6 +162,10 @@ describe('dependency rules on the fixture tree', () => {
         path.join(tmp, 'src', 'client', 'bad_vrm_transitive.ts'),
         "import { ok } from '../render/hub/ok_vrm';\nexport const bad = ok;\n",
       );
+      writeFileSync(
+        path.join(tmp, 'src', 'render', 'bad_vrm_transitive_render.ts'),
+        "import { ok } from './hub/ok_vrm';\nexport const bad = ok;\n",
+      );
 
       const { cruise } = await import('dependency-cruiser');
       const result = await cruise(['src'], {
@@ -180,6 +184,55 @@ describe('dependency rules on the fixture tree', () => {
       expect(rulesFor('src/client/bad_vrm_transitive.ts')).toContain(
         'no-three-reachable-outside-render',
       );
+      expect(rulesFor('src/client/bad_vrm_transitive.ts')).toContain(
+        'no-vrm-reachable-outside-render-hub',
+      );
+      expect(rulesFor('src/render/bad_vrm_transitive_render.ts')).toContain(
+        'no-vrm-reachable-outside-render-hub',
+      );
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('flags no-dev-deps-in-src on production src/ imports of devDependencies while allowing tests', async () => {
+    const tmp = mkdtempSync(path.join(tmpdir(), 'depcruise-dev-deps-'));
+    try {
+      writeFileSync(
+        path.join(tmp, 'package.json'),
+        '{"name":"fixture","devDependencies":{"fake-dev-pkg":"1.0.0"}}\n',
+      );
+      mkdirSync(path.join(tmp, 'node_modules', 'fake-dev-pkg'), { recursive: true });
+      writeFileSync(
+        path.join(tmp, 'node_modules', 'fake-dev-pkg', 'package.json'),
+        '{"name":"fake-dev-pkg","main":"index.js"}\n',
+      );
+      writeFileSync(
+        path.join(tmp, 'node_modules', 'fake-dev-pkg', 'index.js'),
+        'export const devOnly = 1;\n',
+      );
+
+      mkdirSync(path.join(tmp, 'src', 'client'), { recursive: true });
+      writeFileSync(
+        path.join(tmp, 'src', 'client', 'bad_dev.ts'),
+        "import { devOnly } from 'fake-dev-pkg';\nexport const bad = devOnly;\n",
+      );
+      writeFileSync(
+        path.join(tmp, 'src', 'client', 'ok_dev.test.ts'),
+        "import { devOnly } from 'fake-dev-pkg';\nexport const ok = devOnly;\n",
+      );
+
+      const { cruise } = await import('dependency-cruiser');
+      const result = await cruise(['src'], {
+        ruleSet: loadedConfig,
+        validate: true,
+        baseDir: tmp,
+      });
+      const all = (result.output as ICruiseResult).summary.violations;
+      const rulesFor = (file: string) => all.filter((v) => v.from === file).map((v) => v.rule.name);
+
+      expect(rulesFor('src/client/bad_dev.ts')).toContain('no-dev-deps-in-src');
+      expect(rulesFor('src/client/ok_dev.test.ts')).not.toContain('no-dev-deps-in-src');
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
@@ -232,6 +285,8 @@ describe('dependency rules on the fixture tree', () => {
       ...FIXTURE_RULE_CASES.map(([ruleName]) => ruleName),
       'content-index-not-to-meta',
       'vrm-only-in-render-hub',
+      'no-vrm-reachable-outside-render-hub',
+      'no-dev-deps-in-src',
       'app-features-public-only',
     ]);
     const declared = (loadedConfig.forbidden ?? []).map((rule) => rule.name ?? '');

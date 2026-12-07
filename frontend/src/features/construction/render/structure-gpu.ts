@@ -4,6 +4,11 @@
 // Extracted from StructuresLayer so the layer file is just the component.
 import * as THREE from 'three';
 import type { ContentDb } from '../../../content/index';
+import {
+  commitInstancedAttr,
+  commitInstancedMesh,
+  ensureInstancedAttr,
+} from '../../../render/instanced-mesh';
 import type { InstanceWriter } from '../../../render/instance-writer';
 import { VISUAL } from '../../../render/theme/index';
 import { bindGeometry } from '../../../render/use-gpu-resource';
@@ -174,26 +179,11 @@ export function setWaitingOpacity(waitingMesh: THREE.InstancedMesh, opacity: num
 }
 
 export function commitMeshBuffers(mesh: THREE.InstancedMesh, count: number): void {
-  mesh.count = count;
-  mesh.visible = count > 0;
-  if (count > 0) {
-    mesh.instanceMatrix.clearUpdateRanges();
-    mesh.instanceMatrix.addUpdateRange(0, count * 16);
-    mesh.instanceMatrix.needsUpdate = true;
-    if (mesh.instanceColor !== null) {
-      mesh.instanceColor.clearUpdateRanges();
-      mesh.instanceColor.addUpdateRange(0, count * 3);
-      mesh.instanceColor.needsUpdate = true;
-    }
-  }
+  commitInstancedMesh(mesh, count);
 }
 
 export function commitDimAttr(attr: THREE.InstancedBufferAttribute, count: number): void {
-  if (count > 0) {
-    attr.clearUpdateRanges();
-    attr.addUpdateRange(0, count);
-    attr.needsUpdate = true;
-  }
+  commitInstancedAttr(attr, count, 1);
 }
 
 function resolveGlyphTint(
@@ -285,27 +275,14 @@ export function ensureDimAttrs(
   dimAttrs: Partial<Record<StructureSilhouette, THREE.InstancedBufferAttribute>>,
   capacity: number,
 ): void {
+  const ref = { current: null as THREE.InstancedBufferAttribute | null };
   for (const s of STRUCTURE_SILHOUETTES) {
     const mesh = silRefs[s];
     if (mesh === undefined || mesh === null) {
       continue;
     }
-    let attr = dimAttrs[s];
-    if (attr === undefined || attr.count !== capacity) {
-      if (attr !== undefined && mesh.geometry.getAttribute('aDim') === attr) {
-        // Release the overwritten GPU VBO via WebGLGeometries' dispose hook
-        // before attaching the resized attribute.
-        mesh.geometry.dispose();
-      }
-      attr = new THREE.InstancedBufferAttribute(new Float32Array(capacity).fill(1), 1);
-      // StaticDrawUsage so WebGPURenderer r187 only uploads on needsUpdate (version bump),
-      // avoiding unconditional full-capacity re-upload every steady frame.
-      attr.setUsage(THREE.StaticDrawUsage);
-      mesh.geometry.setAttribute('aDim', attr);
-      dimAttrs[s] = attr;
-    } else if (mesh.geometry.getAttribute('aDim') !== attr) {
-      mesh.geometry.setAttribute('aDim', attr);
-    }
+    ref.current = dimAttrs[s] ?? null;
+    dimAttrs[s] = ensureInstancedAttr(mesh, 'aDim', capacity, ref, { fill: 1 });
   }
 }
 
@@ -358,6 +335,7 @@ export function updateCrates(
   capacity: number,
   writer: InstanceWriter,
   cache: CrateCache,
+  ramps?: ArrayLike<number>,
 ): void {
   if (salvage === cache.salvage && heights === cache.heights && capacity === cache.capacity) {
     crates.visible = cache.crateCount > 0;
@@ -368,7 +346,7 @@ export function updateCrates(
     for (let i = 0; i < crateCount; i++) {
       const x = salvage.x[i] ?? 0;
       const y = salvage.y[i] ?? 0;
-      const groundY = terrainY(heights, mapWidth, mapHeight, x, y);
+      const groundY = terrainY(heights, mapWidth, mapHeight, x, y, ramps);
       writer.set(
         crates,
         i,

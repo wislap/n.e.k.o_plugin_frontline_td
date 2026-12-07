@@ -24,6 +24,7 @@ import {
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { fetchVrmAssetBytes, type BuiltinVrmId } from '../../host/vrm-storage';
+import { disposeTextureWithBitmap } from '../dispose-texture';
 
 export const BUILTIN_VRM_URLS: Readonly<Record<BuiltinVrmId, string>> = {
   sensei: './assets/vrm/sensei.vrm',
@@ -161,12 +162,12 @@ async function loadVrmModel(source: string | ArrayBuffer, signal?: AbortSignal):
 
   const vrm = extractVrmFromUserData(gltf.userData);
   if (vrm === null) {
-    VRMUtils.deepDispose(gltf.scene);
+    disposeVrmScene(gltf.scene);
     throw new Error('Parsed glTF asset does not contain a valid VRM extension');
   }
 
   if (isAborted(signal)) {
-    VRMUtils.deepDispose(vrm.scene);
+    disposeVrmScene(vrm.scene);
     throw new DOMException('VRM load aborted', 'AbortError');
   }
 
@@ -294,7 +295,7 @@ export async function loadVrmBundle(
 ): Promise<LoadedVrmBundle> {
   const vrm = await loadVrmModel(source, signal);
   if (isAborted(signal)) {
-    VRMUtils.deepDispose(vrm.scene);
+    disposeVrmScene(vrm.scene);
     throw new DOMException('VRM load aborted', 'AbortError');
   }
   const mixer = new THREE.AnimationMixer(vrm.scene);
@@ -310,7 +311,6 @@ export async function loadVrmBundle(
     if (idleAction !== null) {
       idleAction.reset().play();
     }
-    vrm.springBoneManager?.reset();
     return { vrm, mixer, idleAction, walkAction };
   } catch (err) {
     disposeVrmAssets(vrm, mixer);
@@ -453,10 +453,79 @@ export function updateVrmClamped(vrm: VRM, deltaSec: number): void {
   }
 }
 
+function isTextureLike(value: unknown): value is THREE.Texture {
+  return (
+    value instanceof THREE.Texture ||
+    (typeof value === 'object' &&
+      value !== null &&
+      (value as { readonly isTexture?: unknown }).isTexture === true)
+  );
+}
+
+function disposeMaterialTexturesWithBitmaps(
+  material: unknown,
+  disposedTextures: Set<THREE.Texture>,
+): void {
+  if (typeof material !== 'object' || material === null) {
+    return;
+  }
+  for (const value of Object.values(material)) {
+    if (isTextureLike(value)) {
+      disposeTextureWithBitmap(value, disposedTextures);
+      continue;
+    }
+    if (
+      typeof value === 'object' &&
+      value !== null &&
+      (value as { readonly isTextureNode?: unknown }).isTextureNode === true
+    ) {
+      const inner = (value as { readonly value?: unknown }).value;
+      if (isTextureLike(inner)) {
+        disposeTextureWithBitmap(inner, disposedTextures);
+      }
+    }
+  }
+  const uniforms = (material as { readonly uniforms?: unknown }).uniforms;
+  if (typeof uniforms === 'object' && uniforms !== null) {
+    for (const uniformEntry of Object.values(uniforms)) {
+      if (typeof uniformEntry === 'object' && uniformEntry !== null) {
+        const inner = (uniformEntry as { readonly value?: unknown }).value;
+        if (isTextureLike(inner)) {
+          disposeTextureWithBitmap(inner, disposedTextures);
+        }
+      }
+    }
+  }
+}
+
+function disposeVrmScene(root: THREE.Object3D): void {
+  const disposedTextures = new Set<THREE.Texture>();
+  root.traverse((obj) => {
+    const rawMat: unknown = (obj as { readonly material?: unknown }).material;
+    if (Array.isArray(rawMat)) {
+      for (const item of rawMat) {
+        disposeMaterialTexturesWithBitmaps(item, disposedTextures);
+      }
+    } else if (rawMat !== undefined && rawMat !== null) {
+      disposeMaterialTexturesWithBitmaps(rawMat, disposedTextures);
+    }
+  });
+  VRMUtils.deepDispose(root);
+}
+
+export function resetVrmSpringBones(root: THREE.Object3D, vrm: VRM): void {
+  // VRMSpringBoneManager.reset() calls bone.updateWorldMatrix(false, false) without
+  // refreshing parent chains; synchronize the full ancestor + subtree matrixWorld
+  // first so Verlet tail state never inherits a stale pre-mount or pre-teleport pose.
+  root.updateWorldMatrix(true, false);
+  root.updateMatrixWorld(true);
+  vrm.springBoneManager?.reset();
+}
+
 export function disposeVrmAssets(vrm: VRM, mixer?: THREE.AnimationMixer | null): void {
   if (mixer !== undefined && mixer !== null) {
     mixer.stopAllAction();
     mixer.uncacheRoot(vrm.scene);
   }
-  VRMUtils.deepDispose(vrm.scene);
+  disposeVrmScene(vrm.scene);
 }

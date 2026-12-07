@@ -44,17 +44,15 @@ import {
 } from './hub-camera-director';
 import { createContactShadowDisc } from './orbital-bridge-textures';
 import { WAR_TABLE_CENTER } from './room-layout';
-import {
-  advanceWarTableOrbitStore,
-  applyWarTableOrbitDrag,
-  applyWarTableOrbitWheel,
-} from './war-table-orbit';
+import { isWarTablePointerDragging } from './war-table-interaction';
+import { advanceWarTableOrbitStore } from './war-table-orbit';
 import {
   BUILTIN_VRM_URLS,
   animateProceduralCommanderRig,
   createProceduralCommanderRig,
   disposeVrmAssets,
   loadVrmBundle,
+  resetVrmSpringBones,
   updateVrmClamped,
   type LoadedVrmBundle,
 } from './vrm-loader';
@@ -64,8 +62,6 @@ const MOVE_ANIM_SPEED_THRESHOLD = 0.25;
 const POINTER_ORBIT_SENSITIVITY = 0.0055;
 const WHEEL_ZOOM_SENSITIVITY = 0.0025;
 const AVATAR_HIDE_CLEARANCE = 0.78;
-// Matches war-table-interaction.ts 5px click-vs-drag threshold (5^2 = 25).
-const WAR_TABLE_DRAG_THRESHOLD_SQ = 25;
 
 const clampStep = (v: number, limit: number): number =>
   v < -limit ? -limit : v > limit ? limit : v;
@@ -145,9 +141,7 @@ export function HubAvatarRig() {
   const ctrlRef = useRef<CharacterControllerState>(createInitialCharacterState());
   const keysHeldRef = useRef<Set<string>>(new Set());
   const dragPointerIdRef = useRef<number | null>(null);
-  const dragStartPosRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const dragLastPosRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
-  const dragCommittedRef = useRef(false);
   const activeClipRef = useRef<'idle' | 'walk'>('idle');
   const walkPhaseRef = useRef(0);
   const portalProjScratchRef = useRef(new THREE.Vector3());
@@ -215,6 +209,8 @@ export function HubAvatarRig() {
         avatarModelSlot.clear();
         avatarModelSlot.add(loaded.vrm.scene);
         updateAvatarTransform(avatarRoot, ctrlRef.current);
+        loaded.mixer.update(0);
+        resetVrmSpringBones(avatarRoot, loaded.vrm);
         useHubStageStore.getState().setAvatarStatus('loaded');
       } catch (err) {
         if (isAborted() || (err instanceof DOMException && err.name === 'AbortError')) {
@@ -265,16 +261,11 @@ export function HubAvatarRig() {
         !useOverlayStore.getState().hasInputBlocker()
       );
     };
-    const isOrbitAllowed = (): boolean => {
-      const s = useHubStageStore.getState().activeStation;
-      return isHubInteractive() && (s === null || s === 'war-table');
-    };
     const isRoamAllowed = (): boolean =>
       isHubInteractive() && useHubStageStore.getState().activeStation === null;
     const releaseDragCapture = (): void => {
       const activeId = dragPointerIdRef.current;
       dragPointerIdRef.current = null;
-      dragCommittedRef.current = false;
       if (activeId !== null) {
         try {
           if (typeof dom.hasPointerCapture === 'function' && dom.hasPointerCapture(activeId)) {
@@ -305,12 +296,11 @@ export function HubAvatarRig() {
       }
     };
     const onPointerDown = (ev: PointerEvent): void => {
-      if (isOrbitAllowed() && (ev.button === 0 || ev.button === 2)) {
+      if (dragPointerIdRef.current !== null) return;
+      if (isRoamAllowed() && (ev.button === 0 || ev.button === 2)) {
         if (ev.button === 2) ev.preventDefault();
         dragPointerIdRef.current = ev.pointerId;
-        dragStartPosRef.current = { x: ev.clientX, y: ev.clientY };
         dragLastPosRef.current = { x: ev.clientX, y: ev.clientY };
-        dragCommittedRef.current = false;
         // Capture pointer so releasing outside the N.E.K.O iframe always delivers
         // pointerup/lostpointercapture instead of permanently locking orbit drag.
         try {
@@ -324,23 +314,13 @@ export function HubAvatarRig() {
     };
     const onPointerMove = (ev: PointerEvent): void => {
       if (dragPointerIdRef.current !== ev.pointerId) return;
-      if (!isOrbitAllowed() || ev.buttons === 0) {
+      if (!isRoamAllowed() || ev.buttons === 0) {
         releaseDragCapture();
         return;
       }
       const dx = ev.clientX - dragLastPosRef.current.x;
       const dy = ev.clientY - dragLastPosRef.current.y;
       dragLastPosRef.current = { x: ev.clientX, y: ev.clientY };
-      const netDx = ev.clientX - dragStartPosRef.current.x;
-      const netDy = ev.clientY - dragStartPosRef.current.y;
-      if (netDx * netDx + netDy * netDy >= WAR_TABLE_DRAG_THRESHOLD_SQ) {
-        dragCommittedRef.current = true;
-      }
-      if (useHubStageStore.getState().activeStation === 'war-table') {
-        if (!dragCommittedRef.current) return;
-        applyWarTableOrbitDrag(dx, dy);
-        return;
-      }
       ctrlRef.current = orbitThirdPersonCamera(
         ctrlRef.current,
         clampStep(dx * POINTER_ORBIT_SENSITIVITY, MAX_HUB_ORBIT_STEP_RAD),
@@ -353,20 +333,15 @@ export function HubAvatarRig() {
     const onLostPointerCapture = (ev: PointerEvent): void => {
       if (dragPointerIdRef.current === ev.pointerId) {
         dragPointerIdRef.current = null;
-        dragCommittedRef.current = false;
       }
     };
     const onWheel = (ev: WheelEvent): void => {
-      if (!isOrbitAllowed()) return;
+      if (!isRoamAllowed()) return;
       const deltaY = normalizeWheelDeltaY(ev);
-      if (useHubStageStore.getState().activeStation === 'war-table') {
-        applyWarTableOrbitWheel(deltaY);
-        return;
-      }
       ctrlRef.current = zoomThirdPersonCamera(ctrlRef.current, deltaY * WHEEL_ZOOM_SENSITIVITY);
     };
     const onStageOrOverlayChange = (): void => {
-      if (!isOrbitAllowed()) {
+      if (!isRoamAllowed()) {
         releaseDragCapture();
       }
     };
@@ -454,7 +429,9 @@ export function HubAvatarRig() {
     if (screen === 'hub' && teleportTarget !== null) {
       ctrlRef.current = teleportCharacterToStation(ctrlRef.current, teleportTarget);
       updateAvatarTransform(avatarRoot, ctrlRef.current);
-      bundle?.vrm.springBoneManager?.reset();
+      if (bundle !== null) {
+        resetVrmSpringBones(avatarRoot, bundle.vrm);
+      }
       stage.clearTeleport();
     }
 
@@ -490,7 +467,7 @@ export function HubAvatarRig() {
     }
 
     if (screen === 'hub' && transition.kind === 'idle' && activeStation === 'war-table') {
-      advanceWarTableOrbitStore(dt, dragPointerIdRef.current !== null && dragCommittedRef.current);
+      advanceWarTableOrbitStore(dt, isWarTablePointerDragging());
     }
 
     if (!updateHubCameraVectors(stage, ctrlRef.current, dt, perfNowMs, timeSec, camRig)) {

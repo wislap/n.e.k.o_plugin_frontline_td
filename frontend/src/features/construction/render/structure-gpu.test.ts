@@ -14,11 +14,13 @@ import { ACTIVE_STRUCTURE_GLYPHS } from './structure-glyphs';
 import {
   commitDimAttr,
   commitMeshBuffers,
+  makeCrateCache,
   makeGlyphCounts,
   makeSilhouetteCounts,
   makeStructCache,
   rebuildStructuresFull,
   resolveGlyphOpacity,
+  updateCrates,
 } from './structure-gpu';
 import { STRUCTURE_SILHOUETTES, type StructureSilhouette } from '../content';
 
@@ -149,5 +151,29 @@ describe('structure-gpu buffer commits', () => {
     expect(padScale.sz).toBeLessThanOrEqual(turret.footprint.h);
     expect(bpScale.sx).toBeCloseTo(padScale.sx, 5);
     expect(waitScale.sx).toBeCloseTo(padScale.sx, 5);
+  });
+
+  it('places salvage crates on sloped ramp terrain when ramps are provided', () => {
+    const geo = new THREE.BoxGeometry(1, 1, 1);
+    const mat = new THREE.MeshBasicMaterial();
+    const crates = new THREE.InstancedMesh(geo, mat, 4);
+    const heights = new Uint8Array([0, 0, 2]);
+    const ramps = new Uint8Array([0, 1, 0]);
+    const salvage = {
+      handles: Float64Array.from([1]),
+      x: Float32Array.from([1.5]),
+      y: Float32Array.from([0.5]),
+    };
+
+    updateCrates(crates, salvage, heights, 3, 1, 4, new InstanceWriter(), makeCrateCache(), ramps);
+    const m = new THREE.Matrix4();
+    const pos = new THREE.Vector3();
+    crates.getMatrixAt(0, m);
+    pos.setFromMatrixPosition(m);
+    // Ramp center climbs half of one HEIGHT_STEP (0.25), plus half crate height (0.15) = 0.40.
+    expect(pos.y).toBeCloseTo(0.4, 4);
+
+    geo.dispose();
+    mat.dispose();
   });
 });

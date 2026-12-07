@@ -4,13 +4,20 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import '../i18n';
 import { createLocalSaveStorage } from '../host/storage';
 import {
+  bindVrmAvatarPrefAdapter,
+  loadVrmAvatarPref,
+  saveVrmAvatarPref,
+} from '../host/vrm-storage';
+import {
   applyBootstrapPreferences,
   applyGraphicsPreset,
   DEFAULT_GRAPHICS,
   detectGraphicsPreset,
   flushPreferencesOnPageHide,
   flushPreferencesWrite,
+  getPersistedGraphicsPreferences,
   GRAPHICS_PRESETS,
+  patchDebugGraphicsOverride,
   patchGraphicsPreference,
   resetGraphicsPreferences,
   sanitizePreferences,
@@ -40,6 +47,7 @@ describe('preferences', () => {
   });
 
   afterEach(() => {
+    bindVrmAvatarPrefAdapter(null);
     vi.unstubAllGlobals();
     if (originalLocalStorageDesc !== undefined) {
       Object.defineProperty(globalThis, 'localStorage', originalLocalStorageDesc);
@@ -187,6 +195,98 @@ describe('preferences', () => {
         grassDensity: GRAPHICS_PRESETS.medium.grassDensity,
         info2d: false,
       },
+    });
+  });
+
+  it('layers DebugPanel overrides over persisted prefs so Settings edits never silently roll back unrelated DebugPanel toggles', async () => {
+    const sink = memoryPrefsSink();
+    applyBootstrapPreferences(null, sink);
+
+    // DebugPanel disables bloom & n8ao transiently.
+    patchDebugGraphicsOverride({ renderCost: { bloom: false, n8ao: false } });
+    expect(useUiStore.getState().renderCost.bloom).toBe(false);
+    expect(useUiStore.getState().renderCost.n8ao).toBe(false);
+    // Persisted prefs (shown in Settings > Graphics) stay untouched.
+    expect(getPersistedGraphicsPreferences().renderCost.bloom).toBe(true);
+    expect(getPersistedGraphicsPreferences().renderCost.n8ao).toBe(true);
+
+    // User changes an unrelated setting (shadows = false) in Settings.
+    patchGraphicsPreference({ renderCost: { shadows: false } });
+    await flushPreferencesWrite();
+
+    // Live ui-store MUST keep DebugPanel's bloom=false & n8ao=false overrides alongside shadows=false.
+    expect(useUiStore.getState().renderCost.bloom).toBe(false);
+    expect(useUiStore.getState().renderCost.n8ao).toBe(false);
+    expect(useUiStore.getState().renderCost.shadows).toBe(false);
+    // Persisted payload only records shadows=false, never DebugPanel overrides.
+    expect(sink.saved.at(-1)).toMatchObject({
+      graphics: {
+        renderCost: {
+          ...GRAPHICS_PRESETS.high.renderCost,
+          shadows: false,
+        },
+      },
+    });
+
+    // DebugPanel overrides info2d=false; applying a Graphics preset resets renderCost/grassDensity
+    // overrides but preserves the unrelated info2d debug override.
+    patchDebugGraphicsOverride({ info2d: false, grassDensity: 0.2 });
+    applyGraphicsPreset('medium');
+    expect(useUiStore.getState().renderCost).toEqual(GRAPHICS_PRESETS.medium.renderCost);
+    expect(useUiStore.getState().grassDensity).toBe(GRAPHICS_PRESETS.medium.grassDensity);
+    expect(useUiStore.getState().info2d).toBe(false);
+    expect(getPersistedGraphicsPreferences().info2d).toBe(true);
+  });
+
+  it('routes VRM avatar preference through SaveStorage and migrates legacy localStorage once', async () => {
+    const rawMap = new Map<string, string>([
+      [
+        'frontline_td.v2.vrm_avatar_pref',
+        JSON.stringify({ source: 'custom', builtinId: 'sister', customName: 'legacy.vrm' }),
+      ],
+    ]);
+    vi.stubGlobal('localStorage', {
+      get length() {
+        return rawMap.size;
+      },
+      clear: () => {
+        rawMap.clear();
+      },
+      getItem: (k: string) => rawMap.get(k) ?? null,
+      key: (i: number) => Array.from(rawMap.keys())[i] ?? null,
+      removeItem: (k: string) => {
+        rawMap.delete(k);
+      },
+      setItem: (k: string, v: string) => {
+        rawMap.set(k, v);
+      },
+    });
+
+    const sink = memoryPrefsSink();
+    const hydrated = applyBootstrapPreferences(null, sink);
+    expect(hydrated.vrmAvatar).toEqual({
+      source: 'custom',
+      builtinId: 'sensei',
+      customName: 'legacy.vrm',
+    });
+    expect(loadVrmAvatarPref()).toEqual({
+      source: 'custom',
+      builtinId: 'sensei',
+      customName: 'legacy.vrm',
+    });
+    await flushPreferencesWrite();
+    expect(sink.saved.at(-1)).toMatchObject({
+      vrmAvatar: { source: 'custom', builtinId: 'sensei', customName: 'legacy.vrm' },
+    });
+
+    // Subsequent saveVrmAvatarPref persists via SaveStorage instead of direct localStorage.
+    rawMap.clear();
+    expect(saveVrmAvatarPref({ source: 'builtin', builtinId: 'sensei' })).toBe(true);
+    expect(rawMap.size).toBe(0);
+    await flushPreferencesWrite();
+    expect(loadVrmAvatarPref()).toEqual({ source: 'builtin', builtinId: 'sensei' });
+    expect(sink.saved.at(-1)).toMatchObject({
+      vrmAvatar: { source: 'builtin', builtinId: 'sensei' },
     });
   });
 
@@ -403,11 +503,61 @@ describe('preferences', () => {
     }
   });
 
+  it('resumes pumping pendingWrite queued during combined pagehide flush once combined settles', async () => {
+    vi.useFakeTimers();
+    try {
+      let resolveFirst!: () => void;
+      let resolveUrgent!: () => void;
+      const writtenDensities: number[] = [];
+      applyBootstrapPreferences(null, {
+        writePrefs: (value) => {
+          const v = value as { graphics: { grassDensity: number } };
+          writtenDensities.push(v.graphics.grassDensity);
+          if (writtenDensities.length === 1) {
+            return new Promise<void>((resolve) => {
+              resolveFirst = resolve;
+            });
+          }
+          if (writtenDensities.length === 2) {
+            return new Promise<void>((resolve) => {
+              resolveUrgent = resolve;
+            });
+          }
+          return Promise.resolve();
+        },
+      });
+
+      patchGraphicsPreference({ grassDensity: 0.2 });
+      await vi.advanceTimersByTimeAsync(200);
+      expect(writtenDensities).toEqual([0.2]);
+
+      // Queue second write and flush synchronously via pagehide -> creates combined inFlightWrite.
+      patchGraphicsPreference({ grassDensity: 0.5 });
+      flushPreferencesOnPageHide();
+      expect(writtenDensities).toEqual([0.2, 0.5]);
+
+      // Page survives (bfcache); user changes pref again and debounce fires while combined is still pending.
+      patchGraphicsPreference({ grassDensity: 0.85 });
+      await vi.advanceTimersByTimeAsync(200);
+      expect(writtenDensities).toEqual([0.2, 0.5]);
+
+      // Once combined finishes, its finally hook must automatically pump the stranded 0.85 write
+      // without requiring flushPreferencesWrite().
+      resolveFirst();
+      resolveUrgent();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(writtenDensities).toEqual([0.2, 0.5, 0.85]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('skips applyBootstrapPreferences writes in ?capture= mode', async () => {
     vi.resetModules();
     vi.stubGlobal('location', { search: '?capture=open' });
     await import('../i18n');
     const prefsMod = await import('./preferences');
+    const vrmMod = await import('../host/vrm-storage');
     const writeSpy = vi.fn(() => Promise.resolve());
     const onKeybindings = vi.fn();
 
@@ -420,12 +570,17 @@ describe('preferences', () => {
           grassDensity: 0,
           info2d: false,
         },
+        vrmAvatar: { source: 'custom', builtinId: 'sensei', customName: 'custom.vrm' },
       },
       { writePrefs: writeSpy },
       onKeybindings,
     );
 
     expect(hydrated.graphics).toEqual(prefsMod.DEFAULT_GRAPHICS);
+    expect(vrmMod.loadVrmAvatarPref()).toEqual({ source: 'builtin', builtinId: 'sensei' });
+    expect(
+      vrmMod.saveVrmAvatarPref({ source: 'custom', builtinId: 'sensei', customName: 'x.vrm' }),
+    ).toBe(false);
     expect(onKeybindings).toHaveBeenCalledWith({});
     prefsMod.applyGraphicsPreset('low');
     prefsMod.patchGraphicsPreference({ info2d: false });

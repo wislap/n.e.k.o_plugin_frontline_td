@@ -144,6 +144,16 @@ describe('intentForKey', () => {
     ).toEqual({
       kind: 'ui.toggle_keymap_help',
     });
+
+    // Held camera pan/rotate rebound to Slash (or Minus) must not be hijacked by '?' fallback.
+    const panSlash = resolveKeybindings({ 'camera.pan_right': [{ code: 'Slash' }] });
+    expect(
+      intentForKey(event({ code: 'Slash', key: '?', shiftKey: true }), 'command', panSlash),
+    ).toBeNull();
+    const rotateSlash = resolveKeybindings({ 'camera.rotate_cw': [{ code: 'Slash' }] });
+    expect(
+      intentForKey(event({ code: 'Slash', key: '?', shiftKey: true }), 'build', rotateSlash),
+    ).toBeNull();
   });
 
   it('modified keys only fire modifier-aware intents — Ctrl+C is not demolish', () => {

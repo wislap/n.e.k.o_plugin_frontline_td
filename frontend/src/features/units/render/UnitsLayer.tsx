@@ -13,6 +13,11 @@ import { ChannelPositionInterpolator, interpAlpha } from '../../../client/interp
 import type { SceneLayerProps } from '../../../render/scene';
 import { VISUAL } from '../../../render/theme/index';
 import { DenseUnitsChannel, type DenseUnits } from '../protocol';
+import {
+  commitInstancedAttr,
+  commitInstancedMesh,
+  ensureInstancedAttr,
+} from '../../../render/instanced-mesh';
 import { InstanceWriter } from '../../../render/instance-writer';
 import { OVERLAY_Y } from '../../../render/overlay-elevation';
 import { bindGeometry, useGpuResource } from '../../../render/use-gpu-resource';
@@ -83,50 +88,6 @@ function syncOpacity(mesh: THREE.InstancedMesh, opacity: number): void {
   }
 }
 
-function commitUnitMesh(mesh: THREE.InstancedMesh, count: number): void {
-  mesh.count = count;
-  mesh.visible = count > 0;
-  if (count > 0) {
-    mesh.instanceMatrix.clearUpdateRanges();
-    mesh.instanceMatrix.addUpdateRange(0, count * 16);
-    mesh.instanceMatrix.needsUpdate = true;
-    if (mesh.instanceColor !== null) {
-      mesh.instanceColor.clearUpdateRanges();
-      mesh.instanceColor.addUpdateRange(0, count * 3);
-      mesh.instanceColor.needsUpdate = true;
-    }
-  }
-}
-
-function commitDimAttr(attr: THREE.InstancedBufferAttribute, count: number): void {
-  if (count <= 0) {
-    return;
-  }
-  attr.clearUpdateRanges();
-  attr.addUpdateRange(0, count);
-  attr.needsUpdate = true;
-}
-
-function ensureUnitDimAttr(
-  mesh: THREE.InstancedMesh,
-  dimAttrRef: { current: THREE.InstancedBufferAttribute | null },
-  capacity: number,
-): THREE.InstancedBufferAttribute {
-  let attr = dimAttrRef.current;
-  if (attr === null || attr.count !== capacity) {
-    if (attr !== null && mesh.geometry.getAttribute('aDim') === attr) {
-      mesh.geometry.dispose();
-    }
-    attr = new THREE.InstancedBufferAttribute(new Float32Array(capacity).fill(1), 1);
-    attr.setUsage(THREE.StaticDrawUsage);
-    mesh.geometry.setAttribute('aDim', attr);
-    dimAttrRef.current = attr;
-  } else if (mesh.geometry.getAttribute('aDim') !== attr) {
-    mesh.geometry.setAttribute('aDim', attr);
-  }
-  return attr;
-}
-
 function updateUnitsFrame(
   mesh: THREE.InstancedMesh,
   droneMesh: THREE.InstancedMesh,
@@ -158,8 +119,10 @@ function updateUnitsFrame(
 ): void {
   bindGeometry(mesh, robotGeo);
   bindGeometry(droneMesh, droneGeo);
-  const dimAttr = ensureUnitDimAttr(mesh, dimAttrRef, capacity);
-  const dimAttrDrone = ensureUnitDimAttr(droneMesh, dimAttrDroneRef, capacity);
+  const dimAttr = ensureInstancedAttr(mesh, 'aDim', capacity, dimAttrRef, { fill: 1 });
+  const dimAttrDrone = ensureInstancedAttr(droneMesh, 'aDim', capacity, dimAttrDroneRef, {
+    fill: 1,
+  });
 
   const info2d = info2dEnabled ? cameraTransitionState.info2d : 0;
   setInfo2dUniform(infoUniform, info2d);
@@ -227,11 +190,11 @@ function updateUnitsFrame(
       cache.alpha = 1;
       return;
     }
-    commitUnitMesh(mesh, 0);
-    commitUnitMesh(droneMesh, 0);
-    commitUnitMesh(ring, 0);
-    commitUnitMesh(shadowDisc, 0);
-    commitUnitMesh(energyPip, 0);
+    commitInstancedMesh(mesh, 0);
+    commitInstancedMesh(droneMesh, 0);
+    commitInstancedMesh(ring, 0);
+    commitInstancedMesh(shadowDisc, 0);
+    commitInstancedMesh(energyPip, 0);
     cache.latest = pair.latest;
     cache.prev = pair.previous;
     cache.alpha = 1;
@@ -338,7 +301,7 @@ function updateUnitsFrame(
       airs += 1;
       if (shadows < capacity && !info2dOn) {
         const sScale = radius * SHADOW_RING_SCALE;
-        writer.setFlat(shadowDisc, shadows, x, groundY + OVERLAY_Y.unitRing, y, sScale, sScale);
+        writer.setFlat(shadowDisc, shadows, x, groundY + OVERLAY_Y.airShadow, y, sScale, sScale);
         shadows += 1;
       }
     } else {
@@ -349,13 +312,13 @@ function updateUnitsFrame(
     }
   }
 
-  commitUnitMesh(mesh, grounds);
-  commitDimAttr(dimAttr, grounds);
-  commitUnitMesh(droneMesh, airs);
-  commitDimAttr(dimAttrDrone, airs);
-  commitUnitMesh(ring, rings);
-  commitUnitMesh(shadowDisc, shadows);
-  commitUnitMesh(energyPip, epips);
+  commitInstancedMesh(mesh, grounds);
+  commitInstancedAttr(dimAttr, grounds, 1);
+  commitInstancedMesh(droneMesh, airs);
+  commitInstancedAttr(dimAttrDrone, airs, 1);
+  commitInstancedMesh(ring, rings);
+  commitInstancedMesh(shadowDisc, shadows);
+  commitInstancedMesh(energyPip, epips);
 
   cache.latest = pair.latest;
   cache.prev = pair.previous;
@@ -473,22 +436,6 @@ export function UnitsLayer({ ctx }: SceneLayerProps) {
         <primitive object={unitMat.material} attach={ATTACH_MATERIAL} />
       </instancedMesh>
       <instancedMesh
-        key={`ring-${capacity}`}
-        ref={ringRef}
-        args={[undefined, undefined, capacity]}
-        visible={false}
-        frustumCulled={false}
-      >
-        <ringGeometry args={[0.93, 1, 24]} />
-        <meshBasicMaterial
-          color={theme.markers.accent}
-          side={THREE.DoubleSide}
-          transparent
-          opacity={0.5}
-          depthWrite={false}
-        />
-      </instancedMesh>
-      <instancedMesh
         key={`shadow-${capacity}`}
         ref={shadowDiscRef}
         args={[undefined, undefined, capacity]}
@@ -501,6 +448,22 @@ export function UnitsLayer({ ctx }: SceneLayerProps) {
           side={THREE.DoubleSide}
           transparent
           opacity={0.32}
+          depthWrite={false}
+        />
+      </instancedMesh>
+      <instancedMesh
+        key={`ring-${capacity}`}
+        ref={ringRef}
+        args={[undefined, undefined, capacity]}
+        visible={false}
+        frustumCulled={false}
+      >
+        <ringGeometry args={[0.93, 1, 24]} />
+        <meshBasicMaterial
+          color={theme.markers.accent}
+          side={THREE.DoubleSide}
+          transparent
+          opacity={0.5}
           depthWrite={false}
         />
       </instancedMesh>

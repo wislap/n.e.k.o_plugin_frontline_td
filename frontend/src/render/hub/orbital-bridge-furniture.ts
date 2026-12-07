@@ -4,6 +4,7 @@
 // FUI displays, and illuminated commander wardrobe dais.
 import * as THREE from 'three';
 import { mergeStaticGroupMeshes } from './merge-static-group';
+import type { BridgeConsoleMaterials } from './orbital-bridge-materials';
 import {
   createConsoleKeyboardTexture,
   createFuiScreenTexture,
@@ -114,6 +115,7 @@ export function buildBridgeConsole(
   hullMat: THREE.Material,
   accentMat: THREE.Material,
   software: boolean,
+  sharedConsoleMats?: BridgeConsoleMaterials,
 ): FurnitureAssembly {
   const group = new THREE.Group();
   const disposables: { dispose(): void }[] = [];
@@ -163,17 +165,44 @@ export function buildBridgeConsole(
   disposables.push(deskRimGeo);
   group.add(deskRim);
 
-  const kbTex = createConsoleKeyboardTexture(accentHex, hazardHex);
-  const kbMat = new THREE.MeshStandardMaterial({
-    map: kbTex.map,
-    emissiveMap: kbTex.emissiveMap,
-    emissive: '#ffffff',
-    emissiveIntensity: 1.0,
-    roughness: 0.35,
-    metalness: 0.4,
-  });
+  let kbMat: THREE.MeshStandardMaterial;
+  let scrMatA: THREE.MeshStandardMaterial;
+  let scrMatB: THREE.MeshStandardMaterial;
+  if (sharedConsoleMats !== undefined) {
+    kbMat = sharedConsoleMats.keyboardMat;
+    scrMatA = sharedConsoleMats.getScreenMaterial(screenKindA, accentHex, hazardHex);
+    scrMatB = sharedConsoleMats.getScreenMaterial(screenKindB, holoHex, hazardHex);
+  } else {
+    const kbTex = createConsoleKeyboardTexture(accentHex, hazardHex);
+    kbMat = new THREE.MeshStandardMaterial({
+      map: kbTex.map,
+      emissiveMap: kbTex.emissiveMap,
+      emissive: '#ffffff',
+      emissiveIntensity: 1.0,
+      roughness: 0.35,
+      metalness: 0.4,
+    });
+    const texA = createFuiScreenTexture(screenKindA, accentHex, hazardHex);
+    const texB = createFuiScreenTexture(screenKindB, holoHex, hazardHex);
+    scrMatA = new THREE.MeshStandardMaterial({
+      map: texA,
+      emissiveMap: texA,
+      emissive: '#ffffff',
+      emissiveIntensity: 1.05,
+      roughness: 0.16,
+    });
+    scrMatB = new THREE.MeshStandardMaterial({
+      map: texB,
+      emissiveMap: texB,
+      emissive: '#ffffff',
+      emissiveIntensity: 1.05,
+      roughness: 0.16,
+    });
+    disposables.push(kbTex, kbMat, texA, texB, scrMatA, scrMatB);
+  }
   const kbPlaneGeo = new THREE.PlaneGeometry(0.86, 0.44);
-  disposables.push(kbTex, kbMat, kbPlaneGeo);
+  const armGeo = new THREE.CylinderGeometry(0.025, 0.032, 0.36, 8);
+  disposables.push(kbPlaneGeo, armGeo);
 
   for (const kz of [-0.52, 0.54]) {
     const kbMesh = new THREE.Mesh(kbPlaneGeo, kbMat);
@@ -183,25 +212,6 @@ export function buildBridgeConsole(
     kbMesh.rotation.x = -Math.PI / 2 + 0.06;
     group.add(kbMesh);
   }
-
-  const texA = createFuiScreenTexture(screenKindA, accentHex, hazardHex);
-  const texB = createFuiScreenTexture(screenKindB, holoHex, hazardHex);
-  const scrMatA = new THREE.MeshStandardMaterial({
-    map: texA,
-    emissiveMap: texA,
-    emissive: '#ffffff',
-    emissiveIntensity: 1.05,
-    roughness: 0.16,
-  });
-  const scrMatB = new THREE.MeshStandardMaterial({
-    map: texB,
-    emissiveMap: texB,
-    emissive: '#ffffff',
-    emissiveIntensity: 1.05,
-    roughness: 0.16,
-  });
-  const armGeo = new THREE.CylinderGeometry(0.025, 0.032, 0.36, 8);
-  disposables.push(texA, texB, scrMatA, scrMatB, armGeo);
 
   const addMonitor = (zPos: number, width: number, mat: THREE.Material): void => {
     const arm = new THREE.Mesh(armGeo, darkMetalMat);

@@ -322,16 +322,18 @@ export function settleMatch(
             practice: sectorTotalPractice,
           });
         }
-      } else if (outcome === 'draw') {
-        pushProjectMail(project.mails.sectorDraw, {
-          scenarioId: scenario.id,
-          scenarioTitleKey: scenario.titleKey,
-        });
-      } else {
-        pushProjectMail(project.mails.sectorFailed, {
-          scenarioId: scenario.id,
-          scenarioTitleKey: scenario.titleKey,
-        });
+      } else if (!alreadyConquered && isSectorUnlocked) {
+        if (outcome === 'draw') {
+          pushProjectMail(project.mails.sectorDraw, {
+            scenarioId: scenario.id,
+            scenarioTitleKey: scenario.titleKey,
+          });
+        } else {
+          pushProjectMail(project.mails.sectorFailed, {
+            scenarioId: scenario.id,
+            scenarioTitleKey: scenario.titleKey,
+          });
+        }
       }
 
       if (campaignCompleted) {

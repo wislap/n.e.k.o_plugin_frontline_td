@@ -1,15 +1,30 @@
 // Persistence & asset-fetch adapter for VRM avatars (ADR 0023 / ADR 0070):
-// stores custom .vrm binary payloads in IndexedDB, avatar selection preference
-// in localStorage, and isolates network fetch() calls inside src/host/.
+// stores custom .vrm binary payloads in IndexedDB (with serialized FIFO ops,
+// zero-copy standalone ArrayBuffer handling, and classified write errors),
+// routes avatar selection preference through SaveStorage when bound (falling
+// back to localStorage for standalone callers), and isolates network fetch()
+// calls inside src/host/.
+import { fetchAssetBytes } from './fetch-bytes';
 
 export type BuiltinVrmId = 'sensei';
 type VrmAvatarSource = 'builtin' | 'custom';
 
-interface StoredVrmAvatarPref {
+export interface StoredVrmAvatarPref {
   readonly source: VrmAvatarSource;
   readonly builtinId: BuiltinVrmId;
   readonly customName?: string;
 }
+
+export interface VrmAvatarPrefAdapter {
+  read(): StoredVrmAvatarPref;
+  write(pref: StoredVrmAvatarPref): boolean;
+}
+
+type CustomVrmWriteErrorReason =
+  'invalid_glb' | 'unavailable' | 'blocked' | 'quota' | 'aborted' | 'error';
+
+export type CustomVrmWriteResult =
+  { readonly ok: true } | { readonly ok: false; readonly reason: CustomVrmWriteErrorReason };
 
 interface StoredCustomVrm {
   readonly name: string;
@@ -24,6 +39,10 @@ interface CustomVrmRecord {
   readonly savedAt: number;
 }
 
+type OpenDbResult =
+  | { readonly ok: true; readonly db: IDBDatabase }
+  | { readonly ok: false; readonly reason: 'unavailable' | 'blocked' | 'error' };
+
 const VRM_DB_NAME = 'frontline_td.vrm';
 const VRM_DB_VERSION = 1;
 const VRM_STORE_NAME = 'custom_vrm';
@@ -37,10 +56,26 @@ const GLB_VERSION_2 = 2;
 const MIN_GLB_BYTES = 20;
 export const MAX_CUSTOM_VRM_BYTES = 100 * 1024 * 1024;
 
-const DEFAULT_AVATAR_PREF: StoredVrmAvatarPref = {
+export const DEFAULT_VRM_AVATAR_PREF: StoredVrmAvatarPref = {
   source: 'builtin',
   builtinId: 'sensei',
 };
+
+let boundAvatarPrefAdapter: VrmAvatarPrefAdapter | null = null;
+let idbQueue: Promise<void> = Promise.resolve();
+
+function enqueueIdbOp<T>(op: () => Promise<T>): Promise<T> {
+  const next = idbQueue.then(op, op);
+  idbQueue = next.then(
+    () => undefined,
+    () => undefined,
+  );
+  return next;
+}
+
+export function bindVrmAvatarPrefAdapter(adapter: VrmAvatarPrefAdapter | null): void {
+  boundAvatarPrefAdapter = adapter;
+}
 
 export function isValidGlbVrmBytes(bytes: ArrayBuffer | Uint8Array): boolean {
   if (bytes.byteLength < MIN_GLB_BYTES || bytes.byteLength > MAX_CUSTOM_VRM_BYTES) {
@@ -79,20 +114,20 @@ function browserIndexedDb(): IDBFactory | null {
   }
 }
 
-function openVrmDatabase(): Promise<IDBDatabase | null> {
+function openVrmDatabase(): Promise<OpenDbResult> {
   const idb = browserIndexedDb();
   if (idb === null) {
-    return Promise.resolve(null);
+    return Promise.resolve({ ok: false, reason: 'unavailable' });
   }
   return new Promise((resolve) => {
     let settled = false;
-    const finish = (db: IDBDatabase | null): void => {
+    const finish = (result: OpenDbResult): void => {
       if (settled) {
-        // If onblocked settled null first and onsuccess arrives later, close the
+        // If onblocked settled first and onsuccess arrives later, close the
         // late IDBDatabase immediately instead of leaking an open connection.
-        if (db !== null) {
+        if (result.ok) {
           try {
-            db.close();
+            result.db.close();
           } catch {
             /* Ignore close errors on late-resolving blocked opens. */
           }
@@ -100,7 +135,7 @@ function openVrmDatabase(): Promise<IDBDatabase | null> {
         return;
       }
       settled = true;
-      resolve(db);
+      resolve(result);
     };
     try {
       const request = idb.open(VRM_DB_NAME, VRM_DB_VERSION);
@@ -111,23 +146,32 @@ function openVrmDatabase(): Promise<IDBDatabase | null> {
         }
       };
       request.onsuccess = () => {
-        finish(request.result);
+        finish({ ok: true, db: request.result });
       };
       request.onerror = () => {
-        finish(null);
+        finish({ ok: false, reason: 'error' });
       };
       request.onblocked = () => {
-        finish(null);
+        finish({ ok: false, reason: 'blocked' });
       };
     } catch {
-      finish(null);
+      finish({ ok: false, reason: 'error' });
     }
   });
 }
 
-function toArrayBufferCopy(bytes: ArrayBuffer | Uint8Array): ArrayBuffer {
+// Avoid duplicating standalone ArrayBuffers (up to 100 MB VRMs): only copy
+// when a view covers a sub-range or is backed by a SharedArrayBuffer.
+function toOwnedArrayBuffer(bytes: ArrayBuffer | Uint8Array): ArrayBuffer {
   if (bytes instanceof ArrayBuffer) {
-    return bytes.slice(0);
+    return bytes;
+  }
+  if (
+    bytes.byteOffset === 0 &&
+    bytes.byteLength === bytes.buffer.byteLength &&
+    bytes.buffer instanceof ArrayBuffer
+  ) {
+    return bytes.buffer;
   }
   const copy = new Uint8Array(bytes.byteLength);
   copy.set(bytes);
@@ -136,9 +180,16 @@ function toArrayBufferCopy(bytes: ArrayBuffer | Uint8Array): ArrayBuffer {
 
 function extractRecordBytes(raw: unknown): ArrayBuffer | null {
   if (raw instanceof ArrayBuffer) {
-    return raw.slice(0);
+    return raw;
   }
   if (ArrayBuffer.isView(raw)) {
+    if (
+      raw.byteOffset === 0 &&
+      raw.byteLength === raw.buffer.byteLength &&
+      raw.buffer instanceof ArrayBuffer
+    ) {
+      return raw.buffer;
+    }
     const view = new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
     const copy = new Uint8Array(view.byteLength);
     copy.set(view);
@@ -147,157 +198,187 @@ function extractRecordBytes(raw: unknown): ArrayBuffer | null {
   return null;
 }
 
+function classifyTransactionError(
+  tx: IDBTransaction,
+  fallback: 'aborted' | 'error',
+): CustomVrmWriteErrorReason {
+  const errName = (tx.error as { readonly name?: string } | null | undefined)?.name;
+  if (errName === 'QuotaExceededError') {
+    return 'quota';
+  }
+  return fallback;
+}
+
+export function saveCustomVrmDetailed(
+  name: string,
+  bytes: ArrayBuffer | Uint8Array,
+): Promise<CustomVrmWriteResult> {
+  if (!isValidGlbVrmBytes(bytes)) {
+    return Promise.resolve({ ok: false, reason: 'invalid_glb' });
+  }
+  return enqueueIdbOp(async () => {
+    const opened = await openVrmDatabase();
+    if (!opened.ok) {
+      return opened;
+    }
+    const { db } = opened;
+    const cleanName = name.trim() === '' ? 'custom.vrm' : name.trim();
+    const payload: CustomVrmRecord = {
+      id: ACTIVE_CUSTOM_VRM_ID,
+      name: cleanName,
+      bytes: toOwnedArrayBuffer(bytes),
+      savedAt: Date.now(),
+    };
+    return new Promise<CustomVrmWriteResult>((resolve) => {
+      let settled = false;
+      const finish = (result: CustomVrmWriteResult): void => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        try {
+          db.close();
+        } catch {
+          /* Ignore close errors on torn-down databases. */
+        }
+        resolve(result);
+      };
+      try {
+        const tx = db.transaction(VRM_STORE_NAME, 'readwrite');
+        const store = tx.objectStore(VRM_STORE_NAME);
+        store.put(payload);
+        tx.oncomplete = () => {
+          finish({ ok: true });
+        };
+        tx.onerror = () => {
+          finish({ ok: false, reason: classifyTransactionError(tx, 'error') });
+        };
+        tx.onabort = () => {
+          finish({ ok: false, reason: classifyTransactionError(tx, 'aborted') });
+        };
+      } catch (err: unknown) {
+        const reason: CustomVrmWriteErrorReason =
+          err instanceof Error && err.name === 'QuotaExceededError' ? 'quota' : 'error';
+        finish({ ok: false, reason });
+      }
+    });
+  });
+}
+
 export async function saveCustomVrm(
   name: string,
   bytes: ArrayBuffer | Uint8Array,
 ): Promise<boolean> {
-  if (!isValidGlbVrmBytes(bytes)) {
-    return false;
-  }
-  const db = await openVrmDatabase();
-  if (db === null) {
-    return false;
-  }
-  const cleanName = name.trim() === '' ? 'custom.vrm' : name.trim();
-  const payload: CustomVrmRecord = {
-    id: ACTIVE_CUSTOM_VRM_ID,
-    name: cleanName,
-    bytes: toArrayBufferCopy(bytes),
-    savedAt: Date.now(),
-  };
-  return new Promise((resolve) => {
-    let settled = false;
-    const finish = (ok: boolean): void => {
-      if (settled) {
-        return;
-      }
-      settled = true;
-      try {
-        db.close();
-      } catch {
-        /* Ignore close errors on torn-down databases. */
-      }
-      resolve(ok);
-    };
-    try {
-      const tx = db.transaction(VRM_STORE_NAME, 'readwrite');
-      const store = tx.objectStore(VRM_STORE_NAME);
-      store.put(payload);
-      tx.oncomplete = () => {
-        finish(true);
-      };
-      tx.onerror = () => {
-        finish(false);
-      };
-      tx.onabort = () => {
-        finish(false);
-      };
-    } catch {
-      finish(false);
-    }
-  });
+  const result = await saveCustomVrmDetailed(name, bytes);
+  return result.ok;
 }
 
-export async function loadCustomVrm(): Promise<StoredCustomVrm | null> {
-  const db = await openVrmDatabase();
-  if (db === null) {
-    return null;
-  }
-  return new Promise((resolve) => {
-    let settled = false;
-    const finish = (result: StoredCustomVrm | null): void => {
-      if (settled) {
-        return;
-      }
-      settled = true;
-      try {
-        db.close();
-      } catch {
-        /* Ignore close errors on torn-down databases. */
-      }
-      resolve(result);
-    };
-    try {
-      const tx = db.transaction(VRM_STORE_NAME, 'readonly');
-      const store = tx.objectStore(VRM_STORE_NAME);
-      const req = store.get(ACTIVE_CUSTOM_VRM_ID);
-      req.onsuccess = () => {
-        const raw: unknown = req.result;
-        if (!isRecord(raw) || typeof raw['name'] !== 'string') {
-          finish(null);
+export function loadCustomVrm(): Promise<StoredCustomVrm | null> {
+  return enqueueIdbOp(async () => {
+    const opened = await openVrmDatabase();
+    if (!opened.ok) {
+      return null;
+    }
+    const { db } = opened;
+    return new Promise<StoredCustomVrm | null>((resolve) => {
+      let settled = false;
+      const finish = (result: StoredCustomVrm | null): void => {
+        if (settled) {
           return;
         }
-        const bytes = extractRecordBytes(raw['bytes']);
-        if (bytes === null || !isValidGlbVrmBytes(bytes)) {
+        settled = true;
+        try {
+          db.close();
+        } catch {
+          /* Ignore close errors on torn-down databases. */
+        }
+        resolve(result);
+      };
+      try {
+        const tx = db.transaction(VRM_STORE_NAME, 'readonly');
+        const store = tx.objectStore(VRM_STORE_NAME);
+        const req = store.get(ACTIVE_CUSTOM_VRM_ID);
+        req.onsuccess = () => {
+          const raw: unknown = req.result;
+          if (!isRecord(raw) || typeof raw['name'] !== 'string') {
+            finish(null);
+            return;
+          }
+          const bytes = extractRecordBytes(raw['bytes']);
+          if (bytes === null || !isValidGlbVrmBytes(bytes)) {
+            finish(null);
+            return;
+          }
+          const savedAt =
+            typeof raw['savedAt'] === 'number' && Number.isFinite(raw['savedAt'])
+              ? raw['savedAt']
+              : 0;
+          finish({
+            name: raw['name'],
+            bytes,
+            savedAt,
+          });
+        };
+        req.onerror = () => {
           finish(null);
+        };
+        tx.onerror = () => {
+          finish(null);
+        };
+        tx.onabort = () => {
+          finish(null);
+        };
+      } catch {
+        finish(null);
+      }
+    });
+  });
+}
+
+export function clearCustomVrm(): Promise<void> {
+  return enqueueIdbOp(async () => {
+    const opened = await openVrmDatabase();
+    if (!opened.ok) {
+      return;
+    }
+    const { db } = opened;
+    await new Promise<void>((resolve) => {
+      let settled = false;
+      const finish = (): void => {
+        if (settled) {
           return;
         }
-        const savedAt =
-          typeof raw['savedAt'] === 'number' && Number.isFinite(raw['savedAt'])
-            ? raw['savedAt']
-            : 0;
-        finish({
-          name: raw['name'],
-          bytes,
-          savedAt,
-        });
+        settled = true;
+        try {
+          db.close();
+        } catch {
+          /* Ignore close errors on torn-down databases. */
+        }
+        resolve();
       };
-      req.onerror = () => {
-        finish(null);
-      };
-      tx.onerror = () => {
-        finish(null);
-      };
-      tx.onabort = () => {
-        finish(null);
-      };
-    } catch {
-      finish(null);
-    }
-  });
-}
-
-export async function clearCustomVrm(): Promise<void> {
-  const db = await openVrmDatabase();
-  if (db === null) {
-    return;
-  }
-  await new Promise<void>((resolve) => {
-    let settled = false;
-    const finish = (): void => {
-      if (settled) {
-        return;
-      }
-      settled = true;
       try {
-        db.close();
+        const tx = db.transaction(VRM_STORE_NAME, 'readwrite');
+        const store = tx.objectStore(VRM_STORE_NAME);
+        store.delete(ACTIVE_CUSTOM_VRM_ID);
+        tx.oncomplete = () => {
+          finish();
+        };
+        tx.onerror = () => {
+          finish();
+        };
+        tx.onabort = () => {
+          finish();
+        };
       } catch {
-        /* Ignore close errors on torn-down databases. */
+        finish();
       }
-      resolve();
-    };
-    try {
-      const tx = db.transaction(VRM_STORE_NAME, 'readwrite');
-      const store = tx.objectStore(VRM_STORE_NAME);
-      store.delete(ACTIVE_CUSTOM_VRM_ID);
-      tx.oncomplete = () => {
-        finish();
-      };
-      tx.onerror = () => {
-        finish();
-      };
-      tx.onabort = () => {
-        finish();
-      };
-    } catch {
-      finish();
-    }
+    });
   });
 }
 
-function sanitizeVrmAvatarPref(raw: unknown): StoredVrmAvatarPref {
+export function sanitizeVrmAvatarPref(raw: unknown): StoredVrmAvatarPref {
   if (!isRecord(raw)) {
-    return DEFAULT_AVATAR_PREF;
+    return DEFAULT_VRM_AVATAR_PREF;
   }
   const source: VrmAvatarSource = raw['source'] === 'custom' ? 'custom' : 'builtin';
   // Normalize legacy 'sister' or any unknown builtinId to the single bundled 'sensei' avatar.
@@ -309,30 +390,40 @@ function sanitizeVrmAvatarPref(raw: unknown): StoredVrmAvatarPref {
   return customName !== undefined ? { source, builtinId, customName } : { source, builtinId };
 }
 
-export function loadVrmAvatarPref(): StoredVrmAvatarPref {
+export function readLegacyVrmAvatarPref(): StoredVrmAvatarPref | null {
   const store = browserLocalStorage();
   if (store === null) {
-    return DEFAULT_AVATAR_PREF;
+    return null;
   }
   try {
     const raw = store.getItem(VRM_AVATAR_PREF_KEY);
     if (raw === null) {
-      return DEFAULT_AVATAR_PREF;
+      return null;
     }
     const parsed: unknown = JSON.parse(raw);
     return sanitizeVrmAvatarPref(parsed);
   } catch {
-    return DEFAULT_AVATAR_PREF;
+    return null;
   }
 }
 
+export function loadVrmAvatarPref(): StoredVrmAvatarPref {
+  if (boundAvatarPrefAdapter !== null) {
+    return sanitizeVrmAvatarPref(boundAvatarPrefAdapter.read());
+  }
+  return readLegacyVrmAvatarPref() ?? DEFAULT_VRM_AVATAR_PREF;
+}
+
 export function saveVrmAvatarPref(pref: StoredVrmAvatarPref): boolean {
+  const sanitized = sanitizeVrmAvatarPref(pref);
+  if (boundAvatarPrefAdapter !== null) {
+    return boundAvatarPrefAdapter.write(sanitized);
+  }
   const store = browserLocalStorage();
   if (store === null) {
     return false;
   }
   try {
-    const sanitized = sanitizeVrmAvatarPref(pref);
     store.setItem(VRM_AVATAR_PREF_KEY, JSON.stringify(sanitized));
     return true;
   } catch {
@@ -340,46 +431,14 @@ export function saveVrmAvatarPref(pref: StoredVrmAvatarPref): boolean {
   }
 }
 
-export async function fetchVrmAssetBytes(
+export function fetchVrmAssetBytes(
   url: string,
   signal?: AbortSignal,
   onProgress?: (ratio: number) => void,
 ): Promise<ArrayBuffer> {
-  const response = await fetch(url, signal !== undefined ? { signal } : undefined);
-  if (!response.ok) {
-    throw new Error(`Failed to fetch VRM asset '${url}': HTTP ${response.status}`);
-  }
-  if (onProgress === undefined) {
-    return response.arrayBuffer();
-  }
-  const headers = response.headers as Headers | undefined;
-  const headerLen =
-    headers !== undefined && typeof headers.get === 'function'
-      ? headers.get('content-length')
-      : null;
-  const total = headerLen !== null ? Number.parseInt(headerLen, 10) : 0;
-  const body = response.body as ReadableStream<Uint8Array> | null | undefined;
-  if (body === null || body === undefined || !Number.isFinite(total) || total <= 0) {
-    const buf = await response.arrayBuffer();
-    onProgress(1);
-    return buf;
-  }
-  const reader = body.getReader();
-  const chunks: Uint8Array[] = [];
-  let loaded = 0;
-  for (;;) {
-    const step = await reader.read();
-    if (step.done) break;
-    chunks.push(step.value);
-    loaded += step.value.byteLength;
-    onProgress(Math.min(1, loaded / total));
-  }
-  const merged = new Uint8Array(loaded);
-  let offset = 0;
-  for (const chunk of chunks) {
-    merged.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  onProgress(1);
-  return merged.buffer;
+  return fetchAssetBytes(url, {
+    ...(signal !== undefined ? { signal } : {}),
+    ...(onProgress !== undefined ? { onProgress } : {}),
+    errorLabel: 'VRM asset',
+  });
 }

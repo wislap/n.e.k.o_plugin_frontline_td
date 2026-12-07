@@ -1,6 +1,6 @@
 // Turn a validated MatchSetup into a running sim (or a named error). This is
 // the only place match-level choices (packs, maps, modes) are resolved.
-import { loadContent } from '../content/load';
+import { loadContent, type ContentDb } from '../content/load';
 import { basePackManifest } from '../content/packs';
 import type { FactionId } from '../core/index';
 import { getStatDef, toFactionId } from '../core/index';
@@ -11,6 +11,15 @@ import type { MatchSetup } from '../protocol/index';
 import type { Resolved } from '../runtime/worker-handler';
 import { resolveMode } from './modes';
 import { createSimModules, RNG_STREAMS } from './sim-registry';
+
+let cachedContent: ContentDb | null = null;
+
+function getCachedContent(): ContentDb {
+  if (cachedContent === null) {
+    cachedContent = loadContent();
+  }
+  return cachedContent;
+}
 
 export interface ResolveOptions {
   timer?: () => number;
@@ -47,7 +56,7 @@ export function resolveSetup(
   }
   // Content is loaded once per worker; the db resolves the map and the
   // start-state unit references.
-  const db = loadContent();
+  const db = getCachedContent();
   if (setup.mapId === undefined) {
     return { error: 'mapId is required' };
   }

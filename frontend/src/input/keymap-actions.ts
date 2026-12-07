@@ -245,7 +245,8 @@ export const BUILD_ACTIONS: readonly KeybindingAction[] = [
     descKey: 'help.key.build_category',
     chords: [chord(`Digit${slot}`)],
     intent: { kind: 'build.category_digit', slot },
-    bindable: false,
+    // Hidden in Settings' flat row list to avoid 9 ungrouped digit rows,
+    // but live in build mode and a full participant in conflict/rebind checks.
     hiddenInSettings: true,
   })),
   {

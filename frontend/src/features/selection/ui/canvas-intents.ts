@@ -3,19 +3,25 @@
 // owning features' public pickers), select.click picks a subject and
 // selects/pins it, select.box projects own units/structures into the
 // marquee. Moved verbatim from render/input-dispatch.ts.
-import { readChannel } from '../../../core/index';
+import { readChannel, type Snapshot } from '../../../core/index';
 import { useCameraStore } from '../../../client/camera-store';
 import { cursorState } from '../../../client/cursor';
 import { useInspectorStore } from '../../../client/inspector-store';
 import { useInteractionStore } from '../../../client/interaction-store';
 import { useRuntimeStore } from '../../../client/runtime-store';
 import { useSelectionStore } from '../../../client/selection-store';
+import type { SimClient, SnapshotPair } from '../../../client/sim-client';
 import { useUiStore } from '../../../client/ui-store';
 import {
   defineCanvasIntentHandler,
+  type CanvasInputEnv,
   type CanvasIntentHandlerDef,
 } from '../../../client/canvas-input';
-import { interpolateChannelEntities } from '../../../client/interpolate';
+import {
+  ChannelPositionInterpolator,
+  interpAlpha,
+  type InterpEntity,
+} from '../../../client/interpolate';
 import { pickGround, type Ray } from '../../../client/picking';
 import { airHoverOffset, HEIGHT_STEP } from '../../../client/world';
 import { StructuresChannel } from '../../construction/protocol';
@@ -24,12 +30,76 @@ import { LogisticsNetworkChannel, type LogisticsNetwork } from '../../logistics/
 import { nearestLink, useRoadToolStore } from '../../logistics/ui/index';
 import { DenseUnitsChannel } from '../../units/protocol';
 import { ownSubjectForHandle } from './pick';
-import { isAirUnitDef, pickSubjectByRay } from './pick-ray';
+import { isAirUnitDef, pickSubjectByRay, resolveUnitKindMap } from './pick-ray';
 
 const CLICK_RADIUS_CELLS = 0.6;
 
-function selectionInfo2d(): number {
-  return useCameraStore.getState().mode === 'tactical' && useUiStore.getState().info2d ? 1 : 0;
+// Reusable per-client unit interpolator and pooled entity map to avoid
+// allocating 3 full-map Maps and N objects per 60-120Hz pointermove.
+let cachedClient: SimClient | null = null;
+let cachedPrevSnap: Snapshot | null = null;
+let cachedLatestSnap: Snapshot | null = null;
+let cachedAlpha = -1;
+let unitInterp = new ChannelPositionInterpolator(DenseUnitsChannel);
+const unitMap = new Map<number, InterpEntity>();
+const unitPool: InterpEntity[] = [];
+
+function getInterpolatedUnits(
+  client: SimClient,
+  pair: SnapshotPair,
+  nowMs: number,
+): ReadonlyMap<number, InterpEntity> {
+  if (
+    client !== cachedClient ||
+    (pair.latest === cachedLatestSnap && pair.previous !== cachedPrevSnap)
+  ) {
+    cachedClient = client;
+    unitInterp = new ChannelPositionInterpolator(DenseUnitsChannel);
+    cachedLatestSnap = null;
+    cachedPrevSnap = null;
+    cachedAlpha = -1;
+  }
+  const alpha = interpAlpha(nowMs, pair.receivedAt, pair.intervalMs);
+  if (
+    pair.latest === cachedLatestSnap &&
+    pair.previous === cachedPrevSnap &&
+    alpha === cachedAlpha
+  ) {
+    return unitMap;
+  }
+  unitMap.clear();
+  const latest = unitInterp.update(pair);
+  cachedLatestSnap = pair.latest;
+  cachedPrevSnap = pair.previous;
+  cachedAlpha = alpha;
+  if (latest === null) {
+    return unitMap;
+  }
+  for (let i = 0; i < latest.handles.length; i++) {
+    const handle = latest.handles[i] ?? 0;
+    const pos = unitInterp.interpolated(latest, i, alpha);
+    let slot = unitPool[i];
+    if (slot === undefined) {
+      slot = { x: pos.x, y: pos.y, faction: latest.faction[i] ?? 0 };
+      unitPool.push(slot);
+    } else {
+      slot.x = pos.x;
+      slot.y = pos.y;
+      slot.faction = latest.faction[i] ?? 0;
+    }
+    unitMap.set(handle, slot);
+  }
+  return unitMap;
+}
+
+function selectionInfo2d(env: CanvasInputEnv): number {
+  if (!useUiStore.getState().info2d) {
+    return 0;
+  }
+  if (env.info2d !== undefined) {
+    return env.info2d();
+  }
+  return useCameraStore.getState().mode === 'tactical' ? 1 : 0;
 }
 
 const cursorMove = defineCanvasIntentHandler({
@@ -41,11 +111,12 @@ const cursorMove = defineCanvasIntentHandler({
     const ray: Ray = env.rayAt(intent.x, intent.y);
     const ground = pickGround(ray, env.heights, mapWidth, mapHeight, HEIGHT_STEP, ramps);
     cursorState.setGround(ground);
-    const latest = env.client.snapshots().latest;
+    const pair = env.client.snapshots();
+    const latest = pair.latest;
     const observer = latest?.observer ?? -1;
     const paused = useRuntimeStore.getState().stats?.paused === true;
     const pausedPlacements = paused ? usePausePlanStore.getState().placements : undefined;
-    const units = interpolateChannelEntities(DenseUnitsChannel, env.client.snapshots(), nowMs);
+    const units = getInterpolatedUnits(env.client, pair, nowMs);
     const picked = pickSubjectByRay(
       env.db,
       { width: mapWidth, height: mapHeight },
@@ -59,7 +130,7 @@ const cursorMove = defineCanvasIntentHandler({
       CLICK_RADIUS_CELLS,
       pausedPlacements,
       ramps,
-      selectionInfo2d(),
+      selectionInfo2d(env),
     );
     useInspectorStore.getState().setHovered(picked.subject);
 
@@ -111,11 +182,12 @@ const selectClick = defineCanvasIntentHandler({
     const ground = pickGround(ray, env.heights, mapWidth, mapHeight, HEIGHT_STEP, ramps);
     const selection = useSelectionStore.getState();
     const inspector = useInspectorStore.getState();
-    const latest = env.client.snapshots().latest;
+    const pair = env.client.snapshots();
+    const latest = pair.latest;
     const observer = latest?.observer ?? -1;
     const paused = useRuntimeStore.getState().stats?.paused === true;
     const pausedPlacements = paused ? usePausePlanStore.getState().placements : undefined;
-    const units = interpolateChannelEntities(DenseUnitsChannel, env.client.snapshots(), nowMs);
+    const units = getInterpolatedUnits(env.client, pair, nowMs);
     const picked = pickSubjectByRay(
       env.db,
       { width: mapWidth, height: mapHeight },
@@ -129,7 +201,7 @@ const selectClick = defineCanvasIntentHandler({
       CLICK_RADIUS_CELLS,
       pausedPlacements,
       ramps,
-      selectionInfo2d(),
+      selectionInfo2d(env),
     );
     if (picked.subject === null) {
       if (!intent.additive) {
@@ -169,10 +241,11 @@ const selectBox = defineCanvasIntentHandler({
   kind: 'select.box',
   handle(intent, env, nowMs) {
     const { client, db } = env;
-    const latest = client.snapshots().latest;
+    const pair = client.snapshots();
+    const latest = pair.latest;
     const observer = latest?.observer ?? -1;
     const mode = useInteractionStore.getState().mode;
-    const units = interpolateChannelEntities(DenseUnitsChannel, client.snapshots(), nowMs);
+    const units = getInterpolatedUnits(client, pair, nowMs);
     const box = {
       x0: Math.min(intent.x0, intent.x1),
       y0: Math.min(intent.y0, intent.y1),
@@ -184,14 +257,8 @@ const selectBox = defineCanvasIntentHandler({
     const picked = new Set<number>();
 
     if (mode !== 'build') {
-      const unitKindByHandle = new Map<number, number>();
-      const denseUnits = readChannel(latest, DenseUnitsChannel);
-      if (denseUnits !== null) {
-        for (let i = 0; i < denseUnits.handles.length; i++) {
-          unitKindByHandle.set(denseUnits.handles[i] ?? 0, denseUnits.kind[i] ?? 0);
-        }
-      }
-      const airHoverY = airHoverOffset(selectionInfo2d());
+      const unitKindByHandle = resolveUnitKindMap(latest);
+      const airHoverY = airHoverOffset(selectionInfo2d(env));
       for (const [handle, u] of units) {
         if (u.faction !== observer) {
           continue;

@@ -8,6 +8,7 @@ import { getPrewarmPassNodes, renderPipelineRef } from '../composer-ref';
 import {
   compileWithPassNodeAsync,
   getRendererBackendKind,
+  isRendererContextLost,
   isRendererInitialized,
   isWebGPURenderer,
   type StageRenderer,
@@ -59,7 +60,7 @@ export async function prewarmHubSceneAsync(
   camera: THREE.Camera,
   options: PrewarmHubOptions,
 ): Promise<void> {
-  if (options.software || options.signal?.aborted === true) {
+  if (options.software || options.signal?.aborted === true || isRendererContextLost(gl)) {
     return;
   }
 
@@ -72,15 +73,31 @@ export async function prewarmHubSceneAsync(
       passNodes.find((passNode) => passNode.scene === scene) ??
       renderPipelineRef.current?.scenePass ??
       null;
-    const restoreHidden =
-      options.includeHiddenWarTable === true ? revealHiddenHubPrewarmTargets(scene) : () => {};
+    const restoreRef: { fn: (() => void) | null } = { fn: null };
+    const restoreNow = (): void => {
+      const fn = restoreRef.fn;
+      restoreRef.fn = null;
+      fn?.();
+    };
     try {
       // Always route through compileWithPassNodeAsync (never PassNode.compileAsync)
       // so the caller camera is respected, renderer RT/MRT/contextNode are restored
-      // via try/finally, and concurrent prewarms serialize per renderer.
-      await compileWithPassNodeAsync(gl, scene, camera, null, targetPass);
+      // via try/finally, concurrent prewarms serialize per renderer, and hidden
+      // War Table subtrees are revealed ONLY inside the synchronous compileAsync
+      // projection window (never across any await).
+      await compileWithPassNodeAsync(gl, scene, camera, null, targetPass, {
+        signal: options.signal,
+        ...(options.includeHiddenWarTable === true
+          ? {
+              beforeSyncCompile: () => {
+                restoreRef.fn = revealHiddenHubPrewarmTargets(scene);
+              },
+              afterSyncCompile: restoreNow,
+            }
+          : {}),
+      });
     } finally {
-      restoreHidden();
+      restoreNow();
     }
     return;
   }
@@ -97,24 +114,31 @@ export async function prewarmHubSceneAsync(
   const prevRt = gl.getRenderTarget();
   const rawTarget = renderPipelineRef.current?.scenePass.renderTarget ?? null;
   const activeTarget = rawTarget instanceof THREE.WebGLRenderTarget ? rawTarget : null;
-  const restoreHidden =
-    options.includeHiddenWarTable === true ? revealHiddenHubPrewarmTargets(scene) : () => {};
+  let restoreHidden: (() => void) | null = null;
   let compilePromise: Promise<unknown> | null = null;
 
   try {
     if (activeTarget !== null) {
       gl.setRenderTarget(activeTarget);
     }
-    if (compileAsyncFn !== null) {
-      compilePromise = compileAsyncFn(scene, camera);
-    } else if (compileSyncFn !== null) {
-      compileSyncFn(scene, camera);
+    if (options.includeHiddenWarTable === true) {
+      restoreHidden = revealHiddenHubPrewarmTargets(scene);
+    }
+    try {
+      if (compileAsyncFn !== null) {
+        compilePromise = compileAsyncFn(scene, camera);
+      } else if (compileSyncFn !== null) {
+        compileSyncFn(scene, camera);
+      }
+    } finally {
+      restoreHidden?.();
+      restoreHidden = null;
     }
     if (compilePromise !== null) {
       await compilePromise;
     }
   } finally {
     gl.setRenderTarget(prevRt);
-    restoreHidden();
+    restoreHidden?.();
   }
 }

@@ -193,6 +193,17 @@ export function Minimap({
     const unsubClient = client.subscribe(scheduleDraw);
     const unsubCamera = useCameraStore.subscribe(scheduleDraw);
     const unsubSelection = useSelectionStore.subscribe(scheduleDraw);
+    const unsubContributions: (() => void)[] = [];
+    for (const r of rasters) {
+      if (r.subscribe !== undefined) {
+        unsubContributions.push(r.subscribe(scheduleDraw));
+      }
+    }
+    for (const m of marks) {
+      if (m.subscribe !== undefined) {
+        unsubContributions.push(m.subscribe(scheduleDraw));
+      }
+    }
     const unsubOverlay = useOverlayStore.subscribe(() => {
       if (useOverlayStore.getState().hasInputBlocker()) {
         abortDrag();
@@ -219,6 +230,9 @@ export function Minimap({
       unsubClient();
       unsubCamera();
       unsubSelection();
+      for (const unsub of unsubContributions) {
+        unsub();
+      }
       unsubOverlay();
       window.removeEventListener('resize', scheduleDraw);
       window.removeEventListener('blur', onWindowBlur);

@@ -204,6 +204,83 @@ describe('computeProps & applyScatter across surfaces', () => {
     mat.dispose();
   });
 
+  it('elevates props on ramp cells via ramps and limits GPU uploads to requested kinds', () => {
+    const grid = {
+      width: 3,
+      height: 1,
+      surfaces: new Uint16Array([
+        surfIdx('frontline_td:ground'),
+        surfIdx('frontline_td:ore_field'),
+        surfIdx('frontline_td:ground'),
+      ]),
+    };
+    const props = computeProps(1.0, grid, db);
+    expect(props.ore.length).toBeGreaterThan(0);
+    const group = new THREE.Group();
+    const kinds: PropKind[] = ['grass', 'flower', 'stone', 'ore', 'shrub'];
+    const geo = new THREE.BoxGeometry(0.1, 0.1, 0.1);
+    const mat = new THREE.MeshBasicMaterial();
+    for (const kind of kinds) {
+      const m = new THREE.InstancedMesh(geo, mat, Math.max(1, props[kind].length));
+      m.name = `${SCATTER_MESH_PREFIX}${kind}`;
+      group.add(m);
+    }
+
+    const occupied = new Uint8Array(3);
+    const vision = new Uint8Array([2, 2, 2]);
+    // Cell 0 = height 0, cell 1 = height 0 ramp ascending east to cell 2 = height 2.
+    const heights = new Uint8Array([0, 0, 2]);
+    const ramps = new Uint8Array([0, 1, 0]);
+
+    applyScatter(
+      group,
+      props,
+      occupied,
+      vision,
+      heights,
+      3,
+      1,
+      new InstanceWriter(),
+      new THREE.Color(),
+      1,
+      null,
+      1.5,
+      0.5,
+      { ramps },
+    );
+
+    const oreMesh = group.getObjectByName(`${SCATTER_MESH_PREFIX}ore`) as THREE.InstancedMesh;
+    const m = new THREE.Matrix4();
+    const pos = new THREE.Vector3();
+    oreMesh.getMatrixAt(0, m);
+    pos.setFromMatrixPosition(m);
+    // On ramp cell 1 ascending to height 2 (world y = 1.0), prop Y must sit above flat 0.
+    expect(pos.y).toBeGreaterThan(0.1);
+
+    // Meadow-only camera-pan refresh must NOT bump static landmark (ore/stone/shrub) versions.
+    const oreVerBefore = oreMesh.instanceMatrix.version;
+    applyScatter(
+      group,
+      props,
+      occupied,
+      vision,
+      heights,
+      3,
+      1,
+      new InstanceWriter(),
+      new THREE.Color(),
+      1,
+      null,
+      10,
+      0.5,
+      { ramps, kinds: ['grass', 'flower'] },
+    );
+    expect(oreMesh.instanceMatrix.version).toBe(oreVerBefore);
+
+    geo.dispose();
+    mat.dispose();
+  });
+
   it('builds grass clumps with unit normals and a dark-root to light-tip gradient', () => {
     const grassGeo = createGrassGeometry();
     const normAttr = grassGeo.getAttribute('normal');

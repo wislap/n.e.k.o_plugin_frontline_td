@@ -6,7 +6,7 @@
 // Consumption is inverted vs the old film: GameCanvas passes the shared
 // uniforms to the ground materials, which apply `ftdFogApply`
 // (render/shaders.ts) in their own fragments — there is no film mesh.
-import { useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { cameraTransitionState } from '../../../render/camera-transition';
@@ -55,6 +55,10 @@ function syncFogUniforms(
   uniforms.uFtdFogHazeAmt.value = fade * fade * fade;
 }
 
+function clearFogUniforms(uniforms: FogUniforms): void {
+  uniforms.uFtdFogMap.value = null;
+}
+
 export function FogOfWar({ ctx }: SceneLayerProps): null {
   const { client, map, fog: uniforms } = ctx;
   const texture = useMemo(() => {
@@ -67,6 +71,11 @@ export function FogOfWar({ ctx }: SceneLayerProps): null {
     return tex;
   }, [map]);
   useGpuResource(texture);
+  useEffect(() => {
+    return () => {
+      clearFogUniforms(uniforms);
+    };
+  }, [uniforms]);
   const builtForLayer = useRef<ArrayLike<number> | null>(null);
   const builtForTexture = useRef<THREE.DataTexture | null>(null);
 

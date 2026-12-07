@@ -113,7 +113,10 @@ export function WarTableFocusHud(props: WarTableFocusHudProps) {
   const activeSector = props.selectedSector;
   const currentPlanetId = selectedPlanetId ?? activeSector?.scenarioId ?? null;
   const activePlanet = planets.find((p) => p.scenarioId === currentPlanetId) ?? null;
-  const canInspectTactical = activePlanet?.status !== 'other_contract';
+  const canInspectTactical =
+    props.activeProject !== null &&
+    activeSector !== null &&
+    (activePlanet === null || activePlanet.status !== 'other_contract');
   const canDeploy =
     !props.isReadOnly &&
     !props.hasPendingOffer &&
@@ -139,6 +142,12 @@ export function WarTableFocusHud(props: WarTableFocusHudProps) {
     });
   }, [awaitingSwitchConfirm]);
 
+  useEffect(() => {
+    if (!canInspectTactical && mode === 'tactical') {
+      useWarTableStore.getState().setMode('galaxy');
+    }
+  }, [canInspectTactical, mode]);
+
   const handleSelectPlanet = (planet: WarTablePlanetIntel): void => {
     const alreadySelected = selectedPlanetId === planet.scenarioId;
     const aim = aimAzimuthForPlanet(planet);
@@ -146,7 +155,11 @@ export function WarTableFocusHud(props: WarTableFocusHudProps) {
     if (planet.status !== 'other_contract') {
       props.onSelectSector(planet.scenarioId);
     }
-    if (alreadySelected && (planet.status === 'available' || planet.status === 'conquered')) {
+    if (
+      props.activeProject !== null &&
+      alreadySelected &&
+      (planet.status === 'available' || planet.status === 'conquered')
+    ) {
       useWarTableStore.getState().setMode('tactical');
     }
   };
@@ -321,7 +334,9 @@ export function WarTableFocusHud(props: WarTableFocusHudProps) {
               disabled={!canInspectTactical}
               className={cx(styles['stepBtn'], mode === 'tactical' && styles['stepBtnActive'])}
               onClick={() => {
-                useWarTableStore.getState().setMode('tactical');
+                if (canInspectTactical) {
+                  useWarTableStore.getState().setMode('tactical');
+                }
               }}
             >
               <span className={styles['stepCode']}>02</span>
@@ -447,9 +462,14 @@ export function WarTableFocusHud(props: WarTableFocusHudProps) {
               <button
                 type="button"
                 data-testid="wt-enter-tactical-btn"
-                className={styles['primaryActionBtn']}
+                disabled={!canInspectTactical}
+                className={
+                  canInspectTactical ? styles['primaryActionBtn'] : styles['secondaryActionBtn']
+                }
                 onClick={() => {
-                  useWarTableStore.getState().setMode('tactical');
+                  if (canInspectTactical) {
+                    useWarTableStore.getState().setMode('tactical');
+                  }
                 }}
               >
                 <span>{t('hub.wartable.enter_tactical_cta')}</span>

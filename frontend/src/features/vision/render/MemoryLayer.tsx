@@ -7,6 +7,7 @@ import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import type { SceneLayerProps } from '../../../render/scene';
 import { terrainY } from '../../../client/world';
+import { commitInstancedMesh } from '../../../render/instanced-mesh';
 import { InstanceWriter } from '../../../render/instance-writer';
 import { markBuilt } from '../../../render/use-gpu-resource';
 import {
@@ -27,6 +28,7 @@ export function MemoryLayer({ ctx }: SceneLayerProps) {
   const { width: mapWidth, height: mapHeight, ramps } = ctx.map.grid;
   const meshRef = useRef<THREE.InstancedMesh>(null);
   const builtFor = useRef<ArrayLike<number> | null>(null);
+  const builtForHeights = useRef<ArrayLike<number> | null>(null);
   const writer = useMemo(() => new InstanceWriter(), []);
 
   useFrame(() => {
@@ -36,11 +38,13 @@ export function MemoryLayer({ ctx }: SceneLayerProps) {
     }
     const memory = readChannel(client.snapshots().latest, VisionMemoryChannel) ?? undefined;
     if (memory === undefined) {
-      mesh.count = 0;
-      mesh.visible = false;
+      builtFor.current = null;
+      commitInstancedMesh(mesh, 0);
       return;
     }
-    if (!markBuilt(builtFor, memory.handles)) {
+    const freshMemory = markBuilt(builtFor, memory.handles);
+    const freshHeights = markBuilt(builtForHeights, heights);
+    if (!freshMemory && !freshHeights) {
       return;
     }
     let count = 0;
@@ -73,17 +77,14 @@ export function MemoryLayer({ ctx }: SceneLayerProps) {
       );
       count += 1;
     }
-    mesh.count = count;
-    mesh.visible = count > 0;
-    if (count > 0) {
-      mesh.instanceMatrix.needsUpdate = true;
-    }
+    commitInstancedMesh(mesh, count);
   });
 
   return (
     <instancedMesh
       ref={meshRef}
       args={[undefined, undefined, CAP]}
+      visible={false}
       renderOrder={3}
       frustumCulled={false}
     >

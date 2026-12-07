@@ -24,7 +24,7 @@ import { DenseUnitsChannel, type DenseUnits } from '../../units/protocol';
 import { VisionMemoryChannel, type VisionMemory } from '../../vision/protocol';
 import { selectionCanvasIntents } from './canvas-intents';
 import { pickAt, pickSubjectAt } from './pick';
-import { pickSubjectByRay } from './pick-ray';
+import { pickSubjectByRay, resolveUnitKindMap } from './pick-ray';
 
 const db = loadContent();
 const DEPOT = db.structures.byId('frontline_td:supply_depot');
@@ -706,5 +706,112 @@ describe('3D ray-volume picking', () => {
       ownHandle: 701,
       subject: { kind: 'own_unit', handle: 701 },
     });
+  });
+
+  it('does not ghost-pick hovering air units from their ground shadow in 3D mode', () => {
+    const drone = db.units.byId('frontline_td:interceptor_drone');
+    if (drone === undefined) {
+      throw new Error('air unit missing');
+    }
+    const heights = new Uint8Array(MAP_DIMS.width * MAP_DIMS.height);
+    const snap = snapshot({
+      [DenseUnitsChannel.id]: {
+        handles: Float64Array.from([801]),
+        x: Float32Array.from([20]),
+        y: Float32Array.from([20]),
+        kind: Uint16Array.from([drone.index]),
+        faction: Uint16Array.from([OBSERVER]),
+        moving: Uint8Array.from([0]),
+        hpBp: Uint16Array.from([10000]),
+        energyBp: Uint16Array.from([10000]),
+      },
+    });
+    const units = new Map([[801, { x: 20, y: 20, faction: OBSERVER }]]);
+    // Pitched 3D ray passes under the hovering drone (at z=20, y=0.0 << AIR_HOVER_Y=2.6)
+    // and hits the ground shadow directly at (20, 20).
+    const shadowRay = {
+      origin: { x: 20, y: 2.0, z: 24 },
+      dir: { x: 0, y: -2.0, z: -4 },
+    };
+    expect(
+      pickSubjectByRay(
+        db,
+        MAP_DIMS,
+        heights,
+        0.5,
+        shadowRay,
+        { x: 20, y: 20 },
+        snap,
+        OBSERVER,
+        units,
+        0.6,
+        undefined,
+        undefined,
+        0,
+      ),
+    ).toEqual({ ownHandle: null, subject: { kind: 'cell', x: 20, y: 20 } });
+
+    // Reuses the same unit kind Map instance across repeated calls on the same snapshot.
+    const kindMap1 = resolveUnitKindMap(snap);
+    const kindMap2 = resolveUnitKindMap(snap);
+    expect(kindMap2).toBe(kindMap1);
+    expect(kindMap1.get(801)).toBe(drone.index);
+  });
+
+  it('uses continuous env.info2d() during 3D<->2D camera transitions for select.box', () => {
+    const drone = db.units.byId('frontline_td:interceptor_drone');
+    if (drone === undefined) {
+      throw new Error('air unit missing');
+    }
+    const snap = snapshot({
+      [DenseUnitsChannel.id]: {
+        handles: Float64Array.from([901]),
+        x: Float32Array.from([10]),
+        y: Float32Array.from([10]),
+        kind: Uint16Array.from([drone.index]),
+        faction: Uint16Array.from([OBSERVER]),
+        moving: Uint8Array.from([0]),
+        hpBp: Uint16Array.from([10000]),
+        energyBp: Uint16Array.from([10000]),
+      },
+    });
+    const selectBoxHandler = selectionCanvasIntents.find((h) => h.kind === 'select.box');
+    if (selectBoxHandler === undefined) {
+      throw new Error('select.box handler missing');
+    }
+    const projectedElevs: number[] = [];
+    const env: CanvasInputEnv = {
+      client: {
+        snapshots: () => ({ latest: snap, previous: null, receivedAt: 0, intervalMs: 50 }),
+      } as unknown as SimClient,
+      db,
+      map: {
+        grid: {
+          width: MAP_DIMS.width,
+          height: MAP_DIMS.height,
+          heights: new Uint8Array(MAP_DIMS.width * MAP_DIMS.height),
+          surfaces: new Uint16Array(MAP_DIMS.width * MAP_DIMS.height),
+          ramps: new Uint8Array(MAP_DIMS.width * MAP_DIMS.height),
+        },
+      } as unknown as CanvasInputEnv['map'],
+      heights: new Uint8Array(MAP_DIMS.width * MAP_DIMS.height),
+      rayAt: () => ({ origin: { x: 0, y: 10, z: 0 }, dir: { x: 0, y: -1, z: 0 } }),
+      groundAt: () => null,
+      info2d: () => 0.45,
+      project: (x, y, elevOffset = 0) => {
+        projectedElevs.push(elevOffset);
+        return { x: x * 10, y: y * 10, inFront: true };
+      },
+    };
+    useInteractionStore.getState().setMode('command');
+    useUiStore.getState().setInfo2d(true);
+    useCameraStore.getState().reset();
+    selectBoxHandler.handle(
+      { kind: 'select.box', x0: 0, y0: 0, x1: 200, y1: 200, additive: false },
+      env,
+      100,
+    );
+    expect(projectedElevs).toEqual([0.3 + airHoverOffset(0.45)]);
+    useSelectionStore.getState().clear();
   });
 });

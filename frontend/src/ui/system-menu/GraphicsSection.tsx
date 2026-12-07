@@ -7,9 +7,10 @@ import {
   detectGraphicsPreset,
   patchGraphicsPreference,
   resetGraphicsPreferences,
+  usePersistedGraphicsPreferences,
   type GraphicsPresetId,
 } from '../../client/preferences';
-import { useUiStore, type RenderCostToggles } from '../../client/ui-store';
+import type { RenderCostToggles } from '../../client/ui-store';
 import {
   FieldSegmented,
   FieldSlider,
@@ -45,9 +46,7 @@ const SCATTER_TOGGLE: EffectSpec = {
 
 export function GraphicsSection() {
   const { t } = useTranslation();
-  const renderCost = useUiStore((s) => s.renderCost);
-  const grassDensity = useUiStore((s) => s.grassDensity);
-  const info2d = useUiStore((s) => s.info2d);
+  const { renderCost, grassDensity, info2d } = usePersistedGraphicsPreferences();
 
   const preset = detectGraphicsPreset({ renderCost, grassDensity, info2d });
   const dprValue = String(renderCost.dprCap) as '0' | '1.5' | '1';

@@ -319,6 +319,33 @@ const config: IConfiguration = {
       to: { path: 'node_modules/@pixiv/three-vrm[^/]*/' },
     },
     {
+      name: 'no-vrm-reachable-outside-render-hub',
+      severity: 'error',
+      comment:
+        '@pixiv/three-vrm* may only be transitively reached from src/render/hub/,' +
+        ' the persistent stage shell (src/render/PersistentStage.tsx), and root app' +
+        ' entrypoints (src/app/AppRoot.tsx, src/app/main.tsx) (ADR 0080 / ADR 0082).',
+      from: {
+        path: '^src/',
+        pathNot:
+          '^(src/render/hub/|src/render/PersistentStage[.]tsx$|src/app/(AppRoot|main)[.]tsx$|src/app/.*[.]test[.]tsx?$)',
+      },
+      to: {
+        path: 'node_modules/@pixiv/three-vrm[^/]*/',
+        reachable: true,
+      },
+    },
+    {
+      name: 'no-dev-deps-in-src',
+      severity: 'error',
+      comment: 'Production code under src/ must not import devDependencies (npm-dev).',
+      from: {
+        path: '^src/',
+        pathNot: '(\\.test\\.tsx?$|test-world\\.ts$|^src/testing/)',
+      },
+      to: { dependencyTypes: ['npm-dev'] },
+    },
+    {
       name: 'ui-not-to-render',
       severity: 'error',
       comment:

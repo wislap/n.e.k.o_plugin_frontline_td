@@ -5,6 +5,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { fetchCachedAssetBytes } from '../../host/hub-assets';
+import { disposeTextureWithBitmap } from '../dispose-texture';
 import warTableGlbUrl from './assets/war-table.glb?url';
 
 export interface LoadedWarTableModel {
@@ -32,33 +33,6 @@ function calibrateStandardMaterial(mat: THREE.MeshStandardMaterial): void {
     mat.normalScale.set(1.0, 1.0);
   }
   mat.needsUpdate = true;
-}
-
-function hasCloseMethod(value: unknown): value is { close(): void } {
-  return (
-    value !== null &&
-    value !== undefined &&
-    typeof value === 'object' &&
-    'close' in value &&
-    typeof value.close === 'function'
-  );
-}
-
-function disposeTextureWithBitmap(
-  tex: THREE.Texture | null | undefined,
-  disposedTextures: Set<THREE.Texture>,
-): void {
-  if (tex === null || tex === undefined || disposedTextures.has(tex)) {
-    return;
-  }
-  disposedTextures.add(tex);
-  // GLTFLoader decodes embedded textures into ImageBitmaps (~25 MiB for 2K PBR atlases);
-  // Three.js Texture.dispose() frees the GPU handle but does not call ImageBitmap.close().
-  const rawSource: unknown = tex.source.data ?? tex.image;
-  if (hasCloseMethod(rawSource)) {
-    rawSource.close();
-  }
-  tex.dispose();
 }
 
 function disposeStandardMaterial(

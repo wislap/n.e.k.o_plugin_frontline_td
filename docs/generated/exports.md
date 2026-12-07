@@ -762,7 +762,7 @@
 |---|---|---|
 | `DisplayMode` | type |  |
 | `DisplayResult` | interface |  |
-| `displayState` | function |  |
+| `displayState` | function | Pure synchronous read of the cached display state (safe during React render). |
 | `DisplayState` | interface |  |
 | `exitDisplayMode` | function |  |
 | `initDisplayState` | function |  |
@@ -774,6 +774,7 @@
 
 | 名称 | 种类 | 说明 |
 |---|---|---|
+| `clearAssetCache` | function |  |
 | `fetchCachedAssetBytes` | function |  |
 
 ## src/host/storage.ts
@@ -797,15 +798,23 @@
 
 | 名称 | 种类 | 说明 |
 |---|---|---|
+| `bindVrmAvatarPrefAdapter` | function |  |
 | `BuiltinVrmId` | type |  |
 | `clearCustomVrm` | function |  |
+| `CustomVrmWriteResult` | type |  |
+| `DEFAULT_VRM_AVATAR_PREF` | const |  |
 | `fetchVrmAssetBytes` | function |  |
 | `isValidGlbVrmBytes` | function |  |
 | `loadCustomVrm` | function |  |
 | `loadVrmAvatarPref` | function |  |
 | `MAX_CUSTOM_VRM_BYTES` | const |  |
+| `readLegacyVrmAvatarPref` | function |  |
+| `sanitizeVrmAvatarPref` | function |  |
 | `saveCustomVrm` | function |  |
+| `saveCustomVrmDetailed` | function |  |
 | `saveVrmAvatarPref` | function |  |
+| `StoredVrmAvatarPref` | interface |  |
+| `VrmAvatarPrefAdapter` | interface |  |
 
 ## src/kernel/index.ts
 

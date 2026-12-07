@@ -17,6 +17,7 @@ import type { ContentDb, ResolvedMap } from '../content/index';
 import type { Snapshot } from '../core/index';
 import type { Intent } from '../input/intents';
 import { isTextEntryTarget, type PanTracker } from '../input/pan';
+import { disposeBattlePrewarmTargetScene } from './battle-prewarm';
 import { writeCameraTransitionState } from './camera-transition';
 import {
   activeSceneCameraRef,
@@ -136,6 +137,7 @@ function StageToneMappingSync({ hubActive }: { readonly hubActive: boolean }) {
     applyStageToneMapping(gl, hubActiveRef.current);
     return () => {
       disposeBattleSkyEnvTexture(gl);
+      disposeBattlePrewarmTargetScene(gl);
     };
   }, [gl]);
   // Only apply default stage tone mapping when PostEffects is inactive (e.g.

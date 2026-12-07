@@ -54,12 +54,15 @@ export function intentForKey(
     return exact;
   }
 
-  // Pass 2: layout-independent '?' fallback when neither Ctrl/Meta nor Alt is held.
+  // Pass 2: layout-independent '?' fallback when neither Ctrl/Meta nor Alt is held
+  // and the physical key is not bound to a held camera pan/rotate action.
   // Checked before Shift-stripped fallback so layouts where '?' is Shift+Minus (or a
   // bare Slash rebind) do not hijack '?'.
   if (
     chord.ctrl !== true &&
     chord.alt !== true &&
+    !Object.hasOwn(resolved.pan.pan, chord.code) &&
+    !Object.hasOwn(resolved.pan.rotate, chord.code) &&
     (event.key === '?' || (event.code === 'Slash' && chord.shift === true))
   ) {
     return { kind: 'ui.toggle_keymap_help' };

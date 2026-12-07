@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   FactionModifiersChannel,
   FactionUnlocksChannel,
@@ -266,5 +266,26 @@ describe('resolveSetup', () => {
 describe('registry determinism', () => {
   it('runs the assault setup 200 ticks twice with identical hashes', () => {
     expect(devRunHash()).toBe(devRunHash());
+  });
+
+  it('caches loadContent() across repeated resolveSetup calls', async () => {
+    const actualLoad = await import('../content/load');
+    const spy = vi.fn(() => actualLoad.loadContent());
+    vi.resetModules();
+    vi.doMock('../content/load', () => ({
+      ...actualLoad,
+      loadContent: spy,
+    }));
+    try {
+      const { resolveSetup: freshResolve } = await import('./resolve-setup');
+      const r1 = freshResolve(defaultSetup(1));
+      const r2 = freshResolve(defaultSetup(2));
+      expect('error' in r1).toBe(false);
+      expect('error' in r2).toBe(false);
+      expect(spy).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.doUnmock('../content/load');
+      vi.resetModules();
+    }
   });
 });

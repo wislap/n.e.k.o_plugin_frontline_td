@@ -267,36 +267,57 @@ describe('conflicts, held camera protection, atomic swap, and safe reset', () =>
     }
   });
 
-  it('excludes hidden no-op build.category.1..9 from conflict, swap, and runtime shadowing', () => {
-    expect(evaluateSlotBind('build.category.1', 0, { code: 'KeyJ' }, DEFAULT_OVERRIDES)).toEqual({
-      status: 'rejected',
-      reason: 'uneditable',
-    });
+  it('includes live build.category.1..9 in conflict detection, rebinding, swap, and KeyGuideRail consistency', () => {
+    // build.category.1 is live and rebindable.
+    const directBind = evaluateSlotBind('build.category.1', 0, { code: 'KeyJ' }, DEFAULT_OVERRIDES);
+    expect(directBind.status).toBe('ok');
+    if (directBind.status === 'ok') {
+      expect(sanitizeOverrides(directBind.nextOverrides)).toEqual(directBind.nextOverrides);
+      const resolved = resolveKeybindings(directBind.nextOverrides);
+      expect(intentForKey(keyEvent('KeyJ'), 'build', resolved)).toEqual({
+        kind: 'build.category_digit',
+        slot: 1,
+      });
+      expect(intentForKey(keyEvent('Digit1'), 'build', resolved)).toBeNull();
+      const buildGroup = keybindingGroups(resolved).find((g) => g.mode === 'build');
+      expect(buildGroup?.entries.find((e) => e.descKey === 'help.key.build_category')?.keys).toBe(
+        'J / 2 / 3 / 4 / 5 / 6 / 7 / 8 / 9',
+      );
+    }
 
-    // Binding build.activate to Digit1 succeeds cleanly without being hijacked by hidden build.category.1.
+    // Binding build.activate to Digit1 conflicts with build.category.1 and offers a clean atomic swap.
     const bindBuild = evaluateSlotBind('build.activate', 0, { code: 'Digit1' }, DEFAULT_OVERRIDES);
-    expect(bindBuild.status).toBe('ok');
-    if (bindBuild.status === 'ok') {
-      expect(sanitizeOverrides(bindBuild.nextOverrides)).toEqual(bindBuild.nextOverrides);
-      const resolved = resolveKeybindings(bindBuild.nextOverrides);
+    expect(bindBuild.status).toBe('conflict');
+    if (bindBuild.status === 'conflict') {
+      expect(bindBuild.conflict.actionId).toBe('build.category.1');
+      expect(bindBuild.canSwap).toBe(true);
+      expect(bindBuild.swapOverrides).toEqual({
+        'build.activate': [{ code: 'Digit1' }],
+        'build.category.1': [{ code: 'KeyG' }],
+      });
+      expect(sanitizeOverrides(bindBuild.swapOverrides)).toEqual(bindBuild.swapOverrides);
+      const resolved = resolveKeybindings(bindBuild.swapOverrides);
       expect(intentForKey(keyEvent('Digit1'), 'build', resolved)).toEqual({
         kind: 'selection.activate',
       });
+      expect(intentForKey(keyEvent('KeyG'), 'build', resolved)).toEqual({
+        kind: 'build.category_digit',
+        slot: 1,
+      });
+      const buildGroup = keybindingGroups(resolved).find((g) => g.mode === 'build');
+      expect(buildGroup?.entries.find((e) => e.descKey === 'help.key.build_category')?.keys).toBe(
+        'G / 2 / 3 / 4 / 5 / 6 / 7 / 8 / 9',
+      );
     }
 
-    // Binding global.pause to Digit1 conflicts only with command.squad_select.1 (not hidden build.category.1),
-    // supports clean swap, and is not swallowed by hidden build.category.1 in build mode.
+    // Binding global.pause to Digit1 hits BOTH command.squad_select.1 AND build.category.1,
+    // so single-slot atomic swap must be blocked (canSwap: false).
     const swapGlobal = evaluateSlotBind('global.pause', 0, { code: 'Digit1' }, DEFAULT_OVERRIDES);
     expect(swapGlobal.status).toBe('conflict');
     if (swapGlobal.status === 'conflict') {
       expect(swapGlobal.conflict.actionId).toBe('command.squad_select.1');
-      expect(swapGlobal.canSwap).toBe(true);
-      expect(swapGlobal.swapOverrides).toBeDefined();
-      expect(sanitizeOverrides(swapGlobal.swapOverrides)).toEqual(swapGlobal.swapOverrides);
-      const resolved = resolveKeybindings(swapGlobal.swapOverrides);
-      expect(intentForKey(keyEvent('Digit1'), 'build', resolved)).toEqual({
-        kind: 'runtime.toggle_pause',
-      });
+      expect(swapGlobal.canSwap).toBe(false);
+      expect(swapGlobal.swapOverrides).toBeUndefined();
     }
   });
 

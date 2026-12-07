@@ -207,24 +207,43 @@ describe('network globals', () => {
     'src/app/x.ts',
     'src/input/x.ts',
     'src/modes/m1/ui/x.tsx',
-  ])('flags localStorage and sessionStorage in browser code %s', async (filePath) => {
+  ])('flags localStorage, sessionStorage, and indexedDB in browser code %s', async (filePath) => {
     const globalIds = await ruleIdsFor(
       filePath,
-      'export const a = () => localStorage.getItem("k");\nexport const b = () => sessionStorage.getItem("k");\n',
+      [
+        'export const a = () => localStorage.getItem("k");',
+        'export const b = () => sessionStorage.getItem("k");',
+        'export const c = () => indexedDB.open("db");',
+      ].join('\n'),
     );
     expect(globalIds).toContain('no-restricted-globals');
 
     const propIds = await ruleIdsFor(
       filePath,
-      'export const a = () => window.localStorage.getItem("k");\nexport const b = () => globalThis.sessionStorage.getItem("k");\nexport const c = () => self.localStorage.getItem("k");\n',
+      [
+        'export const a = () => window.localStorage.getItem("k");',
+        'export const b = () => globalThis.sessionStorage.getItem("k");',
+        'export const c = () => self.localStorage.getItem("k");',
+        'export const d = () => window.indexedDB.open("db");',
+        'export const e = () => globalThis.indexedDB.open("db");',
+        'export const f = () => self.indexedDB.open("db");',
+      ].join('\n'),
     );
     expect(propIds).toContain('no-restricted-properties');
   });
 
-  it('allows localStorage and sessionStorage inside host/', async () => {
+  it.each(['src/core/x.ts', 'src/meta/x.ts', 'src/features/alpha/sim/x.ts'])(
+    'flags indexedDB inside purity zone %s',
+    async (filePath) => {
+      const ruleIds = await ruleIdsFor(filePath, 'export const f = () => indexedDB.open("db");\n');
+      expect(ruleIds).toContain('no-restricted-globals');
+    },
+  );
+
+  it('allows localStorage, sessionStorage, and indexedDB inside host/', async () => {
     const ruleIds = await ruleIdsFor(
-      'src/host/storage.ts',
-      'export const f = () => { window.sessionStorage.getItem("b"); return localStorage.getItem("a"); };\n',
+      'src/host/vrm-storage.ts',
+      'export const f = () => { window.sessionStorage.getItem("b"); indexedDB.open("vrm"); window.indexedDB.open("vrm"); return localStorage.getItem("a"); };\n',
     );
     expect(ruleIds).not.toContain('no-restricted-globals');
     expect(ruleIds).not.toContain('no-restricted-properties');

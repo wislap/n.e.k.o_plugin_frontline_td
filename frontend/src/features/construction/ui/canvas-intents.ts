@@ -143,6 +143,9 @@ const demolishClick = defineCanvasIntentHandler({
   id: 'construction.demolish_click',
   kind: 'demolish.click',
   handle(intent, env) {
+    if (useInteractionStore.getState().tool.kind !== 'demolish') {
+      return;
+    }
     const { width: mapWidth, height: mapHeight, ramps } = env.map.grid;
     const ray: Ray = env.rayAt(intent.x, intent.y);
     const ground = pickGround(ray, env.heights, mapWidth, mapHeight, HEIGHT_STEP, ramps);

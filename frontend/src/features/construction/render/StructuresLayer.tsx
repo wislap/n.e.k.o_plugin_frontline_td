@@ -9,6 +9,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { cameraTransitionState } from '../../../render/camera-transition';
+import { activeSceneCameraRef } from '../../../render/composer-ref';
 import type { SceneLayerProps } from '../../../render/scene';
 import { VISUAL } from '../../../render/theme/index';
 import { useGpuResource } from '../../../render/use-gpu-resource';
@@ -205,9 +206,11 @@ export function StructuresLayer({ ctx }: SceneLayerProps) {
       capacity,
       writerRef.current,
       crateCacheRef.current,
+      ramps,
     );
 
-    const glyphYawRot = camera.rotation.y;
+    const activeCamera = activeSceneCameraRef.current ?? camera;
+    const glyphYawRot = activeCamera.rotation.y;
     if (
       channel !== structCache.channel ||
       localFaction !== structCache.localFaction ||
@@ -303,7 +306,7 @@ export function StructuresLayer({ ctx }: SceneLayerProps) {
       mapHeight,
       db,
       capacity,
-      camera.quaternion,
+      activeCamera.quaternion,
       nowMs,
       hoveredHandle,
       localFaction,

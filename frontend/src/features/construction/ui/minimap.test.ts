@@ -1,7 +1,7 @@
 // Construction minimap mark test (ADR 0062 step 4a): re-homed from
 // client/minimap-model.test.ts — blueprint outline, faction fill and
 // own-core outline for structures.
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { loadContent } from '../../../content/index';
 import { toFactionId, toTick, type Snapshot } from '../../../core/index';
 import {
@@ -12,6 +12,7 @@ import {
   type ConstructionStructures,
 } from '../protocol';
 import { constructionMinimapMarks } from './minimap';
+import { usePausePlanStore } from './pause-plan';
 
 const db = loadContent();
 const MAIN_BASE = db.structures.byId('frontline_td:main_base');
@@ -115,5 +116,21 @@ describe('construction minimap structures', () => {
         fill: '#c8a24a',
       },
     ]);
+  });
+
+  it('subscribes to usePausePlanStore changes and unsubscribes cleanly', () => {
+    usePausePlanStore.getState().reset();
+    const def = constructionMinimapMarks[0];
+    const onChange = vi.fn();
+    const unsub = def?.subscribe?.(onChange);
+    expect(unsub).toBeDefined();
+    usePausePlanStore.getState().queueActivates([101]);
+    expect(onChange).toHaveBeenCalledTimes(1);
+    usePausePlanStore.getState().undo();
+    expect(onChange).toHaveBeenCalledTimes(2);
+    unsub?.();
+    usePausePlanStore.getState().queueActivates([102]);
+    expect(onChange).toHaveBeenCalledTimes(2);
+    usePausePlanStore.getState().reset();
   });
 });

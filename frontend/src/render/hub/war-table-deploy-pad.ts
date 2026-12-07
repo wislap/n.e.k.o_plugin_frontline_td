@@ -107,6 +107,9 @@ export function createWarTableDeployPad(): WarTableDeployPad {
 
       padMount.position.y = -depress * 0.012 + (visibleBlend - 1) * 0.04;
       padMount.scale.setScalar(0.88 + 0.12 * visibleBlend);
+      // Sync group & child world matrices immediately so getAnchorWorldPos() and
+      // raycasting in the same frame observe the updated padAzimuth with zero lag.
+      group.updateMatrixWorld();
     },
     getHitMesh: () => hitMesh,
     getAnchorWorldPos: (out) => {

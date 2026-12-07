@@ -163,13 +163,9 @@ export function resolveKeybindings(
   const pan: Record<string, { readonly x: number; readonly y: number }> = {};
   const rotate: Record<string, number> = {};
 
-  // Pass 1: active (non-hidden) actions take precedence.
   for (const action of KEY_ACTIONS) {
     const chords = chordsFor(action, overrides);
     byAction.set(action.id, chords);
-    if (action.hiddenInSettings === true) {
-      continue;
-    }
     if (action.inputKind === 'held' && action.heldAction !== undefined) {
       const vec = HELD_PAN_VECTORS[action.heldAction];
       const rot = HELD_ROTATE_DELTAS[action.heldAction];
@@ -193,27 +189,6 @@ export function resolveKeybindings(
     for (const entry of chords) {
       const key = chordKey(entry);
       if (!target.has(key)) {
-        target.set(key, action.intent);
-      }
-    }
-  }
-
-  // Pass 2: hidden placeholder actions only populate unclaimed slots so they
-  // can never shadow a user-bound global, mode, or held camera key.
-  for (const action of KEY_ACTIONS) {
-    if (action.hiddenInSettings !== true || action.intent === undefined) {
-      continue;
-    }
-    const chords = byAction.get(action.id) ?? action.chords;
-    const target = action.layer === 'global' ? global : modes[action.layer];
-    for (const entry of chords) {
-      const key = chordKey(entry);
-      if (
-        !target.has(key) &&
-        !global.has(key) &&
-        !Object.hasOwn(pan, entry.code) &&
-        !Object.hasOwn(rotate, entry.code)
-      ) {
         target.set(key, action.intent);
       }
     }

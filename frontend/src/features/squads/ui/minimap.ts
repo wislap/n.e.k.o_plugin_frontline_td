@@ -215,6 +215,9 @@ const ownOrderMarks: MinimapMarkDef = {
 
     return marks;
   },
+  subscribe(onChange) {
+    return usePauseCommandStore.subscribe(onChange);
+  },
 };
 
 export const squadsMinimapMarks: readonly MinimapMarkDef[] = [threatsMarks, ownOrderMarks];

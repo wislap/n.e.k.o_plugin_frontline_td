@@ -313,4 +313,50 @@ describe('RoadPanel', () => {
     expect(corner.top).toBeLessThanOrEqual(600 - 32 - 8);
     expect(corner.top).toBeGreaterThanOrEqual(8);
   });
+
+  it('skips snapshot subscription in logistics mode when road tool is inactive and mounts intercept tooltip only on positive interception', () => {
+    const snapshots = vi.fn<() => SnapshotPair>(() => ({
+      previous: null,
+      latest: null,
+      receivedAt: 0,
+      intervalMs: 0,
+    }));
+    const subscribe = vi.fn(() => () => undefined);
+    const client = { snapshots, subscribe } as unknown as SimClient;
+    const ctx = { db, client, map: null, isHostile: () => false } as HudContext;
+
+    useInteractionStore.getState().setMode('logistics');
+    const idleHtml = renderToStaticMarkup(
+      <IntentContext.Provider value={noopRouter}>
+        <RoadPanel ctx={ctx} />
+      </IntentContext.Provider>,
+    );
+    expect(idleHtml).toContain('road.tool_btn');
+    expect(snapshots).not.toHaveBeenCalled();
+
+    // Activate road tool and hover a link with 25% interception.
+    const interceptedNet = makeNetwork();
+    interceptedNet.links.intercept[0] = 2500;
+    const snap: Snapshot = {
+      tick: toTick(12),
+      observer: toFactionId(1),
+      channels: { [LogisticsNetworkChannel.id]: interceptedNet },
+      events: [],
+      layers: { [ROAD_LAYER_ID]: new Uint8Array(16) },
+      changedLayers: [],
+    };
+    const activeClient = {
+      snapshots: () => ({ previous: null, latest: snap, receivedAt: 0, intervalMs: 0 }),
+      subscribe: () => () => undefined,
+    } as unknown as SimClient;
+    useInteractionStore.getState().enterRoad();
+    useRoadToolStore.getState().setRoadHover(0);
+
+    const tipHtml = renderToStaticMarkup(
+      <IntentContext.Provider value={noopRouter}>
+        <RoadPanel ctx={{ db, client: activeClient, map: null, isHostile: () => false }} />
+      </IntentContext.Provider>,
+    );
+    expect(tipHtml).toContain('road.intercept:pct=25');
+  });
 });

@@ -6,11 +6,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   MAX_CUSTOM_VRM_BYTES,
+  bindVrmAvatarPrefAdapter,
   clearCustomVrm,
   isValidGlbVrmBytes,
   loadCustomVrm,
   loadVrmAvatarPref,
   saveCustomVrm,
+  saveCustomVrmDetailed,
   saveVrmAvatarPref,
 } from './vrm-storage';
 
@@ -147,6 +149,7 @@ function createFakeIndexedDb(opts?: {
 
 describe('host/vrm-storage', () => {
   afterEach(() => {
+    bindVrmAvatarPrefAdapter(null);
     vi.unstubAllGlobals();
   });
 
@@ -264,5 +267,147 @@ describe('host/vrm-storage', () => {
     await new Promise((r) => setTimeout(r, 0));
     expect(idb.closedDbs.length).toBe(1);
     expect(idb.closedDbs[0]?.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('avoids copying standalone ArrayBuffers while still slicing sub-views', async () => {
+    const idb = createFakeIndexedDb();
+    vi.stubGlobal('indexedDB', { open: idb.open });
+
+    const rawBuf = makeValidGlbBuffer(64);
+    expect(await saveCustomVrm('direct.vrm', rawBuf)).toBe(true);
+    const stored = idb.storeMap.get('active') as { bytes: ArrayBuffer };
+    expect(stored.bytes).toBe(rawBuf);
+    const loaded = await loadCustomVrm();
+    expect(loaded?.bytes).toBe(rawBuf);
+
+    // Sub-view with non-zero byteOffset is sliced down to exact byteLength.
+    const padded = new Uint8Array(96);
+    padded.set(makeValidGlbBytes(48), 16);
+    const subView = padded.subarray(16, 64);
+    expect(await saveCustomVrm('subview.vrm', subView)).toBe(true);
+    const loadedSub = await loadCustomVrm();
+    expect(loadedSub?.bytes.byteLength).toBe(48);
+    expect(loadedSub?.bytes).not.toBe(padded.buffer);
+  });
+
+  it('classifies IndexedDB write failures and serializes overlapping IDB operations FIFO', async () => {
+    expect(await saveCustomVrmDetailed('bad.vrm', new Uint8Array(4))).toEqual({
+      ok: false,
+      reason: 'invalid_glb',
+    });
+    // No indexedDB global -> unavailable
+    expect(await saveCustomVrmDetailed('ok.vrm', makeValidGlbBuffer(32))).toEqual({
+      ok: false,
+      reason: 'unavailable',
+    });
+
+    // Blocked open -> blocked
+    const blockedIdb = createFakeIndexedDb({ mode: 'blocked-then-success' });
+    vi.stubGlobal('indexedDB', { open: blockedIdb.open });
+    expect(await saveCustomVrmDetailed('ok.vrm', makeValidGlbBuffer(32))).toEqual({
+      ok: false,
+      reason: 'blocked',
+    });
+
+    // QuotaExceededError on transaction -> quota
+    vi.stubGlobal('indexedDB', {
+      open: () => {
+        const req: {
+          result: unknown;
+          onsuccess: (() => void) | null;
+        } = {
+          result: {
+            objectStoreNames: { contains: () => true },
+            close: vi.fn(),
+            transaction: () => {
+              const tx: {
+                error: { name: string };
+                oncomplete: (() => void) | null;
+                onerror: (() => void) | null;
+                onabort: (() => void) | null;
+                objectStore: () => { put: () => void };
+              } = {
+                error: { name: 'QuotaExceededError' },
+                oncomplete: null,
+                onerror: null,
+                onabort: null,
+                objectStore: () => ({
+                  put: () => {
+                    queueMicrotask(() => tx.onerror?.());
+                  },
+                }),
+              };
+              return tx;
+            },
+          },
+          onsuccess: null,
+        };
+        queueMicrotask(() => req.onsuccess?.());
+        return req;
+      },
+    });
+    expect(await saveCustomVrmDetailed('big.vrm', makeValidGlbBuffer(32))).toEqual({
+      ok: false,
+      reason: 'quota',
+    });
+
+    // Overlapping save -> clear -> save execute strictly in FIFO order.
+    const events: string[] = [];
+    const storeMap = new Map<string, unknown>();
+    let openCount = 0;
+    vi.stubGlobal('indexedDB', {
+      open: () => {
+        const id = ++openCount;
+        const req: { result: unknown; onsuccess: (() => void) | null } = {
+          result: {
+            objectStoreNames: { contains: () => true },
+            close: () => {
+              events.push(`close:${id}`);
+            },
+            transaction: () => {
+              const tx: {
+                oncomplete: (() => void) | null;
+                objectStore: () => {
+                  put: (rec: { id: string; name: string }) => void;
+                  delete: (k: string) => void;
+                };
+              } = {
+                oncomplete: null,
+                objectStore: () => ({
+                  put: (rec) => {
+                    events.push(`put:${id}:${rec.name}`);
+                    storeMap.set(rec.id, rec);
+                    setTimeout(() => tx.oncomplete?.(), id === 1 ? 15 : 1);
+                  },
+                  delete: (k) => {
+                    events.push(`del:${id}`);
+                    storeMap.delete(k);
+                    setTimeout(() => tx.oncomplete?.(), 1);
+                  },
+                }),
+              };
+              return tx;
+            },
+          },
+          onsuccess: null,
+        };
+        queueMicrotask(() => req.onsuccess?.());
+        return req;
+      },
+    });
+
+    const p1 = saveCustomVrm('first.vrm', makeValidGlbBuffer(32));
+    const p2 = clearCustomVrm();
+    const p3 = saveCustomVrm('second.vrm', makeValidGlbBuffer(32));
+    await Promise.all([p1, p2, p3]);
+    expect(events).toEqual([
+      'put:1:first.vrm',
+      'close:1',
+      'del:2',
+      'close:2',
+      'put:3:second.vrm',
+      'close:3',
+    ]);
+    expect((storeMap.get('active') as { name: string }).name).toBe('second.vrm');
   });
 });

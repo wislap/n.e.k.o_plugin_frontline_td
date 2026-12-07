@@ -2,8 +2,9 @@
 // localized names, sim-derived net economic rates (/s) with production /
 // consumption hover breakdown, unmet demand/export counts, and the
 // construction ⇄ production priority toggle. Driven by useSnapshotValue.
+import { useCallback, useEffect, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { SnapshotPair } from '../../../client/sim-client';
+import type { SimClient, SnapshotPair } from '../../../client/sim-client';
 import type { HudPanelProps } from '../../../ui/hud-panels';
 import { useSnapshotValue } from '../../../client/use-snapshot';
 import { localName } from '../../../content/index';
@@ -17,27 +18,19 @@ import {
   type CargoClassName,
   type LogisticsNetwork,
 } from '../protocol';
+import { createBurstRateAggregator, type BurstRateAggregator } from './burst-rates';
 import styles from './StockPanel.module.css';
 import { readChannel } from '../../../core/index';
 
 const POLL_MS = 500;
 
 interface StockSlice {
-  tick: number;
   network: LogisticsNetwork | null;
+  burstConsRate: readonly number[];
 }
 
 function sameStockSlice(a: StockSlice, b: StockSlice): boolean {
-  return a.tick === b.tick && a.network === b.network;
-}
-
-function selectStock(pair: SnapshotPair): StockSlice {
-  const latest = pair.latest;
-  const network = readChannel(latest, LogisticsNetworkChannel);
-  if (latest === null || network === null) {
-    return { tick: -1, network: null };
-  }
-  return { tick: latest.tick, network };
+  return a.network === b.network && a.burstConsRate === b.burstConsRate;
 }
 
 // Symmetric sign-preserving rounding to display precision (0.1/s below 10/s,
@@ -55,11 +48,39 @@ function formatRateValue(milliPerSec: number): string {
   return perSec >= 10 || Number.isInteger(perSec) ? String(perSec) : perSec.toFixed(1);
 }
 
+function createClientBurstAggregator(_client: SimClient, cargoCount: number): BurstRateAggregator {
+  return createBurstRateAggregator(cargoCount);
+}
+
 export function StockPanel({ ctx }: HudPanelProps) {
   const { client, db } = ctx;
   const { t } = useTranslation();
+  const cargoCount = db.cargos.list.length;
+  const burstAggregator = useMemo(
+    () => createClientBurstAggregator(client, cargoCount),
+    [client, cargoCount],
+  );
 
-  const { network } = useSnapshotValue(client, selectStock, sameStockSlice, POLL_MS);
+  useEffect(() => {
+    return client.subscribe(() => {
+      burstAggregator.sync(client);
+    });
+  }, [client, burstAggregator]);
+
+  const selectStock = useCallback(
+    (pair: SnapshotPair): StockSlice => {
+      const latest = pair.latest;
+      const burstConsRate = burstAggregator.sync(client);
+      const network = readChannel(latest, LogisticsNetworkChannel);
+      if (latest === null || network === null) {
+        return { network: null, burstConsRate };
+      }
+      return { network, burstConsRate };
+    },
+    [burstAggregator, client],
+  );
+
+  const { network, burstConsRate } = useSnapshotValue(client, selectStock, sameStockSlice, POLL_MS);
 
   if (network === null) {
     return null;
@@ -85,10 +106,11 @@ export function StockPanel({ ctx }: HudPanelProps) {
           const cargoLabel = t(`cargo.${cargoKey}`, { defaultValue: cargoKey });
           const amount = Math.floor(milli / 1000);
           const colLabel = t('stock.column_aria', { cargo: cargoLabel, amount });
-          const rateMilli = network.netRate[cargo] ?? 0;
+          const burstMilli = burstConsRate[cargo] ?? 0;
+          const rateMilli = (network.netRate[cargo] ?? 0) - burstMilli;
           const displayRateMilli = normalizeDisplayRateMilli(rateMilli);
           const prodMilli = network.prodRate[cargo] ?? 0;
-          const consMilli = network.consRate[cargo] ?? 0;
+          const consMilli = (network.consRate[cargo] ?? 0) + burstMilli;
           const colTooltip =
             prodMilli > 0 || consMilli > 0
               ? t('stock.column_tooltip', {

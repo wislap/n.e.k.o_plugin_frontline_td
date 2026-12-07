@@ -15,6 +15,7 @@ import {
   createLineBuffer,
   type LineBuffer,
 } from '../../../render/line-buffer';
+import { OVERLAY_Y } from '../../../render/overlay-elevation';
 import type { SceneLayerProps } from '../../../render/scene';
 import { VISUAL } from '../../../render/theme/index';
 import { terrainY } from '../../../client/world';
@@ -25,7 +26,7 @@ import { readChannel } from '../../../core/index';
 const HOVER_COLOR = '#ffffff';
 const SELECT_COLOR = VISUAL.markers.accent;
 const INTERCEPT_COLOR = VISUAL.markers.danger;
-const LIFT = 0.09;
+const LIFT = OVERLAY_Y.roadToolLine;
 const MAX_VERTS = 8192;
 
 interface LineMeshCache<K> {
@@ -42,6 +43,7 @@ function fillLines(
   width: number,
   height: number,
   heights: ArrayLike<number>,
+  ramps: ArrayLike<number> | undefined,
   lift: number,
 ): number {
   let v = 0;
@@ -52,7 +54,7 @@ function fillLines(
     const x = (cell % width) + 0.5;
     const y = Math.floor(cell / width) + 0.5;
     pos[v] = x;
-    pos[v + 1] = terrainY(heights, width, height, x, y) + lift;
+    pos[v + 1] = terrainY(heights, width, height, x, y, ramps) + lift;
     pos[v + 2] = y;
     v += 3;
   };
@@ -81,6 +83,7 @@ function drawGated<K>(
   network: LogisticsNetwork | undefined,
   key: K,
   heights: ArrayLike<number>,
+  ramps: ArrayLike<number> | undefined,
   width: number,
   height: number,
   cache: LineMeshCache<K>,
@@ -94,7 +97,16 @@ function drawGated<K>(
     lines.visible = cache.vertCount > 0;
     return;
   }
-  const n = fillLines(buf.positions, network, resolveLinks(network), width, height, heights, LIFT);
+  const n = fillLines(
+    buf.positions,
+    network,
+    resolveLinks(network),
+    width,
+    height,
+    heights,
+    ramps,
+    LIFT,
+  );
   const vertCount = n / 3;
   commitLineBuffer(buf, vertCount);
   if (vertCount > 0 && buf.lineDistances !== null) {
@@ -159,7 +171,7 @@ export function RoadToolLayer({ ctx }: SceneLayerProps) {
     bindLineBuffer(int, bufs.int);
 
     const network = readChannel(client.snapshots().latest, LogisticsNetworkChannel) ?? undefined;
-    const { width, height } = map.grid;
+    const { width, height, ramps } = map.grid;
     const interaction = useInteractionStore.getState();
     const roadTool = useRoadToolStore.getState();
     const roadMode = interaction.tool.kind === 'road';
@@ -175,6 +187,7 @@ export function RoadToolLayer({ ctx }: SceneLayerProps) {
       network,
       roadTool.roadSel,
       heights,
+      ramps,
       width,
       height,
       selCacheRef.current,
@@ -187,6 +200,7 @@ export function RoadToolLayer({ ctx }: SceneLayerProps) {
       network,
       roadTool.roadHover,
       heights,
+      ramps,
       width,
       height,
       hovCacheRef.current,
@@ -199,6 +213,7 @@ export function RoadToolLayer({ ctx }: SceneLayerProps) {
       network,
       null,
       heights,
+      ramps,
       width,
       height,
       intCacheRef.current,

@@ -26,6 +26,7 @@ export interface MinimapRasterDef {
     rgba: Uint8ClampedArray,
     input: Omit<MinimapInput, 'selected' | 'isHostile' | 'nowMs'>,
   ): void;
+  subscribe?(onChange: () => void): () => void;
 }
 
 export type MinimapMark =
@@ -66,6 +67,7 @@ export interface MinimapMarkDef {
   readonly order: number;
   collect(input: MinimapInput): readonly MinimapMark[];
   isAnimating?(input: Pick<MinimapInput, 'snapshot' | 'isHostile'>): boolean;
+  subscribe?(onChange: () => void): () => void;
 }
 
 // Shared faction→disposition resolver for mark collectors.

@@ -227,6 +227,79 @@ describe('host/display', () => {
     expect(displayState()).toEqual({ mode: 'normal', supportedModes: [] });
   });
 
+  test('keeps displayState() side-effect-free during render, guards stale request/exit with stateVersion, and notifies listeners on SDK degradation', async () => {
+    let resolveRequest!: (result: DisplayResult) => void;
+    let resolveExit!: (result: DisplayResult) => void;
+    const sdkListeners = new Set<(state: DisplayState) => void>();
+    const getState = vi.fn(() => Promise.resolve(SUPPORTED_STATE));
+    const sdk = {
+      getState,
+      requestMode: vi.fn(
+        () =>
+          new Promise<DisplayResult>((resolve) => {
+            resolveRequest = resolve;
+          }),
+      ),
+      exit: vi.fn(
+        () =>
+          new Promise<DisplayResult>((resolve) => {
+            resolveExit = resolve;
+          }),
+      ),
+      onStateChange: (listener: (state: DisplayState) => void) => {
+        sdkListeners.add(listener);
+        return () => {
+          sdkListeners.delete(listener);
+        };
+      },
+    };
+    const emitState = (state: DisplayState) => {
+      for (const listener of sdkListeners) listener(state);
+    };
+    (globalThis as { window?: unknown }).window = { NekoPluginDisplay: sdk };
+
+    // Calling displayState() before init/subscribe must be pure (no getState() RPC or SDK bind).
+    expect(displayState()).toEqual({ mode: 'normal', supportedModes: [] });
+    expect(getState).not.toHaveBeenCalled();
+    expect(sdkListeners.size).toBe(0);
+
+    const seen: DisplayState[] = [];
+    const off = onDisplayStateChange((state) => {
+      seen.push(state);
+    });
+    await initDisplayState();
+    expect(getState).toHaveBeenCalledTimes(1);
+
+    // Authoritative push during in-flight requestDisplayMode must not be clobbered by stale reply.
+    const reqPromise = requestDisplayMode('fullscreen');
+    const newerFocus: DisplayState = { mode: 'focus', supportedModes: ['fullscreen', 'focus'] };
+    emitState(newerFocus);
+    resolveRequest({
+      status: 'applied',
+      state: { mode: 'fullscreen', supportedModes: ['fullscreen', 'focus'] },
+    });
+    await reqPromise;
+    expect(displayState()).toEqual(newerFocus);
+
+    // Authoritative push during in-flight exitDisplayMode must not be clobbered by stale reply.
+    const exitPromise = exitDisplayMode();
+    const newerFullscreen: DisplayState = {
+      mode: 'fullscreen',
+      supportedModes: ['fullscreen', 'focus'],
+    };
+    emitState(newerFullscreen);
+    resolveExit({ status: 'applied', state: SUPPORTED_STATE });
+    await exitPromise;
+    expect(displayState()).toEqual(newerFullscreen);
+
+    // Removing the SDK degrades state to UNSUPPORTED and notifies listeners.
+    (globalThis as { window?: unknown }).window = {};
+    expect(displayState()).toEqual({ mode: 'normal', supportedModes: [] });
+    await initDisplayState();
+    expect(seen.at(-1)).toEqual({ mode: 'normal', supportedModes: [] });
+    off();
+  });
+
   // Standalone plugin repo checkouts (e.g. GitHub Actions) do not include the outer N.E.K.O host checkout.
   test.skipIf(!hasHostDisplaySdk())(
     'contract: works end-to-end with real static/plugin-ui-sdk/display.js factory',

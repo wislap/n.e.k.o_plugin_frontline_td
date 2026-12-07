@@ -259,4 +259,26 @@ describe('3D ray-volume demolish picking', () => {
         ?.refunds,
     ).toEqual([{ cargo, milli: expectedRefund }]);
   });
+
+  it('skips non-cancellable structures in front and picks the cancellable structure behind', () => {
+    const heights = new Uint8Array(MAP_DIMS.width * MAP_DIMS.height);
+    // Main base (non-buildable) and already-demolishing depot sit closer along +Z than
+    // operational depot (handle 300) at z=[10..12]; ray must skip them and hit handle 300.
+    const structures: ConstructionStructures = {
+      handles: Float64Array.from([101, 102, 300]),
+      kind: Uint16Array.from([MAIN_BASE.index, DEPOT.index, DEPOT.index]),
+      x: Uint16Array.from([10, 10, 10]),
+      y: Uint16Array.from([15, 13, 10]),
+      faction: Uint16Array.from([OBSERVER, OBSERVER, OBSERVER]),
+      state: Uint8Array.from([STATE_OPERATIONAL, STATE_DEMOLISHING, STATE_OPERATIONAL]),
+      progressBp: Uint16Array.from([10000, 5000, 10000]),
+      hpBp: Uint16Array.from([10000, 10000, 10000]),
+      paidCostBp: Uint32Array.from([10000, 10000, 10000]),
+    };
+    const snap = snapshot({ [StructuresChannel.id]: structures });
+    const ray = { origin: { x: 11, y: 0.5, z: 22 }, dir: { x: 0, y: 0, z: -1 } };
+    const hit = pickDemolishableByRay(db, MAP_DIMS, heights, 0.5, ray, null, snap, OBSERVER);
+    expect(hit?.handle).toBe(300);
+    expect(hit?.refunds.length).toBeGreaterThan(0);
+  });
 });

@@ -9,6 +9,7 @@ import {
 } from '../../../ui/minimap/index';
 import { MINIMAP_PALETTE } from '../../../ui/minimap/palette';
 import { STATE_BLUEPRINT, STATE_RUIN, StructuresChannel } from '../protocol';
+import { usePausePlanStore } from './pause-plan';
 
 function structureColor(disposition: 'own' | 'hostile' | 'ally' | 'ruin', isCore: boolean): string {
   switch (disposition) {
@@ -67,6 +68,9 @@ const structuresMarks: MinimapMarkDef = {
       }
     }
     return marks;
+  },
+  subscribe(onChange) {
+    return usePausePlanStore.subscribe(onChange);
   },
 };
 

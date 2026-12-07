@@ -25,7 +25,14 @@ import {
   createScannerSheetMaterial,
   createShockwaveRingMaterial,
 } from './war-table-hologram-fx-shaders';
-import { buildHoloDioramaGeometries, type HubTerrainData } from './war-table-hologram-geo';
+import {
+  buildFallbackSpireGeometry,
+  buildHoloDioramaGeometries,
+  type HoloDioramaLayout,
+  type HoloPropInstance,
+  type HubTacticalMarker,
+  type HubTerrainData,
+} from './war-table-hologram-geo';
 import {
   HOLO_AMBER,
   HOLO_CYAN,
@@ -180,7 +187,25 @@ export function createWarTableHologramSystem(software: boolean): WarTableHologra
   sectorGroup.name = 'WarTableSectorDiorama';
   group.add(sectorGroup);
 
+  // Split terrain/water/frame (rebuilt only on setTerrainData) from dynamic
+  // props/landmarks (swapped cleanly when holo-props.glb finishes streaming) so
+  // cold boot never builds the 2x subdivided terrain twice.
+  const terrainLayerGroup = new THREE.Group();
+  terrainLayerGroup.name = 'WarTableTerrainLayer';
+  const propsLayerGroup = new THREE.Group();
+  propsLayerGroup.name = 'WarTablePropsLayer';
+  sectorGroup.add(terrainLayerGroup, propsLayerGroup);
+
+  interface CachedTerrainLayer {
+    readonly layout: HoloDioramaLayout;
+    readonly oreInstances: readonly HoloPropInstance[];
+    readonly forestInstances: readonly HoloPropInstance[];
+    readonly markers: readonly HubTacticalMarker[];
+    readonly hqLocal: readonly [number, number, number];
+  }
+
   let currentTerrainData: HubTerrainData | null = null;
+  let cachedTerrain: CachedTerrainLayer | null = null;
   let propsLib: HoloPropsLibrary | null = null;
   let lastCellToLocal: ((gx: number, gy: number) => readonly [number, number, number]) | null =
     null;
@@ -214,7 +239,8 @@ export function createWarTableHologramSystem(software: boolean): WarTableHologra
   staticDisposables.push(poiStemGeo, poiHitGeo, poiHitMat, focusRingGeo, focusRingMat);
 
   let poiDisposables: { dispose(): void }[] = [];
-  let sectorDisposables: { dispose(): void }[] = [];
+  let terrainDisposables: { dispose(): void }[] = [];
+  let propsDisposables: { dispose(): void }[] = [];
   let spinNodes: readonly SpinNode[] = [];
   let allyActors: readonly MovingArcActor[] = [];
   let enemyActors: readonly MovingArcActor[] = [];
@@ -244,12 +270,10 @@ export function createWarTableHologramSystem(software: boolean): WarTableHologra
     );
   };
 
-  const clearSector = (): void => {
-    for (const ch of [...sectorGroup.children]) {
-      if (ch !== poiGroup && ch !== focusRingMesh) sectorGroup.remove(ch);
-    }
-    for (const d of sectorDisposables) d.dispose();
-    sectorDisposables = [];
+  const clearPropsLayer = (): void => {
+    propsLayerGroup.clear();
+    for (const d of propsDisposables) d.dispose();
+    propsDisposables = [];
     spinNodes = [];
     allyActors = [];
     enemyActors = [];
@@ -260,102 +284,64 @@ export function createWarTableHologramSystem(software: boolean): WarTableHologra
     dropPodGroup = null;
     dropThrusterMesh = null;
     shockwaveMesh = null;
-    scannerSheetMesh = null;
     activeDropCurve = null;
   };
 
-  const rebuildSector = (animateSweep: boolean): void => {
-    clearSector();
-    revealProgress = animateSweep ? 0 : 1;
-    const diorama = buildHoloDioramaGeometries(currentTerrainData, software);
-    const { layout } = diorama;
-    lastCellToLocal = layout.cellToLocal;
-    sectorGroup.position.y = layout.baseY;
+  const clearTerrainLayer = (): void => {
+    terrainLayerGroup.clear();
+    for (const d of terrainDisposables) d.dispose();
+    terrainDisposables = [];
+    scannerSheetMesh = null;
+    cachedTerrain = null;
+  };
 
-    setUniformTexture(terrainMat, 'uSurfaceTex', diorama.surfaceTex);
-    setUniformTexture(waterMat, 'uSurfaceTex', diorama.surfaceTex);
-    sectorDisposables.push(diorama.terrainGeo, diorama.surfaceTex);
-
-    const terrainMesh = new THREE.Mesh(diorama.terrainGeo, terrainMat);
-    terrainMesh.renderOrder = HOLO_RENDER_ORDER.TERRAIN;
-    sectorGroup.add(terrainMesh);
-
-    if (diorama.waterGeo !== null) {
-      sectorDisposables.push(diorama.waterGeo);
-      const waterMesh = new THREE.Mesh(diorama.waterGeo, waterMat);
-      waterMesh.renderOrder = HOLO_RENDER_ORDER.WATER;
-      sectorGroup.add(waterMesh);
+  const rebuildPropsLayer = (): void => {
+    clearPropsLayer();
+    if (cachedTerrain === null) {
+      return;
     }
+    const { layout, oreInstances, forestInstances, markers, hqLocal } = cachedTerrain;
 
-    if (propsLib !== null && diorama.oreInstances.length > 0) {
-      sectorGroup.add(
+    if (propsLib !== null && oreInstances.length > 0) {
+      propsLayerGroup.add(
         buildInstancedClusterMesh(
           propsLib.oreCluster,
           oreCrystalMat,
-          diorama.oreInstances,
-          sectorDisposables,
+          oreInstances,
+          propsDisposables,
         ),
       );
-      diorama.oreSpireGeo?.dispose();
-    } else if (diorama.oreSpireGeo !== null) {
-      sectorDisposables.push(diorama.oreSpireGeo);
-      const oreMesh = new THREE.Mesh(diorama.oreSpireGeo, oreCrystalMat);
-      oreMesh.renderOrder = HOLO_RENDER_ORDER.PROPS;
-      sectorGroup.add(oreMesh);
+    } else if (propsLib === null) {
+      const oreSpireGeo = buildFallbackSpireGeometry(oreInstances, 'ore');
+      if (oreSpireGeo !== null) {
+        propsDisposables.push(oreSpireGeo);
+        const oreMesh = new THREE.Mesh(oreSpireGeo, oreCrystalMat);
+        oreMesh.renderOrder = HOLO_RENDER_ORDER.PROPS;
+        propsLayerGroup.add(oreMesh);
+      }
     }
 
-    if (propsLib !== null && diorama.forestInstances.length > 0) {
-      sectorGroup.add(
+    if (propsLib !== null && forestInstances.length > 0) {
+      propsLayerGroup.add(
         buildInstancedClusterMesh(
           propsLib.forestGrove,
           forestSpireMat,
-          diorama.forestInstances,
-          sectorDisposables,
+          forestInstances,
+          propsDisposables,
         ),
       );
-      diorama.forestSpireGeo?.dispose();
-    } else if (diorama.forestSpireGeo !== null) {
-      sectorDisposables.push(diorama.forestSpireGeo);
-      const forestMesh = new THREE.Mesh(diorama.forestSpireGeo, forestSpireMat);
-      forestMesh.renderOrder = HOLO_RENDER_ORDER.PROPS;
-      sectorGroup.add(forestMesh);
+    } else if (propsLib === null) {
+      const forestSpireGeo = buildFallbackSpireGeometry(forestInstances, 'forest');
+      if (forestSpireGeo !== null) {
+        propsDisposables.push(forestSpireGeo);
+        const forestMesh = new THREE.Mesh(forestSpireGeo, forestSpireMat);
+        forestMesh.renderOrder = HOLO_RENDER_ORDER.PROPS;
+        propsLayerGroup.add(forestMesh);
+      }
     }
 
-    sectorGroup.add(
-      buildCornerBracketFrame(
-        layout.worldW,
-        layout.worldD,
-        layout.datumY,
-        bracketMat,
-        sectorDisposables,
-      ),
-    );
-
-    scannerAmplitude = layout.worldD * 0.46;
-    const scannerGeo = new THREE.PlaneGeometry(layout.worldW * 0.98, 0.2);
-    scannerGeo.translate(0, 0.04, 0);
-    sectorDisposables.push(scannerGeo);
-    const scannerMesh = new THREE.Mesh(scannerGeo, scannerMat);
-    scannerMesh.renderOrder = HOLO_RENDER_ORDER.SCANNER;
-    sectorGroup.add(scannerMesh);
-    scannerSheetMesh = scannerMesh;
-
-    const markers = resolveSectorMarkers(
-      currentTerrainData?.markers,
-      currentTerrainData?.width ?? 48,
-      currentTerrainData?.height ?? 32,
-    );
-
-    const hqMarker = markers.find((m) => m.kind === 'hq');
-    const hqLocal =
-      hqMarker !== undefined
-        ? layout.cellToLocal(hqMarker.x, hqMarker.y)
-        : ([-0.5, 0.07, 0.3] as const);
-
-    setUniformVec2(terrainMat, 'uHqLocal', hqLocal[0], hqLocal[2]);
-
     const built = buildSectorLandmarks(
-      sectorGroup,
+      propsLayerGroup,
       markers,
       layout.cellToLocal,
       hqLocal,
@@ -378,7 +364,7 @@ export function createWarTableHologramSystem(software: boolean): WarTableHologra
         craftAllyMat,
         craftEnemyMat,
       },
-      sectorDisposables,
+      propsDisposables,
     );
     spinNodes = built.spinNodes;
     allyActors = built.allyActors;
@@ -391,13 +377,80 @@ export function createWarTableHologramSystem(software: boolean): WarTableHologra
     dropThrusterMesh = built.dropThrusterMesh;
     shockwaveMesh = built.shockwaveMesh;
     activeDropCurve = built.dropCurve;
+  };
+
+  const rebuildTerrainLayer = (animateSweep: boolean): void => {
+    clearTerrainLayer();
+    revealProgress = animateSweep ? 0 : 1;
+    // Never build fallback spire geometries eagerly here; rebuildPropsLayer()
+    // constructs them lazily ONLY when propsLib === null.
+    const diorama = buildHoloDioramaGeometries(currentTerrainData, software, {
+      includeFallbackSpires: false,
+    });
+    const { layout } = diorama;
+    lastCellToLocal = layout.cellToLocal;
+    sectorGroup.position.y = layout.baseY;
+
+    setUniformTexture(terrainMat, 'uSurfaceTex', diorama.surfaceTex);
+    setUniformTexture(waterMat, 'uSurfaceTex', diorama.surfaceTex);
+    terrainDisposables.push(diorama.terrainGeo, diorama.surfaceTex);
+
+    const terrainMesh = new THREE.Mesh(diorama.terrainGeo, terrainMat);
+    terrainMesh.renderOrder = HOLO_RENDER_ORDER.TERRAIN;
+    terrainLayerGroup.add(terrainMesh);
+
+    if (diorama.waterGeo !== null) {
+      terrainDisposables.push(diorama.waterGeo);
+      const waterMesh = new THREE.Mesh(diorama.waterGeo, waterMat);
+      waterMesh.renderOrder = HOLO_RENDER_ORDER.WATER;
+      terrainLayerGroup.add(waterMesh);
+    }
+
+    terrainLayerGroup.add(
+      buildCornerBracketFrame(
+        layout.worldW,
+        layout.worldD,
+        layout.datumY,
+        bracketMat,
+        terrainDisposables,
+      ),
+    );
+
+    scannerAmplitude = layout.worldD * 0.46;
+    const scannerGeo = new THREE.PlaneGeometry(layout.worldW * 0.98, 0.2);
+    scannerGeo.translate(0, 0.04, 0);
+    terrainDisposables.push(scannerGeo);
+    const scannerMesh = new THREE.Mesh(scannerGeo, scannerMat);
+    scannerMesh.renderOrder = HOLO_RENDER_ORDER.SCANNER;
+    terrainLayerGroup.add(scannerMesh);
+    scannerSheetMesh = scannerMesh;
+
+    const markers = resolveSectorMarkers(
+      currentTerrainData?.markers,
+      currentTerrainData?.width ?? 48,
+      currentTerrainData?.height ?? 32,
+    );
+    const hqMarker = markers.find((m) => m.kind === 'hq');
+    const hqLocal: readonly [number, number, number] =
+      hqMarker !== undefined ? layout.cellToLocal(hqMarker.x, hqMarker.y) : [-0.5, 0.07, 0.3];
+
+    setUniformVec2(terrainMat, 'uHqLocal', hqLocal[0], hqLocal[2]);
+
+    cachedTerrain = {
+      layout,
+      oreInstances: diorama.oreInstances,
+      forestInstances: diorama.forestInstances,
+      markers,
+      hqLocal,
+    };
     lastFocusedPoiId = undefined;
-    rebuildPoiAnchors();
   };
 
   const setTerrainData = (terrainData: HubTerrainData | null): void => {
     currentTerrainData = terrainData;
-    rebuildSector(true);
+    rebuildTerrainLayer(true);
+    rebuildPropsLayer();
+    rebuildPoiAnchors();
   };
 
   const setPropsLibrary = (lib: HoloPropsLibrary | null): void => {
@@ -406,10 +459,12 @@ export function createWarTableHologramSystem(software: boolean): WarTableHologra
     if (lib === null) {
       // Detach meshes referencing propsLib geometries without synchronously
       // rebuilding a throwaway fallback diorama during unmount cleanup.
-      clearSector();
+      clearPropsLayer();
       return;
     }
-    rebuildSector(false);
+    if (cachedTerrain !== null) {
+      rebuildPropsLayer();
+    }
   };
 
   const setTacticalVisible = (visible: boolean): void => {
@@ -585,7 +640,8 @@ export function createWarTableHologramSystem(software: boolean): WarTableHologra
       updateActorsInstanced(enemyCraftInst, enemyActors, timeSec);
     },
     dispose: () => {
-      clearSector();
+      clearPropsLayer();
+      clearTerrainLayer();
       for (const d of poiDisposables) d.dispose();
       poiDisposables = [];
       for (const d of staticDisposables) d.dispose();

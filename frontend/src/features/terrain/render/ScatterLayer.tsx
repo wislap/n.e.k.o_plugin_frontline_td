@@ -44,6 +44,10 @@ import { readChannel, readLayer } from '../../../core/index';
 const ATTACH_MATERIAL = 'material';
 const NO_RAYCAST: THREE.Object3D['raycast'] = () => {};
 const SCATTER_FADE_END_BLEND = 0.78;
+const ALL_PROP_KINDS: readonly PropKind[] = ['grass', 'flower', 'stone', 'ore', 'shrub'];
+const MEADOW_PROP_KINDS: readonly PropKind[] = ['grass', 'flower'];
+const FLOWER_ONLY_KINDS: readonly PropKind[] = ['flower'];
+const GRASS_ONLY_KINDS: readonly PropKind[] = ['grass'];
 
 function updateScatterTransition(
   uniforms: ScatterTransitionUniforms,
@@ -124,7 +128,7 @@ export function ScatterLayer({ ctx }: SceneLayerProps) {
   // prewarm so fog-hidden meshes never lock a color-less pipeline variant.
   useLayoutEffect(() => {
     ensureScatterInstanceColors(groupRef.current);
-  }, [props]);
+  }, [props, effectiveShowGrass]);
 
   useFrame(() => {
     const latest = client.snapshots().latest;
@@ -141,25 +145,25 @@ export function ScatterLayer({ ctx }: SceneLayerProps) {
     const roadworks = readChannel(latest, RoadWorksChannel) ?? undefined;
     const road = readLayer(latest, ROAD_LAYER_ID) ?? undefined;
     const vision = readLayer(latest, `${VISION_STATE_LAYER_ID}#${latest.observer}`) ?? undefined;
-    // Re-filter when the camera focus crosses ~4 cells — the meadow
-    // distance cull needs a fresh pass even when channels are unchanged.
+    // Re-filter distance-culled meadow props when the camera focus crosses
+    // ~4 cells, without rebuilding occupancy or re-uploading static landmarks.
     const camState = useCameraStore.getState();
     const camCenter = camState.center;
     const camQ = Math.floor(camCenter.x / 4) * 4096 + Math.floor(camCenter.y / 4);
     const grassDensity = useUiStore.getState().grassDensity;
     const watched = watchedRef.current;
-    if (
-      occupiedRef.current !== null &&
-      watched[0] === structures &&
-      watched[1] === salvage &&
-      watched[2] === roadworks &&
-      watched[3] === road &&
-      watched[4] === vision &&
-      watched[5] === camQ &&
-      watched[6] === heights &&
-      watched[7] === grassDensity &&
-      watched[8] === effectiveShowGrass
-    ) {
+    const occDirty =
+      occupiedRef.current === null ||
+      watched[0] !== structures ||
+      watched[1] !== salvage ||
+      watched[2] !== roadworks ||
+      watched[3] !== road;
+    const worldDirty =
+      occDirty || watched[4] !== vision || watched[6] !== heights || watched[9] !== props;
+    const camDirty = watched[5] !== camQ;
+    const grassDirty = watched[7] !== grassDensity || watched[8] !== effectiveShowGrass;
+
+    if (!worldDirty && !camDirty && !grassDirty) {
       if (grassTimeRef.current !== null) {
         grassTimeRef.current.value = renderNowMs() / 1000;
       }
@@ -175,52 +179,55 @@ export function ScatterLayer({ ctx }: SceneLayerProps) {
       heights,
       grassDensity,
       effectiveShowGrass,
+      props,
     ];
 
     const cells = grid.width * grid.height;
     const occupied = (occupiedRef.current ??= new Uint8Array(cells));
-    occupied.fill(0);
-    if (structures !== undefined) {
-      for (let i = 0; i < structures.handles.length; i++) {
-        const k = db.structures.byIndex(structures.kind[i] ?? 0);
-        if (k === undefined) {
-          continue;
-        }
-        const x0 = structures.x[i] ?? 0;
-        const y0 = structures.y[i] ?? 0;
-        for (let dy = 0; dy < k.footprint.h; dy++) {
-          for (let dx = 0; dx < k.footprint.w; dx++) {
-            const cx = x0 + dx;
-            const cy = y0 + dy;
-            if (cx >= 0 && cx < grid.width && cy >= 0 && cy < grid.height) {
-              occupied[cy * grid.width + cx] = 1;
+    if (occDirty) {
+      occupied.fill(0);
+      if (structures !== undefined) {
+        for (let i = 0; i < structures.handles.length; i++) {
+          const k = db.structures.byIndex(structures.kind[i] ?? 0);
+          if (k === undefined) {
+            continue;
+          }
+          const x0 = structures.x[i] ?? 0;
+          const y0 = structures.y[i] ?? 0;
+          for (let dy = 0; dy < k.footprint.h; dy++) {
+            for (let dx = 0; dx < k.footprint.w; dx++) {
+              const cx = x0 + dx;
+              const cy = y0 + dy;
+              if (cx >= 0 && cx < grid.width && cy >= 0 && cy < grid.height) {
+                occupied[cy * grid.width + cx] = 1;
+              }
             }
           }
         }
       }
-    }
-    if (road !== undefined) {
-      for (let i = 0; i < cells && i < road.length; i++) {
-        if ((road[i] ?? 0) >= 1) {
-          occupied[i] = 1;
+      if (road !== undefined) {
+        for (let i = 0; i < cells && i < road.length; i++) {
+          if ((road[i] ?? 0) >= 1) {
+            occupied[i] = 1;
+          }
         }
       }
-    }
-    if (roadworks !== undefined) {
-      const proj = roadworks.projects;
-      for (let i = 0; i < proj.cells.length; i++) {
-        const c = proj.cells[i] ?? 0;
-        if (c >= 0 && c < cells) {
-          occupied[c] = 1;
+      if (roadworks !== undefined) {
+        const proj = roadworks.projects;
+        for (let i = 0; i < proj.cells.length; i++) {
+          const c = proj.cells[i] ?? 0;
+          if (c >= 0 && c < cells) {
+            occupied[c] = 1;
+          }
         }
       }
-    }
-    if (salvage !== undefined) {
-      for (let i = 0; i < salvage.handles.length; i++) {
-        const cx = Math.floor(salvage.x[i] ?? 0);
-        const cy = Math.floor(salvage.y[i] ?? 0);
-        if (cx >= 0 && cx < grid.width && cy >= 0 && cy < grid.height) {
-          occupied[cy * grid.width + cx] = 1;
+      if (salvage !== undefined) {
+        for (let i = 0; i < salvage.handles.length; i++) {
+          const cx = Math.floor(salvage.x[i] ?? 0);
+          const cy = Math.floor(salvage.y[i] ?? 0);
+          if (cx >= 0 && cx < grid.width && cy >= 0 && cy < grid.height) {
+            occupied[cy * grid.width + cx] = 1;
+          }
         }
       }
     }
@@ -228,6 +235,13 @@ export function ScatterLayer({ ctx }: SceneLayerProps) {
     if (group === null) {
       return;
     }
+    const kinds = worldDirty
+      ? ALL_PROP_KINDS
+      : camDirty
+        ? effectiveShowGrass
+          ? MEADOW_PROP_KINDS
+          : FLOWER_ONLY_KINDS
+        : GRASS_ONLY_KINDS;
     applyScatter(
       group,
       props,
@@ -242,6 +256,7 @@ export function ScatterLayer({ ctx }: SceneLayerProps) {
       meadowTint,
       camCenter.x,
       camCenter.y,
+      { ramps: grid.ramps, kinds },
     );
     if (grassTimeRef.current !== null) {
       grassTimeRef.current.value = renderNowMs() / 1000;
@@ -254,16 +269,18 @@ export function ScatterLayer({ ctx }: SceneLayerProps) {
     <group ref={groupRef}>
       {
         <>
-          <instancedMesh
-            name={`${SCATTER_MESH_PREFIX}grass`}
-            raycast={NO_RAYCAST}
-            args={[undefined, undefined, cap('grass')]}
-            frustumCulled={false}
-            visible={false}
-            geometry={grassGeo}
-          >
-            <primitive object={grassMat} attach={ATTACH_MATERIAL} />
-          </instancedMesh>
+          {effectiveShowGrass && (
+            <instancedMesh
+              name={`${SCATTER_MESH_PREFIX}grass`}
+              raycast={NO_RAYCAST}
+              args={[undefined, undefined, cap('grass')]}
+              frustumCulled={false}
+              visible={false}
+              geometry={grassGeo}
+            >
+              <primitive object={grassMat} attach={ATTACH_MATERIAL} />
+            </instancedMesh>
+          )}
           <instancedMesh
             name={`${SCATTER_MESH_PREFIX}stone`}
             raycast={NO_RAYCAST}

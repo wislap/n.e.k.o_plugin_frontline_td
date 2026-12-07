@@ -289,4 +289,21 @@ describe('WarTableFocusHud markup', () => {
     );
     expect(blockedHtml).toMatch(/data-testid="hub-deploy-btn"[^>]*disabled/);
   });
+
+  it('disables Tactical mode navigation and enter button when activeProject is null', () => {
+    useWarTableStore.getState().enterFocus(null);
+    const html = renderToStaticMarkup(
+      <WarTableFocusHud
+        {...buildProps({
+          activeProject: null,
+          sectors: [],
+          selectedSector: null,
+        })}
+      />,
+    );
+
+    expect(html).toMatch(/data-testid="wt-mode-tactical"[^>]*disabled/);
+    expect(html).toMatch(/data-testid="wt-enter-tactical-btn"[^>]*disabled/);
+    expect(html).toMatch(/data-testid="hub-deploy-btn"[^>]*disabled/);
+  });
 });

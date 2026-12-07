@@ -213,6 +213,46 @@ describe('pointer modes and secondary tools', () => {
     ]);
   });
 
+  it('drops stale tool click and cancels command move drag if tool or mode changes before release', () => {
+    let ctx: PointerContext = { mode: 'build', tool: 'demolish' };
+    const { target, intents } = makePointer(() => ctx);
+    target.fire('pointerdown', {
+      button: 0,
+      clientX: 10,
+      clientY: 10,
+      shiftKey: false,
+      preventDefault() {},
+    });
+    ctx = { mode: 'build', tool: 'none' };
+    target.fire('pointerup', { button: 0, clientX: 10, clientY: 10, shiftKey: false });
+    expect(intents).toEqual([]);
+
+    // Right-drag in command mode -> mode switches to build before release -> cancels drag, no move_to.
+    ctx = { mode: 'command', tool: 'none' };
+    target.fire('pointerdown', {
+      button: 2,
+      clientX: 100,
+      clientY: 100,
+      shiftKey: false,
+      preventDefault() {},
+    });
+    target.fire('pointermove', { clientX: 130, clientY: 100, shiftKey: false });
+    ctx = { mode: 'build', tool: 'none' };
+    target.fire('pointerup', { button: 2, clientX: 130, clientY: 100, shiftKey: false });
+    expect(intents).toEqual([
+      {
+        kind: 'command.move_drag_update',
+        anchorX: 100,
+        anchorY: 100,
+        curX: 130,
+        curY: 100,
+        guard: false,
+        append: false,
+      },
+      { kind: 'command.move_drag_cancel' },
+    ]);
+  });
+
   it('ignores horizontal-only wheel events (deltaY === 0)', () => {
     const { target, intents } = makePointer(() => ({ mode: 'command', tool: 'none' }));
     let prevented = false;

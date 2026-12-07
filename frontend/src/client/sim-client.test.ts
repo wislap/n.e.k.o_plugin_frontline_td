@@ -11,7 +11,7 @@ vi.mock('./capture-mode', () => ({
   getCapture: () => captureSpec,
 }));
 
-const { createSimClient } = await import('./sim-client');
+const { createSimClient, MAX_INTERP_INTERVAL_MS } = await import('./sim-client');
 
 const SETUP = { mapId: 'frontline_td:valley', seed: 1 } as MatchSetup;
 
@@ -194,16 +194,61 @@ describe('createSimClient', () => {
     unsub();
   });
 
-  it('surfaces worker onerror and messageerror through the runtime store', () => {
+  it('surfaces worker onerror and messageerror through the runtime store and marks client not running', () => {
     const worker = fakeWorker();
-    createSimClient(worker);
+    const client = createSimClient(worker);
+    client.start(SETUP);
+    expect(client.isRunning()).toBe(true);
+    const postedBeforeError = worker.posted.length;
     worker.onerror?.({ message: 'worker exploded' } as ErrorEvent);
+    expect(client.isRunning()).toBe(false);
     expect(useRuntimeStore.getState().error).toBe('worker exploded');
+    client.submit({ type: 'cmd', payload: {} });
+    client.setSpeedIndex(2);
+    client.togglePause();
+    client.inspect(null);
+    expect(worker.posted).toHaveLength(postedBeforeError);
+
+    client.start(SETUP);
+    expect(client.isRunning()).toBe(true);
+    const postedBeforeMsgError = worker.posted.length;
     worker.onmessageerror?.({} as MessageEvent);
+    expect(client.isRunning()).toBe(false);
     expect(useRuntimeStore.getState().error).toContain('undeliverable');
+    client.submit({ type: 'cmd', payload: {} });
+    expect(worker.posted).toHaveLength(postedBeforeMsgError);
   });
 
-  it('eventsSince delivers each event exactly once per cursor', () => {
+  it('resets intervalMs to 0 after a long pause/background gap while preserving normal intervals', () => {
+    const nowSpy = vi.spyOn(performance, 'now');
+    try {
+      const worker = fakeWorker();
+      const client = createSimClient(worker);
+      client.start(SETUP);
+
+      nowSpy.mockReturnValue(1000);
+      worker.emit({ kind: 'snapshot', sessionId: 1, snapshot: snapshot(1, {}) });
+      expect(client.snapshots().intervalMs).toBe(0);
+
+      nowSpy.mockReturnValue(1050);
+      worker.emit({ kind: 'snapshot', sessionId: 1, snapshot: snapshot(2, {}) });
+      expect(client.snapshots().intervalMs).toBe(50);
+
+      // Pause 10 seconds then resume: rawDelta exceeds MAX_INTERP_INTERVAL_MS -> baseline reset to 0.
+      nowSpy.mockReturnValue(11_050);
+      worker.emit({ kind: 'snapshot', sessionId: 1, snapshot: snapshot(3, {}) });
+      expect(client.snapshots().intervalMs).toBe(0);
+
+      // Next normal tick restores measured intervalMs.
+      nowSpy.mockReturnValue(11_050 + MAX_INTERP_INTERVAL_MS);
+      worker.emit({ kind: 'snapshot', sessionId: 1, snapshot: snapshot(4, {}) });
+      expect(client.snapshots().intervalMs).toBe(MAX_INTERP_INTERVAL_MS);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('eventsSince delivers each event exactly once per cursor, fast-paths up-to-date cursors, and slices accurately after ring cap overflow', () => {
     const worker = fakeWorker();
     const client = createSimClient(worker);
     client.start(SETUP);
@@ -226,6 +271,25 @@ describe('createSimClient', () => {
     expect(client.eventsSince(cursor).events.map((e) => (e.payload as { n: number }).n)).toEqual([
       4,
     ]);
+
+    // Push past EVENT_LOG_CAP (4096) and verify indexed tail slicing + stale-cursor clamp.
+    const bulk: Snapshot['events'] = [];
+    for (let i = 5; i <= 4200; i += 1) {
+      bulk.push(ev(i));
+    }
+    worker.emit({ kind: 'snapshot', sessionId: 1, snapshot: snap(4, bulk) });
+    const tail = client.eventsSince(4198);
+    expect(tail.cursor).toBe(4200);
+    expect(tail.events.map((e) => (e.payload as { n: number }).n)).toEqual([4199, 4200]);
+
+    const fromZero = client.eventsSince(0);
+    expect(fromZero.events).toHaveLength(4096);
+    expect((fromZero.events[0]?.payload as { n: number }).n).toBe(105);
+    expect((fromZero.events[4095]?.payload as { n: number }).n).toBe(4200);
+
+    // Up-to-date and ahead cursors return empty with current cursor.
+    expect(client.eventsSince(4200)).toEqual({ events: [], cursor: 4200 });
+    expect(client.eventsSince(9999)).toEqual({ events: [], cursor: 4200 });
   });
 
   it('lazy-spawns factory worker on first start and recreates on restart/start after onerror', () => {
@@ -298,12 +362,13 @@ describe('createSimClient', () => {
     expect(useRuntimeStore.getState().error).toBeNull();
     expect(notified).toBe(0);
 
-    // Start session 1 -> receives messages, then stop() (session 2) drops stale session 1 messages.
+    // Start session 1 -> notifies subscribers, receives messages, then stop() (session 2) drops stale session 1 messages.
     client.start(SETUP);
-    worker.emit({ kind: 'snapshot', sessionId: 1, snapshot: snapshot(5, {}) });
     expect(notified).toBe(1);
-    client.stop();
+    worker.emit({ kind: 'snapshot', sessionId: 1, snapshot: snapshot(5, {}) });
     expect(notified).toBe(2);
+    client.stop();
+    expect(notified).toBe(3);
 
     worker.emit({ kind: 'snapshot', sessionId: 1, snapshot: snapshot(6, {}) });
     worker.emit({ kind: 'stats', sessionId: 1, stats: stats(6) });
@@ -311,10 +376,11 @@ describe('createSimClient', () => {
     expect(client.snapshots().latest).toBeNull();
     expect(useRuntimeStore.getState().stats).toBeNull();
     expect(useRuntimeStore.getState().error).toBeNull();
-    expect(notified).toBe(2);
+    expect(notified).toBe(3);
 
     // Start session 3 -> launchFailed sets running = false so follow-up controls are no-ops.
     client.start(SETUP);
+    expect(notified).toBe(4);
     worker.emit({
       kind: 'error',
       sessionId: 3,
@@ -330,8 +396,9 @@ describe('createSimClient', () => {
     client.inspect(null);
     expect(worker.posted).toHaveLength(postedBefore);
 
-    // Start session 4 resets store/buffers and drops stale session 3 messages.
+    // Start session 4 resets store/buffers, notifies subscribers, and drops stale session 3 messages.
     client.start(SETUP);
+    expect(notified).toBe(5);
     expect(useRuntimeStore.getState().error).toBeNull();
     worker.emit({ kind: 'snapshot', sessionId: 3, snapshot: snapshot(9, {}) });
     worker.emit({ kind: 'stats', sessionId: 3, stats: stats(9) });
@@ -340,12 +407,12 @@ describe('createSimClient', () => {
 
     // Restart session 5 drops stale session 4 messages.
     client.restart(SETUP);
-    expect(notified).toBe(3);
+    expect(notified).toBe(6);
     worker.emit({ kind: 'snapshot', sessionId: 4, snapshot: snapshot(10, {}) });
     worker.emit({ kind: 'stats', sessionId: 4, stats: stats(10) });
     expect(client.snapshots().latest).toBeNull();
     expect(useRuntimeStore.getState().stats).toBeNull();
-    expect(notified).toBe(3);
+    expect(notified).toBe(6);
     unsub();
   });
 });

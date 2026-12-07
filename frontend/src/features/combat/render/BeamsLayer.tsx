@@ -64,6 +64,21 @@ function pushSeg(
   return segIdx + 1;
 }
 
+interface BeamRenderCache {
+  simNowMs: number;
+  airHoverY: number;
+  heights: ArrayLike<number> | null;
+  latestSnap: unknown;
+  prevSnap: unknown;
+  alpha: number;
+  segCount: number;
+}
+
+function updateBeamEndpoint(beam: Beam, x: number, y: number): void {
+  beam.x1 = x;
+  beam.y1 = y;
+}
+
 export function BeamsLayer({ ctx }: SceneLayerProps) {
   const { client, heights } = ctx;
   const { width: mapWidth, height: mapHeight, ramps } = ctx.map.grid;
@@ -78,12 +93,25 @@ export function BeamsLayer({ ctx }: SceneLayerProps) {
   const simNowMsRef = useRef(0);
   const lastWallMsRef = useRef<number | null>(null);
   const unitInterpRef = useRef(new ChannelPositionInterpolator(DenseUnitsChannel));
+  const homingTargetsRef = useRef(new Set<number>());
   const targetPosRef = useRef(new Map<number, { x: number; y: number }>());
+  const targetPoolRef = useRef<{ x: number; y: number }[]>([]);
+  const renderCacheRef = useRef<BeamRenderCache>({
+    simNowMs: -1,
+    airHoverY: -1,
+    heights: null,
+    latestSnap: null,
+    prevSnap: null,
+    alpha: -1,
+    segCount: 0,
+  });
   useEffect(() => {
     eventCursor.current = client.eventsSince(Number.MAX_SAFE_INTEGER).cursor;
     active.current.length = 0;
     simNowMsRef.current = 0;
     lastWallMsRef.current = null;
+    renderCacheRef.current.simNowMs = -1;
+    renderCacheRef.current.segCount = 0;
   }, [client]);
   const wasEmptyRef = useRef(true);
   const segsRef = useRef<THREE.LineSegments>(null);
@@ -112,6 +140,7 @@ export function BeamsLayer({ ctx }: SceneLayerProps) {
     eventCursor.current = delivered.cursor;
     const pair = client.snapshots();
     const latest = pair.latest;
+    let beamsDirty = false;
     if (delivered.events.length > 0) {
       const fog = readLayer(latest, `${VISION_STATE_LAYER_ID}#${latest?.observer}`);
       for (const beam of collectBeams(delivered.events, now)) {
@@ -121,6 +150,7 @@ export function BeamsLayer({ ctx }: SceneLayerProps) {
           isCellVisible(fog, mapWidth, beam.x1, beam.y1)
         ) {
           active.current.push(beam);
+          beamsDirty = true;
         }
       }
       if (active.current.length > MAX_BEAMS) {
@@ -129,44 +159,83 @@ export function BeamsLayer({ ctx }: SceneLayerProps) {
     }
 
     const beams = active.current;
+    const homingTargets = homingTargetsRef.current;
+    homingTargets.clear();
     let write = 0;
-    let hasHoming = false;
     for (let i = 0; i < beams.length; i++) {
       const b = beams[i];
       if (b !== undefined && now - b.born < totalLifeMs(b)) {
         beams[write] = b;
         write += 1;
-        if (b.delivery === DELIVERY_HOMING && b.to !== undefined) {
-          hasHoming = true;
+        if (b.delivery === DELIVERY_HOMING && b.to !== undefined && now - b.born <= b.durationMs) {
+          homingTargets.add(b.to);
         }
       }
     }
-    beams.length = write;
+    if (write !== beams.length) {
+      beams.length = write;
+      beamsDirty = true;
+    }
 
     if (beams.length === 0) {
       if (!wasEmptyRef.current) {
         commitLineBuffer(buf, 0);
         wasEmptyRef.current = true;
+        renderCacheRef.current.simNowMs = -1;
+        renderCacheRef.current.segCount = 0;
       }
       segs.visible = false;
       return;
     }
     wasEmptyRef.current = false;
 
+    const airHoverY = airHoverOffset(cameraTransitionState.info2d);
+    const hasHoming = homingTargets.size > 0;
+    const alpha = hasHoming ? interpAlpha(wallNow, pair.receivedAt, pair.intervalMs) : 1;
+    const rc = renderCacheRef.current;
+    if (
+      !beamsDirty &&
+      rc.simNowMs === now &&
+      rc.airHoverY === airHoverY &&
+      rc.heights === heights &&
+      (!hasHoming ||
+        (rc.latestSnap === pair.latest && rc.prevSnap === pair.previous && rc.alpha === alpha))
+    ) {
+      segs.visible = rc.segCount > 0;
+      return;
+    }
+
     const targetPos = targetPosRef.current;
     targetPos.clear();
     if (hasHoming) {
       const dense = unitInterpRef.current.update(pair);
       if (dense !== null) {
-        const alpha = interpAlpha(wallNow, pair.receivedAt, pair.intervalMs);
+        const pool = targetPoolRef.current;
+        let poolIdx = 0;
+        const needed = homingTargets.size;
         for (let i = 0; i < dense.handles.length; i++) {
           const h = dense.handles[i] ?? 0;
-          targetPos.set(h, unitInterpRef.current.interpolated(dense, i, alpha));
+          if (!homingTargets.has(h)) {
+            continue;
+          }
+          const pos = unitInterpRef.current.interpolated(dense, i, alpha);
+          let slot = pool[poolIdx];
+          if (slot === undefined) {
+            slot = { x: pos.x, y: pos.y };
+            pool.push(slot);
+          } else {
+            slot.x = pos.x;
+            slot.y = pos.y;
+          }
+          poolIdx += 1;
+          targetPos.set(h, slot);
+          if (targetPos.size >= needed) {
+            break;
+          }
         }
       }
     }
 
-    const airHoverY = airHoverOffset(cameraTransitionState.info2d);
     const airLiftScale = airHoverY / AIR_HOVER_Y;
     let segCount = 0;
     const color = tempColorRef.current;
@@ -184,6 +253,7 @@ export function BeamsLayer({ ctx }: SceneLayerProps) {
         if (liveTarget !== undefined) {
           tx = liveTarget.x;
           ty = liveTarget.y;
+          updateBeamEndpoint(beam, tx, ty);
         }
       }
       const y0Base =
@@ -270,6 +340,13 @@ export function BeamsLayer({ ctx }: SceneLayerProps) {
     bindLineBuffer(segs, buf);
     commitLineBuffer(buf, segCount * 2);
     segs.visible = segCount > 0;
+    rc.simNowMs = now;
+    rc.airHoverY = airHoverY;
+    rc.heights = heights;
+    rc.latestSnap = pair.latest;
+    rc.prevSnap = pair.previous;
+    rc.alpha = alpha;
+    rc.segCount = segCount;
   });
 
   return (
