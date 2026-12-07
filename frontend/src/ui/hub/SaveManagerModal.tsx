@@ -10,7 +10,7 @@ import {
   type SyntheticEvent,
 } from 'react';
 import { useTranslation } from 'react-i18next';
-import { isOverlayTopMost, useOverlayStore } from '../../client/overlay-store';
+import { useOverlayStore } from '../../client/overlay-store';
 import type { BackupRecord } from '../../host/storage';
 import { ActionButton, cx } from '../kit/index';
 import { HubModalShell } from './HubModalShell';
@@ -59,11 +59,6 @@ export function SaveManagerModal(props: SaveManagerModalProps) {
   const [actionError, setActionError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const stack = useOverlayStore((s) => s.stack);
-  const inStack = stack.some((e) => e.id === 'hub-save-manager');
-  const isTopMost =
-    props.isTopMost ?? (inStack ? isOverlayTopMost(stack, 'hub-save-manager') : stack.length === 0);
-
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -79,12 +74,12 @@ export function SaveManagerModal(props: SaveManagerModalProps) {
   }, [renamingSaveId]);
 
   useEffect(() => {
-    if (!isTopMost || activeAction.kind === 'none') return;
+    if (activeAction.kind === 'none') return;
     return useOverlayStore.getState().registerEscapeInterceptor(() => {
       setActiveAction(IDLE_ACTION);
       return true;
-    });
-  }, [activeAction.kind, isTopMost]);
+    }, 'hub-save-manager');
+  }, [activeAction.kind]);
 
   const { onRequestBackups } = props;
   const inflightBackupsRef = useRef<Set<string>>(new Set());
@@ -318,9 +313,6 @@ export function SaveManagerModal(props: SaveManagerModalProps) {
       }
       closeLabel={t('hub.save.close')}
       onClose={props.onClose}
-      zIndex={props.zIndex}
-      isTopMost={props.isTopMost}
-      inert={props.inert}
     >
       <form className={styles['createForm']} onSubmit={handleCreate}>
         <input

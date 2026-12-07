@@ -14,9 +14,6 @@ export interface AcademyModalProps {
   readonly onUnlockDoctrine: (doctrineId: ContentId) => void;
   readonly onEquipDoctrine: (doctrineId: ContentId) => void;
   readonly onClose: () => void;
-  readonly zIndex?: number | undefined;
-  readonly isTopMost?: boolean | undefined;
-  readonly inert?: boolean | undefined;
 }
 
 const MODAL_TEST_ID = 'hub-academy-modal';
@@ -29,9 +26,6 @@ export function AcademyModal({
   onUnlockDoctrine,
   onEquipDoctrine,
   onClose,
-  zIndex,
-  isTopMost,
-  inert,
 }: AcademyModalProps) {
   const { t } = useTranslation();
 
@@ -50,9 +44,6 @@ export function AcademyModal({
       closeLabel={t('hub.academy.close')}
       closeTestId={CLOSE_BTN_TEST_ID}
       onClose={onClose}
-      zIndex={zIndex}
-      isTopMost={isTopMost}
-      inert={inert}
     >
       <div className={hubModalShellStyles['body']}>
         <p className={hubModalShellStyles['subtitle']}>{t('hub.academy.subtitle')}</p>

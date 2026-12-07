@@ -31,6 +31,7 @@ const { SystemMenu } = await import('./SystemMenu');
 
 describe('SystemMenu markup', () => {
   beforeEach(() => {
+    useOverlayStore.getState().reset({ clearInterceptors: true });
     resetClientState();
     useKeybindingStore.getState().resetAll();
     useUiStore.setState({ info2d: true });
@@ -151,5 +152,36 @@ describe('SystemMenu markup', () => {
     );
     expect(obscuredHtml).toContain('style="z-index:1010"');
     expect(obscuredHtml).toMatch(/style="z-index:1010"[^>]*inert=""/);
+    expect(obscuredHtml).toMatch(/style="z-index:1010"[^>]*aria-hidden="true"/);
+
+    // Pause obscured beneath context-lost is marked inert and cannot hijack Esc via 'pause' owner.
+    useOverlayStore.getState().reset({ clearInterceptors: true });
+    useOverlayStore.getState().openPause();
+    const pauseConfirmInterceptor = vi.fn(() => true);
+    const unsubPause = useOverlayStore
+      .getState()
+      .registerEscapeInterceptor(pauseConfirmInterceptor, 'pause');
+    useOverlayStore.getState().openContextLost();
+    const contextLostOverPauseHtml = renderToStaticMarkup(
+      <SystemMenu onRestart={vi.fn()} mapName="proto_01" />,
+    );
+    expect(contextLostOverPauseHtml).toMatch(/style="z-index:1000"[^>]*inert=""/);
+    expect(useOverlayStore.getState().consumeEscape()).toBe(true);
+    expect(pauseConfirmInterceptor).not.toHaveBeenCalled();
+
+    // Settings obscured beneath hub-save-manager cannot hijack Esc via 'settings' owner.
+    useOverlayStore.getState().closeContextLost();
+    useOverlayStore.getState().openSettings('controls');
+    const controlsInterceptor = vi.fn(() => true);
+    const unsubSettings = useOverlayStore
+      .getState()
+      .registerEscapeInterceptor(controlsInterceptor, 'settings');
+    useOverlayStore.getState().openHubOverlay('hub-save-manager', { dismissible: true });
+    expect(useOverlayStore.getState().consumeEscape()).toBe(true);
+    expect(controlsInterceptor).not.toHaveBeenCalled();
+    expect(useOverlayStore.getState().topOverlay()?.id).toBe('settings');
+
+    unsubPause();
+    unsubSettings();
   });
 });

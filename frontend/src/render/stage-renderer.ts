@@ -1,5 +1,6 @@
 // StageRenderer capability inspection, shadow/PMREM utilities, timestamp
-// tracking, and re-exports of lifecycle/event helpers for WebGPURenderer.
+// tracking, and re-exports of lifecycle/event helpers for WebGPURenderer
+// (covering both native WebGPUBackend and internal WebGLBackend fallback).
 import * as THREE from 'three';
 import {
   PMREMGenerator as WebGPUPMREMGenerator,
@@ -19,7 +20,7 @@ export {
   type StageRenderer,
 } from './stage-renderer-lifecycle';
 
-type RendererBackendKind = 'webgpu' | 'webgl-fallback' | 'webgl' | 'unknown';
+type RendererBackendKind = 'webgpu' | 'webgl-fallback' | 'unknown';
 
 export type StagePmremRenderTarget = THREE.RenderTarget | CubeRenderTarget;
 
@@ -51,6 +52,8 @@ export interface RendererPerfSnapshot {
   readonly backend: RendererBackendKind;
   readonly drawCalls: number;
   readonly triangles: number;
+  readonly lines: number;
+  readonly points: number;
   readonly calls: number;
   readonly frameCalls: number;
   readonly programs: number;
@@ -60,17 +63,6 @@ export interface RendererPerfSnapshot {
   readonly totalMemoryBytes: number;
   readonly drawingBufferWidth: number;
   readonly drawingBufferHeight: number;
-}
-
-interface StageShadowMapSnapshot {
-  readonly enabled: boolean;
-  readonly type: THREE.ShadowMapType;
-  readonly autoUpdate: boolean | null;
-}
-
-interface LegacyWebGLShadowMap {
-  autoUpdate: boolean;
-  needsUpdate: boolean;
 }
 
 interface DebugRendererInfoExt {
@@ -124,15 +116,6 @@ export function extractAdapterSummary(raw: unknown): WebGPUAdapterSummary | unde
   };
 }
 
-function isWebGLRendererInstance(renderer: unknown): renderer is THREE.WebGLRenderer {
-  if (!isObjectRecord(renderer) || isWebGPURenderer(renderer)) return false;
-  return (
-    typeof renderer['getContext'] === 'function' &&
-    typeof renderer['render'] === 'function' &&
-    'shadowMap' in renderer
-  );
-}
-
 function isWebGLContextLike(ctx: unknown): ctx is WebGLContextLike {
   return (
     isObjectRecord(ctx) &&
@@ -142,17 +125,13 @@ function isWebGLContextLike(ctx: unknown): ctx is WebGLContextLike {
 }
 
 export function isRendererInitialized(renderer: StageRenderer): boolean {
-  if (isWebGPURenderer(renderer)) {
-    return renderer.hasInitialized();
-  }
-  return true;
+  return isWebGPURenderer(renderer) ? renderer.hasInitialized() : false;
 }
 
 export function getRendererBackendKind(
   renderer: StageRenderer | null | undefined,
 ): RendererBackendKind {
-  if (renderer === null || renderer === undefined) return 'unknown';
-  if (!isWebGPURenderer(renderer)) return 'webgl';
+  if (renderer === null || renderer === undefined || !isWebGPURenderer(renderer)) return 'unknown';
   const backend: unknown = renderer.backend;
   if (!isObjectRecord(backend)) return 'unknown';
   if (backend['isWebGPUBackend'] === true) return 'webgpu';
@@ -294,7 +273,7 @@ export function getRendererDeviceLabel(renderer: StageRenderer | null | undefine
   if (glString !== null && glString.length > 0) {
     return glString;
   }
-  return kind === 'webgl-fallback' ? 'WebGL2 (fallback)' : 'WebGL';
+  return kind === 'webgl-fallback' ? 'WebGL2 (fallback)' : 'Unknown';
 }
 
 export function isSoftwareRendererBackend(target: SoftwareRendererTarget): boolean {
@@ -311,10 +290,6 @@ export function isSoftwareRendererBackend(target: SoftwareRendererTarget): boole
     const glString = readWebGLRendererString(safeGetContext(target));
     return glString !== null && SOFTWARE_RENDERER_RE.test(glString);
   }
-  if (isWebGLRendererInstance(target)) {
-    const glString = readWebGLRendererString(safeGetContext(target));
-    return glString !== null && SOFTWARE_RENDERER_RE.test(glString);
-  }
   const summary = extractAdapterSummary(target);
   if (summary !== undefined) {
     if (summary.isFallbackAdapter === true) return true;
@@ -327,52 +302,22 @@ export function isSoftwareRendererBackend(target: SoftwareRendererTarget): boole
   return glString !== null && SOFTWARE_RENDERER_RE.test(glString);
 }
 
-function isLegacyShadowMap(value: object): value is LegacyWebGLShadowMap {
-  return (
-    'autoUpdate' in value &&
-    typeof value.autoUpdate === 'boolean' &&
-    'needsUpdate' in value &&
-    typeof value.needsUpdate === 'boolean'
-  );
-}
-
-function asLegacyShadowMap(shadowMap: unknown): LegacyWebGLShadowMap | null {
-  if (!isObjectRecord(shadowMap)) return null;
-  return isLegacyShadowMap(shadowMap) ? shadowMap : null;
-}
-
-function captureStageShadowMap(renderer: StageRenderer): StageShadowMapSnapshot {
-  const legacy = asLegacyShadowMap(renderer.shadowMap);
-  return {
-    enabled: renderer.shadowMap.enabled,
-    type: renderer.shadowMap.type,
-    autoUpdate: legacy !== null ? legacy.autoUpdate : null,
-  };
-}
-
 export function applyStageShadowMap(
   renderer: StageRenderer,
   options: {
     readonly enabled: boolean;
     readonly type?: THREE.ShadowMapType;
-    readonly autoUpdate?: boolean;
   },
 ): () => void {
-  const prev = captureStageShadowMap(renderer);
+  const prevEnabled = renderer.shadowMap.enabled;
+  const prevType = renderer.shadowMap.type;
   renderer.shadowMap.enabled = options.enabled;
   if (options.type !== undefined) {
     renderer.shadowMap.type = options.type;
   }
-  const legacy = asLegacyShadowMap(renderer.shadowMap);
-  if (legacy !== null && options.autoUpdate !== undefined) {
-    legacy.autoUpdate = options.autoUpdate;
-  }
   return () => {
-    renderer.shadowMap.enabled = prev.enabled;
-    renderer.shadowMap.type = prev.type;
-    if (legacy !== null && prev.autoUpdate !== null) {
-      legacy.autoUpdate = prev.autoUpdate;
-    }
+    renderer.shadowMap.enabled = prevEnabled;
+    renderer.shadowMap.type = prevType;
   };
 }
 
@@ -411,29 +356,19 @@ export function setLightsShadowRefresh(
 }
 
 export function requestShadowRefresh(
-  renderer: StageRenderer | null | undefined,
+  _renderer: StageRenderer | null | undefined,
   target?: THREE.Object3D | Iterable<THREE.Light>,
 ): void {
-  if (target !== undefined) {
-    for (const light of collectLights(target)) {
-      const shadow = readLightShadow(light);
-      if (shadow !== null) {
-        shadow.needsUpdate = true;
-      }
-    }
-  }
-  if (renderer !== null && renderer !== undefined) {
-    const legacy = asLegacyShadowMap(renderer.shadowMap);
-    if (legacy !== null) {
-      legacy.needsUpdate = true;
+  if (target === undefined) return;
+  for (const light of collectLights(target)) {
+    const shadow = readLightShadow(light);
+    if (shadow !== null) {
+      shadow.needsUpdate = true;
     }
   }
 }
 
-export function freezeLightsShadowAutoUpdate(
-  root: THREE.Object3D,
-  renderer?: StageRenderer | null,
-): () => void {
+export function freezeLightsShadowAutoUpdate(root: THREE.Object3D): () => void {
   const saved: Array<{ readonly shadow: THREE.LightShadow; readonly autoUpdate: boolean }> = [];
   for (const light of collectLights(root)) {
     const shadow = readLightShadow(light);
@@ -441,18 +376,9 @@ export function freezeLightsShadowAutoUpdate(
     saved.push({ shadow, autoUpdate: shadow.autoUpdate });
     shadow.autoUpdate = false;
   }
-  const legacy =
-    renderer !== null && renderer !== undefined ? asLegacyShadowMap(renderer.shadowMap) : null;
-  const prevRendererAuto = legacy !== null ? legacy.autoUpdate : null;
-  if (legacy !== null) {
-    legacy.autoUpdate = false;
-  }
   return () => {
     for (const entry of saved) {
       entry.shadow.autoUpdate = entry.autoUpdate;
-    }
-    if (legacy !== null && prevRendererAuto !== null) {
-      legacy.autoUpdate = prevRendererAuto;
     }
   };
 }
@@ -464,16 +390,10 @@ export function generatePmremFromScene(
   near?: number,
   far?: number,
 ): StagePmremRenderTarget | null {
-  if (isWebGPURenderer(renderer)) {
-    if (!renderer.hasInitialized()) return null;
-    const pmrem = new WebGPUPMREMGenerator(renderer);
-    try {
-      return pmrem.fromScene(scene, sigma, near, far);
-    } finally {
-      pmrem.dispose();
-    }
+  if (!isWebGPURenderer(renderer) || !renderer.hasInitialized()) {
+    return null;
   }
-  const pmrem = new THREE.PMREMGenerator(renderer);
+  const pmrem = new WebGPUPMREMGenerator(renderer);
   try {
     return pmrem.fromScene(scene, sigma, near, far);
   } finally {
@@ -490,6 +410,8 @@ export function readRendererPerfSnapshot(renderer: StageRenderer): RendererPerfS
       backend: kind,
       drawCalls: render.drawCalls,
       triangles: render.triangles,
+      lines: render.lines,
+      points: render.points,
       calls: render.calls,
       frameCalls: render.frameCalls,
       programs: memory.programs,
@@ -501,16 +423,17 @@ export function readRendererPerfSnapshot(renderer: StageRenderer): RendererPerfS
       drawingBufferHeight: scratchSize.y,
     };
   }
-  const { render, memory, programs } = renderer.info;
   return {
-    backend: 'webgl',
-    drawCalls: render.calls,
-    triangles: render.triangles,
-    calls: render.calls,
-    frameCalls: render.calls,
-    programs: programs?.length ?? 0,
-    geometries: memory.geometries,
-    textures: memory.textures,
+    backend: 'unknown',
+    drawCalls: 0,
+    triangles: 0,
+    lines: 0,
+    points: 0,
+    calls: 0,
+    frameCalls: 0,
+    programs: 0,
+    geometries: 0,
+    textures: 0,
     renderTargets: 0,
     totalMemoryBytes: 0,
     drawingBufferWidth: scratchSize.x,

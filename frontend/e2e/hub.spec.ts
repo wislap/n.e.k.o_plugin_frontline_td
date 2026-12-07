@@ -804,12 +804,21 @@ test('Level-2 Hub suppresses native contextmenu outside inputs without sticking 
   expect(ctxResult.canvasPrevented).toBe(true);
   expect(ctxResult.hudPrevented).toBe(true);
 
+  // Step up to the War Table edge (z ≈ 1.01) so backward margin inside the 2.15m
+  // interact radius is ~2.49m (~600ms of KeyS hold), preventing 4-worker IPC jitter
+  // during the right-drag combo from coasting out while keeping a stuck KeyS (4.2m/s)
+  // guaranteed to exit within 1s.
+  await page.keyboard.down('KeyW');
+  await page.waitForTimeout(300);
+  await page.keyboard.up('KeyW');
+  await page.waitForTimeout(250);
+
   // 1) Brief KeyS + right-drag camera + clean KeyS release must not stick KeyS:
   //    a stuck KeyS (4.8 m/s backward) would walk out of the 2.15m War Table radius within 1s.
-  await page.keyboard.down('KeyS');
   await page.mouse.move(400, 300);
+  await page.keyboard.down('KeyS');
   await page.mouse.down({ button: 'right' });
-  await page.mouse.move(460, 310, { steps: 3 });
+  await page.mouse.move(460, 310, { steps: 2 });
   await page.mouse.up({ button: 'right' });
   await page.keyboard.up('KeyS');
   await page.waitForTimeout(1_000);

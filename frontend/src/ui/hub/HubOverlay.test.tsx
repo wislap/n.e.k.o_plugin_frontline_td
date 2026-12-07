@@ -3,7 +3,6 @@
 // Foundry, Academy, Contracts), cold-boot LoadingOverlay focus isolation, and locale parity.
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { buildMapPreview } from '../../client/map-preview';
 import { loadContent, localName } from '../../content/index';
 import { loadMetaCatalog } from '../../content/meta';
 import { contentId } from '../../core/index';
@@ -78,7 +77,6 @@ function buildHubProps(): HubOverlayProps & {
       titleKey: scenario.titleKey,
       descKey: scenario.descKey,
       difficulty: scenario.difficulty,
-      preview: buildMapPreview(map, db),
       unlocked: index === 0,
       conquered: false,
       borderBonuses:

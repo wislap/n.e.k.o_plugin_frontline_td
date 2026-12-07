@@ -1,12 +1,5 @@
 .statusPill {
-  padding: 3px 10px;
-  border-radius: var(--radius-fui);
-  border: 1px solid var(--hub-cyan-glow);
-  background: var(--hub-cyan-dim);
-  color: var(--hub-cyan-accent);
-  font-family: var(--font-sans);
-  font-size: var(--hub-text-xs);
-  font-weight: 700;
+  composes: fuiBalancePill fuiToneCyan from './HubShared.module.css';
 }
 
 .builtinCard:focus-visible {
@@ -25,12 +18,7 @@
 }
 
 .sectionHeading {
-  margin: 0;
-  font-family: var(--font-sans);
-  font-size: var(--hub-text-xs);
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  color: var(--hub-cyan-accent);
+  composes: fuiSectionHeading from './HubShared.module.css';
 }
 
 .builtinGrid {
@@ -152,12 +140,8 @@
 }
 
 .errorBar {
+  composes: fuiDangerBar from './HubShared.module.css';
   padding: 8px 10px;
-  border-radius: var(--radius-fui);
-  border: 1px solid var(--semantic-danger-glow);
-  background: var(--semantic-danger-dim);
-  color: var(--semantic-danger-text);
-  font-size: var(--hub-text-xs);
   font-weight: 600;
 }
 

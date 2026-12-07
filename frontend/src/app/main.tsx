@@ -60,15 +60,10 @@ function renderBootFailure(err: unknown): void {
 }
 
 function createMatchInputBridge(): MatchInputBridge {
-  let webglContextLost = false;
   let onRestart: () => void = () => undefined;
   let onCancelPointer: () => void = () => undefined;
   let onCancelDiveAutoResume: () => void = () => undefined;
   return {
-    isWebglContextLost: () => webglContextLost,
-    setWebglContextLost: (lost) => {
-      webglContextLost = lost;
-    },
     setOnRestart: (fn) => {
       onRestart = fn;
     },
@@ -90,11 +85,20 @@ function createMatchInputBridge(): MatchInputBridge {
   };
 }
 
+function canDispatchHubInteract(): boolean {
+  const stage = useHubStageStore.getState();
+  return (
+    stage.screen === 'hub' &&
+    stage.transition.kind === 'idle' &&
+    !useOverlayStore.getState().hasInputBlocker()
+  );
+}
+
 function createHubAwareKeyboardTarget(): Pick<
   HTMLElement,
   'addEventListener' | 'removeEventListener'
 > {
-  const wrapped = new Map<EventListenerOrEventListenerObject, EventListener>();
+  const wrappedByType = new Map<string, Map<EventListenerOrEventListenerObject, EventListener>>();
   return {
     addEventListener(type: string, listener: EventListenerOrEventListenerObject) {
       const fn: EventListener = (event) => {
@@ -106,10 +110,7 @@ function createHubAwareKeyboardTarget(): Pick<
             overlay.stack.length > 0 ||
             stage.activeStation !== null ||
             overlay.hasEscapeInterceptors();
-          const isHubInteract =
-            stage.screen === 'hub' &&
-            stage.transition.kind === 'idle' &&
-            hubIntentForKey(ke) !== null;
+          const isHubInteract = canDispatchHubInteract() && hubIntentForKey(ke) !== null;
           if (!hasEscapeConsumer && !isHubInteract) {
             return;
           }
@@ -123,14 +124,20 @@ function createHubAwareKeyboardTarget(): Pick<
           listener.handleEvent(event);
         }
       };
-      wrapped.set(listener, fn);
+      let byListener = wrappedByType.get(type);
+      if (byListener === undefined) {
+        byListener = new Map();
+        wrappedByType.set(type, byListener);
+      }
+      byListener.set(listener, fn);
       window.addEventListener(type, fn);
     },
     removeEventListener(type: string, listener: EventListenerOrEventListenerObject) {
-      const fn = wrapped.get(listener);
-      if (fn !== undefined) {
+      const byListener = wrappedByType.get(type);
+      const fn = byListener?.get(listener);
+      if (fn !== undefined && byListener !== undefined) {
         window.removeEventListener(type, fn);
-        wrapped.delete(listener);
+        byListener.delete(listener);
       }
     },
   };
@@ -186,7 +193,7 @@ async function boot(): Promise<void> {
   const isMatchEnded = (): boolean =>
     isMatchScreenActive() && isMatchEndedSnapshot(client.snapshots().latest);
 
-  const isInputBlocked = (): boolean => isGameInputBlocked(bridge, client);
+  const isInputBlocked = (): boolean => isGameInputBlocked(client);
 
   const pauseBridge = installOverlayPauseBridge({
     client,
@@ -208,15 +215,10 @@ async function boot(): Promise<void> {
 
   const dispatchKeyIntent = (intent: Intent): void => {
     if (intent.kind === 'hub.interact') {
-      const stage = useHubStageStore.getState();
-      if (
-        stage.screen !== 'hub' ||
-        stage.transition.kind !== 'idle' ||
-        useOverlayStore.getState().hasInputBlocker() ||
-        bridge.isWebglContextLost()
-      ) {
+      if (!canDispatchHubInteract()) {
         return;
       }
+      const stage = useHubStageStore.getState();
       if (stage.activeStation === 'war-table') {
         stage.setActiveStation(null);
       } else if (stage.activeStation === null && stage.nearbyStation !== null) {
@@ -242,18 +244,7 @@ async function boot(): Promise<void> {
     },
     () => useKeybindingStore.getState().resolved,
     isInputBlocked,
-    (ke) => {
-      const stage = useHubStageStore.getState();
-      if (
-        stage.screen !== 'hub' ||
-        stage.transition.kind !== 'idle' ||
-        useOverlayStore.getState().hasInputBlocker() ||
-        bridge.isWebglContextLost()
-      ) {
-        return null;
-      }
-      return hubIntentForKey(ke);
-    },
+    (ke) => (canDispatchHubInteract() ? hubIntentForKey(ke) : null),
   );
   installPanTracking(window, panTracker, isInputBlocked);
 

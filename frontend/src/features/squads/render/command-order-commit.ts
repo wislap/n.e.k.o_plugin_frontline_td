@@ -1,5 +1,5 @@
-// World-anchored committed trajectory caching, prefix consumption, blocker
-// invalidation, and loose-group arrival preservation (ADR 0073).
+// World-anchored committed trajectory caching, monotonic prefix consumption,
+// blocker invalidation, and loose-group arrival preservation (ADR 0073).
 import type { UnitMoveOrderView } from '../../movement/protocol';
 import {
   isExplored,
@@ -11,13 +11,13 @@ import {
 } from '../../pathing/rules/index';
 import { clearanceAnchorCell } from '../../terrain/rules/index';
 import type { PausedUnitCommandPlan } from '../ui/index';
+import { predictCached, splitSegmentsByFog } from './command-order-route';
+import { bakeCorridorPlan } from './command-order-stream';
 import {
   FOG_COLOR,
   MOVE_COLOR,
   bevelSamples,
-  predictCached,
   pushRibbon,
-  splitSegmentsByFog,
   type BakedCorridorPlan,
   type CommandRibbonPolyline,
   type CommandRouteCache,
@@ -25,11 +25,14 @@ import {
   type CommittedRouteEntry,
   type Pt2D,
   type UnitDenseInfo,
-} from './command-order-route';
-import { bakeCorridorPlan } from './command-order-stream';
+} from './command-order-types';
 
 const REPLAN_DEVIATION_DIST_SQ = 4.5 * 4.5;
+const NON_CONSUMED_START_EPS_SQ = 0.25 * 0.25;
+const TARGET_HALF_W_EPS = 0.05;
 const BACK_JITTER_DEADBAND = 1.2;
+const CONSUMED_BACK_WINDOW = 2.5;
+const CONSUMED_FWD_WINDOW = 8.0;
 const LEAD_CONNECT_MAX = 1.35;
 const ARRIVED_SLOT_HOLD_DIST_SQ = 3.0 * 3.0;
 
@@ -69,6 +72,16 @@ export function pruneStaleCommitted(cache: CommandRouteCache): void {
       cache.looseGroups.delete(k);
     }
   }
+}
+
+function inheritedPlanSig(plan: BakedCorridorPlan | null | undefined): string {
+  if (plan === null || plan === undefined || plan.files.length === 0) {
+    return '';
+  }
+  const files = plan.files
+    .map((f) => `${f.lane.toFixed(2)}@${f.opacityScale.toFixed(2)}`)
+    .join(',');
+  return `${plan.clusterHalfW.toFixed(2)}:${files}`;
 }
 
 function refreshSamplesFog(grid: KnownGrid, samples: readonly CorridorSample[]): CorridorSample[] {
@@ -182,8 +195,9 @@ function sliceCommittedLeg(
   consumePrefix: boolean,
 ): ResolvedCommittedLeg | null {
   const samples = entry.route.samples;
+  const first = samples[0];
   const last = samples[samples.length - 1];
-  if (last === undefined) {
+  if (first === undefined || last === undefined) {
     return null;
   }
   const terminalHeading = samples.length >= 2 ? { hx: last.tx, hy: last.ty } : null;
@@ -191,7 +205,8 @@ function sliceCommittedLeg(
   if (samples.length < 2) {
     const dx = curX - last.x;
     const dy = curY - last.y;
-    if (consumePrefix && dx * dx + dy * dy > REPLAN_DEVIATION_DIST_SQ) {
+    const maxDistSq = consumePrefix ? REPLAN_DEVIATION_DIST_SQ : NON_CONSUMED_START_EPS_SQ;
+    if (dx * dx + dy * dy > maxDistSq) {
       return null;
     }
     return {
@@ -205,6 +220,13 @@ function sliceCommittedLeg(
 
   const blockerChanged = entry.verifiedBlockerVersion !== blockerVersion;
   if (!consumePrefix) {
+    // Subsequent legs (li >= 1) anchor strictly to the prior leg's resolved endpoint;
+    // replan whenever the prior leg shifts so trajectories never show floating gaps.
+    const dx0 = curX - first.x;
+    const dy0 = curY - first.y;
+    if (dx0 * dx0 + dy0 * dy0 > NON_CONSUMED_START_EPS_SQ) {
+      return null;
+    }
     if (blockerChanged && !isRemainingRouteWalkable(grid, cls, samples, 0)) {
       return null;
     }
@@ -217,27 +239,36 @@ function sliceCommittedLeg(
     };
   }
 
+  // Search only within a forward-monotonic arc window around lastConsumedArc so
+  // switchbacks / hairpin turns never snap across to the return arm and swallow
+  // untraversed segments.
+  const winStart = Math.max(0, entry.lastConsumedArc - CONSUMED_BACK_WINDOW);
+  const winEnd = Math.min(entry.route.arcLength, entry.lastConsumedArc + CONSUMED_FWD_WINDOW);
   let bestDistSq = Infinity;
-  let bestArc = 0;
+  let bestArc = entry.lastConsumedArc;
   for (let i = 0; i < samples.length - 1; i++) {
     const a = samples[i];
     const b = samples[i + 1];
     if (a === undefined || b === undefined) {
       continue;
     }
+    if (b.arc < winStart || a.arc > winEnd) {
+      continue;
+    }
+    const segSpan = b.arc - a.arc;
+    const tMin = segSpan > 1e-9 ? Math.max(0, (winStart - a.arc) / segSpan) : 0;
+    const tMax = segSpan > 1e-9 ? Math.min(1, (winEnd - a.arc) / segSpan) : 1;
     const abx = b.x - a.x;
     const aby = b.y - a.y;
     const lenSq = abx * abx + aby * aby;
-    const t =
-      lenSq > 1e-9
-        ? Math.max(0, Math.min(1, ((curX - a.x) * abx + (curY - a.y) * aby) / lenSq))
-        : 0;
+    const rawT = lenSq > 1e-9 ? ((curX - a.x) * abx + (curY - a.y) * aby) / lenSq : tMin;
+    const t = Math.max(tMin, Math.min(tMax, rawT));
     const px = a.x + abx * t;
     const py = a.y + aby * t;
     const dSq = (curX - px) * (curX - px) + (curY - py) * (curY - py);
     if (dSq < bestDistSq) {
       bestDistSq = dSq;
-      bestArc = a.arc + (b.arc - a.arc) * t;
+      bestArc = a.arc + segSpan * t;
     }
   }
   if (bestDistSq > REPLAN_DEVIATION_DIST_SQ) {
@@ -341,6 +372,7 @@ export interface ResolveCommittedRouteOptions {
   readonly cls: number;
   readonly targetHalfW: number;
   readonly consumePrefix: boolean;
+  readonly needBaked?: boolean;
   readonly initialUnits?: readonly { readonly x: number; readonly y: number }[];
   readonly inheritedPlan?: BakedCorridorPlan | null;
 }
@@ -360,13 +392,26 @@ export function resolveCommittedRoute(
     cls,
     targetHalfW,
     consumePrefix,
+    needBaked = true,
     initialUnits,
     inheritedPlan,
   } = opts;
+  const nextInhSig = inheritedPlanSig(inheritedPlan);
   const existing = cache.committed.get(key);
-  if (existing !== undefined && existing.goalKey === goalKey && existing.cls === cls) {
+  if (
+    existing !== undefined &&
+    existing.goalKey === goalKey &&
+    existing.cls === cls &&
+    Math.abs(existing.targetHalfW - targetHalfW) <= TARGET_HALF_W_EPS
+  ) {
     if (!existing.route.reachable) {
-      if (existing.verifiedBlockerVersion === cache.blockerVersion) {
+      const firstSample = existing.route.samples[0];
+      const startStable =
+        consumePrefix ||
+        (firstSample !== undefined &&
+          (startX - firstSample.x) ** 2 + (startY - firstSample.y) ** 2 <=
+            NON_CONSUMED_START_EPS_SQ);
+      if (existing.verifiedBlockerVersion === cache.blockerVersion && startStable) {
         existing.lastSeenFrame = cache.frameSeq;
         return {
           predicted: {
@@ -392,13 +437,17 @@ export function resolveCommittedRoute(
       if (sliced !== null) {
         existing.verifiedBlockerVersion = cache.blockerVersion;
         existing.lastSeenFrame = cache.frameSeq;
-        if (existing.baked === null) {
+        // Re-bake when lazily requested or when a prior leg's inherited lane plan changed
+        // (preserving existing baked lanes when leg 1 promotes to leg 0 with inheritedPlan=null).
+        const inheritedChanged = nextInhSig !== '' && existing.bakedInheritedSig !== nextInhSig;
+        if (needBaked && (existing.baked === null || inheritedChanged)) {
           existing.baked = bakeCorridorPlan(
             existing.route.samples,
             targetHalfW,
             initialUnits ?? [],
             inheritedPlan,
           );
+          existing.bakedInheritedSig = existing.baked !== null ? nextInhSig : '';
           return { ...sliced, baked: existing.baked };
         }
         return sliced;
@@ -407,15 +456,17 @@ export function resolveCommittedRoute(
   }
 
   const route = predictCached(cache, grid, startX, startY, goalX, goalY, cls, targetHalfW);
-  const baked = route.reachable
-    ? bakeCorridorPlan(route.samples, targetHalfW, initialUnits ?? [], inheritedPlan)
-    : null;
+  const baked =
+    needBaked && route.reachable
+      ? bakeCorridorPlan(route.samples, targetHalfW, initialUnits ?? [], inheritedPlan)
+      : null;
   cache.committed.set(key, {
     goalKey,
     cls,
     targetHalfW,
     route,
     baked,
+    bakedInheritedSig: baked !== null ? nextInhSig : '',
     verifiedBlockerVersion: cache.blockerVersion,
     lastConsumedArc: 0,
     lastSeenFrame: cache.frameSeq,
@@ -428,22 +479,42 @@ export function resolveCommittedRoute(
   return { predicted: route, arcOffset: 0, consumedArc: 0, terminalHeading, baked };
 }
 
-export function resolveOrderLeg(
-  cache: CommandRouteCache,
-  grid: KnownGrid,
-  goalOcc: Map<string, number>,
-  ownerKeyPrefix: string,
-  startX: number,
-  startY: number,
-  targetX: number,
-  targetY: number,
-  cls: number,
-  targetHalfW: number,
-  isPreview: boolean,
-  consumePrefix: boolean,
-  initialUnits?: readonly { readonly x: number; readonly y: number }[],
-  inheritedPlan?: BakedCorridorPlan | null,
-): ResolvedCommittedLeg {
+export interface ResolveOrderLegOptions {
+  readonly cache: CommandRouteCache;
+  readonly grid: KnownGrid;
+  readonly goalOcc: Map<string, number>;
+  readonly ownerKeyPrefix: string;
+  readonly startX: number;
+  readonly startY: number;
+  readonly targetX: number;
+  readonly targetY: number;
+  readonly cls: number;
+  readonly targetHalfW: number;
+  readonly isPreview: boolean;
+  readonly consumePrefix: boolean;
+  readonly needBaked: boolean;
+  readonly initialUnits?: readonly { readonly x: number; readonly y: number }[];
+  readonly inheritedPlan?: BakedCorridorPlan | null;
+}
+
+export function resolveOrderLeg(opts: ResolveOrderLegOptions): ResolvedCommittedLeg {
+  const {
+    cache,
+    grid,
+    goalOcc,
+    ownerKeyPrefix,
+    startX,
+    startY,
+    targetX,
+    targetY,
+    cls,
+    targetHalfW,
+    isPreview,
+    consumePrefix,
+    needBaked,
+    initialUnits,
+    inheritedPlan,
+  } = opts;
   const gxKey = Math.floor(targetX);
   const gyKey = Math.floor(targetY);
   const baseGoalKey = `${gxKey},${gyKey}|${cls}`;
@@ -461,9 +532,10 @@ export function resolveOrderLeg(
       targetHalfW,
     );
     const last = predicted.samples[predicted.samples.length - 1];
-    const baked = predicted.reachable
-      ? bakeCorridorPlan(predicted.samples, targetHalfW, initialUnits ?? [], inheritedPlan)
-      : null;
+    const baked =
+      needBaked && predicted.reachable
+        ? bakeCorridorPlan(predicted.samples, targetHalfW, initialUnits ?? [], inheritedPlan)
+        : null;
     return {
       predicted,
       arcOffset: 0,
@@ -483,6 +555,7 @@ export function resolveOrderLeg(
     cls,
     targetHalfW,
     consumePrefix,
+    needBaked,
     ...(initialUnits !== undefined ? { initialUnits } : {}),
     ...(inheritedPlan !== undefined ? { inheritedPlan } : {}),
   });
@@ -578,12 +651,13 @@ export function reconcileCommittedLooseGroup(
   unitInfoByHandle: ReadonlyMap<number, UnitDenseInfo>,
   unitOrderByHandle: ReadonlyMap<number, UnitMoveOrderView>,
   pausedUnitMap: ReadonlyMap<number, PausedUnitCommandPlan>,
+  claimedGroupKeys: Set<string>,
 ): ReconciledLooseGroup {
   const clusterSet = new Set(clusterHandles);
   let matched: CommittedLooseGroup | undefined;
   let bestOverlap = 0;
   for (const entry of cache.looseGroups.values()) {
-    if (entry.goalId !== goalId) {
+    if (entry.goalId !== goalId || claimedGroupKeys.has(entry.groupKey)) {
       continue;
     }
     let overlap = 0;
@@ -592,13 +666,20 @@ export function reconcileCommittedLooseGroup(
         overlap += 1;
       }
     }
-    if (overlap > bestOverlap) {
+    if (
+      overlap > bestOverlap ||
+      (overlap > 0 &&
+        overlap === bestOverlap &&
+        matched !== undefined &&
+        entry.lockedSlots.length < matched.lockedSlots.length)
+    ) {
       bestOverlap = overlap;
       matched = entry;
     }
   }
 
   if (matched !== undefined) {
+    claimedGroupKeys.add(matched.groupKey);
     matched.lastSeenFrame = cache.frameSeq;
     const seen = new Set<number>();
     const activeSlots: { handle: number; x: number; y: number }[] = [];
@@ -644,6 +725,23 @@ export function reconcileCommittedLooseGroup(
   }
 
   const sortedHandles = [...clusterHandles].sort((a, b) => a - b);
+  const splitHandleSet = new Set(sortedHandles);
+  // If this cluster split off from an existing sibling group with the same goalId,
+  // detach its handles from sibling lockedSlots so arrived units cannot be double-claimed,
+  // while keeping sibling.lockedGoalX/Y stable to avoid shifting its committed leg key.
+  for (const [k, sibling] of cache.looseGroups) {
+    if (sibling.goalId !== goalId) {
+      continue;
+    }
+    const remaining = sibling.lockedSlots.filter((s) => !splitHandleSet.has(s.handle));
+    if (remaining.length !== sibling.lockedSlots.length && remaining.length > 0) {
+      cache.looseGroups.set(k, {
+        ...sibling,
+        lockedSlots: remaining,
+      });
+    }
+  }
+
   const lockedSlots: { handle: number; x: number; y: number }[] = [];
   let sumX = 0;
   let sumY = 0;
@@ -661,7 +759,16 @@ export function reconcileCommittedLooseGroup(
 
   const baseKey = `lu:g:${goalId}`;
   const minH = sortedHandles[0] ?? 0;
-  const groupKey = !cache.looseGroups.has(baseKey) ? baseKey : `${baseKey}:c${minH}`;
+  let groupKey =
+    !cache.looseGroups.has(baseKey) && !claimedGroupKeys.has(baseKey)
+      ? baseKey
+      : `${baseKey}:c${minH}`;
+  let suffix = 1;
+  while (cache.looseGroups.has(groupKey) || claimedGroupKeys.has(groupKey)) {
+    groupKey = `${baseKey}:c${minH}:${suffix}`;
+    suffix += 1;
+  }
+  claimedGroupKeys.add(groupKey);
   cache.looseGroups.set(groupKey, {
     groupKey,
     goalId,

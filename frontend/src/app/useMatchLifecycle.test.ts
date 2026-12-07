@@ -31,7 +31,7 @@ const { createPanTracker } = await import('../input/pan');
 const { MatchSummaryChannel } = await import('../protocol/index');
 const { pauseSimOnRendererLoss } = await import('../render/GameCanvas');
 const { dispatchStageContextLost } = await import('../render/PersistentStage');
-const { createFreshSlotProfile } = await import('./hub-view-model');
+const { createFreshSlotProfile, isWebglContextLost } = await import('./hub-view-model');
 const {
   applyMatchContextLost,
   completeMatchDeployDive,
@@ -43,27 +43,11 @@ const {
 import type { OverlayPauseBridge } from '../client/overlay-pause';
 import type { SimClient, SnapshotPair } from '../client/sim-client';
 import type { Snapshot } from '../core/index';
-import type { HubSlotState, MatchInputBridge } from './hub-view-model';
+import type { HubSlotState } from './hub-view-model';
 
 const simDb = loadContent();
 const metaCatalog = loadMetaCatalog(simDb);
 const SECTOR_PROTO = contentId('frontline_td:sector_proto_01');
-
-function makeBridge(): MatchInputBridge {
-  let lost = false;
-  return {
-    isWebglContextLost: () => lost,
-    setWebglContextLost: (next) => {
-      lost = next;
-    },
-    setOnRestart: vi.fn(),
-    setOnCancelPointer: vi.fn(),
-    setOnCancelDiveAutoResume: vi.fn(),
-    triggerRestart: vi.fn(),
-    cancelPointer: vi.fn(),
-    cancelDiveAutoResume: vi.fn(),
-  };
-}
 
 function makePauseBridge() {
   const cancelAutoResume = vi.fn<() => void>();
@@ -117,6 +101,7 @@ function makeEndedSnapshot(tick = 0, winner = 1): Snapshot {
 describe('useMatchLifecycle context-lost & match-end invariants', () => {
   beforeEach(() => {
     resetClientState();
+    useOverlayStore.getState().reset();
     useHubStageStore.getState().reset();
     useRuntimeStore.getState().reset();
   });
@@ -127,7 +112,6 @@ describe('useMatchLifecycle context-lost & match-end invariants', () => {
 
   it('freezes worker and never emits setSpeedIndex(1) when context is lost mid-deploy-dive even with stale stats.paused', () => {
     const { client, setSpeedIndex } = makeClient({ running: true });
-    const bridge = makeBridge();
     const { pauseBridge, cancelAutoResume } = makePauseBridge();
     const panTracker = createPanTracker();
     const cancelPointer = vi.fn();
@@ -157,7 +141,6 @@ describe('useMatchLifecycle context-lost & match-end invariants', () => {
       onContextLost: () => {
         callOrder.push('onContextLost');
         applyMatchContextLost({
-          bridge,
           client,
           panTracker,
           pauseBridge,
@@ -172,7 +155,6 @@ describe('useMatchLifecycle context-lost & match-end invariants', () => {
         const shouldResume = pendingDiveAutoResume;
         pendingDiveAutoResume = false;
         const resumed = completeMatchDeployDive({
-          bridge,
           client,
           shouldResume,
           isDocumentHidden: false,
@@ -185,7 +167,7 @@ describe('useMatchLifecycle context-lost & match-end invariants', () => {
     });
 
     expect(callOrder).toEqual(['onContextLost', 'onDeployDiveComplete']);
-    expect(bridge.isWebglContextLost()).toBe(true);
+    expect(isWebglContextLost()).toBe(true);
     expect(cancelPointer).toHaveBeenCalledTimes(1);
     expect(cancelAutoResume).toHaveBeenCalledTimes(1);
     expect(useHubStageStore.getState().screen).toBe('match');
@@ -200,14 +182,12 @@ describe('useMatchLifecycle context-lost & match-end invariants', () => {
   });
 
   it('blocks setSpeedIndex(1) in completeMatchDeployDive when context is lost or auto-resume was cancelled, and resumes normally otherwise', () => {
-    const bridge = makeBridge();
     const { client, setSpeedIndex } = makeClient({ running: true });
 
-    // Case 1: context already lost even if shouldResume flag was true.
-    bridge.setWebglContextLost(true);
+    // Case 1: context already lost via single overlay truth even if shouldResume flag was true.
+    useOverlayStore.getState().openContextLost();
     expect(
       completeMatchDeployDive({
-        bridge,
         client,
         shouldResume: true,
         isDocumentHidden: false,
@@ -216,10 +196,9 @@ describe('useMatchLifecycle context-lost & match-end invariants', () => {
     expect(setSpeedIndex).not.toHaveBeenCalled();
 
     // Case 2: auto-resume cancelled (shouldResume === false).
-    bridge.setWebglContextLost(false);
+    useOverlayStore.getState().closeContextLost();
     expect(
       completeMatchDeployDive({
-        bridge,
         client,
         shouldResume: false,
         isDocumentHidden: false,
@@ -230,7 +209,6 @@ describe('useMatchLifecycle context-lost & match-end invariants', () => {
     // Case 3: healthy landing resumes worker at 1x.
     expect(
       completeMatchDeployDive({
-        bridge,
         client,
         shouldResume: true,
         isDocumentHidden: false,

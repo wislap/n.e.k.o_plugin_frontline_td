@@ -1,10 +1,13 @@
 // Pure tactical & planetary intelligence compiler for the 3D War Table:
 // reads real campaign contracts, scenario garrisons, starter stocks, and map
-// topography so both the 3D Galaxy Orrery and 3D Hologram HUD reflect live game data.
+// topography directly from ContentDb & MetaCatalog (zero hardcoded unit lists
+// or namespace prefixes) so both Galaxy Orrery and Tactical Hologram stay live.
 import type {
   WarTableIntel,
   WarTablePlanetIntel,
   WarTablePoiIntel,
+  WarTableProjectBrief,
+  WarTableSectorBrief,
   WarTableStockItem,
   WarTableTacticalIntel,
   WarTableUnitCount,
@@ -12,8 +15,7 @@ import type {
 import { localName, type ContentDb } from '../content/index';
 import type { MetaCatalog } from '../content/meta';
 import type { ContentId } from '../core/index';
-import type { PlayerProfileV1 } from '../meta/index';
-import type { HubProjectView, HubSectorView } from '../ui/hub/index';
+import { resolveAvailableSectors, resolveBorderBonusesForSector } from '../meta/index';
 
 interface OrbitPreset {
   readonly biome: WarTablePlanetIntel['biome'];
@@ -28,30 +30,23 @@ const PLANET_ORBITS: Readonly<Record<string, OrbitPreset>> = {
   sector_archipelago_04: { biome: 'archipelago', orbitRadius: 0.84, orbitAngleRad: 5.55 },
 };
 
-const UNIT_TITLE_KEYS: Readonly<Record<string, string>> = {
-  crawler: 'unit.crawler',
-  spitter: 'unit.spitter',
-  raider: 'unit.raider',
-  wasp: 'unit.wasp',
-  beetle: 'unit.beetle',
-  robot: 'unit.robot',
-  vanguard_mech: 'unit.vanguard_mech',
-  interceptor_drone: 'unit.interceptor_drone',
-};
+const HEAVY_UNIT_HP_THRESHOLD = 100;
 
-function isAirUnit(unitLocal: string): boolean {
-  return unitLocal === 'wasp' || unitLocal === 'interceptor_drone';
+function isAirUnit(simDb: ContentDb, unitId: ContentId): boolean {
+  return simDb.units.byId(unitId)?.domain === 'air';
 }
 
-function isHeavyUnit(unitLocal: string): boolean {
-  return unitLocal === 'beetle' || unitLocal === 'vanguard_mech';
+function isHeavyUnit(simDb: ContentDb, unitId: ContentId): boolean {
+  const unit = simDb.units.byId(unitId);
+  return unit !== undefined && (unit.armorMilli > 0 || unit.hp >= HEAVY_UNIT_HP_THRESHOLD);
 }
 
-function unitTitleKey(unitLocal: string): string {
-  return UNIT_TITLE_KEYS[unitLocal] ?? unitLocal;
+function unitTitleKey(unitId: ContentId): string {
+  return `unit.${localName(unitId)}`;
 }
 
 function buildScenarioThreatStats(
+  simDb: ContentDb,
   metaCatalog: MetaCatalog,
   scenarioId: ContentId,
 ): {
@@ -69,10 +64,9 @@ function buildScenarioThreatStats(
   let hasAirThreat = false;
   let hasHeavyThreat = false;
   for (const u of enemyFaction?.units ?? []) {
-    const loc = localName(u.unit);
     totalEnemies += u.count;
-    if (isAirUnit(loc)) hasAirThreat = true;
-    if (isHeavyUnit(loc)) hasHeavyThreat = true;
+    if (isAirUnit(simDb, u.unit)) hasAirThreat = true;
+    if (isHeavyUnit(simDb, u.unit)) hasHeavyThreat = true;
   }
   return {
     totalEnemies,
@@ -82,7 +76,7 @@ function buildScenarioThreatStats(
   };
 }
 
-function buildTacticalIntel(
+export function buildWarTableTacticalIntel(
   simDb: ContentDb,
   metaCatalog: MetaCatalog,
   scenarioId: ContentId | null,
@@ -120,42 +114,41 @@ function buildTacticalIntel(
   const allyUnitCount = (playerFaction?.units ?? []).reduce((sum, u) => sum + u.count, 0);
   const allyStock: WarTableStockItem[] = Object.entries(playerFaction?.stock ?? {}).map(
     ([cargoId, amount]) => ({
-      cargoLocal: cargoId.includes(':') ? (cargoId.split(':')[1] ?? cargoId) : cargoId,
+      cargoLocal: localName(cargoId),
       amount,
     }),
   );
 
-  const breakdownMap = new Map<string, number>();
-  const unitsByPoint = new Map<string, Map<string, number>>();
+  const breakdownMap = new Map<ContentId, number>();
+  const unitsByPoint = new Map<string, Map<ContentId, number>>();
   let totalEnemies = 0;
   let hasAirThreat = false;
   let hasHeavyThreat = false;
 
   for (const placement of enemyFaction?.units ?? []) {
-    const loc = localName(placement.unit);
     totalEnemies += placement.count;
-    if (isAirUnit(loc)) hasAirThreat = true;
-    if (isHeavyUnit(loc)) hasHeavyThreat = true;
+    if (isAirUnit(simDb, placement.unit)) hasAirThreat = true;
+    if (isHeavyUnit(simDb, placement.unit)) hasHeavyThreat = true;
 
-    breakdownMap.set(loc, (breakdownMap.get(loc) ?? 0) + placement.count);
+    breakdownMap.set(placement.unit, (breakdownMap.get(placement.unit) ?? 0) + placement.count);
 
     let ptMap = unitsByPoint.get(placement.point);
     if (ptMap === undefined) {
-      ptMap = new Map<string, number>();
+      ptMap = new Map<ContentId, number>();
       unitsByPoint.set(placement.point, ptMap);
     }
-    ptMap.set(loc, (ptMap.get(loc) ?? 0) + placement.count);
+    ptMap.set(placement.unit, (ptMap.get(placement.unit) ?? 0) + placement.count);
   }
 
-  const toUnitArray = (counts: ReadonlyMap<string, number>): WarTableUnitCount[] =>
+  const toUnitArray = (counts: ReadonlyMap<ContentId, number>): WarTableUnitCount[] =>
     Array.from(counts.entries())
-      .map(([loc, count]) => ({
-        unitId: `frontline_td:${loc}` as ContentId,
-        localName: loc,
-        titleKey: unitTitleKey(loc),
+      .map(([unitId, count]) => ({
+        unitId,
+        localName: localName(unitId),
+        titleKey: unitTitleKey(unitId),
         count,
-        isAir: isAirUnit(loc),
-        isHeavy: isHeavyUnit(loc),
+        isAir: isAirUnit(simDb, unitId),
+        isHeavy: isHeavyUnit(simDb, unitId),
       }))
       .sort((a, b) => b.count - a.count);
 
@@ -222,7 +215,7 @@ function buildTacticalIntel(
     gridHeight: height,
     maxElevation,
     waterPct,
-    oreCount: Math.max(1, Math.round(oreCells / 4)),
+    oreCount: oreCells > 0 ? Math.max(1, Math.round(oreCells / 4)) : 0,
     forestCount: Math.max(0, Math.round(forestCells / 6)),
     ruinCount: scenario.neutralRuins?.length ?? 0,
     totalEnemies,
@@ -235,23 +228,51 @@ function buildTacticalIntel(
   };
 }
 
+export interface WarTableIntelInput {
+  readonly activeProjectId: ContentId | null;
+  readonly conqueredSectors: readonly ContentId[];
+  readonly bestTicksByScenario: Readonly<Record<string, number | null>>;
+  readonly selectedScenarioId: ContentId | null;
+  /** Optional pre-memoized tactical payload so non-map updates skip grid scans. */
+  readonly tactical?: WarTableTacticalIntel | null | undefined;
+}
+
 export function buildWarTableIntel(
   simDb: ContentDb,
   metaCatalog: MetaCatalog,
-  profile: PlayerProfileV1,
-  activeProject: HubProjectView | null,
-  sectors: readonly HubSectorView[],
-  selectedScenarioId: ContentId | null,
+  input: WarTableIntelInput,
 ): WarTableIntel {
-  const sectorById = new Map<ContentId, HubSectorView>();
-  for (const s of sectors) {
-    sectorById.set(s.scenarioId, s);
-  }
-
+  const { activeProjectId, conqueredSectors, bestTicksByScenario, selectedScenarioId } = input;
   const activeDef =
-    activeProject !== null ? metaCatalog.projects.byId(activeProject.projectId) : undefined;
+    activeProjectId !== null ? metaCatalog.projects.byId(activeProjectId) : undefined;
+  const available =
+    activeDef !== undefined ? resolveAvailableSectors(activeDef, conqueredSectors) : null;
+  const unlockedSet = new Set<ContentId>(available?.unlocked ?? []);
+  const conqueredSet = new Set<ContentId>(available?.conquered ?? []);
+
+  const activeProject: WarTableProjectBrief | null =
+    activeDef !== undefined && available !== null
+      ? {
+          projectId: activeDef.id,
+          titleKey: activeDef.titleKey,
+          conqueredCount: available.conquered.length,
+          totalSectors: activeDef.sectors.length,
+          kpis: (activeDef.kpis ?? []).map((kpi) => ({
+            id: kpi.id,
+            titleKey: kpi.titleKey,
+            descKey: kpi.descKey,
+            threshold: kpi.threshold,
+            rewardCredits: kpi.rewardCredits,
+            rewardResearch: kpi.rewardResearch,
+            rewardPractice: kpi.rewardPractice,
+          })),
+        }
+      : null;
+
+  const activeSectorIds = new Set<ContentId>();
   const activeNeighborMap = new Map<ContentId, readonly ContentId[]>();
   for (const node of activeDef?.sectors ?? []) {
+    activeSectorIds.add(node.scenarioId);
     activeNeighborMap.set(
       node.scenarioId,
       node.neighbors.map((n) => n.targetScenarioId),
@@ -265,18 +286,17 @@ export function buildWarTableIntel(
       orbitRadius: 0.28 + idx * 0.18,
       orbitAngleRad: idx * 1.45,
     };
-    const activeSector = sectorById.get(scenario.id);
-    const threat = buildScenarioThreatStats(metaCatalog, scenario.id);
-    const record = profile.permanent.records[scenario.id];
+    const threat = buildScenarioThreatStats(simDb, metaCatalog, scenario.id);
+    const bestTicks = bestTicksByScenario[scenario.id] ?? null;
 
     let status: WarTablePlanetIntel['status'] = 'other_contract';
     let contractId: ContentId | null = activeProject?.projectId ?? null;
     let contractTitleKey: string | null = activeProject?.titleKey ?? null;
 
-    if (activeSector !== undefined) {
-      status = activeSector.conquered
+    if (activeSectorIds.has(scenario.id)) {
+      status = conqueredSet.has(scenario.id)
         ? 'conquered'
-        : activeSector.unlocked
+        : unlockedSet.has(scenario.id)
           ? 'available'
           : 'locked';
     } else {
@@ -304,13 +324,37 @@ export function buildWarTableIntel(
       hasAirThreat: threat.hasAirThreat,
       hasHeavyThreat: threat.hasHeavyThreat,
       ruinCount: threat.ruinCount,
-      bestTicks: record?.bestTicks ?? null,
+      bestTicks,
     };
   });
 
-  const tacticalScenarioId = selectedScenarioId ?? sectors[0]?.scenarioId ?? null;
-  const tactical = buildTacticalIntel(simDb, metaCatalog, tacticalScenarioId);
-  const selectedSector =
-    sectors.find((s) => s.scenarioId === selectedScenarioId) ?? sectors[0] ?? null;
+  const firstActiveSectorId = activeDef?.sectors[0]?.scenarioId ?? null;
+  const resolvedSelectedSectorId =
+    selectedScenarioId !== null && activeSectorIds.has(selectedScenarioId)
+      ? selectedScenarioId
+      : firstActiveSectorId;
+
+  const tacticalScenarioId = selectedScenarioId ?? firstActiveSectorId;
+  const tactical =
+    input.tactical !== undefined
+      ? input.tactical
+      : buildWarTableTacticalIntel(simDb, metaCatalog, tacticalScenarioId);
+
+  let selectedSector: WarTableSectorBrief | null = null;
+  if (activeDef !== undefined && resolvedSelectedSectorId !== null) {
+    const bonusIds = resolveBorderBonusesForSector(
+      activeDef,
+      resolvedSelectedSectorId,
+      conqueredSectors,
+    );
+    selectedSector = {
+      scenarioId: resolvedSelectedSectorId,
+      borderBonuses: bonusIds.flatMap((id) => {
+        const pack = metaCatalog.modifierPacks.byId(id);
+        return pack !== undefined ? [{ id: pack.id, titleKey: pack.titleKey }] : [];
+      }),
+    };
+  }
+
   return { planets, tactical, activeProject, selectedSector };
 }

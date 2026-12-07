@@ -82,13 +82,9 @@
 }
 
 .slotCard {
-  display: flex;
-  flex-direction: column;
+  composes: fuiInsetCard from './HubShared.module.css';
   gap: var(--space-2);
   padding: 12px 14px;
-  border-radius: var(--radius-fui);
-  border: 1px solid var(--hub-hud-border);
-  background: var(--hub-fui-inset);
 }
 
 .slotCardActive {
@@ -127,11 +123,9 @@
 
 .corruptedTag,
 .readonlyTag {
+  composes: fuiToneDanger from './HubShared.module.css';
   padding: 2px 7px;
   border-radius: var(--radius-fui);
-  background: var(--semantic-danger-dim);
-  border: 1px solid var(--semantic-danger-glow);
-  color: var(--semantic-danger-text);
   font-size: var(--hub-text-xs);
   font-weight: 700;
 }
@@ -141,11 +135,10 @@
 }
 
 .activeTag {
+  composes: fuiToneCyan from './HubShared.module.css';
   padding: 2px 8px;
   border-radius: var(--radius-fui);
-  background: var(--hub-cyan-dim);
-  border: 1px solid var(--hub-cyan-accent);
-  color: var(--hub-cyan-accent);
+  border-color: var(--hub-cyan-accent);
   font-size: var(--hub-text-xs);
   font-weight: 700;
 }
@@ -165,28 +158,21 @@
 }
 
 .inlineConfirm {
+  composes: fuiDangerBar from './HubShared.module.css';
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-2);
-  padding: 9px 11px;
-  border-radius: var(--radius-fui);
-  border: 1px solid var(--semantic-danger-glow);
-  background: var(--semantic-danger-dim);
   font-size: var(--hub-text-sm);
-  color: var(--semantic-danger-text);
 }
 
 .storageErrorAlert {
+  composes: fuiDangerBar from './HubShared.module.css';
   margin: 12px 20px 0;
   padding: 9px 12px;
-  border-radius: var(--radius-fui);
-  border: 1px solid var(--semantic-danger-glow);
-  background: var(--semantic-danger-dim);
   font-size: var(--hub-text-sm);
   font-weight: 600;
-  color: var(--semantic-danger-text);
 }
 
 .inlineBtns {

@@ -4,6 +4,7 @@
 // TerrainMesh, and ThemeBackground synchronized without import cycles.
 
 export const DIVE_MIDPOINT_RATIO = 0.5;
+export const EXIT_RISE_MIDPOINT = 0.45;
 export const HANDOFF_DIST_SCALE = 1.48;
 export const HANDOFF_PITCH_ADD_DEG = 9;
 const DIORAMA_MAX_RADIUS = 0.9;
@@ -14,6 +15,14 @@ const DIVE_MIDPOINT_HOLD_EPSILON = 0.001;
 const DIVE_COMPILE_SAFETY_CAP_MS = 2500;
 const FAST_TRANSITION_THRESHOLD_MS = 250;
 const MAX_DIVE_STEP_SEC = 0.05;
+
+export type StageCameraOwner = 'hub' | 'battle';
+
+// Single per-frame camera ownership & exit-rise progress written once by
+// StageTransitionDirector (-510) and consumed by CameraRig (-500) and
+// HubAvatarRig (-490) so neither camera rig re-runs independent midpoint checks.
+export const stageCameraOwnerState: { owner: StageCameraOwner } = { owner: 'hub' };
+export const stageExitRiseState = { progress: 0 };
 
 export const stageMaterializeState = { value: 1 };
 

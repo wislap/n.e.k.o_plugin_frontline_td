@@ -9,7 +9,7 @@ import {
   MOVE_COLOR,
   PREVIEW_COLOR,
   type CommandRibbonPolyline,
-} from './command-order-route';
+} from './command-order-types';
 import {
   bakeCorridorPlan,
   emitBakedCorridorRails,

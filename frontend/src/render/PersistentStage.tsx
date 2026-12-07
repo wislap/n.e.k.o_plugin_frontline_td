@@ -10,6 +10,7 @@ import { WebGPURenderer } from 'three/webgpu';
 import { isCaptureMode } from '../client/capture-mode';
 import type { CanvasIntentHandlerDef } from '../client/canvas-input';
 import { useHubStageStore } from '../client/hub-stage-store';
+import { useOverlayStore } from '../client/overlay-store';
 import { areBootAssetsReady, usePreloadStore } from '../client/preload-store';
 import type { SimClient } from '../client/sim-client';
 import { useUiStore } from '../client/ui-store';
@@ -18,8 +19,10 @@ import type { Snapshot } from '../core/index';
 import type { Intent } from '../input/intents';
 import { isTextEntryTarget, type PanTracker } from '../input/pan';
 import { disposeBattlePrewarmTargetScene } from './battle-prewarm';
-import { writeCameraTransitionState } from './camera-transition';
+import { activateCameraTransitionRenderer, writeCameraTransitionState } from './camera-transition';
 import {
+  FRAME_PRIORITY,
+  activateStageRenderer,
   activeSceneCameraRef,
   getSceneCameras,
   hasActivePostPipeline,
@@ -56,11 +59,28 @@ import {
 } from './stage-transition-state';
 import { setFlashElementOpacity, StageTransitionDirector } from './StageTransitionDirector';
 import { disposeBattleSkyEnvTexture, getBattleSkyEnvTexture } from './theme/battle-env';
-import { isSoftwareRenderer, PostEffects, VISUAL } from './theme/index';
+import {
+  HUB_SPACE_BG_HEX,
+  PostEffects,
+  VISUAL,
+  applyStageToneMapping,
+  isSoftwareRenderer,
+} from './theme/index';
+import { useGpuResource } from './use-gpu-resource';
 
-const HUB_SPACE_BG_HEX = '#04070d';
 const HUB_SPACE_FOG_HEX = '#070c16';
 const HUB_SPACE_FOG_DENSITY = 0.011;
+
+interface FoundryShowcaseDescriptor {
+  readonly id: string;
+  readonly unlocked: boolean;
+  readonly silhouette: string;
+}
+
+export interface ShowcaseGeometryBundle {
+  readonly geometries: Readonly<Record<string, THREE.BufferGeometry>>;
+  dispose(): void;
+}
 
 interface PersistentStageMatchProps {
   readonly matchKey: number;
@@ -82,7 +102,8 @@ export interface PersistentStageProps {
   readonly onSoftwareRendererDetected?: ((software: boolean) => void) | undefined;
   readonly activeMatch: PersistentStageMatchProps | null;
   readonly terrainData: HubTerrainData | null;
-  readonly foundryShowcase: readonly FoundryShowcaseItem[];
+  readonly foundryShowcase: readonly FoundryShowcaseDescriptor[];
+  readonly createShowcaseGeometries: (bevel: number) => ShowcaseGeometryBundle;
   readonly equippedCorpsCounts: EquippedCorpsCounts;
   readonly doctrinesEquippedCount: number;
   readonly unreadMailCount: number;
@@ -93,19 +114,6 @@ export interface PersistentStageProps {
 function shouldForceWebGL(): boolean {
   if (typeof window === 'undefined') return false;
   return new URLSearchParams(window.location.search).get('renderer') === 'webgl';
-}
-
-const HUB_TONE_EXPOSURE = 1.12;
-
-function applyStageToneMapping(gl: StageRenderer, hubActive = true): void {
-  const targetToneMapping = hubActive ? THREE.AgXToneMapping : THREE.NeutralToneMapping;
-  const targetExposure = hubActive ? HUB_TONE_EXPOSURE : VISUAL.post.exposure;
-  if (gl.toneMapping !== targetToneMapping) {
-    gl.toneMapping = targetToneMapping;
-  }
-  if (Math.abs(gl.toneMappingExposure - targetExposure) > 1e-4) {
-    gl.toneMappingExposure = targetExposure;
-  }
 }
 
 async function createStageRenderer(
@@ -123,8 +131,27 @@ async function createStageRenderer(
   if (summary !== undefined) {
     registerWebGPUAdapterInfo(renderer, summary);
   }
+  activateStageRenderer(renderer);
+  activateCameraTransitionRenderer(renderer);
   applyStageToneMapping(renderer, true);
   return renderer;
+}
+
+/**
+ * Owns per-renderer WeakMap activation and GPU resource disposal when a
+ * `<Canvas>` mounts/unmounts (separated from tone-mapping sync).
+ */
+function StageRendererResourcesSync() {
+  const gl = useThree((s) => s.gl);
+  useLayoutEffect(() => {
+    activateStageRenderer(gl);
+    activateCameraTransitionRenderer(gl);
+    return () => {
+      disposeBattleSkyEnvTexture(gl);
+      disposeBattlePrewarmTargetScene(gl);
+    };
+  }, [gl]);
+  return null;
 }
 
 function StageToneMappingSync({ hubActive }: { readonly hubActive: boolean }) {
@@ -135,19 +162,29 @@ function StageToneMappingSync({ hubActive }: { readonly hubActive: boolean }) {
   }, [hubActive]);
   useEffect(() => {
     applyStageToneMapping(gl, hubActiveRef.current);
-    return () => {
-      disposeBattleSkyEnvTexture(gl);
-      disposeBattlePrewarmTargetScene(gl);
-    };
   }, [gl]);
   // Only apply default stage tone mapping when PostEffects is inactive (e.g.
   // software rasterizer direct rendering) so we never fight PostEffects' own
   // priority-1 exposure/tone-mapping controls.
   useFrame(() => {
-    if (!hasActivePostPipeline()) {
+    if (!hasActivePostPipeline(gl)) {
       applyStageToneMapping(gl, hubActiveRef.current);
     }
   });
+  return null;
+}
+
+/**
+ * Dedicated direct-render fallback mounted only when PerfProbe disables R3F's
+ * built-in render (positive priority) on a software renderer without PostEffects,
+ * keeping PerfProbe strictly telemetry-only.
+ */
+function SoftwareDirectRender() {
+  useFrame((state) => {
+    if (!hasActivePostPipeline(state.gl)) {
+      state.gl.render(state.scene, activeSceneCameraRef.current ?? state.camera);
+    }
+  }, FRAME_PRIORITY.POST_RENDER);
   return null;
 }
 
@@ -160,13 +197,12 @@ function applyHubRendererState(
   const restoreShadowMap = applyStageShadowMap(gl, {
     enabled: !software,
     type: THREE.PCFShadowMap,
-    autoUpdate: !software,
   });
   const prevFog = scene.fog;
   const prevBackground = scene.background;
   scene.fog = hubFog;
   scene.background = new THREE.Color(HUB_SPACE_BG_HEX);
-  writeCameraTransitionState(0, 0, 46, 0);
+  writeCameraTransitionState(0, 0, 46, 0, gl);
   return () => {
     restoreShadowMap();
     scene.fog = prevFog;
@@ -247,11 +283,15 @@ function applyHubEnvironment(scene: THREE.Scene, envTexture: THREE.Texture | nul
   };
 }
 
-function syncHubFogAndTransition(scene: THREE.Scene, hubFog: THREE.FogExp2): void {
+function syncHubFogAndTransition(
+  gl: StageRenderer,
+  scene: THREE.Scene,
+  hubFog: THREE.FogExp2,
+): void {
   if (scene.fog !== hubFog) {
     scene.fog = hubFog;
   }
-  writeCameraTransitionState(0, 0, 46, 0);
+  writeCameraTransitionState(0, 0, 46, 0, gl);
 }
 
 function HubSceneSetup({ active }: { readonly active: boolean }) {
@@ -281,7 +321,7 @@ function HubSceneSetup({ active }: { readonly active: boolean }) {
 
   useFrame(() => {
     if (active) {
-      syncHubFogAndTransition(scene, hubFog);
+      syncHubFogAndTransition(gl, scene, hubFog);
     }
   });
 
@@ -408,8 +448,8 @@ export function dispatchStageContextLost({
   readonly onExitRiseComplete: () => void;
 }): void {
   // Notify lifecycle context-loss BEFORE settling any in-flight transition so
-  // bridge.isWebglContextLost(), pendingDiveAutoResume, and the 'context-lost'
-  // overlay lock are all armed before onDeployDiveComplete() checks them.
+  // pendingDiveAutoResume and the 'context-lost' overlay lock are armed before
+  // onDeployDiveComplete() checks them.
   onContextLost?.();
   if (transitionKind === 'deploy-dive') {
     onDeployDiveComplete();
@@ -433,6 +473,7 @@ export function PersistentStage({
   activeMatch,
   terrainData,
   foundryShowcase,
+  createShowcaseGeometries,
   equippedCorpsCounts,
   doctrinesEquippedCount,
   unreadMailCount,
@@ -443,8 +484,13 @@ export function PersistentStage({
   const [docHidden, setDocHidden] = useState(() =>
     typeof document !== 'undefined' ? document.hidden : false,
   );
-  const [contextLost, setContextLost] = useState(false);
-  const contextLostRef = useRef(false);
+  // Single source of truth for GPU context-loss state: backed by useOverlayStore
+  // 'context-lost' so PersistentStage, useMatchLifecycle, and input gates never diverge.
+  const contextLost = useOverlayStore((s) => s.stack.some((entry) => entry.id === 'context-lost'));
+  const contextLostRef = useRef(contextLost);
+  useLayoutEffect(() => {
+    contextLostRef.current = contextLost;
+  }, [contextLost]);
   const [canvasKey, setCanvasKey] = useState(0);
   const [softwareGl, setSoftwareGl] = useState(false);
   const [diveMidpointStartedAtMs, setDiveMidpointStartedAtMs] = useState<number | null>(null);
@@ -456,6 +502,21 @@ export function PersistentStage({
   const transitionKind = transition.kind;
   const activeStation = useHubStageStore((s) => s.activeStation);
   const nearbyStation = useHubStageStore((s) => s.nearbyStation);
+
+  // Own Foundry showcase Three.js BufferGeometry lifecycle inside render/ (#16-B2).
+  const showcaseBundle = useMemo(
+    () => createShowcaseGeometries(VISUAL.geometry.bevel),
+    [createShowcaseGeometries],
+  );
+  useGpuResource(showcaseBundle);
+  const resolvedFoundryShowcase = useMemo((): readonly FoundryShowcaseItem[] => {
+    const fallbackGeo =
+      showcaseBundle.geometries['block'] ?? Object.values(showcaseBundle.geometries)[0];
+    return foundryShowcase.flatMap((item) => {
+      const geometry = showcaseBundle.geometries[item.silhouette] ?? fallbackGeo;
+      return geometry !== undefined ? [{ id: item.id, unlocked: item.unlocked, geometry }] : [];
+    });
+  }, [foundryShowcase, showcaseBundle]);
 
   useEffect(() => {
     const onVisibilityChange = (): void => {
@@ -481,7 +542,7 @@ export function PersistentStage({
 
   const handleContextLost = useCallback((): void => {
     contextLostRef.current = true;
-    setContextLost(true);
+    useOverlayStore.getState().openContextLost();
     usePreloadStore.getState().dismiss();
     // Settle any in-flight deploy-dive / exit-rise immediately so remounting
     // <Canvas> never resumes mid-transition with HubAvatarRig & CameraRig
@@ -503,9 +564,9 @@ export function PersistentStage({
 
   const handleContextRestored = useCallback((): void => {
     contextLostRef.current = false;
-    setContextLost(false);
+    useOverlayStore.getState().closeContextLost();
     // Clear stale camera/pipeline/compile refs from the lost renderer before
-    // remounting <Canvas>.
+    // remounting <Canvas> (WeakMap slots auto-isolate on the new renderer).
     activeSceneCameraRef.current = null;
     setRenderPipeline(null);
     invalidateStageBattleCompiled();
@@ -556,6 +617,8 @@ export function PersistentStage({
         frameloop={frameloop}
         style={{ background: HUB_SPACE_BG_HEX }}
         onCreated={({ gl }) => {
+          activateStageRenderer(gl);
+          activateCameraTransitionRenderer(gl);
           applyStageToneMapping(gl);
           const sw = !isCaptureMode() && isSoftwareRenderer(gl);
           setSoftwareGl(sw);
@@ -564,6 +627,7 @@ export function PersistentStage({
         }}
         {...(effectiveDpr !== undefined ? { dpr: effectiveDpr } : {})}
       >
+        <StageRendererResourcesSync />
         <StageToneMappingSync hubActive={hubVisible} />
         <ContextLossBridge
           client={client}
@@ -584,11 +648,12 @@ export function PersistentStage({
           onExitRiseComplete={onExitRiseComplete}
         />
         {perfProbe && <PerfProbe />}
+        {perfProbe && softwareGl && !isCaptureMode() && <SoftwareDirectRender />}
         <group visible={hubVisible}>
           <HubCommandRoom
             active={hubVisible}
             terrainData={terrainData}
-            foundryShowcase={foundryShowcase}
+            foundryShowcase={resolvedFoundryShowcase}
             equippedCorpsCounts={equippedCorpsCounts}
             doctrinesEquippedCount={doctrinesEquippedCount}
             unreadMailCount={unreadMailCount}

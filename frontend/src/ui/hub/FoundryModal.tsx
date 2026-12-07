@@ -13,9 +13,6 @@ export interface FoundryModalProps {
   readonly readOnly: boolean;
   readonly onUnlockNode: (nodeId: ContentId) => void;
   readonly onClose: () => void;
-  readonly zIndex?: number | undefined;
-  readonly isTopMost?: boolean | undefined;
-  readonly inert?: boolean | undefined;
 }
 
 const BRANCH_ORDER: readonly FoundryBranch[] = ['air_defense', 'fire_support', 'heavy_recon'];
@@ -28,9 +25,6 @@ export function FoundryModal({
   readOnly,
   onUnlockNode,
   onClose,
-  zIndex,
-  isTopMost,
-  inert,
 }: FoundryModalProps) {
   const { t } = useTranslation();
 
@@ -56,9 +50,6 @@ export function FoundryModal({
       closeLabel={t('hub.foundry.close')}
       closeTestId={CLOSE_BTN_TEST_ID}
       onClose={onClose}
-      zIndex={zIndex}
-      isTopMost={isTopMost}
-      inert={inert}
     >
       <div className={hubModalShellStyles['body']}>
         <p className={hubModalShellStyles['subtitle']}>{t('hub.foundry.subtitle')}</p>

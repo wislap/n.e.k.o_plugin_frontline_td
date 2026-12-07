@@ -73,18 +73,23 @@ function toolTransientClear(): {
 
 export const useInteractionStore = create<InteractionState>((set) => {
   let confirmTimer: ReturnType<typeof setTimeout> | null = null;
+  let selectionUnsub: (() => void) | null = null;
 
-  function clearConfirmTimer(): void {
+  function clearConfirmGuards(): void {
     if (confirmTimer !== null) {
       clearTimeout(confirmTimer);
       confirmTimer = null;
+    }
+    if (selectionUnsub !== null) {
+      selectionUnsub();
+      selectionUnsub = null;
     }
   }
 
   return {
     ...INITIAL_STATE,
     setMode: (mode) => {
-      clearConfirmTimer();
+      clearConfirmGuards();
       set({
         mode,
         tool: { kind: 'none' },
@@ -92,7 +97,7 @@ export const useInteractionStore = create<InteractionState>((set) => {
       });
     },
     enterPlace: (structureKindId) => {
-      clearConfirmTimer();
+      clearConfirmGuards();
       set((s) => ({
         mode: 'build',
         tool: { kind: 'place', structureKindId },
@@ -102,7 +107,7 @@ export const useInteractionStore = create<InteractionState>((set) => {
       }));
     },
     enterDemolish: () => {
-      clearConfirmTimer();
+      clearConfirmGuards();
       set({
         mode: 'build',
         tool: { kind: 'demolish' },
@@ -110,7 +115,7 @@ export const useInteractionStore = create<InteractionState>((set) => {
       });
     },
     enterRoad: () => {
-      clearConfirmTimer();
+      clearConfirmGuards();
       set({
         mode: 'logistics',
         tool: { kind: 'road' },
@@ -118,14 +123,14 @@ export const useInteractionStore = create<InteractionState>((set) => {
       });
     },
     exitTool: () => {
-      clearConfirmTimer();
+      clearConfirmGuards();
       set({
         tool: { kind: 'none' },
         ...toolTransientClear(),
       });
     },
     armDemolishConfirm: (targets, now) => {
-      clearConfirmTimer();
+      clearConfirmGuards();
       const normalized = [...new Set(targets)].sort((a, b) => a - b);
       const expiresAt = now + DEMOLISH_CONFIRM_MS;
       set({
@@ -135,13 +140,20 @@ export const useInteractionStore = create<InteractionState>((set) => {
           expiresAt,
         },
       });
+      // Subscribe on demand only while demolish confirmation is armed (no import-time side effect).
+      selectionUnsub = useSelectionStore.subscribe((state, prev) => {
+        if (state.selected !== prev.selected) {
+          clearConfirmGuards();
+          set((s) => (s.demolishConfirm !== null ? { demolishConfirm: null } : s));
+        }
+      });
       confirmTimer = setTimeout(() => {
-        confirmTimer = null;
+        clearConfirmGuards();
         set((s) => (s.demolishConfirm?.expiresAt === expiresAt ? { demolishConfirm: null } : s));
       }, DEMOLISH_CONFIRM_MS);
     },
     clearDemolishConfirm: () => {
-      clearConfirmTimer();
+      clearConfirmGuards();
       set({ demolishConfirm: null });
     },
     setGhost: (ghost) => {
@@ -151,17 +163,11 @@ export const useInteractionStore = create<InteractionState>((set) => {
       set({ demolishHover });
     },
     reset: () => {
-      clearConfirmTimer();
+      clearConfirmGuards();
       // Fresh tool object so tool-change subscribers (the logistics
       // road-tool store, ADR 0062) see the reset even when the tool was
       // already 'none'.
       set({ ...INITIAL_STATE, tool: { kind: 'none' } });
     },
   };
-});
-
-useSelectionStore.subscribe((state, prev) => {
-  if (state.selected !== prev.selected && useInteractionStore.getState().demolishConfirm !== null) {
-    useInteractionStore.getState().clearDemolishConfirm();
-  }
 });

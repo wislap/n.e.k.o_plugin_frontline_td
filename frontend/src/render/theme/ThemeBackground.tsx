@@ -21,12 +21,12 @@ import { cameraTransitionState } from '../camera-transition';
 import { stageMaterializeState } from '../stage-transition-state';
 import type { SceneLayerProps } from '../scene';
 import { useGpuResource } from '../use-gpu-resource';
+import { HUB_SPACE_BG_HEX } from './stage-tone';
 import { VISUAL } from './visual';
 import type { RenderVisual } from './visual';
 
 export const DOME_RADIUS = 380;
 export const TACTICAL_BG = '#0c0f11';
-const HOLO_BG_HEX = '#04070d';
 
 interface TransitionUniforms {
   readonly uInfo2D: UniformNode<'float', number>;
@@ -50,7 +50,7 @@ function buildDomeMaterial(theme: RenderVisual): DomeMaterial {
   const uHorizon = uniform(new THREE.Color(bg.horizon));
   const uBottom = uniform(new THREE.Color(bg.bottom));
   const uTacticalBg = uniform(new THREE.Color(TACTICAL_BG));
-  const uHoloBg = uniform(new THREE.Color(HOLO_BG_HEX));
+  const uHoloBg = uniform(new THREE.Color(HUB_SPACE_BG_HEX));
   const uInfo2D = uniform(0);
   const uMaterialize = uniform(1);
 
@@ -87,7 +87,7 @@ function buildPlatformMaterial(
   const uMapSize = uniform(new THREE.Vector2(mapWidth, mapHeight));
   const uSkirtCells = uniform(theme.terrain.skirtCells);
   const uTacticalBg = uniform(new THREE.Color(TACTICAL_BG));
-  const uHoloBg = uniform(new THREE.Color(HOLO_BG_HEX));
+  const uHoloBg = uniform(new THREE.Color(HUB_SPACE_BG_HEX));
   const uInfo2D = uniform(0);
   const uMaterialize = uniform(1);
 

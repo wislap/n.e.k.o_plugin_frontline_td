@@ -10,7 +10,12 @@ import { useBoxStore } from './box-store';
 import { cursorState } from './cursor';
 import { useInspectorStore } from './inspector-store';
 import { installOverlayPauseBridge } from './overlay-pause';
-import { isOverlayTopMost, overlayZIndex, useOverlayStore } from './overlay-store';
+import {
+  isOverlayTopMost,
+  overlayZIndex,
+  resolveOverlayLayer,
+  useOverlayStore,
+} from './overlay-store';
 import { useRuntimeStore } from './runtime-store';
 import { resetClientState } from './session';
 import type { SimClient } from './sim-client';
@@ -50,6 +55,7 @@ function makeFakeClient(): SimClient & { speeds: number[]; toggles: number } {
 
 describe('overlayStore', () => {
   beforeEach(() => {
+    useOverlayStore.getState().reset({ clearInterceptors: true });
     resetClientState();
   });
 
@@ -279,10 +285,139 @@ describe('overlayStore', () => {
     unsub2();
     expect(store.hasEscapeInterceptors()).toBe(false);
 
+    // Default reset() preserves still-mounted base-surface (null) and global (undefined)
+    // interceptors to keep React useEffect cleanup symmetry, while pruning interceptors
+    // owned by closed overlay stack entries.
+    const unsubBase = store.registerEscapeInterceptor(() => true, null);
+    store.openPause();
+    store.registerEscapeInterceptor(() => true, 'pause');
+    expect(store.hasEscapeInterceptors()).toBe(true);
+
+    store.reset();
+    expect(useOverlayStore.getState().stack).toEqual([]);
+    // Base-surface interceptor is still active on the empty stack; pause-owned one was pruned.
+    expect(store.hasEscapeInterceptors()).toBe(true);
+    unsubBase();
+    expect(store.hasEscapeInterceptors()).toBe(false);
+
+    // Explicit clearInterceptors wipes any remaining entries for hard test teardown.
     store.registerEscapeInterceptor(() => true);
     expect(store.hasEscapeInterceptors()).toBe(true);
-    store.reset();
+    store.reset({ clearInterceptors: true });
     expect(store.hasEscapeInterceptors()).toBe(false);
+  });
+
+  it('scopes Escape interceptors strictly to ownerOverlayId (null = base surface, id = top-most overlay)', () => {
+    const store = useOverlayStore.getState();
+    const baseHandler = vi.fn(() => true);
+    const contractsHandler = vi.fn(() => true);
+    const pauseHandler = vi.fn(() => true);
+    const settingsHandler = vi.fn(() => true);
+
+    const unsubBase = store.registerEscapeInterceptor(baseHandler, null);
+    const unsubContracts = store.registerEscapeInterceptor(contractsHandler, 'hub-contracts');
+    const unsubPause = store.registerEscapeInterceptor(pauseHandler, 'pause');
+    const unsubSettings = store.registerEscapeInterceptor(settingsHandler, 'settings');
+
+    try {
+      // Empty stack: only null-owned (base surface) interceptor is active.
+      expect(store.hasEscapeInterceptors()).toBe(true);
+      expect(store.consumeEscape()).toBe(true);
+      expect(baseHandler).toHaveBeenCalledTimes(1);
+      expect(contractsHandler).not.toHaveBeenCalled();
+
+      // Open hub-contracts above inert base surface: base handler must NOT hijack Esc!
+      store.openHubOverlay('hub-contracts');
+      expect(store.consumeEscape()).toBe(true);
+      expect(baseHandler).toHaveBeenCalledTimes(1);
+      expect(contractsHandler).toHaveBeenCalledTimes(1);
+
+      // Push standalone settings above hub-contracts: only 'settings' interceptor may run.
+      store.openSettings('controls', { standalone: true });
+      expect(store.consumeEscape()).toBe(true);
+      expect(settingsHandler).toHaveBeenCalledTimes(1);
+      expect(contractsHandler).toHaveBeenCalledTimes(1);
+      expect(pauseHandler).not.toHaveBeenCalled();
+
+      // Unsubscribe settings interceptor -> Esc pops settings, revealing hub-contracts.
+      unsubSettings();
+      expect(store.consumeEscape()).toBe(true);
+      expect(useOverlayStore.getState().topOverlay()?.id).toBe('hub-contracts');
+
+      // With hub-contracts back on top and its interceptor removed, Esc pops hub-contracts.
+      unsubContracts();
+      expect(store.consumeEscape()).toBe(true);
+      expect(useOverlayStore.getState().stack).toEqual([]);
+
+      // Base surface is active again: Esc reaches baseHandler once more.
+      expect(store.consumeEscape()).toBe(true);
+      expect(baseHandler).toHaveBeenCalledTimes(2);
+
+      // Match pause with context-lost stacked above: pause interceptor must NOT run.
+      store.openPause();
+      store.openContextLost();
+      expect(store.hasEscapeInterceptors()).toBe(false);
+      expect(store.consumeEscape()).toBe(true);
+      expect(pauseHandler).not.toHaveBeenCalled();
+      store.closeContextLost();
+      expect(store.consumeEscape()).toBe(true);
+      expect(pauseHandler).toHaveBeenCalledTimes(1);
+    } finally {
+      unsubBase();
+      unsubContracts();
+      unsubPause();
+      unsubSettings();
+    }
+  });
+
+  it('derives single-source overlay layer state and isolates match reset from App/Hub overlays', () => {
+    const store = useOverlayStore.getState();
+    expect(resolveOverlayLayer([], 'hub-contracts')).toEqual({
+      open: false,
+      zIndex: 1000,
+      isTopMost: true,
+      inert: false,
+    });
+
+    store.openHubOverlay('hub-save-manager');
+    store.openHubOverlay('hub-contracts');
+    const stack = useOverlayStore.getState().stack;
+    expect(resolveOverlayLayer(stack, 'hub-save-manager')).toEqual({
+      open: true,
+      zIndex: 1000,
+      isTopMost: false,
+      inert: true,
+    });
+    expect(resolveOverlayLayer(stack, 'hub-contracts')).toEqual({
+      open: true,
+      zIndex: 1010,
+      isTopMost: true,
+      inert: false,
+    });
+
+    // resetMatchOverlays closes only match overlays ('pause', 'settings', 'end-screen')
+    // while preserving Hub overlays, App 'context-lost', activeTab, and mounted interceptors.
+    const hubHandler = vi.fn(() => true);
+    const unsubHub = store.registerEscapeInterceptor(hubHandler, 'hub-contracts');
+    store.openPause();
+    store.openSettings('controls');
+    store.setWillResumeOnClose(true);
+    store.openEndScreen();
+    store.openContextLost();
+
+    store.resetMatchOverlays();
+    expect(useOverlayStore.getState().stack.map((e) => e.id)).toEqual([
+      'hub-save-manager',
+      'hub-contracts',
+      'context-lost',
+    ]);
+    expect(useOverlayStore.getState().willResumeOnClose).toBe(false);
+    expect(useOverlayStore.getState().activeTab).toBe('controls');
+
+    store.closeContextLost();
+    expect(store.consumeEscape()).toBe(true);
+    expect(hubHandler).toHaveBeenCalledTimes(1);
+    unsubHub();
   });
 });
 
@@ -290,6 +425,7 @@ describe('installOverlayPauseBridge', () => {
   let panTracker: PanTracker;
 
   beforeEach(() => {
+    useOverlayStore.getState().reset({ clearInterceptors: true });
     resetClientState();
     panTracker = createPanTracker();
   });

@@ -8,10 +8,14 @@ import type { OverlayPauseBridge } from '../client/overlay-pause';
 import type { SimClient } from '../client/sim-client';
 import type { ContentDb } from '../content/index';
 import type { MetaCatalog } from '../content/meta';
+import {
+  createSilhouetteGeometries,
+  disposeSilhouetteGeometries,
+} from '../features/construction/render/index';
 import { readTerrainHeights } from '../features/terrain/render/index';
 import type { SaveStorage, StorageBackendKind } from '../host/storage';
 import type { PanTracker } from '../input/pan';
-import { PersistentStage } from '../render/PersistentStage';
+import { PersistentStage, type ShowcaseGeometryBundle } from '../render/PersistentStage';
 import { ErrorBoundary } from '../ui/ErrorBoundary';
 import { HubOverlay, TitleOverlay } from '../ui/hub/index';
 import { SystemMenu } from '../ui/system-menu/SystemMenu';
@@ -24,6 +28,16 @@ import { useHubStageData } from './useHubStageData';
 import { useMatchLifecycle, type InitialMatchState } from './useMatchLifecycle';
 
 export type InitialHubState = HubSlotState;
+
+function createShowcaseGeometries(bevel: number): ShowcaseGeometryBundle {
+  const geometries = createSilhouetteGeometries(bevel);
+  return {
+    geometries,
+    dispose: () => {
+      disposeSilhouetteGeometries(geometries);
+    },
+  };
+}
 
 interface AppRootProps {
   readonly db: ContentDb;
@@ -103,8 +117,8 @@ export function AppRoot({
       : stageScreen;
 
   const resolvedIsInputBlocked = useCallback(
-    () => (isInputBlocked !== undefined ? isInputBlocked() : isGameInputBlocked(bridge, client)),
-    [bridge, client, isInputBlocked],
+    () => (isInputBlocked !== undefined ? isInputBlocked() : isGameInputBlocked(client)),
+    [client, isInputBlocked],
   );
 
   const isMatchView =
@@ -133,6 +147,7 @@ export function AppRoot({
           activeMatch={match.stageMatchProps}
           terrainData={hubData.terrainData}
           foundryShowcase={hubData.foundryShowcase}
+          createShowcaseGeometries={createShowcaseGeometries}
           equippedCorpsCounts={hubData.equippedCorpsCounts}
           doctrinesEquippedCount={hubData.doctrinesEquippedCount}
           unreadMailCount={hubData.hubModel.unreadMailCount}

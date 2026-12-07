@@ -12,7 +12,7 @@ import {
   type CommandHoloFillMesh,
   type CommandRibbonPolyline,
   type Pt2D,
-} from './command-order-route';
+} from './command-order-types';
 
 interface BoundaryEdge {
   readonly x0: number;

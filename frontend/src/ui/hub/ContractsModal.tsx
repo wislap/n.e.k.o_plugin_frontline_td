@@ -3,7 +3,7 @@
 // or launch contracts with safety confirmation when another contract is active.
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { isOverlayTopMost, useOverlayStore } from '../../client/overlay-store';
+import { useOverlayStore } from '../../client/overlay-store';
 import type { ContentId } from '../../core/index';
 import { ActionButton, cx } from '../kit/index';
 import styles from './ContractsModal.module.css';
@@ -16,9 +16,6 @@ export interface ContractsModalProps {
   readonly readOnly: boolean;
   readonly onSelectProject: (projectId: ContentId) => void;
   readonly onClose: () => void;
-  readonly zIndex?: number | undefined;
-  readonly isTopMost?: boolean | undefined;
-  readonly inert?: boolean | undefined;
 }
 
 const MODAL_TEST_ID = 'hub-contracts-modal';
@@ -30,27 +27,20 @@ export function ContractsModal({
   readOnly,
   onSelectProject,
   onClose,
-  zIndex,
-  isTopMost: isTopMostProp,
-  inert,
 }: ContractsModalProps) {
   const { t } = useTranslation();
-  const stack = useOverlayStore((s) => s.stack);
-  const inStack = stack.some((entry) => entry.id === 'hub-contracts');
-  const isTopMost =
-    isTopMostProp ?? (inStack ? isOverlayTopMost(stack, 'hub-contracts') : stack.length === 0);
   const [confirmProjectId, setConfirmProjectId] = useState<ContentId | null>(null);
 
   const hasIncompleteActive = activeProject !== null && !activeProject.completed;
   const activeConfirmId = hasIncompleteActive ? confirmProjectId : null;
 
   useEffect(() => {
-    if (!isTopMost || activeConfirmId === null) return;
+    if (activeConfirmId === null) return;
     return useOverlayStore.getState().registerEscapeInterceptor(() => {
       setConfirmProjectId(null);
       return true;
-    });
-  }, [activeConfirmId, isTopMost]);
+    }, 'hub-contracts');
+  }, [activeConfirmId]);
 
   const startOrConfirm = (projectId: ContentId): void => {
     if (readOnly) return;
@@ -73,9 +63,6 @@ export function ContractsModal({
       closeLabel={t('hub.contracts.close')}
       closeTestId={CLOSE_BTN_TEST_ID}
       onClose={onClose}
-      zIndex={zIndex}
-      isTopMost={isTopMostProp}
-      inert={inert}
     >
       <div className={hubModalShellStyles['body']}>
         <p className={hubModalShellStyles['subtitle']}>{t('hub.contracts.subtitle')}</p>

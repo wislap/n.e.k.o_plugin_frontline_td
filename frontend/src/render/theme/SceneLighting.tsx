@@ -17,6 +17,7 @@ import { stageMaterializeState } from '../stage-transition-state';
 import type { SceneLayerProps } from '../scene';
 import { getBattleSkyEnvTexture } from './battle-env';
 import { isSoftwareRenderer } from './software-gl';
+import { HUB_SPACE_BG_HEX } from './stage-tone';
 import { TACTICAL_BG } from './ThemeBackground';
 import { VISUAL } from './visual';
 import type { RenderVisual } from './visual';
@@ -63,12 +64,19 @@ function applyPmremEnvironment(
 // Module-scope so the react-compiler immutability rule does not track the
 // hook-derived scene/renderer.
 const TACTICAL_SCENE_FOG_HEX = '#141a18';
-const HOLO_VOID_HEX = '#04070d';
 let tacticalSceneFogColor: THREE.Color | null = null;
-let baseSceneFogColor: THREE.Color | null = null;
 let tacticalSceneBgColor: THREE.Color | null = null;
-let baseSceneBgColor: THREE.Color | null = null;
 let holoVoidColor: THREE.Color | null = null;
+const cachedHexColors = new Map<string, THREE.Color>();
+
+function getCachedColor(hex: string): THREE.Color {
+  let color = cachedHexColors.get(hex);
+  if (color === undefined) {
+    color = new THREE.Color(hex);
+    cachedHexColors.set(hex, color);
+  }
+  return color;
+}
 
 function dawnMixFactor(materialize: number): number {
   const t = Math.max(0, Math.min(1, (materialize - 0.18) / (0.82 - 0.18)));
@@ -87,12 +95,11 @@ function updateSceneFog(
   info2dActive: boolean,
   info2d: number,
 ): void {
-  const voidCol = (holoVoidColor ??= new THREE.Color(HOLO_VOID_HEX));
+  const voidCol = (holoVoidColor ??= new THREE.Color(HUB_SPACE_BG_HEX));
   const dawn = dawnMixFactor(stageMaterializeState.value);
   if (scene.background instanceof THREE.Color) {
-    const baseBg = (baseSceneBgColor ??= new THREE.Color());
+    const baseBg = getCachedColor(bottomBgColor);
     const tacticalBg = (tacticalSceneBgColor ??= new THREE.Color(TACTICAL_BG));
-    baseBg.set(bottomBgColor);
     scene.background.copy(baseBg).lerp(tacticalBg, info2dActive ? info2d : 0);
     if (dawn < 0.999) {
       scene.background.lerp(voidCol, 1 - dawn);
@@ -111,9 +118,8 @@ function updateSceneFog(
   }
   if (hazeColor !== '') {
     const colorBlend = info2dActive ? Math.min(1, blend * 1.6) : 0;
-    const base = (baseSceneFogColor ??= new THREE.Color());
+    const base = getCachedColor(hazeColor);
     const tactical = (tacticalSceneFogColor ??= new THREE.Color(TACTICAL_SCENE_FOG_HEX));
-    base.set(hazeColor);
     fog.color.copy(base).lerp(tactical, colorBlend);
     if (dawn < 0.999) {
       fog.color.lerp(voidCol, 1 - dawn);
@@ -152,7 +158,7 @@ function applySceneBackground(
   const prev = scene.background;
   const prevFog = scene.fog;
   const dawn = dawnMixFactor(stageMaterializeState.value);
-  const voidCol = new THREE.Color(HOLO_VOID_HEX);
+  const voidCol = new THREE.Color(HUB_SPACE_BG_HEX);
   const bgColor = new THREE.Color(bottomBg);
   if (dawn < 0.999) {
     bgColor.lerp(voidCol, 1 - dawn);

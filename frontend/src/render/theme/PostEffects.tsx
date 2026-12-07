@@ -5,14 +5,14 @@
 //   -> Linear color grade (middle-gray 0.18 power-pivot contrast + saturation)
 //   -> SMAANode anti-aliasing (optional; post-GTAO/Bloom/Grade, pre-sRGB per r187 SMAANode contract)
 //   -> DeployPortalNode (mid-dive dual-buffer transition)
-//   -> RenderPipeline.outputColorTransform (AgX tone mapping + sRGB output)
+//   -> RenderPipeline.outputColorTransform (AgX/Neutral tone mapping + sRGB output)
 //
 // Software rasterizers (SwiftShader/llvmpipe) in interactive sessions skip the
 // post pipeline so R3F renders directly without starving 4-vCPU CI runners;
 // capture mode (?capture=) runs the full pipeline for baseline parity.
 import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
-import * as THREE from 'three';
+import type * as THREE from 'three';
 import { RenderPipeline, type Node, type WebGPURenderer } from 'three/webgpu';
 import {
   dot,
@@ -33,6 +33,7 @@ import { isCaptureMode } from '../../client/capture-mode';
 import { useUiStore } from '../../client/ui-store';
 import { cameraTransitionState } from '../camera-transition';
 import {
+  FRAME_PRIORITY,
   activeSceneCameraRef,
   getSceneCameras,
   renderPipelineRef,
@@ -45,9 +46,9 @@ import {
 import { isWebGPURenderer, type StageRenderer } from '../stage-renderer';
 import { deployPortal, type DeployPortalNode } from './deploy-portal-pass';
 import { isSoftwareRenderer } from './software-gl';
+import { applyStageToneMapping } from './stage-tone';
 import { VISUAL } from './visual';
 
-const HUB_TONE_EXPOSURE = 1.12;
 const HUB_CONTRAST = 1.06;
 const HUB_SATURATION = 1.08;
 
@@ -55,23 +56,6 @@ interface PipelineBundle {
   readonly handle: StagePipelineHandle;
   readonly portalNode: DeployPortalNode;
   readonly syncFrameState: (blend: number, hubActive: boolean) => void;
-  readonly readToneMappingConfig: () => {
-    readonly exposure: number;
-    readonly toneMapping: THREE.ToneMapping;
-  };
-}
-
-function applyRendererToneMapping(
-  gl: StageRenderer,
-  exposure: number,
-  targetToneMapping: THREE.ToneMapping,
-): void {
-  if (gl.toneMapping !== targetToneMapping) {
-    gl.toneMapping = targetToneMapping;
-  }
-  if (Math.abs(gl.toneMappingExposure - exposure) > 1e-4) {
-    gl.toneMappingExposure = exposure;
-  }
 }
 
 // Keep RT and MRT isolated without swapping `renderer.contextNode` — replacing
@@ -123,19 +107,7 @@ function createStagePipelineBundle(
   const uContrast = uniform(initialHubActive ? HUB_CONTRAST : post.contrast);
   const uSaturation = uniform(initialHubActive ? HUB_SATURATION : post.saturation);
 
-  const state: {
-    aoActive: boolean;
-    exposure: number;
-    toneMapping: THREE.ToneMapping;
-    exposureOverride: number | null;
-    agxOverride: boolean | null;
-  } = {
-    aoActive: initialAoActive,
-    exposure: initialHubActive ? HUB_TONE_EXPOSURE : post.exposure,
-    toneMapping: initialHubActive ? THREE.AgXToneMapping : THREE.NeutralToneMapping,
-    exposureOverride: null,
-    agxOverride: null,
-  };
+  const state = { aoActive: initialAoActive };
 
   const scenePass = pass(scene, initialCamera);
 
@@ -195,7 +167,7 @@ function createStagePipelineBundle(
 
   const portalNode = deployPortal(postAaNode);
 
-  applyRendererToneMapping(renderer, state.exposure, state.toneMapping);
+  applyStageToneMapping(renderer, initialHubActive);
   const pipeline = new RenderPipeline(renderer, portalNode);
   pipeline.outputColorTransform = true;
 
@@ -208,45 +180,6 @@ function createStagePipelineBundle(
     passCount,
     setCamera(camera) {
       scenePass.camera = camera;
-    },
-    applyQuality(tier) {
-      if (aoPass === null) return;
-      if (tier === 'high') {
-        aoPass.resolutionScale = 0.6;
-        aoPass.samples.value = 12;
-      } else if (tier === 'medium') {
-        aoPass.resolutionScale = 0.6;
-        aoPass.samples.value = 8;
-      } else {
-        aoPass.resolutionScale = 0.35;
-        aoPass.samples.value = 6;
-      }
-    },
-    updateControls(controls) {
-      if (controls.bloomStrength !== undefined) {
-        uBloomStrength.value = controls.bloomStrength;
-      }
-      if (controls.bloomThreshold !== undefined) {
-        uBloomThreshold.value = controls.bloomThreshold;
-      }
-      if (controls.bloomRadius !== undefined) {
-        uBloomRadius.value = controls.bloomRadius;
-      }
-      if (controls.aoRadius !== undefined && aoPass !== null) {
-        aoPass.radius.value = controls.aoRadius;
-      }
-      if (controls.aoIntensity !== undefined && aoPass !== null) {
-        aoPass.scale.value = controls.aoIntensity;
-      }
-      if (controls.exposure !== undefined) {
-        state.exposureOverride = controls.exposure;
-      }
-      if (controls.agxToneMapping !== undefined) {
-        state.agxOverride = controls.agxToneMapping;
-      }
-      if (controls.deployPortalIntensity !== undefined) {
-        portalNode.setIntensity(controls.deployPortalIntensity);
-      }
     },
     getPrewarmTargets() {
       return [scenePass];
@@ -279,20 +212,6 @@ function createStagePipelineBundle(
       if (Math.abs(uAoBlend.value - targetBlend) > 1e-4) {
         uAoBlend.value = targetBlend;
       }
-      state.toneMapping =
-        state.agxOverride !== null
-          ? state.agxOverride
-            ? THREE.AgXToneMapping
-            : THREE.NoToneMapping
-          : hubActive
-            ? THREE.AgXToneMapping
-            : THREE.NeutralToneMapping;
-      state.exposure =
-        state.exposureOverride !== null
-          ? state.exposureOverride
-          : hubActive
-            ? HUB_TONE_EXPOSURE
-            : post.exposure;
       const targetContrast = hubActive ? HUB_CONTRAST : post.contrast;
       const targetSaturation = hubActive ? HUB_SATURATION : post.saturation;
       if (Math.abs(uContrast.value - targetContrast) > 1e-4) {
@@ -301,9 +220,6 @@ function createStagePipelineBundle(
       if (Math.abs(uSaturation.value - targetSaturation) > 1e-4) {
         uSaturation.value = targetSaturation;
       }
-    },
-    readToneMappingConfig() {
-      return { exposure: state.exposure, toneMapping: state.toneMapping };
     },
   };
 }
@@ -341,11 +257,11 @@ function PostEffectsPipeline({
       hubActiveRef.current,
     );
     bundleRef.current = bundle;
-    setRenderPipeline(bundle.handle);
-    resyncActiveSceneCamera();
+    setRenderPipeline(bundle.handle, renderer);
+    resyncActiveSceneCamera(renderer);
     return () => {
       if (renderPipelineRef.current === bundle.handle) {
-        setRenderPipeline(null);
+        setRenderPipeline(null, renderer);
       }
       if (bundleRef.current === bundle) {
         bundleRef.current = null;
@@ -354,18 +270,17 @@ function PostEffectsPipeline({
     };
   }, [aaMode, aoEnabled, bloomEnabled, cameras, renderer, scene]);
 
-  // Priority 1 owns the frame render (disabling R3F's built-in gl.render) so
-  // StageTransitionDirector (-510), CameraRig (-500), and HubAvatarRig (-490)
-  // have already synced cameras and portal uniforms before RenderPipeline runs.
+  // FRAME_PRIORITY.POST_RENDER (1) owns the frame render (disabling R3F's
+  // built-in gl.render) after StageTransitionDirector (-510), CameraRig (-500),
+  // and HubAvatarRig (-490) have synced cameras and portal uniforms.
   useFrame(() => {
     const bundle = bundleRef.current;
     if (bundle === null) return;
     bundle.syncFrameState(cameraTransitionState.blend, hubActiveRef.current);
-    const tone = bundle.readToneMappingConfig();
-    applyRendererToneMapping(renderer, tone.exposure, tone.toneMapping);
+    applyStageToneMapping(renderer, hubActiveRef.current);
     bundle.portalNode.syncBeforeRender();
     renderIsolatedPipeline(renderer, bundle.handle.pipeline);
-  }, 1);
+  }, FRAME_PRIORITY.POST_RENDER);
 
   return null;
 }
@@ -388,9 +303,9 @@ export function PostEffects({ hubActive = false }: { readonly hubActive?: boolea
 
   useEffect(() => {
     if (software || !webgpu) {
-      setRenderPipeline(null);
+      setRenderPipeline(null, stageRenderer);
     }
-  }, [software, webgpu]);
+  }, [software, stageRenderer, webgpu]);
 
   if (software || !webgpu) {
     return null;

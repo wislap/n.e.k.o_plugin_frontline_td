@@ -6,22 +6,24 @@
 // Mirrors movement/sim/route-chain.ts + aperture-spine.ts constants:
 //   MAX_GATE_HALF_W = 4.5, GATE_CLEAR_INSET = 0.35, APERTURE_LOOKAHEAD = 4.5, APERTURE_MIN = 0.22
 import { isExplored, type CorridorSample, type KnownGrid } from '../../pathing/rules/index';
+import { computeApertureProfile, MAX_CORRIDOR_HALF_W } from '../../terrain/rules/index';
+import { findFurthestPassableAlongRay, predictCached } from './command-order-route';
 import {
   ENGAGE_COLOR,
   FOG_COLOR,
+  MOVE_COLOR,
   PREVIEW_COLOR,
+  UNREACHABLE_COLOR,
+  bevelSamples,
+  pushRibbon,
   type BakedCorridorPlan,
   type BakedFileLane,
   type BakedLanePoint,
   type CommandRibbonPolyline,
-} from './command-order-route';
+  type CommandRouteCache,
+} from './command-order-types';
 
-const MAX_GATE_HALF_W = 4.5;
 const LANE_LAT_FLOOR = 0.5;
-const APERTURE_LOOKAHEAD = 4.5;
-const APERTURE_DENOM_FLOOR = 0.8;
-const APERTURE_MIN = 0.22;
-const GATE_CLEAR_INSET = 0.35;
 const FILE_SPACING = 0.9;
 const MAX_FILES = 7;
 const FRONT_GAP = 0.7;
@@ -37,32 +39,17 @@ interface StreamFile {
 
 function smoothedAperture(samples: readonly CorridorSample[], clusterHalfW: number): Float64Array {
   const n = samples.length;
-  const denom = Math.max(APERTURE_DENOM_FLOOR, clusterHalfW);
-  let cur = new Float64Array(n);
-  let tmp = new Float64Array(n);
+  const arcs = new Float64Array(n);
+  const halfWidths = new Float64Array(n);
   for (let i = 0; i < n; i++) {
-    const si = samples[i];
-    if (si === undefined) continue;
-    let minHalfW = clusterHalfW;
-    for (let j = i; j < n; j++) {
-      const sj = samples[j];
-      if (sj === undefined || sj.arc > si.arc + APERTURE_LOOKAHEAD) break;
-      const hw = (sj.leftW + sj.rightW) * 0.5;
-      if (hw < minHalfW) minHalfW = hw;
-    }
-    cur[i] = Math.max(APERTURE_MIN, Math.min(1, (minHalfW - GATE_CLEAR_INSET) / denom));
+    const s = samples[i];
+    if (s === undefined) continue;
+    arcs[i] = s.arc;
+    halfWidths[i] = (s.leftW + s.rightW) * 0.5;
   }
-  for (let pass = 0; pass < 2; pass++) {
-    for (let i = 0; i < n; i++) {
-      const prev = cur[i > 0 ? i - 1 : i] ?? 1;
-      const next = cur[i + 1 < n ? i + 1 : i] ?? 1;
-      tmp[i] = 0.25 * prev + 0.5 * (cur[i] ?? 1) + 0.25 * next;
-    }
-    const swap = cur;
-    cur = tmp;
-    tmp = swap;
-  }
-  return cur;
+  const out = new Float64Array(n);
+  computeApertureProfile(arcs, halfWidths, n, clusterHalfW, out, 2);
+  return out;
 }
 
 function computeStreamFiles(
@@ -100,7 +87,7 @@ function computeStreamFiles(
   counts.forEach((count, i) => {
     if (count > 0) files.push({ lane: -1 + (2 * i) / (k - 1), count });
   });
-  return { files, clusterHalfW: Math.min(MAX_GATE_HALF_W, maxAbsLat), frontFwd };
+  return { files, clusterHalfW: Math.min(MAX_CORRIDOR_HALF_W, maxAbsLat), frontFwd };
 }
 
 function buildRailPoint(
@@ -371,4 +358,123 @@ export function emitBakedFileLanes(
       dashMode: 4,
     });
   }
+}
+
+export function pushBlockedLegRibbon(opts: {
+  readonly grid: KnownGrid;
+  readonly cache: CommandRouteCache;
+  readonly ribbons: CommandRibbonPolyline[];
+  readonly legSamplesList: (readonly CorridorSample[])[];
+  readonly startX: number;
+  readonly startY: number;
+  readonly goalX: number;
+  readonly goalY: number;
+  readonly cls: number;
+  readonly halfW: number;
+  readonly flowSpeed: number;
+  readonly lineHalfW: number;
+  readonly baseOpacity: number;
+  readonly isPreview: boolean;
+  readonly emitRails: boolean;
+}): void {
+  const {
+    grid,
+    cache,
+    ribbons,
+    legSamplesList,
+    startX,
+    startY,
+    goalX,
+    goalY,
+    cls,
+    halfW,
+    flowSpeed,
+    lineHalfW,
+    baseOpacity,
+    isPreview,
+    emitRails,
+  } = opts;
+  const splitPt = findFurthestPassableAlongRay(grid, startX, startY, goalX, goalY, cls);
+  const goodSeg = predictCached(cache, grid, startX, startY, splitPt.x, splitPt.y, cls, halfW);
+  if (goodSeg.reachable && goodSeg.samples.length >= 2) {
+    if (emitRails) {
+      const plan = bakeCorridorPlan(goodSeg.samples, halfW, []);
+      if (plan !== null) {
+        emitBakedCorridorRails(
+          ribbons,
+          grid,
+          plan,
+          0,
+          plan.totalArc,
+          isPreview ? PREVIEW_COLOR : MOVE_COLOR,
+          isPreview ? 0.58 : baseOpacity * 0.9,
+          isPreview,
+        );
+      }
+    }
+    pushRibbon(
+      ribbons,
+      bevelSamples(goodSeg.samples),
+      isPreview ? lineHalfW * 0.72 : lineHalfW,
+      isPreview ? PREVIEW_COLOR : MOVE_COLOR,
+      isPreview ? 0.48 : baseOpacity * 0.88,
+      isPreview ? 1 : 0,
+      flowSpeed,
+    );
+    legSamplesList.push(goodSeg.samples);
+  }
+  const stopX = goodSeg.reachable ? goodSeg.goalX : splitPt.x;
+  const stopY = goodSeg.reachable ? goodSeg.goalY : splitPt.y;
+  const rdx = goalX - stopX;
+  const rdy = goalY - stopY;
+  const rlen = Math.max(0.01, Math.sqrt(rdx * rdx + rdy * rdy));
+  const nx = -rdy / rlen;
+  const ny = rdx / rlen;
+  pushRibbon(
+    ribbons,
+    [
+      { x: stopX - nx * 0.4, y: stopY - ny * 0.4 },
+      { x: stopX + nx * 0.4, y: stopY + ny * 0.4 },
+    ],
+    0.062,
+    UNREACHABLE_COLOR,
+    isPreview ? 0.82 : 0.95,
+    0,
+    0,
+  );
+  pushRibbon(
+    ribbons,
+    [
+      { x: stopX, y: stopY },
+      { x: goalX, y: goalY },
+    ],
+    lineHalfW * 0.88,
+    UNREACHABLE_COLOR,
+    isPreview ? 0.74 : 0.88,
+    1,
+    0.8,
+  );
+}
+
+// Exact backoff from destination center to the rear rim of the projected destination hull
+// along approach tangent (tx, ty) so corridor rails & file lanes dock cleanly without overlapping slots.
+export function computeHullBackoffFromSlots(
+  slots: readonly { readonly x: number; readonly y: number }[],
+  centerX: number,
+  centerY: number,
+  tx: number,
+  ty: number,
+  fallbackHalfW: number,
+): number {
+  if (slots.length === 0) {
+    return Math.max(0.85, Math.min(2.6, fallbackHalfW * 1.05 + 0.5));
+  }
+  let minProj = 0;
+  for (const s of slots) {
+    const proj = (s.x - centerX) * tx + (s.y - centerY) * ty;
+    if (proj < minProj) {
+      minProj = proj;
+    }
+  }
+  return Math.max(0.85, Math.min(3.6, -minProj + 0.62));
 }

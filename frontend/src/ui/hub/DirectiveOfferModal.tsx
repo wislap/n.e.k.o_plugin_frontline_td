@@ -9,20 +9,11 @@ import type { HubDirectiveOfferView } from './types';
 export interface DirectiveOfferModalProps {
   readonly offer: HubDirectiveOfferView;
   readonly onChooseDirective: (directiveId: ContentId) => void;
-  readonly zIndex?: number | undefined;
-  readonly isTopMost?: boolean | undefined;
-  readonly inert?: boolean | undefined;
 }
 
 const MODAL_TEST_ID = 'hub-directive-offer-modal';
 
-export function DirectiveOfferModal({
-  offer,
-  onChooseDirective,
-  zIndex,
-  isTopMost,
-  inert,
-}: DirectiveOfferModalProps) {
+export function DirectiveOfferModal({ offer, onChooseDirective }: DirectiveOfferModalProps) {
   const { t } = useTranslation();
 
   return (
@@ -32,9 +23,6 @@ export function DirectiveOfferModal({
       ariaLabel={t('hub.offer.title')}
       data-testid={MODAL_TEST_ID}
       surfaceClassName={styles['offerSurface']}
-      zIndex={zIndex}
-      isTopMost={isTopMost}
-      inert={inert}
     >
       <header className={styles['header']}>
         <div className={styles['kicker']}>{t('hub.offer.kicker')}</div>

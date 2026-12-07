@@ -147,6 +147,8 @@ export function CommandOrderLayer({ ctx }: SceneLayerProps) {
   const unitPosMapRef = useRef(new Map<number, { x: number; y: number }>());
   const seenLabelsRef = useRef(new Set<string>());
   const cacheKeyRef = useRef('');
+  const lastLatestRef = useRef<unknown>(null);
+  const lastHeightsRef = useRef<ArrayLike<number> | null>(null);
   const orderSigRef = useRef('');
   const lockStartMsRef = useRef(-1000);
   const marchSecRef = useRef(0);
@@ -241,12 +243,16 @@ export function CommandOrderLayer({ ctx }: SceneLayerProps) {
       ? `${facingDrag.anchorX.toFixed(1)},${facingDrag.anchorY.toFixed(1)},${facingDrag.hx.toFixed(2)},${facingDrag.hy.toFixed(2)},${facingDrag.guard ? 1 : 0},${facingDrag.append ? 1 : 0}`
       : '0';
     const dirtyKey =
-      `${latest.tick}:${alpha.toFixed(2)}:${selectionKey(selected)}:${hovered?.kind ?? 'none'}:${hoveredId}:` +
+      `${latest.tick}:${latest.observer}:${alpha.toFixed(2)}:${selectionKey(selected)}:${hovered?.kind ?? 'none'}:${hoveredId}:` +
       `${cmdPlans.revision}:${buildPlan.revision}:${shiftHeld ? 1 : 0}:${hoverPreviewAllowed ? 1 : 0}:` +
       `${cursorCellX},${cursorCellY}:${dragKey}:${i18n.language}:${pipCap}:${lockStep}`;
 
     // Hoist dirty-gate before rebuilding unitPosMap so steady/paused frames do zero map churn.
-    if (cacheKeyRef.current === dirtyKey) {
+    if (
+      cacheKeyRef.current === dirtyKey &&
+      lastLatestRef.current === latest &&
+      lastHeightsRef.current === heights
+    ) {
       return;
     }
 
@@ -302,6 +308,8 @@ export function CommandOrderLayer({ ctx }: SceneLayerProps) {
     }
 
     if (out.pips.length > pipCap) {
+      pipsMesh.count = 0;
+      pipsMesh.visible = false;
       setPipCap(Math.max(pipCap * 2, out.pips.length));
       cacheKeyRef.current = '';
       return;
@@ -402,6 +410,8 @@ export function CommandOrderLayer({ ctx }: SceneLayerProps) {
     }
 
     cacheKeyRef.current = dirtyKey;
+    lastLatestRef.current = latest;
+    lastHeightsRef.current = heights;
   });
 
   return (

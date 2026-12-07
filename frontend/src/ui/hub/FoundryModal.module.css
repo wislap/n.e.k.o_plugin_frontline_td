@@ -1,13 +1,5 @@
 .balancePill {
-  padding: 3px 10px;
-  border-radius: var(--radius-fui);
-  border: 1px solid var(--hub-cyan-glow);
-  background: var(--hub-cyan-dim);
-  color: var(--hub-cyan-accent);
-  font-family: var(--font-sans);
-  font-variant-numeric: tabular-nums;
-  font-size: var(--hub-text-xs);
-  font-weight: 700;
+  composes: fuiBalancePill fuiToneCyan from './HubShared.module.css';
 }
 
 .branchGrid {
@@ -17,22 +9,11 @@
 }
 
 .branchCard {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  padding: 11px 13px;
-  border-radius: var(--radius-fui);
-  border: 1px solid var(--hub-hud-border);
-  background: var(--hub-fui-surface);
+  composes: fuiSurfaceCard from './HubShared.module.css';
 }
 
 .branchTitle {
-  margin: 0;
-  font-family: var(--font-sans);
-  font-size: var(--hub-text-xs);
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  color: var(--hub-cyan-accent);
+  composes: fuiSectionHeading from './HubShared.module.css';
 }
 
 .nodeList {
@@ -42,13 +23,7 @@
 }
 
 .nodeCard {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  padding: 11px 12px;
-  border-radius: var(--radius-fui);
-  border: 1px solid var(--hub-hud-border);
-  background: var(--hub-fui-inset);
+  composes: fuiInsetCard from './HubShared.module.css';
 }
 
 .nodeCardUnlocked {
@@ -94,25 +69,15 @@
 }
 
 .statusTag {
-  padding: 2px 8px;
-  border-radius: var(--radius-fui);
-  font-family: var(--font-sans);
-  font-variant-numeric: tabular-nums;
-  font-size: var(--hub-text-2xs);
-  font-weight: 700;
-  white-space: nowrap;
+  composes: fuiStatusBadge from './HubShared.module.css';
 }
 
 .statusUnlocked {
-  border: 1px solid var(--semantic-ok-glow);
-  background: var(--semantic-ok-dim);
-  color: var(--semantic-ok);
+  composes: fuiToneOk from './HubShared.module.css';
 }
 
 .statusAvailable {
-  border: 1px solid var(--hub-cyan-glow);
-  background: var(--hub-cyan-dim);
-  color: var(--hub-cyan-accent);
+  composes: fuiToneCyan from './HubShared.module.css';
 }
 
 .statusLocked {

@@ -15,7 +15,8 @@ import {
   createCommandRouteCache,
   type CommandOverlayOutput,
 } from './command-order-geometry';
-import { ENGAGE_COLOR, MOVE_COLOR, PREVIEW_COLOR, selectionKey } from './command-order-route';
+import { selectionKey } from './command-order-route';
+import { ENGAGE_COLOR, MOVE_COLOR, PREVIEW_COLOR } from './command-order-types';
 
 const db = loadContent();
 const map = db.maps.byId('frontline_td:canyon_02') ?? db.maps.list[0];
@@ -1193,5 +1194,249 @@ describe('committed trajectory invariance', () => {
     expect(selectionKey(new Set())).toBe('0');
     expect(selectionKey(new Set([10, 11]))).not.toBe(selectionKey(new Set([20, 21])));
     expect(selectionKey(new Set([10, 11]))).toBe(selectionKey(new Set([11, 10])));
+  });
+
+  it('claims distinct group keys when a shared-goalId loose group splits into multiple spatial clusters (#19 A1)', () => {
+    const cache = createCommandRouteCache();
+    const handles = [61, 62, 63, 64];
+    const orders = handles.map((h, i) => ({
+      handle: h,
+      goalId: 9,
+      targetX: 20.5 + (i % 2) * 1.1,
+      targetY: 10.5 + Math.floor(i / 2) * 1.1,
+      waypoints: [],
+    }));
+    const runFrame = (tick: number, xs: readonly number[], ys: readonly number[]) =>
+      collectCommandOverlay({
+        db,
+        map,
+        snapshot: makeSnapshot(tick, {
+          [DenseUnitsChannel.id]: {
+            handles: new Float64Array(handles),
+            x: new Float32Array(xs),
+            y: new Float32Array(ys),
+            kind: new Uint16Array([0, 0, 0, 0]),
+            faction: new Uint16Array([1, 1, 1, 1]),
+            moving: new Uint8Array([1, 1, 1, 1]),
+            hpBp: new Uint16Array([10000, 10000, 10000, 10000]),
+            energyBp: new Uint16Array([10000, 10000, 10000, 10000]),
+          },
+          [MoveOrdersChannel.id]: { orders },
+        }),
+        unitPositions: new Map(),
+        observer: 1,
+        mode: 'command',
+        selected: new Set(handles),
+        hovered: null,
+        pausedSquadPlans: [],
+        pausedUnitPlans: [],
+        pausedBuildPlacements: [],
+        shiftHeld: false,
+        cursorGround: null,
+        cache,
+      });
+
+    // Frame 1: all 4 units clustered together -> 1 looseGroup entry.
+    runFrame(10, [6.2, 6.8, 6.2, 6.8], [10.2, 10.2, 10.8, 10.8]);
+    expect(cache.looseGroups.size).toBe(1);
+
+    // Frame 2: units split > 12 cells apart into {61,62} and {63,64} while keeping goalId=9.
+    const split1 = runFrame(20, [6.2, 6.8, 22.2, 22.8], [10.2, 10.2, 10.2, 10.2]);
+    expect(cache.looseGroups.size).toBe(2);
+    expect(cache.committed.size).toBe(2);
+    const committedBefore = new Map([...cache.committed.entries()].map(([k, v]) => [k, v.route]));
+    expect(new Set(split1.labels.map((l) => l.key)).size).toBe(split1.labels.length);
+
+    // Frame 3: slight advance of both clusters reuses their own distinct committed routes without thrashing.
+    runFrame(25, [7.2, 7.8, 21.6, 22.2], [10.2, 10.2, 10.2, 10.2]);
+    expect(cache.looseGroups.size).toBe(2);
+    expect(cache.committed.size).toBe(2);
+    for (const [k, prevRoute] of committedBefore) {
+      expect(cache.committed.get(k)?.route).toBe(prevRoute);
+    }
+  });
+
+  it('re-plans leg 1 when leg 0 shifts endpoint and re-bakes committed routes when targetHalfW changes (#19 A2)', () => {
+    const cache = createCommandRouteCache();
+    const runTwoLeg = (
+      tick: number,
+      members: readonly number[],
+      drafts: { x: number; y: number; w: number; h: number }[],
+    ) =>
+      collectCommandOverlay({
+        db,
+        map,
+        snapshot: makeSnapshot(tick, {
+          [SquadsChannel.id]: {
+            squads: [
+              {
+                id: 31,
+                faction: 1,
+                members: [...members],
+                memberCount: members.length,
+                strength: members.length,
+                order: { kind: 'advance', x: 14.5, y: 10.5, radius: 0 },
+                phase: 'moving',
+                centroid: { x: 6.5, y: 10.5 },
+                waypoints: [{ kind: 'advance', x: 24.5, y: 10.5 }],
+              },
+            ],
+          },
+          [DenseUnitsChannel.id]: {
+            handles: new Float64Array(members),
+            x: new Float32Array(members.map((_, i) => 6.0 + (i % 3) * 0.6)),
+            y: new Float32Array(members.map((_, i) => 9.5 + Math.floor(i / 3) * 0.9)),
+            kind: new Uint16Array(members.length).fill(0),
+            faction: new Uint16Array(members.length).fill(1),
+            moving: new Uint8Array(members.length).fill(1),
+            hpBp: new Uint16Array(members.length).fill(10000),
+            energyBp: new Uint16Array(members.length).fill(10000),
+          },
+        }),
+        unitPositions: new Map(),
+        observer: 1,
+        mode: 'command',
+        selected: new Set([members[0] ?? 1]),
+        hovered: null,
+        pausedSquadPlans: [],
+        pausedUnitPlans: [],
+        pausedBuildPlacements: drafts.map((d, idx) => ({
+          id: 900 + idx,
+          kindId: 'frontline_td:turret',
+          x: d.x,
+          y: d.y,
+          w: d.w,
+          h: d.h,
+          blueprint: false,
+          activate: true,
+          queuedAtTick: 1,
+          flushed: false,
+          flushedAtTick: null,
+        })),
+        shiftHeld: false,
+        cursorGround: null,
+        cache,
+      });
+
+    // Initial 9-unit squad establishes wide corridor and leg 1 anchored at (14.5, 10.5).
+    runTwoLeg(10, [1, 2, 3, 4, 5, 6, 7, 8, 9], []);
+    const leg0Key = [...cache.committed.keys()].find((k) => k.includes('14,10'));
+    const leg1Key = [...cache.committed.keys()].find((k) => k.includes('24,10'));
+    expect(leg0Key).toBeDefined();
+    expect(leg1Key).toBeDefined();
+    const wideHalfW = cache.committed.get(leg0Key ?? '')?.targetHalfW ?? 0;
+
+    // 1. Block (14, 10) with a 2x2 structure so leg 0 snaps away from (14.5, 10.5):
+    // leg 1 MUST re-anchor its start to leg 0's new goal instead of leaving a floating gap.
+    runTwoLeg(15, [1, 2, 3, 4, 5, 6, 7, 8, 9], [{ x: 14, y: 10, w: 2, h: 2 }]);
+    const newLeg0 = cache.committed.get(leg0Key ?? '');
+    const newLeg1 = cache.committed.get(leg1Key ?? '');
+    expect(newLeg0).toBeDefined();
+    expect(newLeg1).toBeDefined();
+    const leg1Start = newLeg1?.route.samples[0];
+    expect(leg1Start).toBeDefined();
+    if (newLeg0 !== undefined && leg1Start !== undefined) {
+      const gap = Math.hypot(leg1Start.x - newLeg0.route.goalX, leg1Start.y - newLeg0.route.goalY);
+      expect(gap).toBeLessThan(0.25);
+    }
+
+    // 2. Casualties shrink squad from 9 -> 2 units: targetHalfW drops and cached corridor re-bakes.
+    runTwoLeg(20, [1, 2], []);
+    const shrunkHalfW = cache.committed.get(leg0Key ?? '')?.targetHalfW ?? 0;
+    expect(shrunkHalfW).toBeLessThan(wideHalfW - 0.1);
+  });
+
+  it('uses forward-monotonic arc window in sliceCommittedLeg so hairpin turns never swallow untraversed route (#19 A3)', () => {
+    const cache = createCommandRouteCache();
+    // C-shaped hairpin barrier: horizontal wall at y = 10 from x = 5..17 plus west cap
+    // at x = 5, y = 7..13, forcing an eastbound U-turn around x = 18:
+    // start at (7.5, 9.5) -> east above wall -> around x=18 -> west below wall to (7.5, 11.5).
+    const hairpinWall = [
+      {
+        id: 801,
+        kindId: 'frontline_td:turret',
+        x: 5,
+        y: 10,
+        w: 13,
+        h: 1,
+        blueprint: false,
+        activate: true,
+        queuedAtTick: 1,
+        flushed: false,
+        flushedAtTick: null,
+      },
+      {
+        id: 802,
+        kindId: 'frontline_td:turret',
+        x: 5,
+        y: 7,
+        w: 1,
+        h: 7,
+        blueprint: false,
+        activate: true,
+        queuedAtTick: 1,
+        flushed: false,
+        flushedAtTick: null,
+      },
+    ];
+    const runHairpin = (tick: number, cx: number, cy: number) =>
+      collectCommandOverlay({
+        db,
+        map,
+        snapshot: makeSnapshot(tick, {
+          [SquadsChannel.id]: {
+            squads: [
+              {
+                id: 41,
+                faction: 1,
+                members: [401, 402],
+                memberCount: 2,
+                strength: 2,
+                order: { kind: 'advance', x: 7.5, y: 11.5, radius: 0 },
+                phase: 'moving',
+                centroid: { x: cx, y: cy },
+              },
+            ],
+          },
+          [DenseUnitsChannel.id]: {
+            handles: new Float64Array([401, 402]),
+            x: new Float32Array([cx - 0.2, cx + 0.2]),
+            y: new Float32Array([cy, cy]),
+            kind: new Uint16Array([0, 0]),
+            faction: new Uint16Array([1, 1]),
+            moving: new Uint8Array([1, 1]),
+            hpBp: new Uint16Array([10000, 10000]),
+            energyBp: new Uint16Array([10000, 10000]),
+          },
+        }),
+        unitPositions: new Map(),
+        observer: 1,
+        mode: 'command',
+        selected: new Set([401]),
+        hovered: null,
+        pausedSquadPlans: [],
+        pausedUnitPlans: [],
+        pausedBuildPlacements: hairpinWall,
+        shiftHeld: false,
+        cursorGround: null,
+        cache,
+      });
+
+    runHairpin(10, 7.5, 9.5);
+    const entry = [...cache.committed.values()][0];
+    expect(entry).toBeDefined();
+    const totalArc = entry?.route.arcLength ?? 0;
+    expect(totalArc).toBeGreaterThan(20);
+
+    // Move unit slightly east and closer to the wall edge (y = 9.95, still on outbound arm,
+    // even though the return arm at y = 11.5 is only ~1.55 cells away).
+    // Even if nudged to (9.0, 10.6) (closer in 2D Euclidean distance to return arm y=11.5 than outbound y=9.5),
+    // the forward-monotonic window MUST stay on the outbound arm instead of swallowing 18+ cells of route!
+    const out = runHairpin(15, 9.0, 10.6);
+    expect(entry?.lastConsumedArc ?? 999).toBeLessThan(6);
+    const spine = findPrimarySpine(out);
+    expect(spine).toBeDefined();
+    // Remaining route still travels east around the hairpin tip at x >= 17.5.
+    expect(spine?.points.some((p) => p.x >= 17.5)).toBe(true);
   });
 });

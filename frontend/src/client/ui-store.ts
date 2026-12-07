@@ -81,20 +81,29 @@ export interface UiState {
   reset(): void;
 }
 
+// Match-transient HUD toggles & dev renderer telemetry reset on every match
+// lifecycle boundary; user graphics preferences (grassDensity, info2d,
+// renderCost) belong to the App/User preference domain managed by preferences.ts.
+function initialMatchTransientState() {
+  return {
+    debugPanelOpen: false,
+    logisticsOverlay: false,
+    // The key guide rail is collapsed into a small "K" chip by default
+    // (visual-languages HUD structure); K expands it as an overlay.
+    keymapHelpOpen: false,
+    minimapOpen: true,
+    renderStats: null as RenderStats | null,
+    gpuStats: null as GpuStats | null,
+    gpuPerObject: false,
+    hiddenSceneLayers: new Set<string>() as ReadonlySet<string>,
+  };
+}
+
 export const useUiStore = create<UiState>((set) => ({
-  debugPanelOpen: false,
+  ...initialMatchTransientState(),
   grassDensity: 1,
   info2d: true,
-  logisticsOverlay: false,
-  // The key guide rail is collapsed into a small "K" chip by default
-  // (visual-languages HUD structure); K expands it as an overlay.
-  keymapHelpOpen: false,
-  minimapOpen: true,
   renderCost: { n8ao: true, bloom: true, smaa: true, shadows: true, scatter: true, dprCap: 0 },
-  renderStats: null,
-  gpuStats: null,
-  gpuPerObject: false,
-  hiddenSceneLayers: new Set<string>(),
   toggleDebugPanel: () => {
     set((state) => ({ debugPanelOpen: !state.debugPanelOpen }));
   },
@@ -136,16 +145,9 @@ export const useUiStore = create<UiState>((set) => ({
       return { hiddenSceneLayers: next };
     });
   },
-  // Reset per-match overlays and view toggles; grassDensity, info2d, and
-  // renderCost intentionally persist across match restarts as user preferences.
+  // Reset per-match HUD toggles and renderer telemetry; grassDensity, info2d,
+  // and renderCost intentionally persist across match restarts as user preferences.
   reset: () => {
-    set({
-      debugPanelOpen: false,
-      gpuPerObject: false,
-      logisticsOverlay: false,
-      keymapHelpOpen: false,
-      minimapOpen: true,
-      hiddenSceneLayers: new Set<string>(),
-    });
+    set(initialMatchTransientState());
   },
 }));

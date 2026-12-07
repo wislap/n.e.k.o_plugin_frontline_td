@@ -115,4 +115,44 @@ describe('interaction store', () => {
     useSelectionStore.getState().clear();
     expect(useInteractionStore.getState().demolishConfirm).toBeNull();
   });
+
+  it('subscribes to selectionStore on demand while armed and unsubscribes immediately on clear/expiry/reset', () => {
+    vi.useFakeTimers();
+    const unsubSpies: ReturnType<typeof vi.fn>[] = [];
+    const origSubscribe = useSelectionStore.subscribe.bind(useSelectionStore);
+    const subSpy = vi.spyOn(useSelectionStore, 'subscribe').mockImplementation((listener) => {
+      const realUnsub = origSubscribe(listener);
+      const wrapped = vi.fn(() => {
+        realUnsub();
+      });
+      unsubSpies.push(wrapped);
+      return wrapped;
+    });
+
+    try {
+      // Idle selection changes register zero subscriptions.
+      useSelectionStore.getState().setSelection(new Set([1]), false);
+      expect(subSpy).toHaveBeenCalledTimes(0);
+
+      // Arming subscribes once; clearing unsubscribes immediately.
+      useInteractionStore.getState().armDemolishConfirm([1], 1000);
+      expect(subSpy).toHaveBeenCalledTimes(1);
+      useInteractionStore.getState().clearDemolishConfirm();
+      expect(unsubSpies[0]).toHaveBeenCalledTimes(1);
+
+      // Arming then letting timer expire also unsubscribes immediately.
+      useInteractionStore.getState().armDemolishConfirm([1], 2000);
+      expect(subSpy).toHaveBeenCalledTimes(2);
+      vi.advanceTimersByTime(DEMOLISH_CONFIRM_MS);
+      expect(unsubSpies[1]).toHaveBeenCalledTimes(1);
+
+      // Arming then resetting unsubscribes immediately.
+      useInteractionStore.getState().armDemolishConfirm([1], 5000);
+      expect(subSpy).toHaveBeenCalledTimes(3);
+      useInteractionStore.getState().reset();
+      expect(unsubSpies[2]).toHaveBeenCalledTimes(1);
+    } finally {
+      subSpy.mockRestore();
+    }
+  });
 });

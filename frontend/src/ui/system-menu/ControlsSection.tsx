@@ -6,7 +6,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useKeybindingStore } from '../../client/keybinding-store';
-import { useOverlayStore } from '../../client/overlay-store';
+import { isOverlayTopMost, useOverlayStore } from '../../client/overlay-store';
 import type { PrimaryMode } from '../../input/intents';
 import {
   actionById,
@@ -86,6 +86,7 @@ function actionDisplayLabel(action: KeybindingAction, translate: (key: string) =
 
 export function ControlsSection() {
   const { t } = useTranslation();
+  const isTopMost = useOverlayStore((s) => isOverlayTopMost(s.stack, 'settings'));
   const overrides = useKeybindingStore((s) => s.overrides);
   const resolved = useKeybindingStore((s) => s.resolved);
   const [filter, setFilter] = useState<CategoryFilter>('all');
@@ -105,6 +106,17 @@ export function ControlsSection() {
   );
   const rootRef = useRef<HTMLDivElement>(null);
   const backdropSuppressCleanupRef = useRef<(() => void) | null>(null);
+  const activeCapture = isTopMost ? capturing : null;
+
+  useEffect(() => {
+    return useOverlayStore.subscribe((next) => {
+      if (!isOverlayTopMost(next.stack, 'settings')) {
+        backdropSuppressCleanupRef.current?.();
+        backdropSuppressCleanupRef.current = null;
+        setCapturing(null);
+      }
+    });
+  }, []);
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
@@ -128,14 +140,18 @@ export function ControlsSection() {
     };
   }, []);
 
-  // Register Esc interceptor while capturing, showing a conflict/rejection notice, confirming
-  // reset-all, or filtering by search so Esc steps out of inner sub-states before Settings.
+  // Register Esc interceptor owned by 'settings' while capturing, showing a conflict/rejection
+  // notice, confirming reset-all, or filtering by search so Esc steps out of inner sub-states
+  // before Settings — and never runs while obscured behind another overlay (e.g. context-lost).
   useEffect(() => {
-    if (capturing === null && notice === null && !confirmResetAll && search.length === 0) {
+    if (
+      !isTopMost ||
+      (activeCapture === null && notice === null && !confirmResetAll && search.length === 0)
+    ) {
       return;
     }
     return useOverlayStore.getState().registerEscapeInterceptor(() => {
-      if (capturing !== null) {
+      if (activeCapture !== null) {
         setCapturing(null);
         return true;
       }
@@ -152,14 +168,14 @@ export function ControlsSection() {
         return true;
       }
       return false;
-    });
-  }, [capturing, confirmResetAll, notice, search]);
+    }, 'settings');
+  }, [activeCapture, confirmResetAll, isTopMost, notice, search]);
 
   useEffect(() => {
-    if (capturing === null) {
+    if (activeCapture === null) {
       return;
     }
-    const captureSlotAttr = `[data-capture-slot="${capturing.actionId}:${capturing.slotIndex}"]`;
+    const captureSlotAttr = `[data-capture-slot="${activeCapture.actionId}:${activeCapture.slotIndex}"]`;
     const armBackdropClickSuppression = (): void => {
       backdropSuppressCleanupRef.current?.();
       let deferredClear: number | undefined;
@@ -179,7 +195,11 @@ export function ControlsSection() {
       };
       const onClickCapture = (event: MouseEvent): void => {
         cleanup();
-        if (event.target instanceof Element && event.target.hasAttribute('data-system-overlay')) {
+        if (
+          isOverlayTopMost(useOverlayStore.getState().stack, 'settings') &&
+          event.target instanceof Element &&
+          event.target.hasAttribute('data-system-overlay')
+        ) {
           event.stopPropagation();
           event.preventDefault();
         }
@@ -197,6 +217,10 @@ export function ControlsSection() {
       backdropSuppressCleanupRef.current = cleanup;
     };
     const onKeyDown = (event: KeyboardEvent): void => {
+      if (!isOverlayTopMost(useOverlayStore.getState().stack, 'settings')) {
+        setCapturing(null);
+        return;
+      }
       if (event.isComposing) {
         return;
       }
@@ -215,7 +239,7 @@ export function ControlsSection() {
       const chord = chordForEvent(event);
       const res = useKeybindingStore
         .getState()
-        .bindSlot(capturing.actionId, capturing.slotIndex, chord);
+        .bindSlot(activeCapture.actionId, activeCapture.slotIndex, chord);
 
       if (res.status === 'ok') {
         setCapturing(null);
@@ -255,6 +279,10 @@ export function ControlsSection() {
       setCapturing(null);
     };
     const onPointerDown = (event: PointerEvent): void => {
+      if (!isOverlayTopMost(useOverlayStore.getState().stack, 'settings')) {
+        setCapturing(null);
+        return;
+      }
       const target = event.target;
       if (target instanceof Element && target.closest(captureSlotAttr) !== null) {
         return;
@@ -262,15 +290,17 @@ export function ControlsSection() {
       armBackdropClickSuppression();
       setCapturing(null);
     };
-    window.addEventListener('keydown', onKeyDown, true);
+    // Listen in bubble phase on document (before window game/focus-trap handlers,
+    // without capture-phase hijacking) and only while Settings is top-most.
+    document.addEventListener('keydown', onKeyDown);
     window.addEventListener('blur', onBlur);
-    window.addEventListener('pointerdown', onPointerDown, true);
+    document.addEventListener('pointerdown', onPointerDown);
     return () => {
-      window.removeEventListener('keydown', onKeyDown, true);
+      document.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('blur', onBlur);
-      window.removeEventListener('pointerdown', onPointerDown, true);
+      document.removeEventListener('pointerdown', onPointerDown);
     };
-  }, [capturing, t]);
+  }, [activeCapture, t]);
 
   useEffect(() => {
     const targetId = notice?.conflictActionId;
@@ -409,7 +439,7 @@ export function ControlsSection() {
       </div>
 
       <div className={styles['srOnly']} role="status" aria-live="polite" aria-atomic="true">
-        {capturing !== null ? t('keybindings.press') : (notice?.message ?? '')}
+        {activeCapture !== null ? t('keybindings.press') : (notice?.message ?? '')}
       </div>
 
       {notice !== null && (
@@ -471,14 +501,14 @@ export function ControlsSection() {
                 const chords = resolved.byAction.get(action.id) ?? action.chords;
                 const changed = overrides[action.id] !== undefined;
                 const label = actionDisplayLabel(action, translateKey);
-                const rowCapturing = capturing?.actionId === action.id;
+                const rowCapturing = activeCapture?.actionId === action.id;
                 const rowConflict = notice?.conflictActionId === action.id;
                 const locked = action.bindable === false;
                 const escChord = chords[0] ?? FALLBACK_ESC_CHORD;
                 const addCapturing =
-                  capturing !== null &&
-                  capturing.actionId === action.id &&
-                  capturing.slotIndex === chords.length;
+                  activeCapture !== null &&
+                  activeCapture.actionId === action.id &&
+                  activeCapture.slotIndex === chords.length;
 
                 return (
                   <div
@@ -507,9 +537,9 @@ export function ControlsSection() {
                         <>
                           {chords.map((entry, idx) => {
                             const slotCapturing =
-                              capturing !== null &&
-                              capturing.actionId === action.id &&
-                              capturing.slotIndex === idx;
+                              activeCapture !== null &&
+                              activeCapture.actionId === action.id &&
+                              activeCapture.slotIndex === idx;
                             const chordText = formatChord(entry);
                             const changeAria = `${t('keybindings.change_aria', { action: label })} (${idx + 1}: ${chordText})`;
                             const clearAria = `${t('keybindings.clear_slot_aria', { action: label })} (${idx + 1}: ${chordText})`;

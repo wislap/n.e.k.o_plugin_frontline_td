@@ -9,13 +9,14 @@ import type { CorridorSample, KnownFormationMember, KnownGrid } from '../../path
 import { DenseUnitsChannel } from '../../units/protocol';
 import type { SquadView } from '../protocol';
 import { resolveCommittedRoute } from './command-order-commit';
+import { pushUnreachableCross } from './command-order-hull';
+import { predictCached } from './command-order-route';
 import {
   ENGAGE_COLOR,
   PREVIEW_COLOR,
   RESUPPLY_COLOR,
   UNREACHABLE_COLOR,
   bevelSamples,
-  predictCached,
   pushCircleRibbon,
   pushRibbon,
   type CommandPipMarker,
@@ -24,31 +25,39 @@ import {
   type CommandWorldLabel,
   type Pt2D,
   type UnitDenseInfo,
-} from './command-order-route';
+} from './command-order-types';
 
 const STRAY_LINE_DIST = 6;
 const MAX_JOIN_BRANCHES = 6;
 const SUPPLY_WARN_COLOR = '#ffab42';
 const DEFAULT_UNIT_SPEED = 0.125;
 
-function buildDrainRateTable(db: ContentDb): Map<number, number> {
+// ContentDb is immutable for the lifetime of a match; cache per-unit energy drain
+// rates once per db instead of rescanning db.units.list on every dirty overlay frame.
+const drainRateTableCache = new WeakMap<ContentDb, ReadonlyMap<number, number>>();
+
+export function buildDrainRateTable(db: ContentDb): ReadonlyMap<number, number> {
+  const cached = drainRateTableCache.get(db);
+  if (cached !== undefined) {
+    return cached;
+  }
   const out = new Map<number, number>();
   const energyIdx = db.cargos.byId('frontline_td:energy')?.index ?? -1;
-  if (energyIdx < 0) {
-    return out;
-  }
-  const cycleTicks = Math.max(1, db.logistics.cycleTicks);
-  for (const u of db.units.list) {
-    const store = u.stores?.find(
-      (s) => !s.export && s.cargo === energyIdx && s.rateMilliPerCycle < 0 && s.capacityMilli > 0,
-    );
-    if (store !== undefined) {
-      out.set(
-        u.index,
-        (Math.abs(store.rateMilliPerCycle) * 10000) / (store.capacityMilli * cycleTicks),
+  if (energyIdx >= 0) {
+    const cycleTicks = Math.max(1, db.logistics.cycleTicks);
+    for (const u of db.units.list) {
+      const store = u.stores?.find(
+        (s) => !s.export && s.cargo === energyIdx && s.rateMilliPerCycle < 0 && s.capacityMilli > 0,
       );
+      if (store !== undefined) {
+        out.set(
+          u.index,
+          (Math.abs(store.rateMilliPerCycle) * 10000) / (store.capacityMilli * cycleTicks),
+        );
+      }
     }
   }
+  drainRateTableCache.set(db, out);
   return out;
 }
 
@@ -121,32 +130,8 @@ export function pushStrandedUnitMarkers(
   ribbons: CommandRibbonPolyline[],
   stranded: readonly UnitDenseInfo[],
 ): void {
-  const s = 0.26;
   for (const m of stranded) {
-    pushRibbon(
-      ribbons,
-      [
-        { x: m.x - s, y: m.y - s },
-        { x: m.x + s, y: m.y + s },
-      ],
-      0.052,
-      UNREACHABLE_COLOR,
-      0.92,
-      0,
-      0,
-    );
-    pushRibbon(
-      ribbons,
-      [
-        { x: m.x - s, y: m.y + s },
-        { x: m.x + s, y: m.y - s },
-      ],
-      0.052,
-      UNREACHABLE_COLOR,
-      0.92,
-      0,
-      0,
-    );
+    pushUnreachableCross(ribbons, m.x, m.y, 0.26, 0.052, 0.92);
   }
 }
 
@@ -411,6 +396,7 @@ export function pushFocusedIndividualOverlay(
     cls: focusedInfo.cls,
     targetHalfW: Math.max(0.45, focusedInfo.radius * 1.3),
     consumePrefix: true,
+    needBaked: false,
   });
   const pts =
     predicted.samples.length >= 2

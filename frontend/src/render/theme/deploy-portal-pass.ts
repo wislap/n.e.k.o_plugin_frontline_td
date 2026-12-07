@@ -87,8 +87,8 @@ export class DeployPortalNode extends Node {
   private readonly uOrigin: UniformNode<'vec2', THREE.Vector2>;
   private readonly uTime: UniformNode<'float', number>;
   private readonly uAspect: UniformNode<'float', number>;
-  private readonly uIntensity: UniformNode<'float', number>;
   private readonly sizeScratch = new THREE.Vector2();
+  private hasLocalSnapshot = false;
 
   constructor(inputNode: Node) {
     super('vec4');
@@ -115,13 +115,8 @@ export class DeployPortalNode extends Node {
     this.uOrigin = uniform(new THREE.Vector2(0.5, 0.5));
     this.uTime = uniform(0);
     this.uAspect = uniform(16 / 9);
-    this.uIntensity = uniform(1);
 
     this.syncBeforeRender();
-  }
-
-  setIntensity(intensity: number): void {
-    this.uIntensity.value = Math.max(0, intensity);
   }
 
   /**
@@ -131,7 +126,8 @@ export class DeployPortalNode extends Node {
    */
   syncBeforeRender(): void {
     if (this.ownsInputTexNode && isRttNode(this.inputTexNode)) {
-      const needsTexture = stagePortalState.captureRequested || stagePortalState.active;
+      const needsTexture =
+        stagePortalState.captureRequested || (stagePortalState.active && this.hasLocalSnapshot);
       this.inputTexNode.autoUpdate = needsTexture;
       this.inputTexNode.textureNeedsUpdate = needsTexture;
       if (!needsTexture) {
@@ -170,6 +166,7 @@ export class DeployPortalNode extends Node {
       }
 
       renderer.copyTextureToTexture(srcTex, this.hubSnapshotRT.texture);
+      this.hasLocalSnapshot = true;
       stagePortalState.captured = true;
       stagePortalState.captureRequested = false;
 
@@ -181,7 +178,7 @@ export class DeployPortalNode extends Node {
       return undefined;
     }
 
-    if (stagePortalState.active) {
+    if (stagePortalState.active && this.hasLocalSnapshot) {
       this.uActive.value = 1;
       this.uProgress.value = stagePortalState.progress;
       this.uZoom.value = stagePortalState.zoomRatio;
@@ -190,6 +187,7 @@ export class DeployPortalNode extends Node {
       return undefined;
     }
 
+    this.hasLocalSnapshot = false;
     this.uActive.value = 0;
     shrinkRenderTargetToIdle(this.hubSnapshotRT);
     return undefined;
@@ -206,7 +204,6 @@ export class DeployPortalNode extends Node {
       uOrigin,
       uTime,
       uAspect,
-      uIntensity,
     } = this;
 
     return Fn(() => {
@@ -234,13 +231,11 @@ export class DeployPortalNode extends Node {
         const ringArg = rWarp.sub(front).div(0.022);
         const ringCore = exp(ringArg.mul(ringArg).negate())
           .mul(smoothstep(0.0, 0.06, uProgress))
-          .mul(edgeFade)
-          .mul(uIntensity);
+          .mul(edgeFade);
         const outerShock = smoothstep(0.0, 0.1, abs(rWarp.sub(front)))
           .oneMinus()
           .mul(step(front, rWarp))
-          .mul(edgeFade)
-          .mul(uIntensity);
+          .mul(edgeFade);
 
         const hubUv = clamp(diff.div(max(1.0, uZoom)).add(uOrigin), UV_MIN, UV_MAX);
         const hubBase = hubTexNode.sample(hubUv).rgb;
@@ -268,6 +263,7 @@ export class DeployPortalNode extends Node {
   }
 
   override dispose(): void {
+    this.hasLocalSnapshot = false;
     if (this.ownsInputTexNode) {
       this.inputTexNode.dispose();
     }

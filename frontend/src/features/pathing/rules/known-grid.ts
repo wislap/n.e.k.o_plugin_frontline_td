@@ -19,11 +19,14 @@ import {
   snapPassableCell,
   spiralOffsets,
   type PassabilityGridData,
+  type PassabilityGridView,
 } from '../../terrain/rules/index';
 import { VISION_STATE_LAYER_ID, VisionMemoryChannel } from '../../vision/protocol';
 
 const GOAL_SNAP_RING = 6;
 const FORMATION_PROJECT_RING = 10;
+
+const gridViewCache = new WeakMap<KnownGrid, PassabilityGridView>();
 
 export interface KnownGrid extends PassabilityGridData {
   readonly blocked: Uint8Array;
@@ -43,6 +46,14 @@ export interface KnownFormationMember {
   readonly radius: number;
   readonly range: number;
   readonly cls: number;
+}
+
+interface StructureRectTable {
+  readonly handles: ArrayLike<number>;
+  readonly kind: ArrayLike<number>;
+  readonly x: ArrayLike<number>;
+  readonly y: ArrayLike<number>;
+  readonly state: ArrayLike<number>;
 }
 
 function markRectBlocked(
@@ -66,6 +77,37 @@ function markRectBlocked(
   }
 }
 
+function markStructureTableBlocked(
+  blocked: Uint8Array,
+  width: number,
+  height: number,
+  db: ContentDb,
+  table: StructureRectTable | null,
+): void {
+  if (table === null) {
+    return;
+  }
+  for (let i = 0; i < table.handles.length; i++) {
+    const state = table.state[i] ?? 0;
+    if (state === STATE_BLUEPRINT || state === STATE_WAITING) {
+      continue;
+    }
+    const kind = db.structures.byIndex(table.kind[i] ?? 0);
+    if (kind === undefined) {
+      continue;
+    }
+    markRectBlocked(
+      blocked,
+      width,
+      height,
+      table.x[i] ?? 0,
+      table.y[i] ?? 0,
+      kind.footprint.w,
+      kind.footprint.h,
+    );
+  }
+}
+
 // Build a fog-safe KnownGrid using strictly observer-visible structures,
 // fog memories, and local non-blueprint paused placement drafts.
 export function buildKnownBlockerGrid(
@@ -77,50 +119,8 @@ export function buildKnownBlockerGrid(
 ): KnownGrid {
   const { width, height, heights, surfaces, ramps } = map.grid;
   const blocked = new Uint8Array(width * height);
-  const structures = readChannel(snapshot, StructuresChannel);
-  if (structures !== null) {
-    for (let i = 0; i < structures.handles.length; i++) {
-      const state = structures.state[i] ?? 0;
-      if (state === STATE_BLUEPRINT || state === STATE_WAITING) {
-        continue;
-      }
-      const kind = db.structures.byIndex(structures.kind[i] ?? 0);
-      if (kind === undefined) {
-        continue;
-      }
-      markRectBlocked(
-        blocked,
-        width,
-        height,
-        structures.x[i] ?? 0,
-        structures.y[i] ?? 0,
-        kind.footprint.w,
-        kind.footprint.h,
-      );
-    }
-  }
-  const memory = readChannel(snapshot, VisionMemoryChannel);
-  if (memory !== null) {
-    for (let i = 0; i < memory.handles.length; i++) {
-      const state = memory.state[i] ?? 0;
-      if (state === STATE_BLUEPRINT || state === STATE_WAITING) {
-        continue;
-      }
-      const kind = db.structures.byIndex(memory.kind[i] ?? 0);
-      if (kind === undefined) {
-        continue;
-      }
-      markRectBlocked(
-        blocked,
-        width,
-        height,
-        memory.x[i] ?? 0,
-        memory.y[i] ?? 0,
-        kind.footprint.w,
-        kind.footprint.h,
-      );
-    }
-  }
+  markStructureTableBlocked(blocked, width, height, db, readChannel(snapshot, StructuresChannel));
+  markStructureTableBlocked(blocked, width, height, db, readChannel(snapshot, VisionMemoryChannel));
   if (extraDrafts !== undefined) {
     for (const draft of extraDrafts) {
       if (draft.blueprint === true) {
@@ -144,8 +144,13 @@ export function buildKnownBlockerGrid(
   };
 }
 
-export function inGridBounds(grid: KnownGrid, x: number, y: number): boolean {
-  return gridInBounds(grid, x, y);
+export function getKnownGridView(grid: KnownGrid): PassabilityGridView {
+  let view = gridViewCache.get(grid);
+  if (view === undefined) {
+    view = createPassabilityGridView(grid);
+    gridViewCache.set(grid, view);
+  }
+  return view;
 }
 
 export function clsIgnoresSurfaceSlow(grid: KnownGrid, cls: number): boolean {
@@ -153,7 +158,7 @@ export function clsIgnoresSurfaceSlow(grid: KnownGrid, cls: number): boolean {
 }
 
 export function isExplored(grid: KnownGrid, x: number, y: number): boolean {
-  if (grid.fogLayer === null || !inGridBounds(grid, x, y)) {
+  if (grid.fogLayer === null || !gridInBounds(grid, x, y)) {
     return true;
   }
   return (grid.fogLayer[y * grid.width + x] ?? 0) > 0;
@@ -182,7 +187,7 @@ export function knownLineWalkable(
   x1: number,
   y1: number,
 ): boolean {
-  return lineWalkableOnGrid(createPassabilityGridView(grid), cls, x0, y0, x1, y1);
+  return lineWalkableOnGrid(getKnownGridView(grid), cls, x0, y0, x1, y1);
 }
 
 export function snapAnchorGoal(
@@ -195,21 +200,13 @@ export function snapAnchorGoal(
 ): { gx: number; gy: number } | null {
   const cx = Math.floor(goalX);
   const cy = Math.floor(goalY);
-  if (!inGridBounds(grid, cx, cy)) {
+  if (!gridInBounds(grid, cx, cy)) {
     return null;
   }
   if (knownPassable(grid, cx, cy, cls)) {
     return { gx: cx, gy: cy };
   }
-  return snapPassableCell(
-    createPassabilityGridView(grid),
-    cls,
-    goalX,
-    goalY,
-    refX,
-    refY,
-    GOAL_SNAP_RING,
-  );
+  return snapPassableCell(getKnownGridView(grid), cls, goalX, goalY, refX, refY, GOAL_SNAP_RING);
 }
 
 export function findNearestPassableAnchor(
