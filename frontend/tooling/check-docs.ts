@@ -25,6 +25,7 @@ const PLUGIN_ROOT = path.resolve(import.meta.dirname, '..', '..');
 const WHITELIST: RegExp[] = [
   /^(AGENTS|CLAUDE|README|CONTRIBUTING)\.md$/,
   /^docs\/design\/(architecture|game_design)\.md$/,
+  /^docs\/specs\/[^/]+\.md$/,
   /^docs\/adr\/[^/]+\.md$/,
   /^docs\/generated\/(adr-index|contracts|exports)\.md$/,
   // Why not whitelist READMEs under src/meta/ or src/modes/*/: intentional ADR 0001 / ADR 0064
@@ -35,6 +36,7 @@ const WHITELIST: RegExp[] = [
 ];
 
 const AGENTS_MAX_LINES = 150;
+const AGENTS_MAX_COLS = 220;
 const LINK_RE = /\[[^\]]*\]\(([^)]+)\)/g;
 const H2_RE = /^## .+$/gm;
 const HEADING_RE = /^#{1,6}\s+(.+?)(?:\s+#+)?\s*$/gm;
@@ -168,6 +170,24 @@ const segmenter = new Intl.Segmenter('zh', { granularity: 'grapheme' });
 
 function charCount(text: string): number {
   return [...segmenter.segment(text)].length;
+}
+
+export function checkAgentsSize(agentsText: string): string | null {
+  const lines = splitLines(agentsText);
+  if (lines.length > AGENTS_MAX_LINES) {
+    return `${lines.length} lines exceeds the ${AGENTS_MAX_LINES}-line limit`;
+  }
+  const unfenced = splitLines(
+    agentsText.replace(/```[\s\S]*?```/g, (block) => block.replace(/[^\n]+/g, '')),
+  );
+  for (let i = 0; i < unfenced.length; i++) {
+    const line = unfenced[i] ?? '';
+    const count = charCount(line);
+    if (count > AGENTS_MAX_COLS) {
+      return `line ${i + 1} is ${count} chars exceeds the ${AGENTS_MAX_COLS}-char limit`;
+    }
+  }
+  return null;
 }
 
 export function checkFeatureReadmeSize(readmeText: string): string | null {
@@ -344,9 +364,9 @@ export function checkDocs(root: string = PLUGIN_ROOT): string[] {
 
   const agentsPath = path.join(root, 'AGENTS.md');
   if (existsSync(agentsPath)) {
-    const lineCount = splitLines(readFileSync(agentsPath, 'utf8')).length;
-    if (lineCount > AGENTS_MAX_LINES) {
-      errors.push(`AGENTS.md: ${lineCount} lines exceeds the ${AGENTS_MAX_LINES}-line limit`);
+    const agentsProblem = checkAgentsSize(readFileSync(agentsPath, 'utf8'));
+    if (agentsProblem !== null) {
+      errors.push(`AGENTS.md: ${agentsProblem}`);
     }
   }
 

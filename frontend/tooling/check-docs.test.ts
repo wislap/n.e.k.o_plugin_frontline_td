@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
+  checkAgentsSize,
   checkDesignSection,
   checkFeatureReadmeSize,
   checkDocs,
@@ -49,6 +50,8 @@ describe('checkDocs', () => {
     stage('docs/generated/adr-index.md', '# adr index\n');
     stage('docs/generated/contracts.md', '# contracts\n');
     stage('docs/generated/exports.md', '# exports\n');
+    stage('docs/specs/locomotion.md', '# locomotion\n');
+    stage('docs/specs/sub/nested.md', '# nested spec\n');
     const errors = checkDocs(root).join('\n');
     expect(errors).toMatch('NOTES.md: markdown file outside the whitelist');
     expect(errors).toMatch('docs/guides/guide.md: markdown file outside the whitelist');
@@ -58,9 +61,11 @@ describe('checkDocs', () => {
     expect(errors).toMatch('docs/adr/sub/notes.md: markdown file outside the whitelist');
     expect(errors).toMatch('docs/generated/rogue.md: markdown file outside the whitelist');
     expect(errors).toMatch('docs/generated/sub/extra.md: markdown file outside the whitelist');
+    expect(errors).toMatch('docs/specs/sub/nested.md: markdown file outside the whitelist');
     expect(errors).not.toMatch('docs/generated/adr-index.md');
     expect(errors).not.toMatch('docs/generated/contracts.md');
     expect(errors).not.toMatch('docs/generated/exports.md');
+    expect(errors).not.toMatch('docs/specs/locomotion.md');
   });
 
   it('flags a broken relative link', () => {
@@ -336,5 +341,16 @@ describe('checkFeatureReadmeSize', () => {
       '{"name":"frontline-td","version":"0.2.0"}\n',
     );
     expect(checkVersionParity(root)).toMatch('mismatch');
+  });
+});
+
+describe('checkAgentsSize', () => {
+  it('enforces 150 lines and 220-char line width while ignoring fenced code blocks', () => {
+    expect(checkAgentsSize('# AGENTS\n- short rule\n')).toBeNull();
+    const overLines = Array.from({ length: 151 }, () => '- line').join('\n');
+    expect(checkAgentsSize(overLines)).toMatch('151 lines exceeds');
+    expect(checkAgentsSize(`# AGENTS\n${'a'.repeat(221)}\n`)).toMatch('221 chars exceeds');
+    const longFenced = `# AGENTS\n\`\`\`bash\n${'x'.repeat(260)}\n\`\`\`\n`;
+    expect(checkAgentsSize(longFenced)).toBeNull();
   });
 });

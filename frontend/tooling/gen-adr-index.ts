@@ -1,11 +1,13 @@
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 
 export const GENERATED_HEADER = '<!-- 自动生成，勿手改：npm run gen:index -->';
 const ADR_NAME_RE = /^(\d{4})-([a-z0-9]+(?:-[a-z0-9]+)*)\.md$/;
 const ADR_H1_RE = /^# (\d{4})\. (.+)$/;
-const ADR_STATUS_RE = /^- 状态：(已采纳|待定|已废弃|已取代（见 \d{4}）)$/;
+const ADR_STATUS_RE =
+  /^- 状态：(已采纳|待定|已废弃|已取代（见 \d{4}）|已归档（见 docs\/specs\/[a-z0-9-]+\.md）)$/;
 const SUPERSEDED_BY_RE = /^已取代（见 (\d{4})）$/;
+const ARCHIVED_TO_SPEC_RE = /^已归档（见 (docs\/specs\/[a-z0-9-]+\.md)）$/;
 const ADR_DATE_RE = /^- 日期：(\d{4}-\d{2}-\d{2})$/;
 const GITHUB_ID = '[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})';
 const ADR_DECIDERS_RE = new RegExp(`^- 决策者：(${GITHUB_ID}(?:, ${GITHUB_ID})*)$`);
@@ -37,6 +39,7 @@ export const ADR_DOMAINS = [
 interface AdrPartialSupersession {
   number: string;
   note: string;
+  compact?: boolean;
 }
 
 interface AdrImplementation {
@@ -231,6 +234,14 @@ export function scanAdrs(adrDir: string): AdrScanResult {
         errors.push(`${entry.fileName}: '已取代' target ${replacement} is not a newer ADR`);
       }
     }
+    const archivedMatch = ARCHIVED_TO_SPEC_RE.exec(entry.status);
+    if (archivedMatch !== null) {
+      const specRelPath = archivedMatch[1] ?? '';
+      const specDiskPath = path.resolve(adrDir, '..', specRelPath.replace(/^docs\//, ''));
+      if (!existsSync(specDiskPath)) {
+        errors.push(`${entry.fileName}: '已归档' target ${specRelPath} does not exist`);
+      }
+    }
     for (const target of entry.partialSupersedes) {
       if (!numbers.has(target.number)) {
         errors.push(`${entry.fileName}: '部分取代' target ${target.number} does not exist`);
@@ -258,8 +269,15 @@ const TABLE_HEADER = [
 ];
 
 function renderRow(entry: AdrEntry, supersededBy: AdrPartialSupersession[]): string {
-  const notes = supersededBy.map((s) => `部分被 ${s.number} 取代（${s.note}）`).join('、');
-  const status = notes === '' ? entry.status : `${entry.status}；${notes}`;
+  const notes = supersededBy
+    .map((s) => (s.compact ? `部分被 ${s.number} 取代` : `部分被 ${s.number} 取代（${s.note}）`))
+    .join('、');
+  const archivedSpecPath = ARCHIVED_TO_SPEC_RE.exec(entry.status)?.[1];
+  const baseStatus =
+    archivedSpecPath !== undefined
+      ? `已归档（见 [${archivedSpecPath}](../${archivedSpecPath.replace(/^docs\//, '')})）`
+      : entry.status;
+  const status = notes === '' ? baseStatus : `${baseStatus}；${notes}`;
   const impl =
     entry.implementation.note === ''
       ? entry.implementation.value
@@ -284,9 +302,10 @@ function renderTable(
 function supersededByMap(entries: AdrEntry[]): Map<string, AdrPartialSupersession[]> {
   const map = new Map<string, AdrPartialSupersession[]>();
   for (const entry of entries) {
+    const compact = !ACTIVE_STATUSES.has(entry.status);
     for (const target of entry.partialSupersedes) {
       const list = map.get(target.number) ?? [];
-      list.push({ number: entry.number, note: target.note });
+      list.push({ number: entry.number, note: target.note, compact });
       map.set(target.number, list);
     }
   }
@@ -311,7 +330,7 @@ export function renderAdrIndex(entries: AdrEntry[]): string {
     out.push('', '无');
   }
 
-  out.push('', '## 已取代 / 已废弃');
+  out.push('', '## 已归档 / 已取代 / 已废弃');
   if (retired.length === 0) {
     out.push('', '无');
   } else {

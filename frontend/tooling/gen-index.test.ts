@@ -244,6 +244,19 @@ describe('scanAdrs', () => {
     writeAdr('0002-b.md', adr('0002', 'B', { 状态: '已取代（见 0002）' }));
     expect(scanAdrs(adrDir).errors.join('\n')).toMatch("'已取代' target 0002 is not a newer ADR");
   });
+
+  it('validates 已归档（见 docs/specs/...）targets exist', () => {
+    writeAdr('0001-a.md', adr('0001', 'A', { 状态: '已归档（见 docs/specs/missing.md）' }));
+    expect(scanAdrs(adrDir).errors.join('\n')).toMatch(
+      "'已归档' target docs/specs/missing.md does not exist",
+    );
+
+    const specsDir = path.join(dir, 'specs');
+    mkdirSync(specsDir, { recursive: true });
+    writeFileSync(path.join(specsDir, 'locomotion.md'), '# locomotion\n');
+    writeAdr('0001-a.md', adr('0001', 'A', { 状态: '已归档（见 docs/specs/locomotion.md）' }));
+    expect(scanAdrs(adrDir).errors).toEqual([]);
+  });
 });
 
 describe('renderAdrIndex', () => {
@@ -271,27 +284,35 @@ describe('renderAdrIndex', () => {
     expect(ADR_DOMAINS.indexOf('工程')).toBeLessThan(ADR_DOMAINS.indexOf('架构'));
   });
 
-  it('puts superseded and deprecated ADRs only in the retired section', () => {
+  it('puts superseded, archived, and deprecated ADRs only in the retired section', () => {
     const content = renderAdrIndex([
       entry({ number: '0001', fileName: '0001-a.md' }),
       entry({ number: '0002', fileName: '0002-b.md', status: '已取代（见 0003）' }),
       entry({ number: '0003', fileName: '0003-c.md' }),
       entry({ number: '0004', fileName: '0004-d.md', status: '已废弃' }),
+      entry({
+        number: '0005',
+        fileName: '0005-e.md',
+        status: '已归档（见 docs/specs/locomotion.md）',
+      }),
     ]);
     const activeSection = content.slice(
       content.indexOf('## 当前有效'),
-      content.indexOf('## 已取代 / 已废弃'),
+      content.indexOf('## 已归档 / 已取代 / 已废弃'),
     );
     const retiredSection = content.slice(
-      content.indexOf('## 已取代 / 已废弃'),
+      content.indexOf('## 已归档 / 已取代 / 已废弃'),
       content.indexOf('## 批次时间线'),
     );
     expect(activeSection).toContain('[0001]');
     expect(activeSection).toContain('[0003]');
     expect(activeSection).not.toContain('[0002]');
     expect(activeSection).not.toContain('[0004]');
+    expect(activeSection).not.toContain('[0005]');
     expect(retiredSection).toContain('[0002]');
     expect(retiredSection).toContain('[0004]');
+    expect(retiredSection).toContain('[0005]');
+    expect(retiredSection).toContain('[docs/specs/locomotion.md](../specs/locomotion.md)');
   });
 
   it('renders the 实现 column with its note', () => {
@@ -322,10 +343,25 @@ describe('renderAdrIndex', () => {
     expect(row0002).not.toContain('部分被');
   });
 
+  it('shows compact partial-supersession notes when the referencing ADR is retired', () => {
+    const content = renderAdrIndex([
+      entry({ number: '0001', fileName: '0001-a.md' }),
+      entry({
+        number: '0002',
+        fileName: '0002-b.md',
+        status: '已归档（见 docs/specs/locomotion.md）',
+        partialSupersedes: [{ number: '0001', note: '冗长过程细节' }],
+      }),
+    ]);
+    const row0001 = content.split('\n').find((l) => l.includes('[0001]')) ?? '';
+    expect(row0001).toContain('部分被 0002 取代');
+    expect(row0001).not.toContain('冗长过程细节');
+  });
+
   it('renders 无 when there are no retired ADRs', () => {
     const content = renderAdrIndex([entry({ number: '0001', fileName: '0001-a.md' })]);
     const retiredSection = content.slice(
-      content.indexOf('## 已取代 / 已废弃'),
+      content.indexOf('## 已归档 / 已取代 / 已废弃'),
       content.indexOf('## 批次时间线'),
     );
     expect(retiredSection).toContain('无');

@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from 'nod
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { longFileWarnings, measure, run } from './ratchet.ts';
+import { longFileOffenders, measure, run } from './ratchet.ts';
 
 let root: string;
 
@@ -73,7 +73,7 @@ describe('measure', () => {
     writeFileSync(path.join(root, 'src', 'exact800.ts'), exact800Crlf);
     const metrics = measure(root);
     expect(metrics.longFiles).toBe(0);
-    expect(longFileWarnings(root)).toEqual([`${path.join('src', 'exact800.ts')}: 800 lines`]);
+    expect(longFileOffenders(root)).toEqual([]);
   });
 
   it('exempts tests, specs, test-world, and kernel testing scaffolding from longFiles only', () => {
@@ -91,19 +91,33 @@ describe('measure', () => {
     expect(metrics.asAny).toBe(1);
     expect(metrics.tsIgnore).toBe(1);
     expect(metrics.eslintDisable).toBe(1);
-    expect(longFileWarnings(root)).toEqual([]);
+    expect(longFileOffenders(root)).toEqual([]);
   });
 
-  it('counts *.module.css over 800 lines into longFiles and warns in the (600, 800] band', () => {
+  it('counts *.module.css over 800 lines into longFiles and ignores global.css', () => {
     const cssLines = (n: number): string => new Array(n).fill('.x { opacity: 1; }').join('\n');
     writeFileSync(path.join(root, 'src', 'red.module.css'), cssLines(801));
-    writeFileSync(path.join(root, 'src', 'yellow.module.css'), cssLines(650));
+    writeFileSync(path.join(root, 'src', 'six50.module.css'), cssLines(650));
     writeFileSync(path.join(root, 'src', 'ok.module.css'), cssLines(600));
     writeFileSync(path.join(root, 'src', 'global.css'), cssLines(900));
     const metrics = measure(root);
     expect(metrics.longFiles).toBe(1);
     expect(metrics.asAny).toBe(0);
-    expect(longFileWarnings(root)).toEqual([`${path.join('src', 'yellow.module.css')}: 650 lines`]);
+    expect(longFileOffenders(root)).toEqual([{ file: 'src/red.module.css', lines: 801 }]);
+  });
+
+  it('supports named exemptions for longFiles without exempting escape-hatch metrics', () => {
+    writeFileSync(
+      path.join(root, 'src', 'exempt.ts'),
+      `${lines(850)}\nconst a = 1 ${AS_ANY};\n// ${TS_IGNORE}\n`,
+    );
+    const exemptions = { 'src/exempt.ts': 'Naturally verbose declarative table' };
+    const metrics = measure(root, exemptions);
+    expect(metrics.longFiles).toBe(0);
+    expect(metrics.asAny).toBe(1);
+    expect(metrics.tsIgnore).toBe(1);
+    expect(longFileOffenders(root, exemptions)).toEqual([]);
+    expect(() => measure(root, { 'src/exempt.ts': '   ' })).toThrow(/Why reason/);
   });
 
   it('scans eval and e2e helpers for all metrics including longFiles', () => {
@@ -118,22 +132,28 @@ describe('measure', () => {
   });
 });
 
-describe('longFileWarnings', () => {
+describe('long-file red line and diagnostics', () => {
   const lines = (n: number): string => new Array(n).fill('// x').join('\n');
 
-  it('lists files in the yellow band without failing the run', () => {
-    writeFileSync(path.join(root, 'src', 'yellow.ts'), lines(700));
-    expect(longFileWarnings(root)).toEqual([`${path.join('src', 'yellow.ts')}: 700 lines`]);
+  it('does not emit console.warn for 601-800 line files', () => {
+    writeFileSync(path.join(root, 'src', 'seven-hundred.ts'), lines(700));
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     expect(run([], root)).toBe(0);
-    expect(warn.mock.calls.flat().join('\n')).toMatch('yellow.ts');
+    expect(warn).not.toHaveBeenCalled();
     warn.mockRestore();
+    log.mockRestore();
   });
 
-  it('ignores exempt files and red-line files in warnings', () => {
-    writeFileSync(path.join(root, 'src', 'a.test.ts'), lines(700));
-    writeFileSync(path.join(root, 'src', 'red.ts'), lines(900));
-    expect(longFileWarnings(root)).toEqual([]);
+  it('prints offending files and anti-slicing guidance when longFiles regresses', () => {
+    writeFileSync(path.join(root, 'src', 'bloated.ts'), lines(825));
+    const err = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    expect(run([], root)).toBe(1);
+    const stderr = err.mock.calls.flat().join('\n');
+    expect(stderr).toMatch('src/bloated.ts: 825 lines (limit 800)');
+    expect(stderr).toMatch('Do NOT split tightly coupled code');
+    expect(stderr).toMatch('LONG_FILE_EXEMPTIONS');
+    err.mockRestore();
   });
 });
 
