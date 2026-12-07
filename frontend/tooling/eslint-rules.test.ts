@@ -8,6 +8,7 @@ import {
   networkGlobalsBlock,
   purityZoneBlock,
   renderCullingBlock,
+  renderStageOwnershipBlocks,
 } from './eslint-rules.ts';
 
 const FRONTEND_ROOT = path.resolve(import.meta.dirname, '..');
@@ -33,6 +34,7 @@ beforeAll(() => {
       networkGlobalsBlock,
       i18nextJsxBlock,
       renderCullingBlock,
+      ...renderStageOwnershipBlocks,
     ],
   });
 });
@@ -288,5 +290,40 @@ describe('render batch frustumCulled guard', () => {
     const code = 'const c = () => <instancedMesh args={[]} />;\nexport default c;\n';
     expect(await ruleIdsFor('src/core/x.tsx', code)).not.toContain('no-restricted-syntax');
     expect(await ruleIdsFor('src/modes/m1/ui/x.tsx', code)).toContain('no-restricted-syntax');
+  });
+});
+
+describe('stage global state ownership guard', () => {
+  it('flags scene/renderer global writes outside stage lifecycle owners', async () => {
+    const tsCode = 'export const bad = (scene: { fog: unknown }) => { scene.fog = null; };\n';
+    expect(await ruleIdsFor('src/render/hub/bad.ts', tsCode)).toContain('no-restricted-syntax');
+
+    const tsxCode = [
+      'export const BadLayer = (scene: { environment: unknown; background: unknown }, gl: { toneMapping: number }) => {',
+      '  scene.environment = null;',
+      '  scene.background = null;',
+      '  gl.toneMapping = 0;',
+      '  return <instancedMesh args={[]} />;',
+      '};',
+    ].join('\n');
+    const [result] = await eslint.lintText(tsxCode, {
+      filePath: 'src/features/terrain/render/BadLayer.tsx',
+    });
+    const messages = (result?.messages ?? []).map((m) => m.message);
+    expect(messages.filter((m) => m.includes('stage lifecycle owners'))).toHaveLength(3);
+    expect(messages.some((m) => m.includes('frustumCulled'))).toBe(true);
+  });
+
+  it('allows global writes inside registered stage lifecycle owners', async () => {
+    const stageCode =
+      'export const ok = (scene: { fog: unknown }) => { scene.fog = null; return null; };\n';
+    expect(await ruleIdsFor('src/render/PersistentStage.tsx', stageCode)).not.toContain(
+      'no-restricted-syntax',
+    );
+    const toneCode =
+      'export const ok = (gl: { toneMapping: number }) => { gl.toneMapping = 0; };\n';
+    expect(await ruleIdsFor('src/render/theme/stage-tone.ts', toneCode)).not.toContain(
+      'no-restricted-syntax',
+    );
   });
 });

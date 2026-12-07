@@ -96,3 +96,104 @@ export async function deployFromHub(
     timeout: DEFAULT_READY_TIMEOUT_MS,
   });
 }
+
+export interface E2eGpuPipelineSummary {
+  readonly webgpuActive: boolean;
+  readonly syncPipelines: number;
+  readonly asyncPipelines: number;
+  readonly shaderModules: number;
+  readonly webglLinks: number;
+  readonly deployHubRecompiles: readonly string[];
+}
+
+const E2E_GPU_PROBE_INIT = `(() => {
+  let phase = 'boot';
+  let webgpuActive = false;
+  let syncPipelines = 0;
+  let asyncPipelines = 0;
+  let shaderModules = 0;
+  let webglLinks = 0;
+  const deployHubRecompiles = [];
+  if (typeof WebGL2RenderingContext !== 'undefined') {
+    const origLink = WebGL2RenderingContext.prototype.linkProgram;
+    WebGL2RenderingContext.prototype.linkProgram = function(p) {
+      webglLinks += 1;
+      return origLink.call(this, p);
+    };
+  }
+  if (typeof GPUDevice !== 'undefined' && GPUDevice.prototype) {
+    const proto = GPUDevice.prototype;
+    const readLabel = (d) => (d && typeof d.label === 'string' && d.label !== '' ? d.label : 'unnamed');
+    if (typeof proto.createShaderModule === 'function') {
+      const orig = proto.createShaderModule;
+      proto.createShaderModule = function(d) {
+        webgpuActive = true;
+        shaderModules += 1;
+        return orig.call(this, d);
+      };
+    }
+    if (typeof proto.createRenderPipeline === 'function') {
+      const orig = proto.createRenderPipeline;
+      proto.createRenderPipeline = function(d) {
+        webgpuActive = true;
+        const label = readLabel(d);
+        syncPipelines += 1;
+        if (phase === 'deploy' && /^renderPipeline_WarTable_/.test(label)) {
+          deployHubRecompiles.push(label);
+        }
+        return orig.call(this, d);
+      };
+    }
+    if (typeof proto.createRenderPipelineAsync === 'function') {
+      const orig = proto.createRenderPipelineAsync;
+      proto.createRenderPipelineAsync = function(d) {
+        webgpuActive = true;
+        readLabel(d);
+        asyncPipelines += 1;
+        return orig.call(this, d);
+      };
+    }
+  }
+  Reflect.set(globalThis, '__ftdE2eGpuProbe', {
+    setPhase(next) { phase = next; },
+    snapshot() {
+      return {
+        webgpuActive,
+        syncPipelines,
+        asyncPipelines,
+        shaderModules,
+        webglLinks,
+        deployHubRecompiles: [...deployHubRecompiles],
+      };
+    },
+  });
+})();`;
+
+export async function installGpuPipelineProbe(page: Page): Promise<void> {
+  await page.addInitScript(E2E_GPU_PROBE_INIT);
+}
+
+export async function markGpuProbePhase(page: Page, phase: string): Promise<void> {
+  await page.evaluate((nextPhase) => {
+    const probe = Reflect.get(globalThis, '__ftdE2eGpuProbe') as
+      { setPhase?: (value: string) => void } | undefined;
+    probe?.setPhase?.(nextPhase);
+  }, phase);
+}
+
+export async function readGpuPipelineSummary(page: Page): Promise<E2eGpuPipelineSummary> {
+  return page.evaluate(() => {
+    const probe = Reflect.get(globalThis, '__ftdE2eGpuProbe') as
+      { snapshot?: () => E2eGpuPipelineSummary } | undefined;
+    return (
+      probe?.snapshot?.() ?? {
+        webgpuActive: false,
+        syncPipelines: 0,
+        asyncPipelines: 0,
+        shaderModules: 0,
+        webglLinks: 0,
+        deployHubRecompiles: [],
+      }
+    );
+  });
+}

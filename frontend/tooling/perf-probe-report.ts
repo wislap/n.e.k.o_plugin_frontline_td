@@ -1,0 +1,384 @@
+export type ProbeBackendId = 'chromium' | 'msedge' | 'chrome' | 'webgl';
+export type ProbePhase = 'boot' | 'title-idle' | 'hub' | 'deploy' | 'post-deploy';
+export type ProbeRuntimeKind = 'webgpu' | 'webgl-fallback' | 'webgl' | 'skipped' | 'unknown';
+
+export interface ProbePhaseMarks {
+  readonly bootDoneMs: number | null;
+  readonly titleIdleDoneMs?: number | null | undefined;
+  readonly deployClickMs: number | null;
+  readonly simAttachedMs: number | null;
+}
+
+export interface ProbeFrameSample {
+  readonly atMs: number;
+  readonly dtMs: number;
+  readonly links: number;
+}
+
+export interface ProbePipelineSample {
+  readonly atMs: number;
+  readonly kind: 'sync' | 'async';
+  readonly label: string;
+}
+
+export interface ProbeShaderSample {
+  readonly atMs: number;
+}
+
+export interface RawProbeRun {
+  readonly backend: ProbeBackendId;
+  readonly skippedReason?: string | undefined;
+  readonly runtime?: Exclude<ProbeRuntimeKind, 'skipped'> | undefined;
+  readonly tTitleMs: number | null;
+  readonly tBootMs: number | null;
+  readonly tHubDetachedMs: number | null;
+  readonly tDeployMs: number | null;
+  readonly marks: ProbePhaseMarks;
+  readonly frames: readonly ProbeFrameSample[];
+  readonly pipelines?: readonly ProbePipelineSample[] | undefined;
+  readonly shaderModules?: readonly ProbeShaderSample[] | undefined;
+  readonly warnings: readonly string[];
+}
+
+interface SyncLabelCount {
+  readonly label: string;
+  readonly count: number;
+}
+
+interface PhaseFrameStats {
+  readonly maxFrameMs: number;
+  readonly stallTotalMs: number;
+  readonly linkPrograms: number;
+  readonly shaderModules: number;
+  readonly syncPipelines: number;
+  readonly asyncPipelines: number;
+  readonly syncLabels: readonly SyncLabelCount[];
+  readonly topSyncLabels: readonly SyncLabelCount[];
+}
+
+interface TaggedProbeFrame extends ProbeFrameSample {
+  readonly phase: ProbePhase;
+}
+
+export interface PerfProbeSummary {
+  readonly backend: ProbeBackendId;
+  readonly runtime: ProbeRuntimeKind;
+  readonly skippedReason: string | null;
+  readonly tTitleMs: number | null;
+  readonly tBootMs: number | null;
+  readonly tHubDetachedMs: number | null;
+  readonly tDeployMs: number | null;
+  readonly phases: Record<ProbePhase, PhaseFrameStats>;
+  readonly topFrames: readonly TaggedProbeFrame[];
+  readonly warnings: readonly string[];
+}
+
+export interface ProbeBudgetViolation {
+  readonly code: string;
+  readonly message: string;
+}
+
+const TOP_FRAME_LIMIT = 5;
+const TOP_SYNC_LABEL_LIMIT = 5;
+const BOOT_SYNC_PIPELINE_LIMIT = 20;
+const PHASES: readonly ProbePhase[] = ['boot', 'title-idle', 'hub', 'deploy', 'post-deploy'];
+
+export function classifyProbePhase(atMs: number, marks: ProbePhaseMarks): ProbePhase {
+  if (marks.bootDoneMs === null || atMs <= marks.bootDoneMs) {
+    return 'boot';
+  }
+  const titleIdleEnd = marks.titleIdleDoneMs ?? null;
+  if (
+    titleIdleEnd !== null &&
+    atMs <= titleIdleEnd &&
+    (marks.deployClickMs === null || atMs < marks.deployClickMs)
+  ) {
+    return 'title-idle';
+  }
+  if (marks.deployClickMs === null || atMs < marks.deployClickMs) {
+    return 'hub';
+  }
+  if (marks.simAttachedMs === null || atMs <= marks.simAttachedMs) {
+    return 'deploy';
+  }
+  return 'post-deploy';
+}
+
+interface MutablePhaseBucket {
+  maxFrameMs: number;
+  stallTotalMs: number;
+  linkPrograms: number;
+  shaderModules: number;
+  syncPipelines: number;
+  asyncPipelines: number;
+  readonly syncLabelCounts: Map<string, number>;
+}
+
+function emptyBucket(): MutablePhaseBucket {
+  return {
+    maxFrameMs: 0,
+    stallTotalMs: 0,
+    linkPrograms: 0,
+    shaderModules: 0,
+    syncPipelines: 0,
+    asyncPipelines: 0,
+    syncLabelCounts: new Map<string, number>(),
+  };
+}
+
+function normalizePipelineLabel(label: string): string {
+  // Three.js appends per-RenderPipeline numeric ids (e.g. `_48`, `_159`) to
+  // shader pipeline labels; strip the instance suffix for material grouping.
+  return label.replace(/_\d+$/, '');
+}
+
+function emptyPhaseStats(): PhaseFrameStats {
+  return {
+    maxFrameMs: 0,
+    stallTotalMs: 0,
+    linkPrograms: 0,
+    shaderModules: 0,
+    syncPipelines: 0,
+    asyncPipelines: 0,
+    syncLabels: [],
+    topSyncLabels: [],
+  };
+}
+
+function freezeBucket(bucket: MutablePhaseBucket): PhaseFrameStats {
+  const syncLabels = [...bucket.syncLabelCounts.entries()]
+    .map(([label, count]) => ({ label, count }))
+    .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
+  return {
+    maxFrameMs: bucket.maxFrameMs,
+    stallTotalMs: bucket.stallTotalMs,
+    linkPrograms: bucket.linkPrograms,
+    shaderModules: bucket.shaderModules,
+    syncPipelines: bucket.syncPipelines,
+    asyncPipelines: bucket.asyncPipelines,
+    syncLabels,
+    topSyncLabels: syncLabels.slice(0, TOP_SYNC_LABEL_LIMIT),
+  };
+}
+
+export function summarizeProbeRun(raw: RawProbeRun): PerfProbeSummary {
+  if (raw.skippedReason !== undefined) {
+    return {
+      backend: raw.backend,
+      runtime: 'skipped',
+      skippedReason: raw.skippedReason,
+      tTitleMs: null,
+      tBootMs: null,
+      tHubDetachedMs: null,
+      tDeployMs: null,
+      phases: {
+        boot: emptyPhaseStats(),
+        'title-idle': emptyPhaseStats(),
+        hub: emptyPhaseStats(),
+        deploy: emptyPhaseStats(),
+        'post-deploy': emptyPhaseStats(),
+      },
+      topFrames: [],
+      warnings: raw.warnings,
+    };
+  }
+
+  const buckets: Record<ProbePhase, MutablePhaseBucket> = {
+    boot: emptyBucket(),
+    'title-idle': emptyBucket(),
+    hub: emptyBucket(),
+    deploy: emptyBucket(),
+    'post-deploy': emptyBucket(),
+  };
+
+  const tagged: TaggedProbeFrame[] = [];
+  for (const frame of raw.frames) {
+    const phase = classifyProbePhase(frame.atMs, raw.marks);
+    const bucket = buckets[phase];
+    if (frame.dtMs > bucket.maxFrameMs) {
+      bucket.maxFrameMs = frame.dtMs;
+    }
+    if (frame.dtMs >= 80) {
+      bucket.stallTotalMs += frame.dtMs;
+    }
+    bucket.linkPrograms += frame.links;
+    tagged.push({ ...frame, phase });
+  }
+
+  for (const shader of raw.shaderModules ?? []) {
+    const phase = classifyProbePhase(shader.atMs, raw.marks);
+    buckets[phase].shaderModules += 1;
+  }
+
+  for (const pipe of raw.pipelines ?? []) {
+    const phase = classifyProbePhase(pipe.atMs, raw.marks);
+    const bucket = buckets[phase];
+    if (pipe.kind === 'sync') {
+      bucket.syncPipelines += 1;
+      const normalized = normalizePipelineLabel(pipe.label);
+      bucket.syncLabelCounts.set(normalized, (bucket.syncLabelCounts.get(normalized) ?? 0) + 1);
+    } else {
+      bucket.asyncPipelines += 1;
+    }
+  }
+
+  const phases: Record<ProbePhase, PhaseFrameStats> = {
+    boot: freezeBucket(buckets.boot),
+    'title-idle': freezeBucket(buckets['title-idle']),
+    hub: freezeBucket(buckets.hub),
+    deploy: freezeBucket(buckets.deploy),
+    'post-deploy': freezeBucket(buckets['post-deploy']),
+  };
+
+  const topFrames = [...tagged]
+    .filter((frame) => frame.dtMs >= 80)
+    .sort((a, b) => b.dtMs - a.dtMs || b.links - a.links)
+    .slice(0, TOP_FRAME_LIMIT);
+
+  return {
+    backend: raw.backend,
+    runtime: raw.runtime ?? 'unknown',
+    skippedReason: null,
+    tTitleMs: raw.tTitleMs,
+    tBootMs: raw.tBootMs,
+    tHubDetachedMs: raw.tHubDetachedMs,
+    tDeployMs: raw.tDeployMs,
+    phases,
+    topFrames,
+    warnings: raw.warnings,
+  };
+}
+
+export function evaluateProbeBudgets(summary: PerfProbeSummary): readonly ProbeBudgetViolation[] {
+  if (summary.runtime !== 'webgpu') {
+    return [];
+  }
+  const violations: ProbeBudgetViolation[] = [];
+  if (summary.phases['title-idle'].syncPipelines > 0) {
+    violations.push({
+      code: 'title-idle-sync-pipelines',
+      message: `title-idle triggered ${summary.phases['title-idle'].syncPipelines} synchronous WebGPU pipeline compilation(s)`,
+    });
+  }
+  if (summary.phases.boot.syncPipelines > BOOT_SYNC_PIPELINE_LIMIT) {
+    violations.push({
+      code: 'boot-sync-pipeline-storm',
+      message: `boot compiled ${summary.phases.boot.syncPipelines} synchronous WebGPU pipelines (limit ${BOOT_SYNC_PIPELINE_LIMIT})`,
+    });
+  }
+  for (const phase of ['deploy', 'post-deploy'] as const) {
+    const labels = summary.phases[phase].syncLabels;
+    const hubLabels = labels.filter((entry) => /^renderPipeline_WarTable_/.test(entry.label));
+    if (hubLabels.length > 0) {
+      violations.push({
+        code: `${phase}-wartable-recompile`,
+        message: `${phase} synchronously recompiled Hub materials: ${hubLabels.map((e) => `${e.label}x${e.count}`).join(', ')}`,
+      });
+    }
+    const postLabels = labels.filter((entry) =>
+      /^renderPipeline_(?:SMAANode\.|Bloom_(?:highPass|comp))/.test(entry.label),
+    );
+    if (postLabels.length > 0) {
+      violations.push({
+        code: `${phase}-postprocess-recompile`,
+        message: `${phase} synchronously recompiled post-process pipelines: ${postLabels.map((e) => `${e.label}x${e.count}`).join(', ')}`,
+      });
+    }
+  }
+  return violations;
+}
+
+function fmtMs(value: number | null): string {
+  return value === null ? '-' : `${Math.round(value)}ms`;
+}
+
+function fmtWebGpuPhase(stats: PhaseFrameStats): string {
+  return `${stats.syncPipelines}+${stats.asyncPipelines}`;
+}
+
+export function formatProbeReport(summaries: readonly PerfProbeSummary[]): string {
+  const lines: string[] = [];
+  lines.push('=== Frontline TD Perf Probe Attribution ===');
+  const header = [
+    'Backend'.padEnd(10),
+    'Runtime'.padEnd(15),
+    'Title'.padStart(8),
+    'Boot'.padStart(9),
+    'Deploy'.padStart(9),
+    'BootMax'.padStart(9),
+    'DeployMax'.padStart(10),
+    'Links(B/D)'.padStart(12),
+    'WebGPU(B/T/D)'.padStart(20),
+  ].join('  ');
+  lines.push(header);
+  lines.push('-'.repeat(header.length));
+
+  for (const s of summaries) {
+    if (s.runtime === 'skipped') {
+      lines.push(
+        `${s.backend.padEnd(10)}  ${'skipped'.padEnd(15)}  reason: ${s.skippedReason ?? 'unavailable'}`,
+      );
+      continue;
+    }
+    const linksLabel = `${s.phases.boot.linkPrograms}/${s.phases.deploy.linkPrograms}`;
+    const webgpuLabel =
+      s.runtime === 'webgpu'
+        ? `${fmtWebGpuPhase(s.phases.boot)}/${fmtWebGpuPhase(s.phases['title-idle'])}/${fmtWebGpuPhase(s.phases.deploy)}`
+        : '-';
+    lines.push(
+      [
+        s.backend.padEnd(10),
+        s.runtime.padEnd(15),
+        fmtMs(s.tTitleMs).padStart(8),
+        fmtMs(s.tBootMs).padStart(9),
+        fmtMs(s.tDeployMs).padStart(9),
+        fmtMs(s.phases.boot.maxFrameMs).padStart(9),
+        fmtMs(s.phases.deploy.maxFrameMs).padStart(10),
+        linksLabel.padStart(12),
+        webgpuLabel.padStart(20),
+      ].join('  '),
+    );
+  }
+
+  for (const s of summaries) {
+    if (s.runtime === 'skipped') {
+      continue;
+    }
+    lines.push('');
+    lines.push(`[${s.backend}] Top long frames (${s.runtime}):`);
+    if (s.topFrames.length === 0) {
+      lines.push('  (no frames >= 80ms)');
+    } else {
+      for (const frame of s.topFrames) {
+        lines.push(
+          `  at ${String(frame.atMs).padStart(6)}ms | dt ${String(frame.dtMs).padStart(5)}ms | phase ${frame.phase.padEnd(11)} | links ${frame.links}`,
+        );
+      }
+    }
+    if (s.warnings.length > 0) {
+      lines.push(`  warnings: ${s.warnings.slice(0, 3).join(' | ')}`);
+    }
+
+    const syncPhases = PHASES.filter((phase) => s.phases[phase].syncPipelines > 0);
+    if (syncPhases.length > 0) {
+      lines.push(`[${s.backend}] Top sync WebGPU pipelines by phase:`);
+      for (const phase of syncPhases) {
+        const stats = s.phases[phase];
+        const detail = stats.topSyncLabels.map((e) => `${e.label}(${e.count})`).join(', ');
+        lines.push(
+          `  [${phase}] sync=${stats.syncPipelines}, async=${stats.asyncPipelines}, shaders=${stats.shaderModules}: ${detail}`,
+        );
+      }
+    }
+
+    const violations = evaluateProbeBudgets(s);
+    if (violations.length > 0) {
+      lines.push(`[${s.backend}] Structural pipeline diagnostics:`);
+      for (const v of violations) {
+        lines.push(`  - [${v.code}] ${v.message}`);
+      }
+    }
+  }
+
+  return lines.join('\n');
+}

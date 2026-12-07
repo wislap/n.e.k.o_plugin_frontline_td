@@ -216,19 +216,62 @@ export const i18nextJsxBlock: Linter.Config = {
 // spheres when frustumCulled defaults to true; require explicit frustumCulled
 // (ADR 0051). Includes DOWNLOAD_BAN_SYNTAX so non-purity .tsx files retain the
 // ADR 0023 download ban when flat config merges no-restricted-syntax.
+const RENDER_CULLING_SYNTAX = [
+  {
+    selector:
+      'JSXOpeningElement[name.name=/^(instancedMesh|lineSegments)$/]:not(:has(JSXAttribute[name.name="frustumCulled"]))',
+    message:
+      'Dynamic <instancedMesh> and <lineSegments> batches must explicitly set frustumCulled (ADR 0051).',
+  },
+];
+
 export const renderCullingBlock: Linter.Config = {
   files: ['src/**/*.tsx'],
   ignores: ['src/**/*.test.tsx', ...PURITY_ZONES, `!${MODE_UI}`],
   rules: {
-    'no-restricted-syntax': [
-      'error',
-      ...DOWNLOAD_BAN_SYNTAX,
-      {
-        selector:
-          'JSXOpeningElement[name.name=/^(instancedMesh|lineSegments)$/]:not(:has(JSXAttribute[name.name="frustumCulled"]))',
-        message:
-          'Dynamic <instancedMesh> and <lineSegments> batches must explicitly set frustumCulled (ADR 0051).',
-      },
-    ],
+    'no-restricted-syntax': ['error', ...DOWNLOAD_BAN_SYNTAX, ...RENDER_CULLING_SYNTAX],
   },
 };
+
+const STAGE_GLOBAL_WRITE_MESSAGE =
+  'Only stage lifecycle owners may mutate scene.fog, scene.environment, scene.background, or renderer/gl.toneMapping; avoid cross-world shader cache invalidation.';
+
+const STAGE_GLOBAL_WRITE_SYNTAX = [
+  {
+    selector:
+      'AssignmentExpression[left.type="MemberExpression"][left.computed=false][left.object.type="Identifier"][left.object.name=/^(scene|gl|renderer)$/][left.property.name=/^(fog|environment|background|toneMapping)$/]',
+    message: STAGE_GLOBAL_WRITE_MESSAGE,
+  },
+];
+
+// Explicit global stage-state owners allowed to mutate scene fog/env/bg or
+// renderer toneMapping. SceneLighting.tsx remains temporarily allowlisted as a
+// legacy owner until its mutations are gated behind PersistentStage.
+const STAGE_GLOBAL_WRITE_OWNERS = [
+  'src/render/PersistentStage.tsx',
+  'src/render/theme/stage-tone.ts',
+  'src/render/battle-prewarm.ts',
+  'src/render/theme/SceneLighting.tsx',
+] as const;
+
+export const renderStageOwnershipBlocks: readonly Linter.Config[] = [
+  {
+    files: ['src/**/*.ts'],
+    ignores: [...PURITY_ZONES, `!${MODE_UI}`, 'src/**/*.test.ts', ...STAGE_GLOBAL_WRITE_OWNERS],
+    rules: {
+      'no-restricted-syntax': ['error', ...DOWNLOAD_BAN_SYNTAX, ...STAGE_GLOBAL_WRITE_SYNTAX],
+    },
+  },
+  {
+    files: ['src/**/*.tsx'],
+    ignores: [...PURITY_ZONES, `!${MODE_UI}`, 'src/**/*.test.tsx', ...STAGE_GLOBAL_WRITE_OWNERS],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        ...DOWNLOAD_BAN_SYNTAX,
+        ...RENDER_CULLING_SYNTAX,
+        ...STAGE_GLOBAL_WRITE_SYNTAX,
+      ],
+    },
+  },
+];
