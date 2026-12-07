@@ -3,8 +3,7 @@
 // modal focus trapping, backdrop dismiss, header chrome, and FUI CSS tokens.
 import { useRef, type ReactNode } from 'react';
 import {
-  isOverlayTopMost,
-  overlayZIndex,
+  resolveOverlayLayer,
   useOverlayStore,
   type OverlayEntry,
 } from '../../client/overlay-store';
@@ -26,9 +25,6 @@ export interface HubModalShellProps {
   readonly closeLabel?: string | undefined;
   readonly closeTestId?: string | undefined;
   readonly onClose?: (() => void) | undefined;
-  readonly zIndex?: number | undefined;
-  readonly isTopMost?: boolean | undefined;
-  readonly inert?: boolean | undefined;
   readonly surfaceClassName?: string | undefined;
   readonly children: ReactNode;
 }
@@ -52,20 +48,13 @@ export function HubModalShell({
   closeLabel,
   closeTestId,
   onClose,
-  zIndex: zIndexProp,
-  isTopMost: isTopMostProp,
-  inert: inertProp,
   surfaceClassName,
   children,
 }: HubModalShellProps) {
   const surfaceRef = useRef<HTMLDivElement>(null);
   const drawerRef = useRef<HTMLElement>(null);
   const stack = useOverlayStore((s) => s.stack);
-  const inStack = stack.some((entry) => entry.id === overlayId);
-  const zIndex = zIndexProp ?? overlayZIndex(stack, overlayId);
-  const isTopMost =
-    isTopMostProp ?? (inStack ? isOverlayTopMost(stack, overlayId) : stack.length === 0);
-  const isInert = inertProp ?? !isTopMost;
+  const { zIndex, isTopMost, inert: isInert } = resolveOverlayLayer(stack, overlayId);
 
   useModalFocusTrap({
     containerRef: variant === 'drawer' ? drawerRef : surfaceRef,

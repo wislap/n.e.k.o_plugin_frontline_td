@@ -171,7 +171,6 @@ function buildProps(overrides?: Partial<WarTableFocusHudProps>): WarTableFocusHu
     titleKey: 'hub.sector.proto_01.title',
     descKey: 'hub.sector.proto_01.desc',
     difficulty: 'standard' as const,
-    preview: { width: 4, height: 4, pixels: new Uint8ClampedArray(64), points: [] },
     unlocked: true,
     conquered: false,
     borderBonuses: [
@@ -305,5 +304,25 @@ describe('WarTableFocusHud markup', () => {
     expect(html).toMatch(/data-testid="wt-mode-tactical"[^>]*disabled/);
     expect(html).toMatch(/data-testid="wt-enter-tactical-btn"[^>]*disabled/);
     expect(html).toMatch(/data-testid="hub-deploy-btn"[^>]*disabled/);
+  });
+
+  it('prevents inert underlay base-surface Esc interceptors from swallowing top modal Esc', () => {
+    const store = useOverlayStore.getState();
+    const warTableCancel = vi.fn(() => true);
+    const unsubWarTable = store.registerEscapeInterceptor(warTableCancel, null);
+
+    try {
+      // Open ContractsModal above WarTableFocusHud -> first Esc must pop hub-contracts, not warTableCancel.
+      store.openHubOverlay('hub-contracts', { dismissible: true });
+      expect(store.consumeEscape()).toBe(true);
+      expect(warTableCancel).not.toHaveBeenCalled();
+      expect(useOverlayStore.getState().stack).toEqual([]);
+
+      // Back on base surface (stack empty): Esc now reaches WarTableFocusHud confirm cancel.
+      expect(store.consumeEscape()).toBe(true);
+      expect(warTableCancel).toHaveBeenCalledTimes(1);
+    } finally {
+      unsubWarTable();
+    }
   });
 });

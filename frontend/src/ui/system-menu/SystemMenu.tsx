@@ -8,7 +8,12 @@ import { useTranslation } from 'react-i18next';
 import type { SettingsTabId } from '../../input/intents';
 import { useActionPrimaryKey } from '../../client/keybinding-store';
 import { formatClock } from '../../client/match-info';
-import { overlayZIndex, useOverlayStore, type OverlayEntry } from '../../client/overlay-store';
+import {
+  isOverlayTopMost,
+  overlayZIndex,
+  useOverlayStore,
+  type OverlayEntry,
+} from '../../client/overlay-store';
 import { useRuntimeStore } from '../../client/runtime-store';
 import { cx } from '../kit/index';
 import { useModalFocusTrap } from '../use-modal-focus-trap';
@@ -69,11 +74,13 @@ function PauseHubCard({
   pauseDraftCount = 0,
   dir,
   isLeaving,
+  isTopMost,
   frozenWillResume,
   frozenTick,
 }: SystemMenuProps & {
   readonly dir: MotionDir;
   readonly isLeaving: boolean;
+  readonly isTopMost: boolean;
   readonly frozenWillResume?: boolean | undefined;
   readonly frozenTick?: number | undefined;
 }) {
@@ -91,19 +98,20 @@ function PauseHubCard({
   });
   const lastConfirmRef = useRef<ConfirmKind | null>(null);
   const hubItems = onExitToHub !== undefined ? HUB_ITEMS_WITH_EXIT : HUB_ITEMS_BASE;
+  const isActiveTopMost = !isLeaving && isTopMost;
 
   const willResumeOnClose = frozenWillResume ?? liveWillResume;
   const tick = frozenTick ?? liveTick;
 
   useEffect(() => {
-    if (isLeaving) {
+    if (!isActiveTopMost) {
       return;
     }
     itemRefs.current[0]?.focus();
-  }, [isLeaving]);
+  }, [isActiveTopMost]);
 
   useEffect(() => {
-    if (isLeaving) {
+    if (!isActiveTopMost) {
       return;
     }
     if (confirmAction !== null) {
@@ -114,24 +122,24 @@ function PauseHubCard({
       lastConfirmRef.current = null;
       itemRefs.current[targetIndex]?.focus();
     }
-  }, [confirmAction, isLeaving]);
+  }, [confirmAction, isActiveTopMost]);
 
   useEffect(() => {
-    if (confirmAction === null || isLeaving) {
+    if (confirmAction === null || !isActiveTopMost) {
       return;
     }
     return useOverlayStore.getState().registerEscapeInterceptor(() => {
       setConfirmAction(null);
       return true;
-    });
-  }, [confirmAction, isLeaving]);
+    }, 'pause');
+  }, [confirmAction, isActiveTopMost]);
 
   useEffect(() => {
-    if (confirmAction !== null || isLeaving) {
+    if (confirmAction !== null || !isActiveTopMost) {
       return;
     }
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.defaultPrevented) {
+      if (event.defaultPrevented || !isOverlayTopMost(useOverlayStore.getState().stack, 'pause')) {
         return;
       }
       if (event.code === 'ArrowDown') {
@@ -157,7 +165,7 @@ function PauseHubCard({
     return () => {
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [confirmAction, focusedIndex, hubItems.length, isLeaving]);
+  }, [confirmAction, focusedIndex, hubItems.length, isActiveTopMost]);
 
   const tacticalPaused = !willResumeOnClose;
   const telemetry = buildTelemetry(mapName, tick);
@@ -222,7 +230,7 @@ function PauseHubCard({
   };
   const handleRowMouseEnter = (index: number): void => {
     setFocusedIndex(index);
-    if (confirmAction === null && !isLeaving) {
+    if (confirmAction === null && isActiveTopMost) {
       itemRefs.current[index]?.focus({ preventScroll: true });
     }
   };
@@ -430,12 +438,16 @@ export function SystemMenu(props: SystemMenuProps) {
     <div
       ref={dialogRef}
       style={{ zIndex }}
-      inert={isInert}
-      aria-hidden={isInert || undefined}
+      inert={isInert || isClosingAll}
+      aria-hidden={isInert || isClosingAll || undefined}
       className={cx(styles['backdrop'], isClosingAll && styles['backdropExiting'])}
-      role="dialog"
-      aria-modal="true"
-      aria-label={t(activeView === 'settings' ? 'settings.title' : 'menu.paused_title')}
+      role={isClosingAll ? undefined : 'dialog'}
+      aria-modal={isClosingAll ? undefined : 'true'}
+      aria-label={
+        isClosingAll
+          ? undefined
+          : t(activeView === 'settings' ? 'settings.title' : 'menu.paused_title')
+      }
       data-system-overlay={activeView ?? undefined}
       onClick={(e) => {
         if (!isClosingAll && isTopMost && e.target === e.currentTarget) {
@@ -465,6 +477,7 @@ export function SystemMenu(props: SystemMenuProps) {
               {...props}
               dir="open"
               isLeaving
+              isTopMost={false}
               frozenWillResume={leaving.willResumeOnClose}
               frozenTick={leaving.tick}
             />
@@ -473,7 +486,9 @@ export function SystemMenu(props: SystemMenuProps) {
       )}
 
       {activeView === 'settings' && <SettingsWorkspace tab={activeTab} isLeaving={false} />}
-      {activeView === 'pause' && <PauseHubCard {...props} dir={dir} isLeaving={false} />}
+      {activeView === 'pause' && (
+        <PauseHubCard {...props} dir={dir} isLeaving={false} isTopMost={isTopMost} />
+      )}
     </div>
   );
 }

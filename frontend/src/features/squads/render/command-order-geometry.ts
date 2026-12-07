@@ -1,62 +1,43 @@
 // Pure render-data compiler for CommandOrderLayer in S1 Holographic Optics style
-// (ADR 0073): merges live snapshots, paused drafts, live Right-Drag facing, and
-// Shift-hover preview into dual-casing ribbons, concave obstacle-hugging hulls,
-// L0/L1/L2 individual-unit telemetry, choke rails, and reachability stop bars.
-import { readChannel, readLayer, TICKS_PER_SECOND } from '../../../core/index';
+// (ADR 0073): normalizes both SquadsChannel and MoveOrdersChannel into a unified
+// CommandGroupSubject model, merges paused drafts, Right-Drag facing, and live
+// hover previews, and dispatches every subject through emitCommandSubject.
+import { readChannel, readLayer } from '../../../core/index';
 import { SERVICE_LAYER_ID } from '../../logistics/protocol';
-import { MoveOrdersChannel } from '../../movement/protocol';
+import { MoveOrdersChannel, type UnitMoveOrderView } from '../../movement/protocol';
 import {
+  collectKnownSpiralSlots,
   projectKnownFormationSlots,
-  type CorridorSample,
   type KnownFormationMember,
+  type KnownGrid,
 } from '../../pathing/rules/index';
 import { SquadsChannel } from '../protocol';
-import {
-  computeFormationHeading,
-  computeFormationLayout,
-  sortFormationMembers,
-} from '../rules/index';
+import { computeFormationLayout, sortFormationMembers } from '../rules/index';
 import type { PausedSquadCommandPlan, PausedUnitCommandPlan } from '../ui/index';
 import {
   beginCommandOverlayFrame,
   pruneStaleCommitted,
-  resolveOrderLeg,
-  type SpineAccumulator,
-  appendLegSamplesToSpine,
-  flushSpineAccumulator,
+  reconcileCommittedLooseGroup,
 } from './command-order-commit';
 import {
-  emitGroupCorridorAndDestination,
-  pushBlockedLegRibbon,
-  type BakedLegRenderItem,
-} from './command-order-flow';
-import { emitLiveHoverGhostPreview } from './command-order-hover';
+  emitCommandSubject,
+  emitLiveHoverGhostPreview,
+  type CommandGroupSubject,
+  type OverlayEmitContext,
+  type UnitGroupSummary,
+} from './command-order-emit';
 import {
   buildUnitDenseInfoMap,
   isStrandedBlackoutUnit,
-  pushEngagementSplitOverlays,
-  pushJoinBranches,
   pushStrandedUnitMarkers,
-  pushSupplyAndBatteryWarnings,
 } from './command-order-individuals';
-import { collectLooseUnitOrderOverlays } from './command-order-loose';
 import {
-  ENGAGE_COLOR,
-  GUARD_RADIUS_DEFAULT,
-  LINE_HALF_W,
-  MOVE_COLOR,
-  PREVIEW_COLOR,
-  RESUPPLY_COLOR,
-  UNREACHABLE_COLOR,
-  bevelSamples,
   createCommandRouteCache,
-  formatSeconds,
   getOrBuildKnownGrid,
-  isStrictUnreachable,
-  predictCached,
-  pushCircleRibbon,
-  pushRibbon,
   selectRepresentativePreviewClass,
+} from './command-order-route';
+import {
+  GUARD_RADIUS_DEFAULT,
   type CollectCommandOverlayInput,
   type CommandHoloFillMesh,
   type CommandOverlayOutput,
@@ -64,12 +45,463 @@ import {
   type CommandRibbonPolyline,
   type CommandWorldLabel,
   type EffectiveLeg,
+  type FacingDragInput,
+  type Pt2D,
   type UnitDenseInfo,
-} from './command-order-route';
+} from './command-order-types';
 
 export { createCommandRouteCache, type CommandOverlayOutput, type CommandWorldLabel };
 
 const DEFAULT_UNIT_SPEED = 0.125; // cells/tick = 2.5 cells/s
+const LOOSE_CLUSTER_DIST_SQ = 11 * 11;
+
+// Normalize integer grid cell coordinates (from submitMoveOrder / SquadsOrder /
+// paused plans) to cell centers while staying idempotent on already-centered .5 coords.
+function normalizeCellCenter(v: number): number {
+  return Math.floor(v) + 0.5;
+}
+
+function buildEffectiveLegs(opts: {
+  readonly grid: KnownGrid;
+  readonly canPreview: boolean;
+  readonly facingDrag: FacingDragInput | null;
+  readonly shiftHeld: boolean;
+  readonly cursorGround: Pt2D | null;
+  readonly includeDragFacing: boolean;
+  readonly buildBaseLegs: () => EffectiveLeg[];
+}): { legs: EffectiveLeg[]; useDragReplace: boolean } {
+  const {
+    grid,
+    canPreview,
+    facingDrag,
+    shiftHeld,
+    cursorGround,
+    includeDragFacing,
+    buildBaseLegs,
+  } = opts;
+  const makeDragLeg = (drag: FacingDragInput): EffectiveLeg => ({
+    kind: drag.guard ? 'guard' : 'advance',
+    x: drag.anchorX,
+    y: drag.anchorY,
+    radius: includeDragFacing && drag.guard ? GUARD_RADIUS_DEFAULT : 0,
+    isPausedDraft: false,
+    isPreview: true,
+    ...(includeDragFacing ? { facing: { hx: drag.hx, hy: drag.hy } } : {}),
+  });
+
+  const dragReplace = canPreview && facingDrag !== null && !facingDrag.append ? facingDrag : null;
+  const useDragReplace = dragReplace !== null;
+  const legs: EffectiveLeg[] = dragReplace !== null ? [makeDragLeg(dragReplace)] : buildBaseLegs();
+
+  if (canPreview && facingDrag !== null && facingDrag.append) {
+    legs.push(makeDragLeg(facingDrag));
+  } else if (canPreview && facingDrag === null && shiftHeld && cursorGround !== null) {
+    const gx = Math.floor(cursorGround.x);
+    const gy = Math.floor(cursorGround.y);
+    if (gx >= 0 && gy >= 0 && gx < grid.width && gy < grid.height) {
+      legs.push({
+        kind: 'advance',
+        x: gx + 0.5,
+        y: gy + 0.5,
+        radius: 0,
+        isPausedDraft: false,
+        isPreview: true,
+      });
+    }
+  }
+  return { legs, useDragReplace };
+}
+
+function summarizeUnitGroup(
+  grid: KnownGrid,
+  activeInfos: readonly UnitDenseInfo[],
+  useGroupHalfW: boolean,
+  fallbackCentroid?: Pt2D,
+): UnitGroupSummary {
+  const { cls } = selectRepresentativePreviewClass(grid, activeInfos);
+  const memberInfos: KnownFormationMember[] = [];
+  let cx = 0;
+  let cy = 0;
+  let speedSum = 0;
+  let maxRadius = 0.35;
+  for (const info of activeInfos) {
+    cx += info.x;
+    cy += info.y;
+    speedSum += info.speed;
+    if (info.radius > maxRadius) {
+      maxRadius = info.radius;
+    }
+    memberInfos.push({
+      handle: info.handle,
+      radius: info.radius,
+      range: info.range,
+      cls: info.cls,
+    });
+  }
+  if (activeInfos.length > 0) {
+    cx /= activeInfos.length;
+    cy /= activeInfos.length;
+  } else if (fallbackCentroid !== undefined) {
+    cx = fallbackCentroid.x;
+    cy = fallbackCentroid.y;
+  }
+  if (memberInfos.length === 0) {
+    memberInfos.push({ handle: 0, radius: 0.35, range: 4, cls });
+  }
+  const orderedMembers = sortFormationMembers(memberInfos);
+  const layout = computeFormationLayout(orderedMembers);
+  const halfW = useGroupHalfW
+    ? Math.max(0.75, layout.halfWidth)
+    : Math.max(0.55, Math.min(2.2, maxRadius * 1.1));
+  return {
+    activeInfos,
+    orderedMembers,
+    offsets: layout.offsets,
+    cls,
+    cx,
+    cy,
+    avgSpeed: activeInfos.length > 0 ? speedSum / activeInfos.length : DEFAULT_UNIT_SPEED,
+    halfW,
+  };
+}
+
+function clusterHandlesSpatially(
+  handles: readonly number[],
+  unitInfoByHandle: ReadonlyMap<number, UnitDenseInfo>,
+): number[][] {
+  const visited = new Set<number>();
+  const clusters: number[][] = [];
+  for (const seed of handles) {
+    if (visited.has(seed)) continue;
+    visited.add(seed);
+    const cluster: number[] = [seed];
+    const queue: number[] = [seed];
+    while (queue.length > 0) {
+      const curH = queue.shift();
+      if (curH === undefined) continue;
+      const curInfo = unitInfoByHandle.get(curH);
+      if (curInfo === undefined) continue;
+      for (const other of handles) {
+        if (visited.has(other)) continue;
+        const oInfo = unitInfoByHandle.get(other);
+        if (oInfo === undefined) continue;
+        const dx = curInfo.x - oInfo.x;
+        const dy = curInfo.y - oInfo.y;
+        if (dx * dx + dy * dy <= LOOSE_CLUSTER_DIST_SQ) {
+          visited.add(other);
+          cluster.push(other);
+          queue.push(other);
+        }
+      }
+    }
+    clusters.push(cluster);
+  }
+  clusters.sort((a, b) => Math.min(...a) - Math.min(...b));
+  return clusters;
+}
+
+function looseGroupSig(legs: readonly EffectiveLeg[], sharedGoalId: number | null): string {
+  return legs
+    .map((l, idx) => {
+      if (idx === 0 && sharedGoalId !== null) {
+        return `g:${sharedGoalId}`;
+      }
+      const flags = `${l.isPausedDraft ? 1 : 0}${l.isPreview ? 1 : 0}`;
+      return `${Math.round(l.x * 2)},${Math.round(l.y * 2)}:${flags}`;
+    })
+    .join('|');
+}
+
+function collectLooseOrderSubjects(opts: {
+  readonly ctx: OverlayEmitContext;
+  readonly moveOrders: readonly UnitMoveOrderView[];
+  readonly squaddedHandles: ReadonlySet<number>;
+  readonly pausedUnitMap: ReadonlyMap<number, PausedUnitCommandPlan>;
+  readonly shiftHeld: boolean;
+  readonly facingDrag: FacingDragInput | null;
+  readonly cursorGround: Pt2D | null;
+  readonly liveHoverCursor: Pt2D | null;
+}): void {
+  const {
+    ctx,
+    moveOrders,
+    squaddedHandles,
+    pausedUnitMap,
+    shiftHeld,
+    facingDrag,
+    cursorGround,
+    liveHoverCursor,
+  } = opts;
+  const { grid, serviceLayer, cache, unitInfoByHandle, selected, hoveredHandle, ribbons } = ctx;
+
+  const unitOrderByHandle = new Map<number, UnitMoveOrderView>();
+  for (const o of moveOrders) {
+    if (!squaddedHandles.has(o.handle)) {
+      unitOrderByHandle.set(o.handle, o);
+    }
+  }
+  const looseHandles = new Set<number>([
+    ...unitOrderByHandle.keys(),
+    ...[...pausedUnitMap.keys()].filter((h) => !squaddedHandles.has(h)),
+  ]);
+  for (const h of selected) {
+    if (squaddedHandles.has(h) || !unitInfoByHandle.has(h)) {
+      continue;
+    }
+    if ((shiftHeld && cursorGround !== null) || facingDrag !== null) {
+      looseHandles.add(h);
+    }
+  }
+
+  const realSlotByHandle = new Map<number, Pt2D>();
+  const looseGroups = new Map<
+    string,
+    { handles: number[]; legs: EffectiveLeg[]; hasSharedGoalLeg0: boolean }
+  >();
+
+  for (const h of looseHandles) {
+    if (!unitInfoByHandle.has(h)) continue;
+    const order = unitOrderByHandle.get(h);
+    if (order !== undefined) {
+      realSlotByHandle.set(h, { x: order.targetX, y: order.targetY });
+    }
+    const pausedPlan = pausedUnitMap.get(h);
+    const { legs, useDragReplace } = buildEffectiveLegs({
+      grid,
+      canPreview: selected.has(h),
+      facingDrag,
+      shiftHeld,
+      cursorGround,
+      includeDragFacing: false,
+      buildBaseLegs: () => {
+        const out: EffectiveLeg[] = [];
+        if (pausedPlan?.mode === 'replace') {
+          for (const wp of pausedPlan.waypoints) {
+            out.push({
+              kind: 'advance',
+              x: normalizeCellCenter(wp.x),
+              y: normalizeCellCenter(wp.y),
+              radius: 0,
+              isPausedDraft: true,
+              isPreview: false,
+            });
+          }
+          return out;
+        }
+        if (order !== undefined) {
+          out.push({
+            kind: 'advance',
+            x: order.targetX,
+            y: order.targetY,
+            radius: 0,
+            isPausedDraft: false,
+            isPreview: false,
+          });
+          for (const wp of order.waypoints) {
+            out.push({
+              kind: 'advance',
+              x: normalizeCellCenter(wp.x),
+              y: normalizeCellCenter(wp.y),
+              radius: 0,
+              isPausedDraft: false,
+              isPreview: false,
+            });
+          }
+        }
+        if (pausedPlan?.mode === 'append') {
+          for (const wp of pausedPlan.waypoints) {
+            out.push({
+              kind: 'advance',
+              x: normalizeCellCenter(wp.x),
+              y: normalizeCellCenter(wp.y),
+              radius: 0,
+              isPausedDraft: true,
+              isPreview: false,
+            });
+          }
+        }
+        return out;
+      },
+    });
+
+    if (legs.length === 0) continue;
+    const sharedGoalId =
+      !useDragReplace &&
+      pausedPlan?.mode !== 'replace' &&
+      order !== undefined &&
+      order.goalId !== undefined &&
+      order.goalId >= 0
+        ? order.goalId
+        : null;
+    const sig = looseGroupSig(legs, sharedGoalId);
+    let group = looseGroups.get(sig);
+    if (group === undefined) {
+      group = { handles: [], legs, hasSharedGoalLeg0: sharedGoalId !== null };
+      looseGroups.set(sig, group);
+    }
+    group.handles.push(h);
+  }
+
+  const claimedLooseGroupKeys = new Set<string>();
+  for (const group of looseGroups.values()) {
+    const mobileHandles: number[] = [];
+    const strandedInfos: UnitDenseInfo[] = [];
+    for (const h of group.handles) {
+      const info = unitInfoByHandle.get(h);
+      if (info === undefined) continue;
+      if (isStrandedBlackoutUnit(info, serviceLayer, grid.width, grid.height)) {
+        strandedInfos.push(info);
+      } else {
+        mobileHandles.push(h);
+      }
+    }
+
+    if (
+      strandedInfos.length > 0 &&
+      strandedInfos.some((m) => selected.has(m.handle) || hoveredHandle === m.handle)
+    ) {
+      pushStrandedUnitMarkers(ribbons, strandedInfos);
+    }
+
+    const clusters = clusterHandlesSpatially(mobileHandles, unitInfoByHandle);
+    for (const clusterHandles of clusters) {
+      if (clusterHandles.length === 0) continue;
+      const firstOrder = unitOrderByHandle.get(clusterHandles[0] ?? 0);
+      const sharedGoalId = group.hasSharedGoalLeg0 ? (firstOrder?.goalId ?? -1) : -1;
+      const reconciled =
+        sharedGoalId >= 0
+          ? reconcileCommittedLooseGroup(
+              cache,
+              sharedGoalId,
+              clusterHandles,
+              realSlotByHandle,
+              unitInfoByHandle,
+              unitOrderByHandle,
+              pausedUnitMap,
+              claimedLooseGroupKeys,
+            )
+          : null;
+
+      const effectiveHandles = reconciled !== null ? reconciled.centroidHandles : clusterHandles;
+      const lockedSlots = reconciled !== null ? reconciled.activeSlots : null;
+      const ownerKey =
+        reconciled !== null ? reconciled.groupKey : `lu:h:${Math.min(...clusterHandles)}`;
+      const n =
+        lockedSlots !== null
+          ? Math.max(clusterHandles.length, lockedSlots.length)
+          : clusterHandles.length;
+
+      const clusterInfos: UnitDenseInfo[] = [];
+      for (const h of effectiveHandles) {
+        const info = unitInfoByHandle.get(h);
+        if (info !== undefined) {
+          clusterInfos.push(info);
+        }
+      }
+      if (clusterInfos.length === 0) continue;
+
+      const summary = summarizeUnitGroup(grid, clusterInfos, n >= 2);
+      const clusterGoal0: Pt2D | null =
+        reconciled !== null && n >= 2
+          ? { x: reconciled.lockedGoalX, y: reconciled.lockedGoalY }
+          : null;
+      const isSelected = effectiveHandles.some((h) => selected.has(h));
+      const isHovered =
+        !isSelected && hoveredHandle !== null && effectiveHandles.includes(hoveredHandle);
+      const lastLeg = group.legs[group.legs.length - 1];
+      const isLastDraftOrPreview = lastLeg?.isPausedDraft === true || lastLeg?.isPreview === true;
+
+      const subject: CommandGroupSubject = {
+        ownerKey,
+        destinationKind: 'loose',
+        memberHandles: effectiveHandles,
+        legs: group.legs,
+        summary,
+        strandedInfos: [],
+        speed: summary.avgSpeed,
+        isSelected,
+        isHovered,
+        renderAsGroup: n >= 2,
+        emitBlockedRails: n >= 2,
+        leg0TargetOverride: clusterGoal0,
+        resolveDestinationSlots: (terminalX, terminalY) => {
+          const useLockedSlots =
+            group.legs.length === 1 &&
+            !isLastDraftOrPreview &&
+            lockedSlots !== null &&
+            lockedSlots.length > 0;
+          if (useLockedSlots) {
+            return [...lockedSlots];
+          }
+          const useExactLiveSlots =
+            group.legs.length === 1 &&
+            !isLastDraftOrPreview &&
+            clusterHandles.every((h) => realSlotByHandle.has(h));
+          if (useExactLiveSlots) {
+            return clusterHandles.map((h) => {
+              const s = realSlotByHandle.get(h);
+              return { handle: h, x: s?.x ?? terminalX, y: s?.y ?? terminalY };
+            });
+          }
+          return collectKnownSpiralSlots(
+            grid,
+            terminalX,
+            terminalY,
+            summary.cls,
+            summary.orderedMembers.map((m) => m.handle),
+          );
+        },
+        orderSigLine: `${ownerKey}:${group.legs
+          .filter((l) => !l.isPreview)
+          .map((l, idx) => {
+            const tx = idx === 0 && clusterGoal0 !== null ? clusterGoal0.x : l.x;
+            const ty = idx === 0 && clusterGoal0 !== null ? clusterGoal0.y : l.y;
+            return `${Math.round(tx)},${Math.round(ty)}`;
+          })
+          .join(';')}`,
+      };
+      emitCommandSubject(ctx, subject);
+    }
+  }
+
+  // Live hover ghost preview for loose units reflects strictly the currently selected
+  // mobile non-squad units (matching routeMoveSelection), never unselected peers in a
+  // shared-goalId cluster, and covers idle + moving loose units in one unified pass.
+  if (liveHoverCursor !== null) {
+    const hoverLooseHandles: number[] = [];
+    for (const h of selected) {
+      if (squaddedHandles.has(h)) continue;
+      const info = unitInfoByHandle.get(h);
+      if (
+        info !== undefined &&
+        !isStrandedBlackoutUnit(info, serviceLayer, grid.width, grid.height)
+      ) {
+        hoverLooseHandles.push(h);
+      }
+    }
+    for (const cluster of clusterHandlesSpatially(hoverLooseHandles, unitInfoByHandle)) {
+      if (cluster.length === 0) continue;
+      const infos: UnitDenseInfo[] = [];
+      for (const h of cluster) {
+        const info = unitInfoByHandle.get(h);
+        if (info !== undefined) {
+          infos.push(info);
+        }
+      }
+      if (infos.length === 0) continue;
+      const summary = summarizeUnitGroup(grid, infos, infos.length >= 2);
+      emitLiveHoverGhostPreview(ctx, {
+        ownerKey: `lu:h:${Math.min(...cluster)}`,
+        summary,
+        avgSpeed: summary.avgSpeed,
+        targetX: liveHoverCursor.x,
+        targetY: liveHoverCursor.y,
+        isGroup: infos.length >= 2,
+        destinationKind: 'loose',
+      });
+    }
+  }
+}
 
 export function collectCommandOverlay(input: CollectCommandOverlayInput): CommandOverlayOutput {
   const {
@@ -125,8 +557,27 @@ export function collectCommandOverlay(input: CollectCommandOverlayInput): Comman
   const fills: CommandHoloFillMesh[] = [];
   const pips: CommandPipMarker[] = [];
   const labels: CommandWorldLabel[] = [];
-  const squaddedHandles = new Set<number>();
   const sigParts: string[] = [];
+  const squaddedHandles = new Set<number>();
+
+  const ctx: OverlayEmitContext = {
+    grid,
+    serviceLayer,
+    cache,
+    unitInfoByHandle,
+    selected,
+    hoveredHandle,
+    lowThresholdBp: db.logistics.lowThresholdBp,
+    lockProgress01,
+    ribbons,
+    fills,
+    pips,
+    labels,
+    sigParts,
+  };
+
+  const liveHoverCursor =
+    hoverPreviewAllowed && !shiftHeld && facingDrag === null ? cursorGround : null;
 
   for (const sq of squads) {
     if (sq.faction !== observer) {
@@ -140,112 +591,73 @@ export function collectCommandOverlay(input: CollectCommandOverlayInput): Comman
     const pausedPlan = pausedSquadMap.get(sq.id);
     const isSelected = members.some((h) => selected.has(h));
     const isHovered = !isSelected && hoveredHandle !== null && members.includes(hoveredHandle);
-    const isDim = !isSelected && !isHovered;
 
-    const legs: EffectiveLeg[] = [];
-    const useDragReplace = isSelected && facingDrag !== null && !facingDrag.append;
-    if (isSelected && facingDrag !== null && !facingDrag.append) {
-      legs.push({
-        kind: facingDrag.guard ? 'guard' : 'advance',
-        x: facingDrag.anchorX,
-        y: facingDrag.anchorY,
-        radius: facingDrag.guard ? GUARD_RADIUS_DEFAULT : 0,
-        isPausedDraft: false,
-        isPreview: true,
-        facing: { hx: facingDrag.hx, hy: facingDrag.hy },
-      });
-    } else if (pausedPlan?.mode === 'replace') {
-      for (const wp of pausedPlan.waypoints) {
-        legs.push({
-          kind: wp.kind,
-          x: wp.x,
-          y: wp.y,
-          radius: wp.radius ?? GUARD_RADIUS_DEFAULT,
-          isPausedDraft: true,
-          isPreview: false,
-          ...(wp.facing !== undefined ? { facing: wp.facing } : {}),
-        });
-      }
-    } else {
-      const activeIsHoldAtSpot = sq.order.kind === 'guard' && sq.phase === 'holding';
-      if (sq.order.kind !== 'idle' && !activeIsHoldAtSpot) {
-        legs.push({
-          kind: sq.order.kind === 'guard' ? 'guard' : 'advance',
-          x: sq.order.x,
-          y: sq.order.y,
-          radius: sq.order.radius > 0 ? sq.order.radius : GUARD_RADIUS_DEFAULT,
-          isPausedDraft: false,
-          isPreview: false,
-          ...(sq.order.facing !== undefined ? { facing: sq.order.facing } : {}),
-        });
-      }
-      for (const wp of sq.waypoints ?? []) {
-        legs.push({
-          kind: wp.kind,
-          x: wp.x,
-          y: wp.y,
-          radius: wp.radius ?? GUARD_RADIUS_DEFAULT,
-          isPausedDraft: false,
-          isPreview: false,
-          ...(wp.facing !== undefined ? { facing: wp.facing } : {}),
-        });
-      }
-      if (pausedPlan?.mode === 'append') {
-        for (const wp of pausedPlan.waypoints) {
-          legs.push({
+    const { legs, useDragReplace } = buildEffectiveLegs({
+      grid,
+      canPreview: isSelected,
+      facingDrag,
+      shiftHeld,
+      cursorGround,
+      includeDragFacing: true,
+      buildBaseLegs: () => {
+        const out: EffectiveLeg[] = [];
+        if (pausedPlan?.mode === 'replace') {
+          for (const wp of pausedPlan.waypoints) {
+            out.push({
+              kind: wp.kind,
+              x: normalizeCellCenter(wp.x),
+              y: normalizeCellCenter(wp.y),
+              radius: wp.radius ?? GUARD_RADIUS_DEFAULT,
+              isPausedDraft: true,
+              isPreview: false,
+              ...(wp.facing !== undefined ? { facing: wp.facing } : {}),
+            });
+          }
+          return out;
+        }
+        const activeIsHoldAtSpot = sq.order.kind === 'guard' && sq.phase === 'holding';
+        if (sq.order.kind !== 'idle' && !activeIsHoldAtSpot) {
+          out.push({
+            kind: sq.order.kind === 'guard' ? 'guard' : 'advance',
+            x: normalizeCellCenter(sq.order.x),
+            y: normalizeCellCenter(sq.order.y),
+            radius: sq.order.radius > 0 ? sq.order.radius : GUARD_RADIUS_DEFAULT,
+            isPausedDraft: false,
+            isPreview: false,
+            ...(sq.order.facing !== undefined ? { facing: sq.order.facing } : {}),
+          });
+        }
+        for (const wp of sq.waypoints ?? []) {
+          out.push({
             kind: wp.kind,
-            x: wp.x,
-            y: wp.y,
+            x: normalizeCellCenter(wp.x),
+            y: normalizeCellCenter(wp.y),
             radius: wp.radius ?? GUARD_RADIUS_DEFAULT,
-            isPausedDraft: true,
+            isPausedDraft: false,
             isPreview: false,
             ...(wp.facing !== undefined ? { facing: wp.facing } : {}),
           });
         }
-      }
-    }
+        if (pausedPlan?.mode === 'append') {
+          for (const wp of pausedPlan.waypoints) {
+            out.push({
+              kind: wp.kind,
+              x: normalizeCellCenter(wp.x),
+              y: normalizeCellCenter(wp.y),
+              radius: wp.radius ?? GUARD_RADIUS_DEFAULT,
+              isPausedDraft: true,
+              isPreview: false,
+              ...(wp.facing !== undefined ? { facing: wp.facing } : {}),
+            });
+          }
+        }
+        return out;
+      },
+    });
 
-    if (isSelected && facingDrag !== null && facingDrag.append) {
-      legs.push({
-        kind: facingDrag.guard ? 'guard' : 'advance',
-        x: facingDrag.anchorX,
-        y: facingDrag.anchorY,
-        radius: facingDrag.guard ? GUARD_RADIUS_DEFAULT : 0,
-        isPausedDraft: false,
-        isPreview: true,
-        facing: { hx: facingDrag.hx, hy: facingDrag.hy },
-      });
-    } else if (isSelected && facingDrag === null && shiftHeld && cursorGround !== null) {
-      const gx = Math.floor(cursorGround.x);
-      const gy = Math.floor(cursorGround.y);
-      if (gx >= 0 && gy >= 0 && gx < grid.width && gy < grid.height) {
-        legs.push({
-          kind: 'advance',
-          x: gx + 0.5,
-          y: gy + 0.5,
-          radius: 0,
-          isPausedDraft: false,
-          isPreview: true,
-        });
-      }
-    }
-
-    const liveHoverCursor =
-      isSelected && hoverPreviewAllowed && !shiftHeld && facingDrag === null ? cursorGround : null;
-    if (legs.length === 0 && liveHoverCursor === null) {
+    const squadLiveHover = isSelected ? liveHoverCursor : null;
+    if (legs.length === 0 && squadLiveHover === null) {
       continue;
-    }
-
-    if (legs.length > 0) {
-      sigParts.push(
-        `sq:${sq.id}:${legs
-          .filter((l) => !l.isPreview)
-          .map(
-            (l) =>
-              `${Math.round(l.x)},${Math.round(l.y)},${l.kind}${l.facing !== undefined ? `:${l.facing.hx.toFixed(1)},${l.facing.hy.toFixed(1)}` : ''}`,
-          )
-          .join(';')}`,
-      );
     }
 
     const allInfos: UnitDenseInfo[] = [];
@@ -262,379 +674,87 @@ export function collectCommandOverlay(input: CollectCommandOverlayInput): Comman
       }
     }
     const activeInfos = mobileInfos.length > 0 ? mobileInfos : allInfos;
-
-    let cx = 0;
-    let cy = 0;
-    const { cls } = selectRepresentativePreviewClass(grid, activeInfos);
-    const memberInfos: (KnownFormationMember & { readonly x: number; readonly y: number })[] = [];
-    for (const info of activeInfos) {
-      cx += info.x;
-      cy += info.y;
-      memberInfos.push({
-        handle: info.handle,
-        x: info.x,
-        y: info.y,
-        radius: info.radius,
-        range: info.range,
-        cls: info.cls,
-      });
-    }
-    if (activeInfos.length > 0) {
-      cx /= activeInfos.length;
-      cy /= activeInfos.length;
-    } else {
-      cx = sq.centroid.x;
-      cy = sq.centroid.y;
-    }
-    if (memberInfos.length === 0) {
-      memberInfos.push({
-        handle: 0,
-        x: cx,
-        y: cy,
-        radius: 0.35,
-        range: 4,
-        cls,
-      });
-    }
-
-    const orderedMembers = sortFormationMembers(memberInfos);
-    const layout = computeFormationLayout(orderedMembers);
-    const halfW = Math.max(0.75, layout.halfWidth);
+    const summary = summarizeUnitGroup(grid, activeInfos, true, sq.centroid);
     const cruiseSpeed = sq.cruiseSpeed ?? DEFAULT_UNIT_SPEED;
 
-    if (
+    const hasDraftOrPreview =
+      pausedPlan !== undefined || legs.some((l) => l.isPreview) || legs.length > 1;
+    const resupplyDetour =
       sq.phase === 'resupplying' &&
       sq.resupplyTarget !== undefined &&
       pausedPlan?.mode !== 'replace' &&
       !useDragReplace
-    ) {
-      const detour = predictCached(
-        cache,
-        grid,
-        cx,
-        cy,
-        sq.resupplyTarget.x,
-        sq.resupplyTarget.y,
-        cls,
-        halfW,
-      );
-      pushRibbon(
-        ribbons,
-        bevelSamples(detour.samples, 0.45),
-        LINE_HALF_W * 0.85,
-        RESUPPLY_COLOR,
-        isDim ? 0.25 : 0.78,
-        1,
-        1.1,
-      );
-    }
-
-    let curX = cx;
-    let curY = cy;
-    let totalCommittedArc = 0;
-    let previewArc = 0;
-    let terminalX = cx;
-    let terminalY = cy;
-    let terminalReachable = true;
-    let lastHeading = { hx: 1, hy: 0 };
-    let lastApproachHeading = { hx: 1, hy: 0 };
-
-    const baseOpacity = isDim ? 0.22 : isSelected ? 0.94 : 0.62;
-    const spineOpacity = isDim ? baseOpacity * 1.4 : baseOpacity * 0.22;
-    const marchCellsPerSec = Math.max(0.5, cruiseSpeed * TICKS_PER_SECOND);
-    const flowSpeed = Math.max(0.75, cruiseSpeed * 8);
-    const spine: SpineAccumulator = { pts: [], arcOffset: 0 };
-    const goalOcc = new Map<string, number>();
-    const legSamplesList: (readonly CorridorSample[])[] = [];
-    const bakedLegs: BakedLegRenderItem[] = [];
-
-    for (let li = 0; li < legs.length; li++) {
-      const leg = legs[li];
-      if (leg === undefined) continue;
-      const inheritedPlan = li > 0 ? (bakedLegs[bakedLegs.length - 1]?.baked ?? null) : null;
-      const {
-        predicted,
-        arcOffset: legArcOffset,
-        consumedArc,
-        terminalHeading,
-        baked,
-      } = resolveOrderLeg(
-        cache,
-        grid,
-        goalOcc,
-        `sq:${sq.id}`,
-        curX,
-        curY,
-        leg.x,
-        leg.y,
-        cls,
-        halfW,
-        leg.isPreview,
-        li === 0,
-        activeInfos,
-        inheritedPlan,
-      );
-      const blocked =
-        (sq.blocked === true && li === 0 && !leg.isPausedDraft && !leg.isPreview) ||
-        isStrictUnreachable(grid, leg.x, leg.y, predicted, cls);
-
-      const globalBearing = computeFormationHeading(curX, curY, predicted.goalX, predicted.goalY);
-      lastApproachHeading = terminalHeading ?? globalBearing;
-      if (leg.facing !== undefined) {
-        lastHeading = leg.facing;
-      } else if (li === 0 && !leg.isPausedDraft && !leg.isPreview && sq.heading !== undefined) {
-        lastHeading = sq.heading;
-      } else {
-        lastHeading = globalBearing;
-      }
-
-      if (blocked) {
-        flushSpineAccumulator(ribbons, spine, LINE_HALF_W, spineOpacity, flowSpeed);
-        pushBlockedLegRibbon(
-          ribbons,
-          legSamplesList,
-          grid,
-          cache,
-          curX,
-          curY,
-          leg.x,
-          leg.y,
-          cls,
-          halfW,
-          flowSpeed,
-          LINE_HALF_W,
-          spineOpacity,
-          leg.isPreview,
-          !isDim && activeInfos.length >= 2,
-        );
-        terminalX = leg.x;
-        terminalY = leg.y;
-        terminalReachable = false;
-        curX = leg.x;
-        curY = leg.y;
-        continue;
-      }
-
-      legSamplesList.push(predicted.samples);
-      const isEngaging =
-        sq.phase === 'engaging' && li === 0 && !leg.isPausedDraft && !leg.isPreview;
-      const legColor = leg.isPreview ? PREVIEW_COLOR : isEngaging ? ENGAGE_COLOR : MOVE_COLOR;
-      const isSolidStyle = !leg.isPausedDraft && !leg.isPreview && !isEngaging;
-      const isTerminal = li === legs.length - 1;
-      if (baked !== null) {
-        bakedLegs.push({
-          baked,
-          consumedArc,
-          isFirst: li === 0,
-          isTerminal,
-          legColor,
-          isPreviewOrDraft: leg.isPreview || leg.isPausedDraft,
-        });
-      }
-
-      appendLegSamplesToSpine(
-        ribbons,
-        spine,
-        predicted.samples,
-        isSolidStyle,
-        legColor,
-        spineOpacity,
-        leg.isPreview ? 0.85 : spineOpacity,
-        LINE_HALF_W,
-        leg.isPreview ? LINE_HALF_W * 0.88 : LINE_HALF_W,
-        flowSpeed,
-        legArcOffset,
-      );
-
-      if (leg.isPreview) {
-        previewArc = predicted.arcLength;
-      } else {
-        totalCommittedArc += predicted.arcLength;
-      }
-
-      terminalX = predicted.goalX;
-      terminalY = predicted.goalY;
-      terminalReachable = true;
-      if (!isDim) {
-        if (!isTerminal) {
-          const wpAngle = Math.atan2(-lastHeading.hx, lastHeading.hy);
-          const offX = predicted.goalX + Math.cos(wpAngle) * 0.72;
-          const offY = predicted.goalY + Math.sin(wpAngle) * 0.72;
-          pushCircleRibbon(
-            ribbons,
-            predicted.goalX,
-            predicted.goalY,
-            0.22,
-            4,
-            0.052,
-            legColor,
-            0.92,
-            0,
-          );
-          if (legs.length > 1) {
-            labels.push({
-              key: `sq:${sq.id}:wp:${li + 1}`,
-              x: offX,
-              y: offY,
-              text: String(li + 1),
-              color: legColor,
-              tone: 'node',
-            });
+        ? {
+            x: normalizeCellCenter(sq.resupplyTarget.x),
+            y: normalizeCellCenter(sq.resupplyTarget.y),
           }
-        } else if (leg.kind === 'guard' && leg.radius > 0) {
-          pushCircleRibbon(ribbons, terminalX, terminalY, leg.radius, 64, 0.046, legColor, 0.26, 1);
-        }
-      }
+        : null;
 
-      curX = predicted.goalX;
-      curY = predicted.goalY;
-    }
-
-    flushSpineAccumulator(ribbons, spine, LINE_HALF_W, spineOpacity, flowSpeed);
-
-    if (legs.length > 0) {
-      const isLastPreview = legs[legs.length - 1]?.isPreview === true;
-      const isLastDraft = legs[legs.length - 1]?.isPausedDraft === true;
-      const hasDraftOrPreview =
-        pausedPlan !== undefined || legs.some((l) => l.isPreview) || legs.length > 1;
-      const ghostSlots = terminalReachable
-        ? !hasDraftOrPreview && sq.slots !== undefined && sq.slots.length > 0
+    const subject: CommandGroupSubject = {
+      ownerKey: `sq:${sq.id}`,
+      destinationKind: 'squad',
+      memberHandles: members,
+      legs,
+      summary,
+      strandedInfos,
+      speed: cruiseSpeed,
+      isSelected,
+      isHovered,
+      renderAsGroup: true,
+      emitBlockedRails: activeInfos.length >= 2,
+      leg0BlockedOverride: sq.blocked === true,
+      leg0Engaging: sq.phase === 'engaging',
+      ...(sq.heading !== undefined ? { leg0HeadingOverride: sq.heading } : {}),
+      resupplyDetour,
+      engagingSquad: sq,
+      resolveDestinationSlots: (terminalX, terminalY, heading) =>
+        !hasDraftOrPreview && sq.slots !== undefined && sq.slots.length > 0
           ? sq.slots
           : projectKnownFormationSlots(
               grid,
               terminalX,
               terminalY,
-              lastHeading.hx,
-              lastHeading.hy,
-              orderedMembers,
-              layout.offsets,
-            )
-        : [];
-      const focusedHandle =
-        !isDim && hoveredHandle !== null && members.includes(hoveredHandle)
-          ? hoveredHandle
-          : !isDim && selected.size === 1 && members.length > 1
-            ? ([...selected].find((h) => members.includes(h)) ?? null)
-            : null;
-      const anchor = emitGroupCorridorAndDestination({
-        grid,
-        cache,
-        ribbons,
-        fills,
-        pips,
-        cls,
-        halfW,
-        isDim,
-        terminalReachable,
-        terminalX,
-        terminalY,
-        hullHeading: lastHeading,
-        approachHeading: lastApproachHeading,
-        ghostSlots,
-        bakedLegs,
-        orderedMembers,
-        unitInfoByHandle,
-        lowThresholdBp: db.logistics.lowThresholdBp,
-        focusedHandle,
-        hoveredHandle,
-        hullTier: isLastPreview || isLastDraft ? 'preview' : 'committed',
-        pipColor: isLastPreview || isLastDraft ? PREVIEW_COLOR : MOVE_COLOR,
-        marchCellsPerSec,
-        lockProgress01,
-      });
+              heading.hx,
+              heading.hy,
+              summary.orderedMembers,
+              summary.offsets,
+            ),
+      orderSigLine:
+        legs.length > 0
+          ? `sq:${sq.id}:${legs
+              .filter((l) => !l.isPreview)
+              .map(
+                (l) =>
+                  `${Math.round(l.x)},${Math.round(l.y)},${l.kind}${l.facing !== undefined ? `:${l.facing.hx.toFixed(1)},${l.facing.hy.toFixed(1)}` : ''}`,
+              )
+              .join(';')}`
+          : null,
+    };
 
-      if (!isDim) {
-        pushStrandedUnitMarkers(ribbons, strandedInfos);
-        if (!terminalReachable) {
-          labels.push({
-            key: `sq:${sq.id}:blocked`,
-            x: terminalX + 0.68,
-            y: terminalY + 0.68,
-            text: '×',
-            color: UNREACHABLE_COLOR,
-            tone: 'danger',
-          });
-        } else if (anchor !== null && (isHovered || isLastPreview || isLastDraft)) {
-          const sec = isLastPreview
-            ? formatSeconds(previewArc, cruiseSpeed)
-            : formatSeconds(totalCommittedArc, cruiseSpeed);
-          labels.push({
-            key: `sq:${sq.id}:eta`,
-            x: anchor.labelX,
-            y: anchor.labelY,
-            text: isLastPreview ? `+${sec}s` : `${sec}s`,
-            seconds: sec,
-            color: isLastPreview ? PREVIEW_COLOR : MOVE_COLOR,
-            tone: isLastPreview ? 'eta_delta' : 'eta',
-          });
-        }
+    emitCommandSubject(ctx, subject);
 
-        pushJoinBranches(ribbons, cache, grid, activeInfos, cx, cy, ghostSlots, baseOpacity);
-        pushSupplyAndBatteryWarnings(
-          ribbons,
-          labels,
-          `sq:${sq.id}`,
-          serviceLayer,
-          grid.width,
-          grid.height,
-          legSamplesList,
-          activeInfos,
-          cruiseSpeed,
-        );
-        pushEngagementSplitOverlays(ribbons, sq, activeInfos);
-      }
-    }
-
-    if (liveHoverCursor !== null) {
-      emitLiveHoverGhostPreview({
-        grid,
-        serviceLayer,
-        cache,
-        ribbons,
-        fills,
-        pips,
-        labels,
+    if (squadLiveHover !== null) {
+      emitLiveHoverGhostPreview(ctx, {
         ownerKey: `sq:${sq.id}`,
-        startX: cx,
-        startY: cy,
-        targetX: liveHoverCursor.x,
-        targetY: liveHoverCursor.y,
-        cls,
-        halfW,
+        summary,
         avgSpeed: cruiseSpeed,
-        activeInfos,
-        orderedMembers,
-        offsets: layout.offsets,
-        infoByHandle: unitInfoByHandle,
-        lowThresholdBp: db.logistics.lowThresholdBp,
-        hoveredHandle: null,
+        targetX: squadLiveHover.x,
+        targetY: squadLiveHover.y,
         isGroup: activeInfos.length >= 2,
         destinationKind: 'squad',
       });
     }
   }
 
-  collectLooseUnitOrderOverlays({
-    grid,
-    serviceLayer,
-    cache,
+  collectLooseOrderSubjects({
+    ctx,
     moveOrders,
     squaddedHandles,
     pausedUnitMap,
-    unitInfoByHandle,
-    selected,
-    hoveredHandle,
     shiftHeld,
-    hoverPreviewAllowed,
     facingDrag,
     cursorGround,
-    lowThresholdBp: db.logistics.lowThresholdBp,
-    lockProgress01,
-    ribbons,
-    fills,
-    pips,
-    labels,
-    sigParts,
+    liveHoverCursor,
   });
 
   pruneStaleCommitted(cache);

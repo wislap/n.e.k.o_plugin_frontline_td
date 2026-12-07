@@ -10,9 +10,6 @@ export interface MailDrawerProps {
   readonly unreadCount: number;
   readonly onMarkMailRead: (instanceId: string) => void;
   readonly onClose: () => void;
-  readonly zIndex?: number | undefined;
-  readonly isTopMost?: boolean | undefined;
-  readonly inert?: boolean | undefined;
 }
 
 function resolveMailParams(
@@ -45,15 +42,7 @@ function resolveMailParams(
 
 const DRAWER_TEST_ID = 'hub-mail-drawer';
 
-export function MailDrawer({
-  mails,
-  unreadCount,
-  onMarkMailRead,
-  onClose,
-  zIndex,
-  isTopMost,
-  inert,
-}: MailDrawerProps) {
+export function MailDrawer({ mails, unreadCount, onMarkMailRead, onClose }: MailDrawerProps) {
   const { t } = useTranslation();
 
   const translateKey = (key: string, fallback: string): string =>
@@ -75,9 +64,6 @@ export function MailDrawer({
       }
       closeLabel={t('hub.mail.close')}
       onClose={onClose}
-      zIndex={zIndex}
-      isTopMost={isTopMost}
-      inert={inert}
     >
       <div className={styles['list']}>
         {mails.length === 0 ? (

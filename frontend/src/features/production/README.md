@@ -1,7 +1,7 @@
 # production
 
 ## 职责
-建筑生产：按结构种类的配方把输入货物转换为输出货物或轮换生成单位；货物经物流 `ConsumeIntent`（`source: 'production'`）/`DepositIntent` 结算，单位产出经 `SpawnIntent` 转交 units 生成，并向物流流率账本汇报持续产耗。
+建筑生产：按结构种类的配方把输入货物转换为输出货物或轮换生成单位；货物经物流 `ConsumeIntent`/`DepositIntent` 结算，单位产出经 `SpawnIntent` 转交 units 生成，并向物流流率账本汇报持续产耗。
 
 ## 公开接口
 - `sim/index.ts`：`createProductionModule(db)`、`structureParts`（为带 `producer` 配方的结构注入 `Producer`）、`collectActiveProductionRates`（遵循单拍 1-craft
@@ -18,7 +18,7 @@
 ## 不变量
 - 系统每 tick 运行于 `construction` 阶段，排除 `UnderConstruction`（查询同时带 `Faction`/`Producer`/`InWorld`/`CargoStore`，ADR 0040）。
 - 生产步进由 `ctx.stat(ProductionSpeed, id, MILLI)` 驱动；`ProductionSpeed <= 0` 时不耗料也不推进。
-- 无输入配方不耗货即可持续运转；有输入配方须输入足额且输出 export 槽有余量才开工（先发 `ConsumeIntent` 标记 `source: 'production'` 再推进）。
+- 无输入配方不耗货即可持续运转；有输入配方须输入足额且输出 export 槽有余量才开工（先发 `ConsumeIntent` 扣料再推进）。
 - 单位配方开工与扣料前先经 `ctx.isUnlocked(faction, unitKind.requiresUnlock)` 门控，未解锁时汇报 `'locked'`（ADR 0067）。
 - 货物完工发 `DepositIntent` 于下拍 `logistics.resolve` 入账；单位完工发 `SpawnIntent` 于同拍 `capture_fog` 由 units 生成并推进 `cycle`。
 

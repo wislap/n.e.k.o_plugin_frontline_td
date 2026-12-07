@@ -1,33 +1,14 @@
 /* War Table Right Wing: Two-Level Loadout Slots & Active Battlefield Modifiers.
    All colours reference src/ui/styles/tokens.css custom properties. */
 .rightWing {
-  position: absolute;
-  top: 56px;
+  composes: fuiWing from './HubShared.module.css';
   right: 14px;
-  width: clamp(234px, 19vw, 272px);
-  max-height: calc(100vh - 126px);
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 11px 12px;
-  border-radius: var(--radius-fui);
-  border: 1px solid var(--hub-hud-border);
   border-right: 3px solid var(--hub-cyan-accent);
-  background: var(--hub-fui-surface);
-  backdrop-filter: var(--backdrop-blur);
-  box-shadow: var(--shadow-elevated);
   clip-path: polygon(0 0, 100% 0, 100% 100%, 12px 100%, 0 calc(100% - 12px));
-  pointer-events: auto;
-  overflow-y: auto;
 }
 
 .wingHead {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  padding-bottom: 6px;
-  border-bottom: 1px solid var(--hub-hud-border);
+  composes: fuiWingHead from './HubShared.module.css';
 }
 
 .wingHeadRight {
@@ -37,19 +18,11 @@
 }
 
 .wingTitle {
-  margin: 0;
-  font-size: var(--hub-text-xs);
-  font-weight: 700;
-  letter-spacing: 0.05em;
-  color: var(--title-ink);
+  composes: fuiWingTitle from './HubShared.module.css';
 }
 
 .wingCode {
-  font-family: var(--font-mono);
-  font-size: var(--hub-text-2xs);
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  color: var(--hub-cyan-accent);
+  composes: fuiWingCode from './HubShared.module.css';
 }
 
 .wingGroup {
@@ -59,11 +32,7 @@
 }
 
 .groupHeading {
-  margin: 0;
-  font-size: var(--hub-text-2xs);
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  color: var(--hub-label-muted);
+  composes: fuiGroupHeading from './HubShared.module.css';
 }
 
 .slotCounter {
@@ -96,6 +65,7 @@
 }
 
 .slotCard {
+  composes: fuiFocusRing from './HubShared.module.css';
   padding: 8px 10px;
   border-radius: var(--radius-fui);
   display: flex;
@@ -177,6 +147,7 @@
 }
 
 .pickerOption {
+  composes: fuiFocusRing from './HubShared.module.css';
   padding: 6px 8px;
   border-radius: var(--radius-fui);
   border: 1px solid var(--hub-hud-border);
@@ -266,13 +237,14 @@
   color: var(--hub-desc-ink);
 }
 
+.slotCard:focus-visible,
+.pickerOption:focus-visible {
+  outline: 2px solid var(--hub-cyan-accent);
+  outline-offset: 2px;
+}
+
 @media (max-width: 900px), (max-height: 680px) {
   .rightWing {
-    top: 46px;
     right: 10px;
-    width: 196px;
-    max-height: calc(100vh - 108px);
-    padding: 8px 9px;
-    gap: 7px;
   }
 }

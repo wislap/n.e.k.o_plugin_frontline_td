@@ -12,15 +12,18 @@ import { useCameraStore } from '../client/camera-store';
 import { isCaptureMode } from '../client/capture-mode';
 import { useHubStageStore } from '../client/hub-stage-store';
 import type { ResolvedMap } from '../content/index';
-import { hasActivePostPipeline } from './composer-ref';
+import { FRAME_PRIORITY, hasActivePostPipeline } from './composer-ref';
 import {
   DIVE_MIDPOINT_RATIO,
+  EXIT_RISE_MIDPOINT,
   HANDOFF_DIST_SCALE,
   computeDeployArrivalOffsets,
   resetStageDiveState,
   resetStagePortalState,
   setStageDiveMatchTarget,
+  stageCameraOwnerState,
   stageDiveState,
+  stageExitRiseState,
   stageMaterializeState,
   stagePortalState,
   stepDeployDiveProgress,
@@ -28,7 +31,6 @@ import {
 
 const DIVE_MAT_INITIAL = 0.34;
 const EXIT_CURTAIN_IN_END = 0.36;
-const EXIT_RISE_MIDPOINT = 0.45;
 const EXIT_CURTAIN_OUT_START = 0.56;
 
 function clamp01(v: number): number {
@@ -172,6 +174,7 @@ export function StageTransitionDirector({
       progressRef.current = step.progress;
       stageDiveState.progress = step.progress;
       const rawP = step.progress;
+      stageCameraOwnerState.owner = rawP >= DIVE_MIDPOINT_RATIO ? 'battle' : 'hub';
       // Zero dark curtain during deploy dive: true scale-matched single-take shot.
       setFlashElementOpacity(curtainRef.current, 0);
       if (step.reachedMidpoint && !midpointFiredRef.current) {
@@ -211,6 +214,8 @@ export function StageTransitionDirector({
     if (transition.kind === 'exit-rise') {
       const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
       const rawP = clamp01((now - transition.startedAtMs) / Math.max(1, transition.durationMs));
+      stageExitRiseState.progress = rawP;
+      stageCameraOwnerState.owner = rawP >= EXIT_RISE_MIDPOINT ? 'hub' : 'battle';
       const curtainOpacity =
         rawP < EXIT_CURTAIN_IN_END
           ? smoothstep01(rawP / EXIT_CURTAIN_IN_END)
@@ -231,9 +236,11 @@ export function StageTransitionDirector({
       return;
     }
 
+    stageExitRiseState.progress = 0;
+    stageCameraOwnerState.owner = battleVisible ? 'battle' : 'hub';
     stageMaterializeState.value = 1;
     setFlashElementOpacity(curtainRef.current, 0);
-  }, -510);
+  }, FRAME_PRIORITY.TRANSITION_DIRECTOR);
 
   return null;
 }

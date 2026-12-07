@@ -14,7 +14,7 @@ import { useOverlayStore } from '../../client/overlay-store';
 import { usePreloadStore } from '../../client/preload-store';
 import { loadCustomVrm } from '../../host/vrm-storage';
 import { isTextEntryTarget } from '../../input/pan';
-import { getSceneCameras, syncActiveSceneCamera } from '../composer-ref';
+import { FRAME_PRIORITY, getSceneCameras, syncActiveSceneCamera } from '../composer-ref';
 import {
   DIVE_MIDPOINT_RATIO,
   computeHubDiveHandoffPose,
@@ -508,8 +508,8 @@ export function HubAvatarRig() {
     if (state.camera !== persp) {
       set({ camera: persp });
     }
-    syncActiveSceneCamera(persp);
-  }, -490);
+    syncActiveSceneCamera(persp, gl);
+  }, FRAME_PRIORITY.HUB_CAMERA);
 
   return <primitive object={avatarRoot} />;
 }

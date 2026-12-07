@@ -1,43 +1,11 @@
 // Shared Command Hub & Title overlay primitives:
 // breaks the HubOverlay -> TitleOverlay reverse import by centralizing
-// overlay layer resolution, save-slot badge/modal wrappers, and recovery banners.
+// save-slot buttons and recovery banners.
 import { useTranslation } from 'react-i18next';
-import { WARDROBE_OVERLAY_ID } from '../../client/hub-stage-store';
-import { isOverlayTopMost, overlayZIndex, type OverlayEntry } from '../../client/overlay-store';
 import type { StorageBackendKind } from '../../host/storage';
 import { cx } from '../kit/index';
 import sharedStyles from './HubShared.module.css';
-import { SaveManagerModal } from './SaveManagerModal';
-import type { HubIncompatibleSaveWarning, HubReadOnlyReason, SaveManagerModalProps } from './types';
-
-export interface HubLayerProps {
-  readonly zIndex: number;
-  readonly isTopMost: boolean;
-  readonly inert: boolean;
-}
-
-export interface HubLayerState {
-  readonly open: boolean;
-  readonly props: HubLayerProps;
-}
-
-export function resolveHubLayerState(stack: readonly OverlayEntry[], id: string): HubLayerState {
-  const open = stack.some((e) => e.id === id);
-  const isTopMost = open ? isOverlayTopMost(stack, id) : stack.length === 0;
-  return { open, props: { zIndex: overlayZIndex(stack, id), isTopMost, inert: !isTopMost } };
-}
-
-export function resolveAllHubLayers(stack: readonly OverlayEntry[]) {
-  return {
-    offer: resolveHubLayerState(stack, 'hub-directive-offer'),
-    save: resolveHubLayerState(stack, 'hub-save-manager'),
-    mail: resolveHubLayerState(stack, 'hub-mail'),
-    foundry: resolveHubLayerState(stack, 'hub-foundry'),
-    academy: resolveHubLayerState(stack, 'hub-academy'),
-    contracts: resolveHubLayerState(stack, 'hub-contracts'),
-    wardrobe: resolveHubLayerState(stack, WARDROBE_OVERLAY_ID),
-  };
-}
+import type { HubIncompatibleSaveWarning, HubReadOnlyReason } from './types';
 
 export function HubSaveButton({
   saveDisplayName,
@@ -78,65 +46,6 @@ export function HubSaveButton({
       )}
       {tagLabel !== undefined && <span className={tagClassName}>{tagLabel}</span>}
     </button>
-  );
-}
-
-export function HubSaveSlotModal({
-  saves,
-  activeSaveId,
-  storageBackend,
-  isEphemeralBackend,
-  readOnlyReason,
-  storageError,
-  backupsBySaveId,
-  onCreateSave,
-  onSwitchSave,
-  onRenameSave,
-  onCreateBackup,
-  onRestoreBackup,
-  onDeleteSave,
-  onRequestBackups,
-  onClose,
-  layerProps,
-}: Pick<
-  SaveManagerModalProps,
-  | 'saves'
-  | 'activeSaveId'
-  | 'storageBackend'
-  | 'isEphemeralBackend'
-  | 'readOnlyReason'
-  | 'storageError'
-  | 'backupsBySaveId'
-  | 'onCreateSave'
-  | 'onSwitchSave'
-  | 'onRenameSave'
-  | 'onCreateBackup'
-  | 'onRestoreBackup'
-  | 'onDeleteSave'
-  | 'onRequestBackups'
-  | 'onClose'
-> & {
-  readonly layerProps: HubLayerProps;
-}) {
-  return (
-    <SaveManagerModal
-      saves={saves}
-      activeSaveId={activeSaveId}
-      storageBackend={storageBackend}
-      isEphemeralBackend={isEphemeralBackend}
-      readOnlyReason={readOnlyReason}
-      storageError={storageError}
-      backupsBySaveId={backupsBySaveId}
-      onCreateSave={onCreateSave}
-      onSwitchSave={onSwitchSave}
-      onRenameSave={onRenameSave}
-      onCreateBackup={onCreateBackup}
-      onRestoreBackup={onRestoreBackup}
-      onDeleteSave={onDeleteSave}
-      onRequestBackups={onRequestBackups}
-      onClose={onClose}
-      {...layerProps}
-    />
   );
 }
 

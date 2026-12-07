@@ -6,9 +6,12 @@ import type { HubStageState } from '../../client/hub-stage-store';
 import { useWarTableStore, warTableOrbitState } from '../../client/war-table-store';
 import {
   DIVE_MIDPOINT_RATIO,
+  EXIT_RISE_MIDPOINT,
   computeHubDiveHandoffPose,
+  stageCameraOwnerState,
   stageDiveState,
   stageDiveTarget,
+  stageExitRiseState,
 } from '../stage-transition-state';
 import {
   computeThirdPersonCameraPose,
@@ -23,7 +26,6 @@ export const HUB_CAM_FOV_DEG = 46;
 // beyond the panoramic bow glass while avatar close-ups approach ~0.8m from the near plane.
 const HUB_CAM_NEAR = 0.12;
 const HUB_CAM_FAR = 420;
-const EXIT_RISE_START_RATIO = 0.45;
 const [WT_X, WT_Y, WT_Z] = WAR_TABLE_CENTER;
 const DIVE_END_POS: readonly [number, number, number] = [WT_X, WT_Y + 0.34, WT_Z + 0.28];
 const DIVE_END_TARGET: readonly [number, number, number] = [WT_X, WT_Y - 0.02, WT_Z];
@@ -94,10 +96,10 @@ export function updateHubCameraVectors(
   const { screen, transition, activeStation } = stage;
   const { pos: camPos, target: camTarget, startPose, scratchPos, scratchTarget } = camRig;
   if (transition.kind === 'deploy-dive') {
-    const rawP = stageDiveState.progress;
-    if (rawP >= DIVE_MIDPOINT_RATIO) {
+    if (stageCameraOwnerState.owner !== 'hub') {
       return false;
     }
+    const rawP = stageDiveState.progress;
     const u1 = clamp01(rawP / DIVE_MIDPOINT_RATIO);
     const alignU = u1 * u1 * (3 - 2 * u1);
     const zoomU = u1 * u1 * (1.5 - 0.5 * u1);
@@ -131,11 +133,9 @@ export function updateHubCameraVectors(
     return true;
   }
   if (transition.kind === 'exit-rise') {
-    const rawP = clamp01((perfNowMs - transition.startedAtMs) / Math.max(1, transition.durationMs));
-    if (rawP < EXIT_RISE_START_RATIO) return false;
-    const riseU = easeInOutCubic(
-      clamp01((rawP - EXIT_RISE_START_RATIO) / (1 - EXIT_RISE_START_RATIO)),
-    );
+    if (stageCameraOwnerState.owner !== 'hub') return false;
+    const rawP = stageExitRiseState.progress;
+    const riseU = easeInOutCubic(clamp01((rawP - EXIT_RISE_MIDPOINT) / (1 - EXIT_RISE_MIDPOINT)));
     const glideT = 0.55 + 0.45 * riseU;
     const hubPose = computeThirdPersonCameraPose(ctrl);
     lerp3(DIVE_END_POS, hubPose.position, glideT, camPos);

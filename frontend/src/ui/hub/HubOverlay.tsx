@@ -9,7 +9,6 @@ import {
   openWardrobeOverlay,
   stationOverlayId,
   useHubStageStore,
-  useStationOverlaySync,
   type HubStationId,
 } from '../../client/hub-stage-store';
 import { useOverlayStore, type HubOverlayId } from '../../client/overlay-store';
@@ -22,17 +21,14 @@ import { ContractsModal } from './ContractsModal';
 import { DirectiveOfferModal } from './DirectiveOfferModal';
 import { FoundryModal } from './FoundryModal';
 import styles from './HubOverlay.module.css';
-import {
-  HubRecoveryBanners,
-  HubSaveButton,
-  HubSaveSlotModal,
-  resolveAllHubLayers,
-} from './HubShared';
+import { HubRecoveryBanners, HubSaveButton } from './HubShared';
 import { MailDrawer } from './MailDrawer';
+import { SaveManagerModal } from './SaveManagerModal';
 import { StationInteractPrompt } from './StationInteractPrompt';
 import { WardrobeModal } from './WardrobeModal';
 import { WarTableFocusHud } from './WarTableFocusHud';
 import type { HubScreenProps } from './types';
+import { useStationOverlaySync } from './useStationOverlaySync';
 
 export interface HubOverlayProps extends HubScreenProps {
   readonly onBackToTitle?: (() => void) | undefined;
@@ -64,14 +60,20 @@ export function HubOverlay(props: HubOverlayProps) {
   const c = styles;
   const activeSaveKey = props.activeSaveId ?? '';
   const confirmAbandon = confirmSaveId !== null && confirmSaveId === activeSaveKey;
-  const L = resolveAllHubLayers(stack);
+  const hasOpenOverlay = (id: HubOverlayId): boolean => stack.some((e) => e.id === id);
+  const saveOpen = hasOpenOverlay('hub-save-manager');
+  const mailOpen = hasOpenOverlay('hub-mail');
+  const foundryOpen = hasOpenOverlay('hub-foundry');
+  const academyOpen = hasOpenOverlay('hub-academy');
+  const contractsOpen = hasOpenOverlay('hub-contracts');
+  const wardrobeOpen = hasOpenOverlay(WARDROBE_OVERLAY_ID);
   const anyOverlayOpen = stack.length > 0 || props.pendingOffer !== null;
   const shellInert = anyOverlayOpen || loadingActive;
 
   useStationOverlaySync(
     activeStation,
-    L.foundry.open || L.academy.open || L.contracts.open || L.wardrobe.open,
-    L.wardrobe.open,
+    foundryOpen || academyOpen || contractsOpen || wardrobeOpen,
+    wardrobeOpen,
     stack.length,
   );
 
@@ -116,7 +118,7 @@ export function HubOverlay(props: HubOverlayProps) {
     return useOverlayStore.getState().registerEscapeInterceptor(() => {
       setConfirmSaveId(null);
       return true;
-    });
+    }, null);
   }, [anyOverlayOpen, confirmAbandon]);
 
   useEffect(() => {
@@ -378,19 +380,30 @@ export function HubOverlay(props: HubOverlayProps) {
         <DirectiveOfferModal
           offer={props.pendingOffer}
           onChooseDirective={props.onChooseDirective}
-          {...L.offer.props}
         />
       )}
-      {L.save.open && (
-        <HubSaveSlotModal
-          {...props}
+      {saveOpen && (
+        <SaveManagerModal
+          saves={props.saves}
+          activeSaveId={props.activeSaveId}
+          storageBackend={props.storageBackend}
+          isEphemeralBackend={props.isEphemeralBackend}
+          readOnlyReason={props.readOnlyReason}
+          storageError={props.storageError}
+          backupsBySaveId={props.backupsBySaveId}
+          onCreateSave={props.onCreateSave}
+          onSwitchSave={props.onSwitchSave}
+          onRenameSave={props.onRenameSave}
+          onCreateBackup={props.onCreateBackup}
+          onRestoreBackup={props.onRestoreBackup}
+          onDeleteSave={props.onDeleteSave}
+          onRequestBackups={props.onRequestBackups}
           onClose={() => {
             closeOverlay('hub-save-manager');
           }}
-          layerProps={L.save.props}
         />
       )}
-      {L.mail.open && (
+      {mailOpen && (
         <MailDrawer
           mails={props.mails}
           unreadCount={props.unreadMailCount}
@@ -398,20 +411,18 @@ export function HubOverlay(props: HubOverlayProps) {
           onClose={() => {
             closeOverlay('hub-mail');
           }}
-          {...L.mail.props}
         />
       )}
-      {L.foundry.open && (
+      {foundryOpen && (
         <FoundryModal
           nodes={props.foundryNodes}
           researchPoints={props.researchPoints}
           readOnly={isReadOnly}
           onUnlockNode={props.onUnlockFoundryNode}
           onClose={closeFoundry}
-          {...L.foundry.props}
         />
       )}
-      {L.academy.open && (
+      {academyOpen && (
         <AcademyModal
           doctrineGroups={props.doctrineGroups}
           practicePoints={props.practicePoints}
@@ -419,10 +430,9 @@ export function HubOverlay(props: HubOverlayProps) {
           onUnlockDoctrine={props.onUnlockDoctrine}
           onEquipDoctrine={props.onEquipDoctrine}
           onClose={closeAcademy}
-          {...L.academy.props}
         />
       )}
-      {L.contracts.open && (
+      {contractsOpen && (
         <ContractsModal
           contracts={props.availableProjects}
           activeProject={proj}
@@ -432,10 +442,9 @@ export function HubOverlay(props: HubOverlayProps) {
             else props.onStartProject();
           }}
           onClose={closeContracts}
-          {...L.contracts.props}
         />
       )}
-      {L.wardrobe.open && (
+      {wardrobeOpen && (
         <WardrobeModal
           avatarPref={avatarPref}
           avatarStatus={avatarStatus}
@@ -448,7 +457,6 @@ export function HubOverlay(props: HubOverlayProps) {
               useHubStageStore.getState().setActiveStation(null);
             }
           }}
-          {...L.wardrobe.props}
         />
       )}
     </>

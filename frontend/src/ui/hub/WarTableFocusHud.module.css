@@ -28,6 +28,7 @@
 }
 
 .microTag {
+  composes: fuiClipFocusRing from './HubShared.module.css';
   pointer-events: auto;
   display: inline-flex;
   flex-direction: column;
@@ -89,11 +90,7 @@
 }
 
 .microStat {
-  font-family: var(--font-mono);
-  font-variant-numeric: tabular-nums;
-  font-size: var(--hub-text-2xs);
-  font-weight: 700;
-  color: var(--hub-cyan-accent);
+  composes: fuiMicroStat from './HubShared.module.css';
 }
 
 .microChips {
@@ -115,28 +112,23 @@
 }
 
 .statusDot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  flex-shrink: 0;
+  composes: fuiStatusDot from './HubShared.module.css';
 }
 
 .dotOk {
-  background: var(--semantic-ok);
-  box-shadow: 0 0 6px var(--semantic-ok-glow);
+  composes: fuiDotOk from './HubShared.module.css';
 }
 
 .dotAvail {
-  background: var(--hub-cyan-accent);
-  box-shadow: 0 0 6px var(--hub-cyan-glow);
+  composes: fuiDotAvail from './HubShared.module.css';
 }
 
 .dotWarn {
-  background: var(--hub-amber-accent);
+  composes: fuiDotWarn from './HubShared.module.css';
 }
 
 .dotLocked {
-  background: var(--semantic-danger);
+  composes: fuiDotLocked from './HubShared.module.css';
 }
 
 /* ==================== Top Minimal Breadcrumb Bar ==================== */
@@ -162,6 +154,7 @@
 }
 
 .topBackBtn {
+  composes: fuiClipFocusRing from './HubShared.module.css';
   height: 32px;
   padding: 0 13px;
   border-radius: var(--radius-fui);
@@ -198,6 +191,7 @@
 }
 
 .stepBtn {
+  composes: fuiFocusRing from './HubShared.module.css';
   height: 26px;
   padding: 0 9px;
   border: 1px solid transparent;
@@ -242,6 +236,7 @@
 }
 
 .topActionBtn {
+  composes: fuiFocusRing from './HubShared.module.css';
   height: 32px;
   padding: 0 12px;
   border-radius: var(--radius-fui);
@@ -291,6 +286,7 @@
 }
 
 .segBtn {
+  composes: fuiFocusRing from './HubShared.module.css';
   padding: 5px 10px;
   border: 1px solid transparent;
   border-radius: var(--radius-fui);
@@ -320,6 +316,7 @@
 }
 
 .secondaryActionBtn {
+  composes: fuiFocusRing from './HubShared.module.css';
   height: 34px;
   padding: 0 12px;
   border-radius: var(--radius-fui);
@@ -344,6 +341,7 @@
 }
 
 .primaryActionBtn {
+  composes: fuiClipFocusRing from './HubShared.module.css';
   height: 34px;
   padding: 0 16px;
   border: 0;
@@ -376,6 +374,7 @@
 }
 
 .amberActionBtn {
+  composes: fuiFocusRing from './HubShared.module.css';
   height: 34px;
   padding: 0 16px;
   border-radius: var(--radius-fui);
@@ -415,6 +414,7 @@
 }
 
 .confirmDangerBtn {
+  composes: fuiFocusRing from './HubShared.module.css';
   height: 30px;
   padding: 0 12px;
   border-radius: var(--radius-fui);
@@ -439,6 +439,7 @@
 }
 
 .lockedActionBtn {
+  composes: fuiFocusRing from './HubShared.module.css';
   height: 34px;
   padding: 0 14px;
   border-radius: var(--radius-fui);
@@ -453,6 +454,7 @@
 }
 
 .deployActionBtn {
+  composes: fuiClipFocusRing from './HubShared.module.css';
   height: 36px;
   min-width: 190px;
   padding: 0 15px;
@@ -472,6 +474,20 @@
   transition:
     background 120ms var(--ease-snap),
     transform 120ms var(--ease-snap);
+}
+
+.microTag:focus-visible,
+.topBackBtn:focus-visible,
+.stepBtn:focus-visible,
+.topActionBtn:focus-visible,
+.segBtn:focus-visible,
+.secondaryActionBtn:focus-visible,
+.primaryActionBtn:focus-visible,
+.amberActionBtn:focus-visible,
+.confirmDangerBtn:focus-visible,
+.deployActionBtn:focus-visible {
+  outline: 2px solid var(--hub-cyan-accent);
+  outline-offset: 2px;
 }
 
 .deployActionBtn:hover:not(:disabled) {

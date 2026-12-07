@@ -5,13 +5,9 @@
 }
 
 .contractCard {
-  display: flex;
-  flex-direction: column;
+  composes: fuiInsetCard from './HubShared.module.css';
   gap: var(--space-2);
   padding: 13px 15px;
-  border-radius: var(--radius-fui);
-  border: 1px solid var(--hub-hud-border);
-  background: var(--hub-fui-inset);
 }
 
 .contractCardActive {
@@ -120,13 +116,8 @@
 }
 
 .confirmBar {
+  composes: fuiDangerBar from './HubShared.module.css';
   width: 100%;
-  padding: 9px 11px;
-  border-radius: var(--radius-fui);
-  border: 1px solid var(--semantic-danger-glow);
-  background: var(--semantic-danger-dim);
-  color: var(--semantic-danger-text);
-  font-size: var(--hub-text-xs);
 }
 
 .cardActions {

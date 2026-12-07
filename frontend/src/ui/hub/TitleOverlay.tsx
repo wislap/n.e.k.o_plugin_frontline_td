@@ -3,12 +3,8 @@ import { useTranslation } from 'react-i18next';
 import { useOverlayStore } from '../../client/overlay-store';
 import { usePreloadStore } from '../../client/preload-store';
 import type { BackupRecord, SaveSlotInfo, StorageBackendKind } from '../../host/storage';
-import {
-  HubRecoveryBanners,
-  HubSaveButton,
-  HubSaveSlotModal,
-  resolveHubLayerState,
-} from './HubShared';
+import { HubRecoveryBanners, HubSaveButton } from './HubShared';
+import { SaveManagerModal } from './SaveManagerModal';
 import styles from './TitleOverlay.module.css';
 import type { HubIncompatibleSaveWarning, HubReadOnlyReason, SaveManagerModalProps } from './types';
 
@@ -41,7 +37,7 @@ export function TitleOverlay(props: TitleOverlayProps) {
   const stack = useOverlayStore((s) => s.stack);
   const loadingActive = usePreloadStore((s) => s.phase === 'loading' && s.overlayVisible);
   const anyOverlayOpen = stack.length > 0 || loadingActive;
-  const saveLayer = resolveHubLayerState(stack, 'hub-save-manager');
+  const saveOpen = stack.some((e) => e.id === 'hub-save-manager');
   const isReadOnly =
     props.readOnlyReason === 'future_version' || props.readOnlyReason === 'corrupted';
 
@@ -161,8 +157,24 @@ export function TitleOverlay(props: TitleOverlayProps) {
         </div>
       </div>
 
-      {saveLayer.open && (
-        <HubSaveSlotModal {...props} onClose={closeSaveManager} layerProps={saveLayer.props} />
+      {saveOpen && (
+        <SaveManagerModal
+          saves={props.saves}
+          activeSaveId={props.activeSaveId}
+          storageBackend={props.storageBackend}
+          isEphemeralBackend={props.isEphemeralBackend}
+          readOnlyReason={props.readOnlyReason}
+          storageError={props.storageError}
+          backupsBySaveId={props.backupsBySaveId}
+          onCreateSave={props.onCreateSave}
+          onSwitchSave={props.onSwitchSave}
+          onRenameSave={props.onRenameSave}
+          onCreateBackup={props.onCreateBackup}
+          onRestoreBackup={props.onRestoreBackup}
+          onDeleteSave={props.onDeleteSave}
+          onRequestBackups={props.onRequestBackups}
+          onClose={closeSaveManager}
+        />
       )}
     </>
   );

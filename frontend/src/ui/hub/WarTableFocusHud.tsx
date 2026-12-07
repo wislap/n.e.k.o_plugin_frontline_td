@@ -125,21 +125,32 @@ export function WarTableFocusHud(props: WarTableFocusHudProps) {
     (activePlanet === null ||
       activePlanet.status === 'available' ||
       activePlanet.status === 'conquered');
+  const hasOverlayAbove = useOverlayStore((s) => s.stack.length > 0);
+  const isUnderlayInert = hasOverlayAbove || props.hasPendingOffer;
   const hasIncompleteActive = props.activeProject !== null && !props.activeProject.completed;
   const switchTargetContractId =
     activePlanet?.status === 'other_contract' ? activePlanet.contractId : null;
   const awaitingSwitchConfirm =
+    !isUnderlayInert &&
     mode === 'galaxy' &&
     hasIncompleteActive &&
     switchTargetContractId !== null &&
     confirmContractId === switchTargetContractId;
 
   useEffect(() => {
+    return useOverlayStore.subscribe((next) => {
+      if (next.stack.length > 0) {
+        setConfirmContractId(null);
+      }
+    });
+  }, []);
+
+  useEffect(() => {
     if (!awaitingSwitchConfirm) return;
     return useOverlayStore.getState().registerEscapeInterceptor(() => {
       setConfirmContractId(null);
       return true;
-    });
+    }, null);
   }, [awaitingSwitchConfirm]);
 
   useEffect(() => {
@@ -371,7 +382,10 @@ export function WarTableFocusHud(props: WarTableFocusHudProps) {
         selectedPoiId={selectedPoiId}
         onSelectPlanet={handleSelectPlanet}
         onTogglePoi={handleTogglePoi}
-        onOpenContracts={props.onOpenContracts}
+        onOpenContracts={() => {
+          setConfirmContractId(null);
+          props.onOpenContracts();
+        }}
       />
 
       {/* Right Wing: Two-Level Loadout Slots & Battlefield Modifiers */}

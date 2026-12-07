@@ -1,9 +1,11 @@
 // Renderer lifecycle, loss/error event hubs, and serialized PassNode shader
-// pre-compilation for WebGPURenderer / legacy WebGLRenderer.
+// pre-compilation for WebGPURenderer (native WebGPU + internal WebGLBackend).
 import * as THREE from 'three';
 import { context } from 'three/tsl';
 import type { PassNode, WebGPURenderer } from 'three/webgpu';
 
+// R3F v9 types `useThree((s) => s.gl)` as `THREE.WebGLRenderer` even when
+// `<Canvas gl={() => new WebGPURenderer(...)}>` mounts a WebGPURenderer.
 export type StageRenderer = WebGPURenderer | THREE.WebGLRenderer;
 
 interface WebGLContextLike {
@@ -338,108 +340,77 @@ export function subscribeRendererLoss(
   renderer: StageRenderer,
   handlers: RendererLossHandlers,
 ): () => void {
-  if (isWebGPURenderer(renderer)) {
-    // Both WebGPUBackend (device.lost) and WebGLBackend (webglcontextlost) route
-    // through `renderer.onDeviceLost`. Dispatching via a single WeakMap hub avoids
-    // webgl-fallback double-firing and prevents non-LIFO closure leaks.
-    let hub = lossHubByRenderer.get(renderer);
-    if (hub === undefined) {
-      const listeners = new Set<RendererLossHandlers>();
-      const prevOnDeviceLost = renderer.onDeviceLost;
-      const domElement = readRendererEventTarget(renderer);
-      const createdHub: RendererLossHub = {
-        lost: false,
-        listeners,
-        prevOnDeviceLost,
-        dispatchOnDeviceLost(info) {
-          createdHub.lost = true;
-          if (
-            typeof prevOnDeviceLost === 'function' &&
-            prevOnDeviceLost !== createdHub.dispatchOnDeviceLost
-          ) {
-            try {
-              prevOnDeviceLost.call(renderer, info);
-            } catch {
-              // Ensure renderer._isDeviceLost runs first without blocking stage listeners.
-            }
-          }
-          const event: RendererDeviceLostEvent = {
-            api: info.api,
-            message: info.message,
-            reason: info.reason,
-          };
-          for (const entry of Array.from(listeners)) {
-            try {
-              entry.onLost(event);
-            } catch {
-              // Isolate listener exceptions so remaining loss handlers always run.
-            }
-          }
-        },
-        domElement,
-        onCanvasRestored() {
-          createdHub.lost = false;
-          for (const entry of Array.from(listeners)) {
-            try {
-              entry.onRestored?.();
-            } catch {
-              // Isolate listener exceptions so remaining restore handlers always run.
-            }
-          }
-        },
-      };
-      renderer.onDeviceLost = createdHub.dispatchOnDeviceLost;
-      domElement?.addEventListener('webglcontextrestored', createdHub.onCanvasRestored);
-      lossHubByRenderer.set(renderer, createdHub);
-      hub = createdHub;
-    }
+  if (!isWebGPURenderer(renderer)) {
+    return () => {};
+  }
 
-    hub.listeners.add(handlers);
-    let disposed = false;
-    return () => {
-      if (disposed) return;
-      disposed = true;
-      hub.listeners.delete(handlers);
-      if (hub.listeners.size === 0) {
-        if (renderer.onDeviceLost === hub.dispatchOnDeviceLost) {
-          renderer.onDeviceLost = hub.prevOnDeviceLost;
+  // Both WebGPUBackend (device.lost) and WebGLBackend (webglcontextlost) route
+  // through `renderer.onDeviceLost`. Dispatching via a single WeakMap hub avoids
+  // webgl-fallback double-firing and prevents non-LIFO closure leaks.
+  let hub = lossHubByRenderer.get(renderer);
+  if (hub === undefined) {
+    const listeners = new Set<RendererLossHandlers>();
+    const prevOnDeviceLost = renderer.onDeviceLost;
+    const domElement = readRendererEventTarget(renderer);
+    const createdHub: RendererLossHub = {
+      lost: false,
+      listeners,
+      prevOnDeviceLost,
+      dispatchOnDeviceLost(info) {
+        createdHub.lost = true;
+        if (
+          typeof prevOnDeviceLost === 'function' &&
+          prevOnDeviceLost !== createdHub.dispatchOnDeviceLost
+        ) {
+          try {
+            prevOnDeviceLost.call(renderer, info);
+          } catch {
+            // Ensure renderer._isDeviceLost runs first without blocking stage listeners.
+          }
         }
-        hub.domElement?.removeEventListener('webglcontextrestored', hub.onCanvasRestored);
-        lossHubByRenderer.delete(renderer);
-      }
+        const event: RendererDeviceLostEvent = {
+          api: info.api,
+          message: info.message,
+          reason: info.reason,
+        };
+        for (const entry of Array.from(listeners)) {
+          try {
+            entry.onLost(event);
+          } catch {
+            // Isolate listener exceptions so remaining loss handlers always run.
+          }
+        }
+      },
+      domElement,
+      onCanvasRestored() {
+        createdHub.lost = false;
+        for (const entry of Array.from(listeners)) {
+          try {
+            entry.onRestored?.();
+          } catch {
+            // Isolate listener exceptions so remaining restore handlers always run.
+          }
+        }
+      },
     };
+    renderer.onDeviceLost = createdHub.dispatchOnDeviceLost;
+    domElement?.addEventListener('webglcontextrestored', createdHub.onCanvasRestored);
+    lossHubByRenderer.set(renderer, createdHub);
+    hub = createdHub;
   }
 
+  hub.listeners.add(handlers);
   let disposed = false;
-  const domElement = readRendererEventTarget(renderer);
-
-  const onCanvasLost = (event: Event): void => {
-    if (disposed) return;
-    if ('preventDefault' in event && typeof event.preventDefault === 'function') {
-      event.preventDefault();
-    }
-    handlers.onLost({
-      api: 'WebGL',
-      message: 'webglcontextlost',
-      reason: null,
-    });
-  };
-
-  const onCanvasRestored = (): void => {
-    if (disposed) return;
-    handlers.onRestored?.();
-  };
-
-  if (domElement !== null) {
-    domElement.addEventListener('webglcontextlost', onCanvasLost);
-    domElement.addEventListener('webglcontextrestored', onCanvasRestored);
-  }
-
   return () => {
+    if (disposed) return;
     disposed = true;
-    if (domElement !== null) {
-      domElement.removeEventListener('webglcontextlost', onCanvasLost);
-      domElement.removeEventListener('webglcontextrestored', onCanvasRestored);
+    hub.listeners.delete(handlers);
+    if (hub.listeners.size === 0) {
+      if (renderer.onDeviceLost === hub.dispatchOnDeviceLost) {
+        renderer.onDeviceLost = hub.prevOnDeviceLost;
+      }
+      hub.domElement?.removeEventListener('webglcontextrestored', hub.onCanvasRestored);
+      lossHubByRenderer.delete(renderer);
     }
   };
 }

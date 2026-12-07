@@ -1,10 +1,7 @@
 # pathing
 
 ## 职责
-为各移动类别与净空分档提供寻路：按 `(cls, tier)` 槽位懒惰烘焙格子通行性、
-连通分量 O(1) 可达性、按目标增量展开的距离/流向场（Eikonal），以及连续方向与
-距离查询；同时保留 `dijkstra` 供物流图路由复用。单位移动结算在 movement，
-本模块只提供查询。
+为各移动类别提供单一 `1×1` 通行寻路：按 `cls` 懒惰烘焙格子通行性、连通分量 O(1) 可达性、按目标增量展开的距离/流向场（Eikonal），以及连续方向与距离查询；同时保留 `dijkstra` 供物流图路由复用。单位移动结算在 movement，本模块只提供查询。
 
 ## 公开接口
 `sim/index.ts`:
@@ -14,19 +11,18 @@
   `invalidateCells`
 - `DIR_ORDER`（固定邻序）、`UNREACHABLE`、`dijkstra`（供 logistics 图路由复用）
 - `rules/`：`buildKnownBlockerGrid`、`predictCorridorRoute`、`projectKnownFormationSlots`
-  （防迷雾泄密的客户端轨迹与走廊包络预测）
+  （复用 `terrain/rules` 共享 `PassabilityGridView` 与走廊原语的防迷雾客户端轨迹预测）
 - 导出全表见 [exports.md](../../../../docs/generated/exports.md) 与
   [contracts.md](../../../../docs/generated/contracts.md)。
 
 ## 拥有的组件
-- 无实体组件、无网格层。目标表（id → cell/class/tier/refcount）经
-  `builder.state` 序列化，状态键 `frontline_td:pathing.goals`；
-  `tier = 0` 省略字段保持存档兼容。网格缓存、连通分量与距离场为派生数据，
-  不序列化。
+- 无实体组件、无网格层。目标表（id → cell/class/refcount）经
+  `builder.state` 序列化，状态键 `frontline_td:pathing.goals`。
+  网格缓存、连通分量与距离场为派生数据，不序列化。
 
 ## 不变量
 - 代价与队列为整数定点，Eikonal 更新只用确定性的 `Math.sqrt`；展开顺序固定
-  （起点 + `DIR_ORDER`），保证确定性。
+  （起点 + `DIR_ORDER`），保证确定性；单档 `1×1` 通行判据复用 `terrain/rules`。
 - `reachable` 只查连通分量，不展开距离场；`directionAt` /
   `smoothDirectionAt` 返回内部复用 scratch，调用方不得长期持有。
 - 距离场与队列池化并随释放/失效回收；热路径零堆分配。
@@ -38,7 +34,7 @@
 
 ## 对应设计
 - [architecture.md §6.8](../../../../docs/design/architecture.md#68-地形模型)
-  （流场与净空分档）。
+  （流场与通行性）。
 - [ADR 0010](../../../../docs/adr/0010-terrain-model-sector-flowfields.md)、
   [ADR 0052](../../../../docs/adr/0052-terrain-clearance-tiers-and-smooth-flow-gradients.md)、
   [ADR 0055](../../../../docs/adr/0055-resumable-upwind-eikonal-and-component-reachability.md)、

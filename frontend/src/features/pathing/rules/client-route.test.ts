@@ -399,4 +399,81 @@ describe('pathing/rules client-route', () => {
       expect(s.speedFactor).toBe(1);
     }
   });
+
+  it('reuses A* scratch cleanly across grid sizes and keeps heuristic admissible on fast road surfaces (cost < 10)', () => {
+    const surfaces = [
+      { index: 0, id: 'grass', name: 'Grass', speedBp: 10000, deposit: -1, costs: [10, 10] },
+      { index: 1, id: 'road', name: 'Road', speedBp: 16500, deposit: -1, costs: [6, 6] },
+    ];
+    const movementClasses = [
+      {
+        id: 'test:ground',
+        index: 0,
+        ignoresBlockers: false,
+        ignoresHeight: false,
+        ignoresSurfaceSlow: false,
+        layer: 'ground',
+      },
+      {
+        id: 'test:air',
+        index: 1,
+        ignoresBlockers: true,
+        ignoresHeight: true,
+        ignoresSurfaceSlow: true,
+        layer: 'air',
+      },
+    ];
+    const db = {
+      surfaces: { list: surfaces, byIndex: (i: number) => surfaces[i], byId: () => surfaces[0] },
+      structures: { list: [], byIndex: () => undefined, byId: () => undefined },
+      movementClasses: {
+        list: movementClasses,
+        byIndex: (i: number) => movementClasses[i],
+        byId: (id: string) => movementClasses.find((c) => c.id === id),
+      },
+    } as unknown as ContentDb;
+
+    // Small grid first, then larger grid, then small grid again to exercise scratch growth & stamp reuse.
+    const smallMap = makeMap(10, 8);
+    const bigMap = makeMap(24, 14);
+    for (let x = 1; x <= 22; x++) {
+      bigMap.grid.surfaces[6 * 24 + x] = 1; // fast road along row y = 6
+    }
+
+    const smallGrid = buildKnownBlockerGrid(db, smallMap, null, 1);
+    const bigGrid = buildKnownBlockerGrid(db, bigMap, null, 1);
+
+    const rSmall1 = predictCorridorRoute({
+      grid: smallGrid,
+      startX: 1.5,
+      startY: 3.5,
+      goalX: 8.5,
+      goalY: 3.5,
+      cls: 0,
+    });
+    const rBig = predictCorridorRoute({
+      grid: bigGrid,
+      startX: 2.5,
+      startY: 6.5,
+      goalX: 21.5,
+      goalY: 6.5,
+      cls: 0,
+    });
+    const rSmall2 = predictCorridorRoute({
+      grid: smallGrid,
+      startX: 1.5,
+      startY: 3.5,
+      goalX: 8.5,
+      goalY: 3.5,
+      cls: 0,
+    });
+
+    expect(rSmall1.reachable).toBe(true);
+    expect(rSmall2).toEqual(rSmall1);
+    expect(rBig.reachable).toBe(true);
+    // Ground on fast road (cost=6) gets speedFactor clamped at 1.65; air ignores surface override and stays 1.0.
+    expect(rBig.samples.every((s) => s.speedFactor > 1.5 && s.speedFactor <= 1.65)).toBe(true);
+    expect(knownStepCost(bigGrid, 2, 6, 3, 6, 0)).toBe(6);
+    expect(knownStepCost(bigGrid, 2, 6, 3, 6, 1)).toBe(10);
+  });
 });

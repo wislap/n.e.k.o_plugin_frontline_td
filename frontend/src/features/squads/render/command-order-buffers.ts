@@ -6,7 +6,7 @@
 import * as THREE from 'three';
 import { terrainY } from '../../../client/world';
 import { OVERLAY_Y } from '../../../render/overlay-elevation';
-import type { CommandHoloFillMesh, CommandRibbonPolyline } from './command-order-route';
+import type { CommandHoloFillMesh, CommandRibbonPolyline } from './command-order-types';
 
 const DEFAULT_BOUNDING_CENTER = new THREE.Vector3(128, 0, 128);
 const DEFAULT_BOUNDING_RADIUS = 1024;
@@ -14,30 +14,31 @@ const INITIAL_VERT_CAP = 256;
 const INITIAL_IDX_CAP = 768;
 const ownedGeometries = new WeakSet<THREE.BufferGeometry>();
 
-function registerOwnedGeometry(geo: THREE.BufferGeometry): void {
-  ownedGeometries.add(geo);
+interface AttrSpec<K extends string> {
+  readonly key: K;
+  readonly attrName: string;
+  readonly itemSize: number;
 }
+
+interface IndexedMeshBufferBase {
+  geometry: THREE.BufferGeometry;
+  idx: Uint32Array;
+  vertCap: number;
+  idxCap: number;
+}
+
+type FloatAttrs<K extends string> = Record<K, Float32Array>;
+type IndexedMeshBuffer<K extends string> = IndexedMeshBufferBase & FloatAttrs<K>;
 
 function swapMeshGeometry(mesh: THREE.Mesh, next: THREE.BufferGeometry): void {
   if (mesh.geometry !== next) {
     // Only dispose R3F's initial empty geometry; previously owned geometries
-    // are disposed once inside ensure*Capacity when replaced.
+    // are disposed once inside ensureCapacity when replaced.
     if (!ownedGeometries.has(mesh.geometry)) {
       mesh.geometry.dispose();
     }
     mesh.geometry = next;
   }
-}
-
-function setManagedAttr(
-  geo: THREE.BufferGeometry,
-  name: string,
-  array: Float32Array,
-  itemSize: number,
-): void {
-  const attr = new THREE.BufferAttribute(array, itemSize);
-  attr.setUsage(THREE.StaticDrawUsage);
-  geo.setAttribute(name, attr);
 }
 
 function markAttrRange(
@@ -51,53 +52,50 @@ function markAttrRange(
   }
 }
 
-function initStaticBounds(geo: THREE.BufferGeometry): void {
-  registerOwnedGeometry(geo);
+function allocateIndexedBuffer<K extends string>(
+  buf: IndexedMeshBuffer<K>,
+  specs: readonly AttrSpec<K>[],
+  vertCap: number,
+  idxCap: number,
+): void {
+  const geo = new THREE.BufferGeometry();
+  const rec = buf as Record<K, Float32Array>;
+  for (const s of specs) {
+    const arr = new Float32Array(vertCap * s.itemSize);
+    rec[s.key] = arr;
+    const attr = new THREE.BufferAttribute(arr, s.itemSize);
+    attr.setUsage(THREE.StaticDrawUsage);
+    geo.setAttribute(s.attrName, attr);
+  }
+  const idx = new Uint32Array(idxCap);
+  const idxAttr = new THREE.BufferAttribute(idx, 1);
+  idxAttr.setUsage(THREE.StaticDrawUsage);
+  geo.setIndex(idxAttr);
+  ownedGeometries.add(geo);
   geo.setDrawRange(0, 0);
   geo.boundingSphere = new THREE.Sphere(DEFAULT_BOUNDING_CENTER.clone(), DEFAULT_BOUNDING_RADIUS);
+  buf.geometry = geo;
+  buf.idx = idx;
+  buf.vertCap = vertCap;
+  buf.idxCap = idxCap;
 }
 
-export interface RibbonMeshBuffer {
-  geometry: THREE.BufferGeometry;
-  pos: Float32Array;
-  uv: Float32Array;
-  col: Float32Array;
-  style: Float32Array;
-  idx: Uint32Array;
-  vertCap: number;
-  idxCap: number;
-}
-
-function installRibbonAttributes(buf: RibbonMeshBuffer): void {
-  setManagedAttr(buf.geometry, 'position', buf.pos, 3);
-  setManagedAttr(buf.geometry, 'aUv', buf.uv, 2);
-  setManagedAttr(buf.geometry, 'aColor', buf.col, 3);
-  setManagedAttr(buf.geometry, 'aStyle', buf.style, 3);
-  const idxAttr = new THREE.BufferAttribute(buf.idx, 1);
-  idxAttr.setUsage(THREE.StaticDrawUsage);
-  buf.geometry.setIndex(idxAttr);
-  initStaticBounds(buf.geometry);
-}
-
-export function createRibbonMeshBuffer(
-  vertCap = INITIAL_VERT_CAP,
-  idxCap = INITIAL_IDX_CAP,
-): RibbonMeshBuffer {
-  const buf: RibbonMeshBuffer = {
-    geometry: new THREE.BufferGeometry(),
-    pos: new Float32Array(vertCap * 3),
-    uv: new Float32Array(vertCap * 2),
-    col: new Float32Array(vertCap * 3),
-    style: new Float32Array(vertCap * 3),
-    idx: new Uint32Array(idxCap),
-    vertCap,
-    idxCap,
-  };
-  installRibbonAttributes(buf);
+function createIndexedBuffer<K extends string>(
+  specs: readonly AttrSpec<K>[],
+  vertCap: number,
+  idxCap: number,
+): IndexedMeshBuffer<K> {
+  const buf = {} as IndexedMeshBuffer<K>;
+  allocateIndexedBuffer(buf, specs, vertCap, idxCap);
   return buf;
 }
 
-function ensureRibbonCapacity(buf: RibbonMeshBuffer, vertNeed: number, idxNeed: number): void {
+function ensureIndexedCapacity<K extends string>(
+  buf: IndexedMeshBuffer<K>,
+  specs: readonly AttrSpec<K>[],
+  vertNeed: number,
+  idxNeed: number,
+): void {
   if (vertNeed <= buf.vertCap && idxNeed <= buf.idxCap) {
     return;
   }
@@ -110,15 +108,36 @@ function ensureRibbonCapacity(buf: RibbonMeshBuffer, vertNeed: number, idxNeed: 
     idxCap *= 2;
   }
   buf.geometry.dispose();
-  buf.geometry = new THREE.BufferGeometry();
-  buf.pos = new Float32Array(vertCap * 3);
-  buf.uv = new Float32Array(vertCap * 2);
-  buf.col = new Float32Array(vertCap * 3);
-  buf.style = new Float32Array(vertCap * 3);
-  buf.idx = new Uint32Array(idxCap);
-  buf.vertCap = vertCap;
-  buf.idxCap = idxCap;
-  installRibbonAttributes(buf);
+  allocateIndexedBuffer(buf, specs, vertCap, idxCap);
+}
+
+function commitIndexedUpload<K extends string>(
+  buf: IndexedMeshBuffer<K>,
+  specs: readonly AttrSpec<K>[],
+  vertTotal: number,
+  idxTotal: number,
+): void {
+  buf.geometry.setDrawRange(0, idxTotal);
+  for (const s of specs) {
+    markAttrRange(buf.geometry.getAttribute(s.attrName), vertTotal * s.itemSize);
+  }
+  markAttrRange(buf.geometry.getIndex(), idxTotal);
+}
+
+const RIBBON_SPECS = [
+  { key: 'pos', attrName: 'position', itemSize: 3 },
+  { key: 'uv', attrName: 'aUv', itemSize: 2 },
+  { key: 'col', attrName: 'aColor', itemSize: 3 },
+  { key: 'style', attrName: 'aStyle', itemSize: 3 },
+] as const satisfies readonly AttrSpec<'pos' | 'uv' | 'col' | 'style'>[];
+
+export type RibbonMeshBuffer = IndexedMeshBuffer<'pos' | 'uv' | 'col' | 'style'>;
+
+export function createRibbonMeshBuffer(
+  vertCap = INITIAL_VERT_CAP,
+  idxCap = INITIAL_IDX_CAP,
+): RibbonMeshBuffer {
+  return createIndexedBuffer(RIBBON_SPECS, vertCap, idxCap);
 }
 
 export function bindRibbonMeshBuffer(mesh: THREE.Mesh, buf: RibbonMeshBuffer): void {
@@ -146,7 +165,7 @@ export function writeRibbonMeshBuffer(
     buf.geometry.setDrawRange(0, 0);
     return 0;
   }
-  ensureRibbonCapacity(buf, vertTotal, idxTotal);
+  ensureIndexedCapacity(buf, RIBBON_SPECS, vertTotal, idxTotal);
 
   const { pos, uv, col, style, idx } = buf;
   let vCursor = 0;
@@ -217,85 +236,26 @@ export function writeRibbonMeshBuffer(
     }
   }
 
-  buf.geometry.setDrawRange(0, idxTotal);
-  markAttrRange(buf.geometry.getAttribute('position'), vertTotal * 3);
-  markAttrRange(buf.geometry.getAttribute('aUv'), vertTotal * 2);
-  markAttrRange(buf.geometry.getAttribute('aColor'), vertTotal * 3);
-  markAttrRange(buf.geometry.getAttribute('aStyle'), vertTotal * 3);
-  markAttrRange(buf.geometry.getIndex(), idxTotal);
+  commitIndexedUpload(buf, RIBBON_SPECS, vertTotal, idxTotal);
   return idxTotal;
 }
 
-export interface HoloMeshBuffer {
-  geometry: THREE.BufferGeometry;
-  pos: Float32Array;
-  local: Float32Array;
-  edge: Float32Array;
-  col: Float32Array;
-  op: Float32Array;
-  mode: Float32Array;
-  idx: Uint32Array;
-  vertCap: number;
-  idxCap: number;
-}
+const HOLO_SPECS = [
+  { key: 'pos', attrName: 'position', itemSize: 3 },
+  { key: 'local', attrName: 'aLocal', itemSize: 2 },
+  { key: 'edge', attrName: 'aEdge', itemSize: 1 },
+  { key: 'col', attrName: 'aColor', itemSize: 3 },
+  { key: 'op', attrName: 'aOpacity', itemSize: 1 },
+  { key: 'mode', attrName: 'aMode', itemSize: 1 },
+] as const satisfies readonly AttrSpec<'pos' | 'local' | 'edge' | 'col' | 'op' | 'mode'>[];
 
-function installHoloAttributes(buf: HoloMeshBuffer): void {
-  setManagedAttr(buf.geometry, 'position', buf.pos, 3);
-  setManagedAttr(buf.geometry, 'aLocal', buf.local, 2);
-  setManagedAttr(buf.geometry, 'aEdge', buf.edge, 1);
-  setManagedAttr(buf.geometry, 'aColor', buf.col, 3);
-  setManagedAttr(buf.geometry, 'aOpacity', buf.op, 1);
-  setManagedAttr(buf.geometry, 'aMode', buf.mode, 1);
-  const idxAttr = new THREE.BufferAttribute(buf.idx, 1);
-  idxAttr.setUsage(THREE.StaticDrawUsage);
-  buf.geometry.setIndex(idxAttr);
-  initStaticBounds(buf.geometry);
-}
+export type HoloMeshBuffer = IndexedMeshBuffer<'pos' | 'local' | 'edge' | 'col' | 'op' | 'mode'>;
 
 export function createHoloMeshBuffer(
   vertCap = INITIAL_VERT_CAP,
   idxCap = INITIAL_IDX_CAP,
 ): HoloMeshBuffer {
-  const buf: HoloMeshBuffer = {
-    geometry: new THREE.BufferGeometry(),
-    pos: new Float32Array(vertCap * 3),
-    local: new Float32Array(vertCap * 2),
-    edge: new Float32Array(vertCap),
-    col: new Float32Array(vertCap * 3),
-    op: new Float32Array(vertCap),
-    mode: new Float32Array(vertCap),
-    idx: new Uint32Array(idxCap),
-    vertCap,
-    idxCap,
-  };
-  installHoloAttributes(buf);
-  return buf;
-}
-
-function ensureHoloCapacity(buf: HoloMeshBuffer, vertNeed: number, idxNeed: number): void {
-  if (vertNeed <= buf.vertCap && idxNeed <= buf.idxCap) {
-    return;
-  }
-  let vertCap = buf.vertCap;
-  while (vertCap < vertNeed) {
-    vertCap *= 2;
-  }
-  let idxCap = buf.idxCap;
-  while (idxCap < idxNeed) {
-    idxCap *= 2;
-  }
-  buf.geometry.dispose();
-  buf.geometry = new THREE.BufferGeometry();
-  buf.pos = new Float32Array(vertCap * 3);
-  buf.local = new Float32Array(vertCap * 2);
-  buf.edge = new Float32Array(vertCap);
-  buf.col = new Float32Array(vertCap * 3);
-  buf.op = new Float32Array(vertCap);
-  buf.mode = new Float32Array(vertCap);
-  buf.idx = new Uint32Array(idxCap);
-  buf.vertCap = vertCap;
-  buf.idxCap = idxCap;
-  installHoloAttributes(buf);
+  return createIndexedBuffer(HOLO_SPECS, vertCap, idxCap);
 }
 
 export function bindHoloMeshBuffer(mesh: THREE.Mesh, buf: HoloMeshBuffer): void {
@@ -321,7 +281,7 @@ export function writeHoloMeshBuffer(
     buf.geometry.setDrawRange(0, 0);
     return 0;
   }
-  ensureHoloCapacity(buf, vertTotal, idxTotal);
+  ensureIndexedCapacity(buf, HOLO_SPECS, vertTotal, idxTotal);
 
   const { pos, local, edge, col, op, mode, idx } = buf;
   let vCursor = 0;
@@ -352,13 +312,6 @@ export function writeHoloMeshBuffer(
     }
   }
 
-  buf.geometry.setDrawRange(0, idxTotal);
-  markAttrRange(buf.geometry.getAttribute('position'), vertTotal * 3);
-  markAttrRange(buf.geometry.getAttribute('aLocal'), vertTotal * 2);
-  markAttrRange(buf.geometry.getAttribute('aEdge'), vertTotal);
-  markAttrRange(buf.geometry.getAttribute('aColor'), vertTotal * 3);
-  markAttrRange(buf.geometry.getAttribute('aOpacity'), vertTotal);
-  markAttrRange(buf.geometry.getAttribute('aMode'), vertTotal);
-  markAttrRange(buf.geometry.getIndex(), idxTotal);
+  commitIndexedUpload(buf, HOLO_SPECS, vertTotal, idxTotal);
   return idxTotal;
 }

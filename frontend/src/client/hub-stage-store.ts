@@ -1,13 +1,11 @@
 // 3-tier stage state (Level 1 Title -> Level 2 Command Hub -> Level 3 Battle):
 // tracks screen tier, camera/stage transition phases, diegetic station focus
 // and proximity, quick-jump teleport requests, and VRM avatar preferences.
-import { useEffect, useRef } from 'react';
 import { create } from 'zustand';
 import type { ContentId } from '../core/index';
 import type { BuiltinVrmId } from '../host/vrm-storage';
 import { useOverlayStore, type HubOverlayId } from './overlay-store';
 import { usePreloadStore } from './preload-store';
-import { useWarTableStore } from './war-table-store';
 
 type AppScreen = 'title' | 'hub' | 'match';
 
@@ -216,51 +214,4 @@ export function openWardrobeOverlay(): void {
 
 export function closeWardrobeOverlay(): void {
   useOverlayStore.getState().closeHubOverlay(WARDROBE_OVERLAY_ID);
-}
-
-export function useStationOverlaySync(
-  activeStation: HubStationId | null,
-  modalOpen: boolean,
-  wardrobeOpen: boolean,
-  stackLen: number,
-): void {
-  const prevRef = useRef<{ station: HubStationId | null; modalOpen: boolean }>({
-    station: activeStation,
-    modalOpen: false,
-  });
-  useEffect(() => {
-    const prev = prevRef.current;
-    prevRef.current = { station: activeStation, modalOpen };
-    if (activeStation !== prev.station && activeStation !== null) {
-      const overlayId = stationOverlayId(activeStation);
-      if (
-        overlayId !== undefined &&
-        !(overlayId === WARDROBE_OVERLAY_ID && wardrobeOpen) &&
-        !useOverlayStore.getState().stack.some((e) => e.id === overlayId)
-      ) {
-        useOverlayStore.getState().openHubOverlay(overlayId, { dismissible: true });
-      }
-      return;
-    }
-    if (prev.modalOpen && !modalOpen && activeStation !== null && activeStation !== 'war-table') {
-      useHubStageStore.getState().setActiveStation(null);
-    }
-  }, [activeStation, modalOpen, wardrobeOpen]);
-
-  useEffect(() => {
-    if (activeStation !== 'war-table' || stackLen > 0) return;
-    return useOverlayStore.getState().registerEscapeInterceptor(() => {
-      const wt = useWarTableStore.getState();
-      if (wt.mode === 'tactical' && wt.selectedPoiId !== null) {
-        wt.selectPoi(null);
-        return true;
-      }
-      if (wt.mode === 'tactical') {
-        wt.setMode('galaxy');
-        return true;
-      }
-      useHubStageStore.getState().setActiveStation(null);
-      return true;
-    });
-  }, [activeStation, stackLen]);
 }

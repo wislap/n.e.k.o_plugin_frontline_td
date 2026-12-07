@@ -24,6 +24,12 @@ const DISMISSIBLE_HUB_OVERLAY_IDS: readonly HubOverlayId[] = [
   'hub-wardrobe',
 ];
 
+const MATCH_OVERLAY_IDS: ReadonlySet<OverlayEntry['id']> = new Set<OverlayEntry['id']>([
+  'pause',
+  'settings',
+  'end-screen',
+]);
+
 const OVERLAY_BASE_Z_INDEX = 1000;
 const OVERLAY_Z_STEP = 10;
 
@@ -35,6 +41,13 @@ export interface OverlayEntry {
   readonly tab?: SettingsTabId;
 }
 
+export interface OverlayLayerState {
+  readonly open: boolean;
+  readonly zIndex: number;
+  readonly isTopMost: boolean;
+  readonly inert: boolean;
+}
+
 export function overlayZIndex(stack: readonly OverlayEntry[], id: OverlayEntry['id']): number {
   const index = stack.findIndex((entry) => entry.id === id);
   return index < 0 ? OVERLAY_BASE_Z_INDEX : OVERLAY_BASE_Z_INDEX + index * OVERLAY_Z_STEP;
@@ -44,7 +57,40 @@ export function isOverlayTopMost(stack: readonly OverlayEntry[], id: OverlayEntr
   return stack.length > 0 && stack[stack.length - 1]?.id === id;
 }
 
-export type EscapeInterceptor = () => boolean;
+export function resolveOverlayLayer(
+  stack: readonly OverlayEntry[],
+  id: OverlayEntry['id'],
+): OverlayLayerState {
+  const open = stack.some((entry) => entry.id === id);
+  const isTopMost = open ? isOverlayTopMost(stack, id) : stack.length === 0;
+  return {
+    open,
+    zIndex: overlayZIndex(stack, id),
+    isTopMost,
+    inert: !isTopMost,
+  };
+}
+
+type EscapeInterceptor = () => boolean;
+type EscapeInterceptorOwner = OverlayEntry['id'] | null;
+
+interface EscapeInterceptorRecord {
+  readonly fn: EscapeInterceptor;
+  readonly ownerOverlayId: EscapeInterceptorOwner | undefined;
+}
+
+function isInterceptorActiveForTop(
+  ownerOverlayId: EscapeInterceptorOwner | undefined,
+  top: OverlayEntry | null,
+): boolean {
+  if (ownerOverlayId === undefined) {
+    return true;
+  }
+  if (ownerOverlayId === null) {
+    return top === null;
+  }
+  return top !== null && top.id === ownerOverlayId;
+}
 
 export interface OverlayState {
   readonly stack: readonly OverlayEntry[];
@@ -65,13 +111,17 @@ export interface OverlayState {
   popDismissible(): boolean;
   closeAll(force?: boolean): void;
   setWillResumeOnClose(willResume: boolean): void;
-  registerEscapeInterceptor(fn: EscapeInterceptor): () => void;
+  registerEscapeInterceptor(
+    fn: EscapeInterceptor,
+    ownerOverlayId?: EscapeInterceptorOwner,
+  ): () => void;
   hasEscapeInterceptors(): boolean;
   consumeEscape(): boolean;
   topOverlay(): OverlayEntry | null;
   hasInputBlocker(): boolean;
   hasSimPauseLock(): boolean;
-  reset(): void;
+  resetMatchOverlays(): void;
+  reset(opts?: { readonly clearInterceptors?: boolean }): void;
 }
 
 const PAUSE_ENTRY: OverlayEntry = {
@@ -110,7 +160,7 @@ function upsertTop(stack: readonly OverlayEntry[], entry: OverlayEntry): readonl
 }
 
 export const useOverlayStore = create<OverlayState>()((set, get) => {
-  const interceptors = new Set<EscapeInterceptor>();
+  const interceptors = new Set<EscapeInterceptorRecord>();
 
   return {
     stack: [],
@@ -230,22 +280,37 @@ export const useOverlayStore = create<OverlayState>()((set, get) => {
         set({ willResumeOnClose });
       }
     },
-    registerEscapeInterceptor: (fn) => {
-      interceptors.add(fn);
+    registerEscapeInterceptor: (fn, ownerOverlayId) => {
+      const record: EscapeInterceptorRecord = { fn, ownerOverlayId };
+      interceptors.add(record);
       return () => {
-        interceptors.delete(fn);
+        interceptors.delete(record);
       };
     },
-    hasEscapeInterceptors: () => interceptors.size > 0,
+    hasEscapeInterceptors: () => {
+      const top = get().topOverlay();
+      if (top !== null && top.id === CONTEXT_LOST_OVERLAY_ID) {
+        return false;
+      }
+      for (const record of interceptors) {
+        if (isInterceptorActiveForTop(record.ownerOverlayId, top)) {
+          return true;
+        }
+      }
+      return false;
+    },
     consumeEscape: () => {
       const top = get().topOverlay();
       if (top !== null && top.id === CONTEXT_LOST_OVERLAY_ID) {
         // Non-dismissible GPU recovery overlay owns Esc at top of stack so
-        // lower modals' interceptors cannot run underneath (LIFO Esc).
+        // lower modals' and global interceptors cannot run underneath (LIFO Esc).
         return true;
       }
-      for (const fn of [...interceptors].reverse()) {
-        if (fn()) {
+      for (const record of [...interceptors].reverse()) {
+        if (!isInterceptorActiveForTop(record.ownerOverlayId, top)) {
+          continue;
+        }
+        if (record.fn()) {
           return true;
         }
       }
@@ -257,8 +322,39 @@ export const useOverlayStore = create<OverlayState>()((set, get) => {
     },
     hasInputBlocker: () => get().stack.some((e) => e.blocksInput),
     hasSimPauseLock: () => get().stack.some((e) => e.pausesSim),
-    reset: () => {
-      interceptors.clear();
+    resetMatchOverlays: () => {
+      set((s) => {
+        const next = s.stack.filter((e) => !MATCH_OVERLAY_IDS.has(e.id));
+        if (next.length === s.stack.length && !s.willResumeOnClose) {
+          return s;
+        }
+        return { stack: next, willResumeOnClose: false };
+      });
+      for (const record of [...interceptors]) {
+        if (
+          record.ownerOverlayId !== undefined &&
+          record.ownerOverlayId !== null &&
+          MATCH_OVERLAY_IDS.has(record.ownerOverlayId)
+        ) {
+          interceptors.delete(record);
+        }
+      }
+    },
+    reset: (opts) => {
+      if (opts?.clearInterceptors === true) {
+        interceptors.clear();
+      } else {
+        const closedIds = new Set(get().stack.map((e) => e.id));
+        for (const record of [...interceptors]) {
+          if (
+            record.ownerOverlayId !== undefined &&
+            record.ownerOverlayId !== null &&
+            closedIds.has(record.ownerOverlayId)
+          ) {
+            interceptors.delete(record);
+          }
+        }
+      }
       set({ stack: [], willResumeOnClose: false, activeTab: 'general' });
     },
   };

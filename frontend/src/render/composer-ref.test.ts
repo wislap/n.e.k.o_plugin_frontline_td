@@ -2,15 +2,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
 import type { PassNode, RenderPipeline } from 'three/webgpu';
 import {
+  activateStageRenderer,
   activeSceneCameraRef,
-  applyStageQualityTier,
   getActivePassCount,
   hasActivePostPipeline,
   renderPipelineRef,
   resyncActiveSceneCamera,
   setRenderPipeline,
   syncActiveSceneCamera,
-  updateStagePassControls,
   type StagePipelineHandle,
 } from './composer-ref';
 
@@ -21,21 +20,18 @@ function makeMockPipelineHandle(opts?: { readonly passCount?: number }) {
     renderTarget,
   } as unknown as PassNode;
   const setCamera = vi.fn<(camera: THREE.Camera) => void>();
-  const applyQuality = vi.fn();
-  const updateControls = vi.fn();
   const handle: StagePipelineHandle = {
     pipeline: {} as unknown as RenderPipeline,
     scenePass,
     passCount: opts?.passCount ?? 4,
     setCamera,
-    applyQuality,
-    updateControls,
   };
-  return { handle, scenePass, renderTarget, setCamera, applyQuality, updateControls };
+  return { handle, scenePass, renderTarget, setCamera };
 }
 
 describe('composer-ref', () => {
   afterEach(() => {
+    activateStageRenderer(null);
     setRenderPipeline(null);
     activeSceneCameraRef.current = null;
   });
@@ -87,24 +83,35 @@ describe('composer-ref', () => {
     renderTarget.dispose();
   });
 
-  it('forwards pass controls, quality tier, pass count, and scenePass renderTarget', () => {
+  it('tracks pass count and scenePass renderTarget and isolates state per renderer key in WeakMap', () => {
+    const rendererA = {};
+    const rendererB = {};
+    const camA = new THREE.PerspectiveCamera();
+    const camB = new THREE.OrthographicCamera();
+    const { handle: handleA, renderTarget: rtA } = makeMockPipelineHandle({ passCount: 5 });
+    const { handle: handleB, renderTarget: rtB } = makeMockPipelineHandle({ passCount: 3 });
+
+    activateStageRenderer(rendererA);
     expect(hasActivePostPipeline()).toBe(false);
     expect(getActivePassCount()).toBe(0);
-    expect(renderPipelineRef.current).toBeNull();
-
-    const { handle, renderTarget, applyQuality, updateControls } = makeMockPipelineHandle({
-      passCount: 5,
-    });
-    setRenderPipeline(handle);
-    expect(renderPipelineRef.current).toBe(handle);
-    expect(hasActivePostPipeline()).toBe(true);
+    setRenderPipeline(handleA, rendererA);
+    syncActiveSceneCamera(camA, rendererA);
+    expect(renderPipelineRef.current).toBe(handleA);
+    expect(activeSceneCameraRef.current).toBe(camA);
     expect(getActivePassCount()).toBe(5);
-    expect(renderPipelineRef.current?.scenePass.renderTarget).toBe(renderTarget);
 
-    updateStagePassControls({ bloomEnabled: false, exposure: 1.15 });
-    applyStageQualityTier('medium');
-    expect(updateControls).toHaveBeenCalledWith({ bloomEnabled: false, exposure: 1.15 });
-    expect(applyQuality).toHaveBeenCalledWith('medium');
-    renderTarget.dispose();
+    // Switching to a fresh Canvas/renderer starts completely isolated without leaking A's handles.
+    activateStageRenderer(rendererB);
+    expect(hasActivePostPipeline()).toBe(false);
+    expect(activeSceneCameraRef.current).toBeNull();
+    setRenderPipeline(handleB, rendererB);
+    syncActiveSceneCamera(camB, rendererB);
+    expect(renderPipelineRef.current).toBe(handleB);
+    expect(activeSceneCameraRef.current).toBe(camB);
+    expect(getActivePassCount(rendererA)).toBe(5);
+    expect(getActivePassCount(rendererB)).toBe(3);
+
+    rtA.dispose();
+    rtB.dispose();
   });
 });

@@ -18,9 +18,6 @@ export interface WardrobeModalProps {
   readonly onUploadCustomVrm: (file: File) => void | Promise<void>;
   readonly onClearCustomVrm: () => void | Promise<void>;
   readonly onClose: () => void;
-  readonly zIndex?: number | undefined;
-  readonly isTopMost?: boolean | undefined;
-  readonly inert?: boolean | undefined;
 }
 
 const BUILTIN_AVATARS = [
@@ -47,9 +44,6 @@ export function WardrobeModal({
   onUploadCustomVrm,
   onClearCustomVrm,
   onClose,
-  zIndex,
-  isTopMost,
-  inert,
 }: WardrobeModalProps) {
   const { t } = useTranslation();
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -143,9 +137,6 @@ export function WardrobeModal({
       closeLabel={t('hub.wardrobe.close')}
       closeTestId={CLOSE_BTN_TEST_ID}
       onClose={onClose}
-      zIndex={zIndex}
-      isTopMost={isTopMost}
-      inert={inert}
     >
       <div className={cx(hubModalShellStyles['body'], styles['body'])}>
         <p className={hubModalShellStyles['subtitle']}>{t('hub.wardrobe.subtitle')}</p>

@@ -86,4 +86,28 @@ describe('DeployPortalNode', () => {
     expect(externalDisposeSpy).not.toHaveBeenCalled();
     externalTex.dispose();
   });
+
+  it('keeps uActive disabled when rebuilt mid-dive without a local snapshot (#23-A5)', () => {
+    const externalTex = new THREE.DataTexture(new Uint8Array([255, 0, 0, 255]), 16, 8);
+    const externalNode: TextureNode = texture(externalTex);
+    const rebuiltPortal = deployPortal(externalNode);
+
+    // Simulate PostEffects rebuild after midpoint while stagePortalState is still active.
+    stagePortalState.captured = true;
+    stagePortalState.active = true;
+    stagePortalState.progress = 0.5;
+
+    const fakeRenderer = {
+      getDrawingBufferSize: (out: THREE.Vector2) => out.set(1280, 720),
+      copyTextureToTexture: vi.fn(),
+    } as unknown as WebGPURenderer;
+
+    rebuiltPortal.syncBeforeRender();
+    rebuiltPortal.updateBefore({ renderer: fakeRenderer } as unknown as NodeFrame);
+    const uActive = Reflect.get(rebuiltPortal, 'uActive') as { value: number };
+    expect(uActive.value).toBe(0);
+
+    rebuiltPortal.dispose();
+    externalTex.dispose();
+  });
 });

@@ -2,7 +2,6 @@
 // Command Hub, Directive Offer modal, Save Manager, and Audit Mail drawer.
 // Strictly decoupled from src/meta/* and src/modes/* per depcruise shell rules.
 import type { ContentId } from '../../core/index';
-import type { MapPreviewData } from '../../client/map-preview';
 import type { BackupRecord, SaveSlotInfo, StorageBackendKind } from '../../host/storage';
 
 export type HubReadOnlyReason = 'future_version' | 'corrupted';
@@ -95,7 +94,6 @@ export interface HubSectorView {
   readonly titleKey: string;
   readonly descKey: string;
   readonly difficulty: 'standard' | 'elevated';
-  readonly preview: MapPreviewData;
   readonly unlocked: boolean;
   readonly conquered: boolean;
   readonly lockedReasonKey?: string | undefined;
@@ -215,7 +213,4 @@ export interface SaveManagerModalProps {
   readonly onDeleteSave: (saveId: string) => Promise<string | null>;
   readonly onRequestBackups?: ((saveId: string) => void | Promise<void>) | undefined;
   readonly onClose: () => void;
-  readonly zIndex?: number | undefined;
-  readonly isTopMost?: boolean | undefined;
-  readonly inert?: boolean | undefined;
 }

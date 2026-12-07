@@ -2,7 +2,7 @@
 // perspective + orthographic cameras, applies held-key yaw-aligned panning and
 // rotation, smoothly damps focus/yaw/distance/pitch, and animates reversible
 // Dolly-Zoom mode transitions at priority -500 while keeping current yaw.
-import { useEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { useCameraStore } from '../../client/camera-store';
@@ -35,8 +35,12 @@ import {
 } from '../../client/camera-math';
 import { getCameraElevationField, sampleCameraElevation } from '../../client/world';
 import { writeCameraTransitionState } from '../camera-transition';
-import { getSceneCameras, syncActiveSceneCamera } from '../composer-ref';
-import { computeDeployArrivalOffsets, stageDiveState } from '../stage-transition-state';
+import { FRAME_PRIORITY, getSceneCameras, syncActiveSceneCamera } from '../composer-ref';
+import {
+  computeDeployArrivalOffsets,
+  stageCameraOwnerState,
+  stageDiveState,
+} from '../stage-transition-state';
 import { DOME_RADIUS } from '../theme/ThemeBackground';
 
 const ORTHO_HEIGHT = 200;
@@ -171,8 +175,8 @@ export function CameraRig({ ctx, panTracker }: SceneLayerProps & { panTracker: P
     orthoHeight: 30,
   });
 
-  // Activate the initial mode's camera on the shared renderer camera pair.
-  useEffect(() => {
+  // Activate the initial mode's camera synchronously before first paint/useFrame.
+  useLayoutEffect(() => {
     const { persp, ortho } = getSceneCameras(gl);
     const initialTactical = useCameraStore.getState().mode === 'tactical';
     const initialInfo2d = initialTactical && useUiStore.getState().info2d ? 1 : 0;
@@ -182,12 +186,13 @@ export function CameraRig({ ctx, panTracker }: SceneLayerProps & { panTracker: P
     const initialCam = initialTactical ? ortho : persp;
     activeCamera.current = initialCam;
     set({ camera: initialCam });
-    syncActiveSceneCamera(initialCam);
+    syncActiveSceneCamera(initialCam, gl);
     writeCameraTransitionState(
       blendRef.current,
       0,
       initialTactical ? 90 : SPECTATE_PITCH_DEG,
       initialInfo2d,
+      gl,
     );
   }, [gl, set]);
 
@@ -200,7 +205,7 @@ export function CameraRig({ ctx, panTracker }: SceneLayerProps & { panTracker: P
 
   useFrame((_, delta) => {
     const s = smoothed.current;
-    if (s.initialized && useHubStageStore.getState().transition.kind === 'exit-rise') {
+    if (s.initialized && stageCameraOwnerState.owner !== 'battle') {
       return;
     }
     const { persp, ortho } = getSceneCameras(gl);
@@ -214,7 +219,7 @@ export function CameraRig({ ctx, panTracker }: SceneLayerProps & { panTracker: P
         activeCamera.current = camera;
         set({ camera });
       }
-      syncActiveSceneCamera(camera);
+      syncActiveSceneCamera(camera, gl);
     };
 
     // Continuous keyboard yaw orbit (Q / E).
@@ -336,7 +341,7 @@ export function CameraRig({ ctx, panTracker }: SceneLayerProps & { panTracker: P
       applyOrthoPose(ortho, effOrthoH, aspect, s.x, s.y, s.centerY, effYaw);
       resetPerspFov(persp);
       syncPerspAspect(persp, aspect);
-      writeCameraTransitionState(1, 0, 90, info2d);
+      writeCameraTransitionState(1, 0, 90, info2d, gl);
       activate(ortho);
     } else if (blend <= 0) {
       const effDist = arrival?.active ? s.dist * arrival.distScale : s.dist;
@@ -348,23 +353,29 @@ export function CameraRig({ ctx, panTracker }: SceneLayerProps & { panTracker: P
       const clip = perspectiveClipPlanes(effDist, mapWidth, mapHeight);
       syncPerspProjection(persp, effFov, aspect, clip.near, clip.far);
       applyPerspOrbitalPose(persp, s.x, s.y, s.centerY, effDist, effYaw, effPitch);
-      writeCameraTransitionState(0, 0, effPitch, info2d);
+      writeCameraTransitionState(0, 0, effPitch, info2d, gl);
       activate(persp);
     } else {
+      const baseDist = arrival?.active ? s.dist * arrival.distScale : s.dist;
+      const basePitch = arrival?.active
+        ? Math.min(78, s.pitchDeg + arrival.pitchAddDeg)
+        : s.pitchDeg;
+      const baseOrthoH = arrival?.active ? s.orthoHeight * arrival.orthoScale : s.orthoHeight;
+      const effYaw = arrival?.active ? s.yaw + arrival.yawAddRad : s.yaw;
       const extent3d =
-        orthoHeightForPerspectiveDist(s.dist) / Math.sin((s.pitchDeg * Math.PI) / 180);
-      const extent = extent3d + (s.orthoHeight - extent3d) * blend;
-      const pitch = s.pitchDeg + (90 - s.pitchDeg) * blend;
-      const fov = dollyZoomFovDeg(blend);
+        orthoHeightForPerspectiveDist(baseDist) / Math.sin((basePitch * Math.PI) / 180);
+      const extent = extent3d + (baseOrthoH - extent3d) * blend;
+      const pitch = basePitch + (90 - basePitch) * blend;
+      const fov = dollyZoomFovDeg(blend) + (arrival?.active ? arrival.fovAddDeg * (1 - blend) : 0);
       const dist = perspectiveDistAtPitch(extent, pitch, fov);
       const clip = perspectiveTransitionClipPlanes(dist, mapWidth, mapHeight);
       syncPerspProjection(persp, fov, aspect, clip.near, clip.far);
-      applyPerspOrbitalPose(persp, s.x, s.y, s.centerY, dist, s.yaw, pitch);
-      const extraDist = Math.max(0, dist - s.dist);
-      writeCameraTransitionState(blend, extraDist, pitch, info2d);
+      applyPerspOrbitalPose(persp, s.x, s.y, s.centerY, dist, effYaw, pitch);
+      const extraDist = Math.max(0, dist - baseDist);
+      writeCameraTransitionState(blend, extraDist, pitch, info2d, gl);
       activate(persp);
     }
-  }, -500);
+  }, FRAME_PRIORITY.BATTLE_CAMERA);
 
   return null;
 }

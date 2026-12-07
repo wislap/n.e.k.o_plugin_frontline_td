@@ -7,16 +7,16 @@ import {
   MAX_CORRIDOR_HALF_W,
   clearanceAnchorCenter,
   computeApertureProfile,
-  createPassabilityGridView,
+  gridInBounds,
+  gridStepCost,
   probeLateralClearance,
 } from '../../terrain/rules/index';
 import {
   clsIgnoresSurfaceSlow,
   findNearestPassableAnchor,
-  inGridBounds,
+  getKnownGridView,
   isExplored,
   knownLineWalkable,
-  knownStepCost,
   snapAnchorGoal,
   type KnownGrid,
 } from './known-grid';
@@ -24,6 +24,9 @@ import {
 const COST_INF = 1e9;
 const ASTAR_NODE_BUDGET = 6000;
 const RESAMPLE_STEP = 1.25;
+const BASE_STEP_COST = 10;
+const DIAGONAL_SCALE_NUM = 14;
+const DIAGONAL_SCALE_DEN = 10;
 
 // 8-neighbour offsets matching terrain/pathing step rules.
 const DIRS: readonly (readonly [number, number])[] = [
@@ -71,6 +74,11 @@ interface PredictCorridorOptions {
 class MinHeap {
   readonly idx: number[] = [];
   readonly prio: number[] = [];
+
+  clear(): void {
+    this.idx.length = 0;
+    this.prio.length = 0;
+  }
 
   push(nodeIdx: number, f: number): void {
     this.idx.push(nodeIdx);
@@ -130,6 +138,60 @@ class MinHeap {
   }
 }
 
+// Reusable stamped scratch buffers so main-thread A* avoids per-call TypedArray GC churn.
+interface AstarScratch {
+  cap: number;
+  stamp: number;
+  gScore: Float64Array;
+  gStamp: Uint32Array;
+  parent: Int32Array;
+  closedStamp: Uint32Array;
+  readonly heap: MinHeap;
+}
+
+const astarScratch: AstarScratch = {
+  cap: 0,
+  stamp: 0,
+  gScore: new Float64Array(0),
+  gStamp: new Uint32Array(0),
+  parent: new Int32Array(0),
+  closedStamp: new Uint32Array(0),
+  heap: new MinHeap(),
+};
+
+function acquireAstarScratch(total: number): { scratch: AstarScratch; stamp: number } {
+  if (astarScratch.cap < total) {
+    astarScratch.cap = total;
+    astarScratch.gScore = new Float64Array(total);
+    astarScratch.gStamp = new Uint32Array(total);
+    astarScratch.parent = new Int32Array(total);
+    astarScratch.closedStamp = new Uint32Array(total);
+    astarScratch.stamp = 0;
+  }
+  astarScratch.stamp += 1;
+  if (astarScratch.stamp >= 0xffff_fffe) {
+    astarScratch.gStamp.fill(0);
+    astarScratch.closedStamp.fill(0);
+    astarScratch.stamp = 1;
+  }
+  astarScratch.heap.clear();
+  return { scratch: astarScratch, stamp: astarScratch.stamp };
+}
+
+function minSurfaceStepCost(grid: KnownGrid, cls: number): number {
+  if (clsIgnoresSurfaceSlow(grid, cls)) {
+    return BASE_STEP_COST;
+  }
+  let minCost = BASE_STEP_COST;
+  for (const s of grid.surfaceList) {
+    const c = s.costs[cls] ?? -1;
+    if (c > 0 && c < minCost) {
+      minCost = c;
+    }
+  }
+  return minCost;
+}
+
 function astarCells(
   grid: KnownGrid,
   sx: number,
@@ -145,28 +207,31 @@ function astarCells(
   if (startIdx === goalIdx) {
     return [{ x: clearanceAnchorCenter(sx), y: clearanceAnchorCenter(sy) }];
   }
-  const gScore = new Float64Array(total).fill(COST_INF);
-  const parent = new Int32Array(total).fill(-1);
-  const closed = new Uint8Array(total);
+  const { scratch, stamp } = acquireAstarScratch(total);
+  const { gScore, gStamp, parent, closedStamp, heap } = scratch;
+  const minCost = minSurfaceStepCost(grid, cls);
+  const diagExtra = Math.floor((minCost * DIAGONAL_SCALE_NUM) / DIAGONAL_SCALE_DEN) - minCost;
+
   gScore[startIdx] = 0;
-  const heap = new MinHeap();
+  gStamp[startIdx] = stamp;
+  parent[startIdx] = -1;
   const h0 =
-    Math.max(Math.abs(gx - sx), Math.abs(gy - sy)) * 10 +
-    Math.min(Math.abs(gx - sx), Math.abs(gy - sy)) * 4;
+    Math.max(Math.abs(gx - sx), Math.abs(gy - sy)) * minCost +
+    Math.min(Math.abs(gx - sx), Math.abs(gy - sy)) * diagExtra;
   heap.push(startIdx, h0);
 
   let expanded = 0;
   let reached = false;
   while (heap.size > 0 && expanded < ASTAR_NODE_BUDGET) {
     const cur = heap.pop();
-    if (closed[cur] !== 0) {
+    if (closedStamp[cur] === stamp) {
       continue;
     }
     if (cur === goalIdx) {
       reached = true;
       break;
     }
-    closed[cur] = 1;
+    closedStamp[cur] = stamp;
     expanded += 1;
     const cx = cur % w;
     const cy = (cur - cx) / w;
@@ -174,24 +239,26 @@ function astarCells(
     for (const dir of DIRS) {
       const nx = cx + dir[0];
       const ny = cy + dir[1];
-      if (!inGridBounds(grid, nx, ny)) {
+      if (!gridInBounds(grid, nx, ny)) {
         continue;
       }
       const ni = ny * w + nx;
-      if (closed[ni] !== 0) {
+      if (closedStamp[ni] === stamp) {
         continue;
       }
-      const step = knownStepCost(grid, cx, cy, nx, ny, cls);
+      const step = gridStepCost(grid, cx, cy, nx, ny, cls);
       if (step < 0) {
         continue;
       }
       const nextG = curG + step;
-      if (nextG < (gScore[ni] ?? COST_INF)) {
+      const prevG = gStamp[ni] === stamp ? (gScore[ni] ?? COST_INF) : COST_INF;
+      if (nextG < prevG) {
         gScore[ni] = nextG;
+        gStamp[ni] = stamp;
         parent[ni] = cur;
         const adx = Math.abs(gx - nx);
         const ady = Math.abs(gy - ny);
-        const h = Math.max(adx, ady) * 10 + Math.min(adx, ady) * 4;
+        const h = Math.max(adx, ady) * minCost + Math.min(adx, ady) * diagExtra;
         heap.push(ni, nextG + h);
       }
     }
@@ -334,7 +401,7 @@ function buildCorridorSamples(
   }
 
   const nominalHalfW = Math.max(0.45, Math.min(MAX_CORRIDOR_HALF_W, targetHalfW));
-  const gridView = createPassabilityGridView(grid);
+  const gridView = getKnownGridView(grid);
   const count = resampled.length;
   const rawLeft = new Float64Array(count);
   const rawRight = new Float64Array(count);

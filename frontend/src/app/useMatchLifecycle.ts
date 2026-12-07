@@ -27,6 +27,7 @@ import {
   centerOnStart,
   isMatchEndedSnapshot,
   isMatchScreenActive,
+  isWebglContextLost,
   type HubSlotState,
   type MatchInputBridge,
 } from './hub-view-model';
@@ -81,26 +82,24 @@ export interface MatchEndEvaluationContext {
 }
 
 export function applyMatchContextLost({
-  bridge,
   client,
   panTracker,
   pauseBridge,
   cancelPointer,
   cancelDiveAutoResume,
 }: {
-  readonly bridge: Pick<MatchInputBridge, 'setWebglContextLost'>;
   readonly client: Pick<SimClient, 'isRunning' | 'setSpeedIndex'>;
   readonly panTracker: PanTracker;
   readonly pauseBridge: Pick<OverlayPauseBridge, 'cancelAutoResume'>;
   readonly cancelPointer?: (() => void) | null | undefined;
   readonly cancelDiveAutoResume: () => void;
 }): void {
-  bridge.setWebglContextLost(true);
   cancelDiveAutoResume();
   clearTransientInput(panTracker);
   cancelPointer?.();
-  // Push a non-dismissible top overlay instead of closeAll(true) so
-  // end-screen / hub-directive-offer survive recovery and Esc stays LIFO.
+  // Single source of truth for GPU context-loss state: push non-dismissible
+  // 'context-lost' top overlay (blocksInput + pausesSim) so end-screen /
+  // hub-directive-offer survive recovery and Esc stays LIFO (P1-11, #16-B1).
   useOverlayStore.getState().openContextLost();
   pauseBridge.cancelAutoResume();
   // Unconditionally freeze an active match worker regardless of stale
@@ -111,12 +110,10 @@ export function applyMatchContextLost({
 }
 
 export function completeMatchDeployDive({
-  bridge,
   client,
   shouldResume,
   isDocumentHidden = typeof document !== 'undefined' && document.hidden,
 }: {
-  readonly bridge: Pick<MatchInputBridge, 'isWebglContextLost'>;
   readonly client: Pick<SimClient, 'isRunning' | 'setSpeedIndex' | 'snapshots'>;
   readonly shouldResume: boolean;
   readonly isDocumentHidden?: boolean | undefined;
@@ -126,7 +123,7 @@ export function completeMatchDeployDive({
     shouldResume &&
     client.isRunning() &&
     !isDocumentHidden &&
-    !bridge.isWebglContextLost() &&
+    !isWebglContextLost() &&
     !useOverlayStore.getState().hasSimPauseLock() &&
     !isMatchEndedSnapshot(client.snapshots().latest)
   ) {
@@ -258,11 +255,14 @@ export function useMatchLifecycle({
     bridge.setOnCancelDiveAutoResume(() => {
       pendingDiveAutoResumeRef.current = false;
     });
+    return () => {
+      bridge.setOnCancelPointer(() => undefined);
+      bridge.setOnCancelDiveAutoResume(() => undefined);
+    };
   }, [bridge]);
 
   const handleContextLost = useCallback((): void => {
     applyMatchContextLost({
-      bridge,
       client,
       panTracker,
       pauseBridge,
@@ -271,26 +271,23 @@ export function useMatchLifecycle({
         pendingDiveAutoResumeRef.current = false;
       },
     });
-  }, [bridge, client, panTracker, pauseBridge]);
+  }, [client, panTracker, pauseBridge]);
 
   const handleContextRestored = useCallback((): void => {
-    bridge.setWebglContextLost(false);
     useOverlayStore.getState().closeContextLost();
-  }, [bridge]);
+  }, []);
 
   const resetMatchTransientState = useCallback((): void => {
     wasEndedRef.current = false;
     pendingDiveAutoResumeRef.current = false;
-    bridge.setWebglContextLost(false);
-    useOverlayStore.getState().closeContextLost();
     // Call pauseBridge.onRestart() BEFORE resetClientState() so resetting
-    // useOverlayStore never auto-resumes the old sim at pre-restart speed (ARCH-05).
+    // match overlays never auto-resumes the old sim at pre-restart speed (ARCH-05).
     pauseBridge.onRestart();
     resetClientState();
     clearTransientInput(panTracker);
     cancelCanvasPointerRef.current?.();
     router.resetLastDigit();
-  }, [bridge, panTracker, pauseBridge, router]);
+  }, [panTracker, pauseBridge, router]);
 
   useEffect(() => {
     if (initialMatch !== undefined) {
@@ -353,8 +350,8 @@ export function useMatchLifecycle({
   const handleDeployDiveComplete = useCallback((): void => {
     const shouldResume = pendingDiveAutoResumeRef.current;
     pendingDiveAutoResumeRef.current = false;
-    completeMatchDeployDive({ bridge, client, shouldResume });
-  }, [bridge, client]);
+    completeMatchDeployDive({ client, shouldResume });
+  }, [client]);
 
   const restartMatch = useCallback((): void => {
     if (captureMode && activeMatch !== null) {
@@ -383,6 +380,9 @@ export function useMatchLifecycle({
 
   useEffect(() => {
     bridge.setOnRestart(restartMatch);
+    return () => {
+      bridge.setOnRestart(() => undefined);
+    };
   }, [bridge, restartMatch]);
 
   const exitToHub = useCallback((): void => {

@@ -6,7 +6,9 @@ import { MoveOrdersChannel } from '../../movement/protocol';
 import { DenseUnitsChannel } from '../../units/protocol';
 import { SquadsChannel } from '../protocol';
 import { collectCommandOverlay, createCommandRouteCache } from './command-order-geometry';
+import { buildDrainRateTable } from './command-order-individuals';
 import { selectRepresentativePreviewClass } from './command-order-route';
+import { PREVIEW_COLOR, UNREACHABLE_COLOR } from './command-order-types';
 
 const db = loadContent();
 const map = db.maps.list[0];
@@ -222,9 +224,11 @@ describe('collectCommandOverlay', () => {
       cursorGround: null,
       cache: createCommandRouteCache(),
     });
-    // 1 unified spine, 1 concave hologram (no 6 separate rings!), and 6 micro-pips at true target slots.
+    // 1 unified spine + 2 open cyan corridor rails + 1 concave hull + 1 chevron (no 6 separate rings!), and 6 micro-pips at true target slots.
     const spines = out.ribbons.filter((r) => r.dashMode === 0 && r.color === '#5ee3ff');
-    expect(spines.length).toBeLessThanOrEqual(4); // 1 spine + hull boundary + chevron
+    const movingSpines = spines.filter((r) => r.flowSpeed > 0 && r.halfWidth > 0.07);
+    expect(movingSpines).toHaveLength(1);
+    expect(spines.length).toBeLessThanOrEqual(6);
     expect(out.fills.some((f) => f.mode === 0)).toBe(true);
     expect(out.pips).toHaveLength(6);
 
@@ -528,5 +532,225 @@ describe('collectCommandOverlay', () => {
     expect(selectRepresentativePreviewClass(grid, [mk(2, 0), mk(3, 0)])).toEqual({ cls: 0 });
     // Empty infos fallback -> picks ground (cls 1), not air (0).
     expect(selectRepresentativePreviewClass(grid, [])).toEqual({ cls: 1 });
+  });
+
+  it('previews only the currently selected subset when hovering with a partial selection of a shared-goalId loose cluster (#19 A5)', () => {
+    const handles = [61, 62, 63, 64];
+    const snap = makeSnapshot({
+      [DenseUnitsChannel.id]: {
+        handles: new Float64Array(handles),
+        x: new Float32Array([6.2, 6.8, 7.4, 8.0]),
+        y: new Float32Array([10.5, 10.5, 10.5, 10.5]),
+        kind: new Uint16Array([0, 0, 0, 0]),
+        faction: new Uint16Array([1, 1, 1, 1]),
+        moving: new Uint8Array([1, 1, 1, 1]),
+        hpBp: new Uint16Array([10000, 10000, 10000, 10000]),
+        energyBp: new Uint16Array([10000, 10000, 10000, 10000]),
+      },
+      [MoveOrdersChannel.id]: {
+        orders: handles.map((h, i) => ({
+          handle: h,
+          goalId: 5,
+          targetX: 16.5 + (i % 2) * 1.1,
+          targetY: 10.5 + Math.floor(i / 2) * 1.1,
+          waypoints: [],
+        })),
+      },
+    });
+
+    // Select only 1 of the 4 units and hover over (14.5, 18.5):
+    // committed cluster keeps 4 pips at (16.5..17.6, 10.5..11.6), while live hover preview
+    // must represent ONLY the 1 selected unit (0 hover pips near y=18.5, 0 hover file lanes).
+    const singleHover = collectCommandOverlay({
+      db,
+      map,
+      snapshot: snap,
+      unitPositions: new Map(),
+      observer: 1,
+      mode: 'command',
+      selected: new Set([61]),
+      hovered: null,
+      pausedSquadPlans: [],
+      pausedUnitPlans: [],
+      pausedBuildPlacements: [],
+      shiftHeld: false,
+      hoverPreviewAllowed: true,
+      cursorGround: { x: 14.5, y: 18.5 },
+      cache: createCommandRouteCache(),
+    });
+    const hoverPipsSingle = singleHover.pips.filter((p) => p.color === PREVIEW_COLOR && p.y > 15);
+    expect(hoverPipsSingle).toHaveLength(0);
+    expect(singleHover.ribbons.some((r) => r.dashMode === 4 && r.color === PREVIEW_COLOR)).toBe(
+      false,
+    );
+
+    // Select 2 of the 4 units and hover over (14.5, 18.5):
+    // hover preview emits exactly 2 preview pips (never 4).
+    const pairHover = collectCommandOverlay({
+      db,
+      map,
+      snapshot: snap,
+      unitPositions: new Map(),
+      observer: 1,
+      mode: 'command',
+      selected: new Set([61, 62]),
+      hovered: null,
+      pausedSquadPlans: [],
+      pausedUnitPlans: [],
+      pausedBuildPlacements: [],
+      shiftHeld: false,
+      hoverPreviewAllowed: true,
+      cursorGround: { x: 14.5, y: 18.5 },
+      cache: createCommandRouteCache(),
+    });
+    const hoverPipsPair = pairHover.pips.filter((p) => p.color === PREVIEW_COLOR && p.y > 15);
+    expect(hoverPipsPair).toHaveLength(2);
+  });
+
+  it('does not append a ghost second preview leg on loose units when Right-Drag facing overlaps Shift (#19 A6)', () => {
+    const snap = makeSnapshot({
+      [DenseUnitsChannel.id]: {
+        handles: new Float64Array([51]),
+        x: new Float32Array([6.5]),
+        y: new Float32Array([10.5]),
+        kind: new Uint16Array([0]),
+        faction: new Uint16Array([1]),
+        moving: new Uint8Array([0]),
+        hpBp: new Uint16Array([10000]),
+        energyBp: new Uint16Array([10000]),
+      },
+    });
+    const out = collectCommandOverlay({
+      db,
+      map,
+      snapshot: snap,
+      unitPositions: new Map(),
+      observer: 1,
+      mode: 'command',
+      selected: new Set([51]),
+      hovered: null,
+      pausedSquadPlans: [],
+      pausedUnitPlans: [],
+      pausedBuildPlacements: [],
+      shiftHeld: true,
+      cursorGround: { x: 22.5, y: 18.5 },
+      facingDrag: { anchorX: 12.5, anchorY: 10.5, hx: 1, hy: 0, guard: false, append: false },
+      cache: createCommandRouteCache(),
+    });
+    // Only the single drag leg to (12.5, 10.5) should exist; no node "1" waypoint or tail to cursorGround (22.5, 18.5).
+    expect(out.labels.filter((l) => l.tone === 'node')).toHaveLength(0);
+    expect(out.ribbons.some((r) => r.points.some((p) => p.x > 16 || p.y > 15))).toBe(false);
+  });
+
+  it('normalizes integer squad live/paused order coordinates to +0.5 cell centers to prevent half-cell jump (#19 A7)', () => {
+    const blockedCellX = 14;
+    const blockedCellY = 10;
+    const snap = makeSnapshot({
+      [SquadsChannel.id]: {
+        squads: [
+          {
+            id: 1,
+            faction: 1,
+            members: [10, 11],
+            memberCount: 2,
+            strength: 2,
+            // Integer cell coordinate as emitted by submitMoveOrder / SquadsOrder.
+            order: { kind: 'advance', x: blockedCellX, y: blockedCellY, radius: 0 },
+            phase: 'moving',
+            blocked: true,
+            centroid: { x: 6.5, y: 10.5 },
+          },
+        ],
+      },
+      [DenseUnitsChannel.id]: {
+        handles: new Float64Array([10, 11]),
+        x: new Float32Array([6.2, 6.8]),
+        y: new Float32Array([10.5, 10.5]),
+        kind: new Uint16Array([0, 0]),
+        faction: new Uint16Array([1, 1]),
+        moving: new Uint8Array([1, 1]),
+        hpBp: new Uint16Array([10000, 10000]),
+        energyBp: new Uint16Array([10000, 10000]),
+      },
+    });
+    const out = collectCommandOverlay({
+      db,
+      map,
+      snapshot: snap,
+      unitPositions: new Map(),
+      observer: 1,
+      mode: 'command',
+      selected: new Set([10]),
+      hovered: null,
+      pausedSquadPlans: [],
+      pausedUnitPlans: [],
+      pausedBuildPlacements: [],
+      shiftHeld: false,
+      cursorGround: null,
+      cache: createCommandRouteCache(),
+    });
+    const dashedBlocked = out.ribbons.find(
+      (r) => r.color === UNREACHABLE_COLOR && r.dashMode === 1,
+    );
+    expect(dashedBlocked).toBeDefined();
+    const endPt = dashedBlocked?.points.at(-1);
+    expect(endPt?.x).toBeCloseTo(blockedCellX + 0.5, 5);
+    expect(endPt?.y).toBeCloseTo(blockedCellY + 0.5, 5);
+
+    // Same cell-center normalization applies to integer pausedSquadPlans waypoints.
+    const pausedOut = collectCommandOverlay({
+      db,
+      map,
+      snapshot: snap,
+      unitPositions: new Map(),
+      observer: 1,
+      mode: 'command',
+      selected: new Set([10]),
+      hovered: null,
+      pausedSquadPlans: [
+        {
+          squad: 1,
+          mode: 'replace',
+          waypoints: [{ kind: 'advance', x: 18, y: 10 }],
+          queuedAtTick: 15,
+          flushed: false,
+          flushedAtTick: null,
+        },
+      ],
+      pausedUnitPlans: [],
+      pausedBuildPlacements: [
+        {
+          id: 77,
+          kindId: 'frontline_td:turret',
+          x: 16,
+          y: 8,
+          w: 5,
+          h: 5,
+          blueprint: false,
+          activate: true,
+          queuedAtTick: 1,
+          flushed: false,
+          flushedAtTick: null,
+        },
+      ],
+      shiftHeld: false,
+      cursorGround: null,
+      cache: createCommandRouteCache(),
+    });
+    const pausedBlocked = pausedOut.ribbons.find(
+      (r) => r.color === UNREACHABLE_COLOR && r.dashMode === 1,
+    );
+    expect(pausedBlocked?.points.at(-1)?.x).toBeCloseTo(18.5, 5);
+    expect(pausedBlocked?.points.at(-1)?.y).toBeCloseTo(10.5, 5);
+  });
+
+  it('caches energy drain rate table per immutable ContentDb via WeakMap (#19 C2)', () => {
+    const first = buildDrainRateTable(db);
+    const second = buildDrainRateTable(db);
+    expect(second).toBe(first);
+    const clonedDb = { ...db };
+    const third = buildDrainRateTable(clonedDb);
+    expect(third).not.toBe(first);
+    expect(buildDrainRateTable(clonedDb)).toBe(third);
   });
 });

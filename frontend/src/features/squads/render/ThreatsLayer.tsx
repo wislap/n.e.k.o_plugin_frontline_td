@@ -104,6 +104,7 @@ export function ThreatsLayer({ ctx }: SceneLayerProps) {
   const seenLabelsRef = useRef(new Set<number>());
   const seenLinesRef = useRef(new Set<number>());
   const routeCoordsRef = useRef<number[]>([]);
+  const lastLatestRef = useRef<unknown>(null);
   const lastHeightsRef = useRef<ArrayLike<number> | null>(null);
 
   useEffect(() => {
@@ -139,6 +140,15 @@ export function ThreatsLayer({ ctx }: SceneLayerProps) {
     const up = upRef.current;
     const quat = quatRef.current;
     const latest = client.snapshots().latest;
+    if (
+      latest === lastLatestRef.current &&
+      heights === lastHeightsRef.current &&
+      labels.current.size === 0 &&
+      lines.current.size === 0
+    ) {
+      return;
+    }
+    lastLatestRef.current = latest;
     const observer = latest?.observer ?? -1;
     const squads = readChannel(latest, SquadsChannel)?.squads ?? [];
     const tick = latest?.tick ?? 0;
@@ -150,6 +160,7 @@ export function ThreatsLayer({ ctx }: SceneLayerProps) {
       labels.current.size === 0 &&
       lines.current.size === 0
     ) {
+      lastHeightsRef.current = heights;
       markers.count = 0;
       markers.visible = false;
       arrows.count = 0;

@@ -5,13 +5,9 @@ import { useTranslation } from 'react-i18next';
 import { useHubStageStore } from '../client/hub-stage-store';
 import { useOverlayStore } from '../client/overlay-store';
 import { useWarTableStore } from '../client/war-table-store';
-import { localName, type ContentDb } from '../content/index';
+import type { ContentDb } from '../content/index';
 import type { MetaCatalog } from '../content/meta';
 import type { ContentId } from '../core/index';
-import {
-  createSilhouetteGeometries,
-  disposeSilhouetteGeometries,
-} from '../features/construction/render/index';
 import type { BackupReason, SaveSlotInfo, SaveStorage, StorageBackendKind } from '../host/storage';
 import {
   clearCustomVrm,
@@ -29,20 +25,18 @@ import {
   unlockFoundryNode,
   type PlayerProfileV1,
 } from '../meta/index';
-import type { FoundryShowcaseItem } from '../render/hub/HubCommandRoom';
-import { VISUAL } from '../render/theme/index';
 import { createHubSaveController } from './hub-save-controller';
 import {
   buildHubTerrainData,
   buildHubViewModel,
-  buildMapPreviewCache,
+  countEquippedCorps,
   projectSaveSlots,
   startDefaultCampaign,
   startProjectCampaign,
   type HubSlotState,
   type LoadedSaveSlot,
 } from './hub-view-model';
-import { buildWarTableIntel } from './war-table-intel';
+import { buildWarTableIntel, buildWarTableTacticalIntel } from './war-table-intel';
 
 export interface UseHubStageDataArgs {
   readonly db: ContentDb;
@@ -71,8 +65,6 @@ export function useHubStageData({
   const [hub, setHub] = useState<HubSlotState>(initialHub);
   const hubRef = useRef(hub);
   const selectedPlanetId = useWarTableStore((s) => s.selectedPlanetId);
-
-  const previewsByMapId = useMemo(() => buildMapPreviewCache(db), [db]);
 
   // Update hubRef synchronously BEFORE React state batching so back-to-back
   // profile mutations in the same tick always read the latest state (P1-12).
@@ -148,8 +140,8 @@ export function useHubStageData({
   );
 
   const hubModel = useMemo(
-    () => buildHubViewModel(db, metaCatalog, hub.profile, selectedPlanetId, previewsByMapId),
-    [db, hub.profile, metaCatalog, previewsByMapId, selectedPlanetId],
+    () => buildHubViewModel(metaCatalog, hub.profile, selectedPlanetId),
+    [hub.profile, metaCatalog, selectedPlanetId],
   );
   const hasPendingOffer = hubModel.pendingOffer !== null;
 
@@ -164,42 +156,64 @@ export function useHubStageData({
     }
   }, [hasPendingOffer, stageScreen, transitionKind]);
 
-  const silhouetteGeos = useMemo(() => createSilhouetteGeometries(VISUAL.geometry.bevel), []);
-  useEffect(
-    () => () => {
-      disposeSilhouetteGeometries(silhouetteGeos);
-    },
-    [silhouetteGeos],
-  );
-
   // Depend only on primitive scenario IDs so non-terrain profile changes
   // (mail reads, doctrine edits) never rebuild the 2x hologram terrain mesh.
   const fallbackScenarioId = hubModel.sectors[0]?.scenarioId ?? null;
+  const selectedScenarioId = hubModel.selectedScenarioId;
   const terrainData = useMemo(
-    () => buildHubTerrainData(db, metaCatalog, hubModel.selectedScenarioId, fallbackScenarioId),
-    [db, fallbackScenarioId, hubModel.selectedScenarioId, metaCatalog],
+    () => buildHubTerrainData(db, metaCatalog, selectedScenarioId, fallbackScenarioId),
+    [db, fallbackScenarioId, metaCatalog, selectedScenarioId],
   );
 
-  const warTableIntel = useMemo(
-    () =>
-      buildWarTableIntel(
-        db,
-        metaCatalog,
-        hub.profile,
-        hubModel.activeProject,
-        hubModel.sectors,
-        hubModel.selectedScenarioId,
-      ),
-    [db, hub.profile, hubModel, metaCatalog],
+  // Decouple War Table intel from the full hubModel / hub.profile so unrelated
+  // profile edits (mail reads, doctrine toggles, currency changes) neither
+  // rescan map grids nor push redundant objects into useWarTableStore (#16 C2).
+  const tacticalScenarioId = selectedScenarioId ?? fallbackScenarioId;
+  const warTableTactical = useMemo(
+    () => buildWarTableTacticalIntel(db, metaCatalog, tacticalScenarioId),
+    [db, metaCatalog, tacticalScenarioId],
   );
+  const activeProjectId = hub.profile.activeCampaign?.projectId ?? null;
+  const conqueredSectorsKey = hub.profile.activeCampaign?.conqueredSectors.join('\0') ?? '';
+  const bestTicksKey = metaCatalog.scenarios.list
+    .map((sc) => `${sc.id}=${hub.profile.permanent.records[sc.id]?.bestTicks ?? ''}`)
+    .join('\0');
+  const warTableIntel = useMemo(() => {
+    const conqueredSectors = (
+      conqueredSectorsKey === '' ? [] : conqueredSectorsKey.split('\0')
+    ) as ContentId[];
+    const bestTicksByScenario: Record<string, number | null> = {};
+    for (const entry of bestTicksKey === '' ? [] : bestTicksKey.split('\0')) {
+      const sep = entry.indexOf('=');
+      if (sep <= 0) continue;
+      const id = entry.slice(0, sep);
+      const raw = entry.slice(sep + 1);
+      bestTicksByScenario[id] = raw === '' ? null : Number(raw);
+    }
+    return buildWarTableIntel(db, metaCatalog, {
+      activeProjectId,
+      conqueredSectors,
+      bestTicksByScenario,
+      selectedScenarioId,
+      tactical: warTableTactical,
+    });
+  }, [
+    activeProjectId,
+    bestTicksKey,
+    conqueredSectorsKey,
+    db,
+    metaCatalog,
+    selectedScenarioId,
+    warTableTactical,
+  ]);
   useEffect(() => {
     useWarTableStore.getState().setIntel(warTableIntel);
   }, [warTableIntel]);
 
   // Keyed on primitive unlock string so planet clicks / mail reads never
-  // rebuild merged Foundry/Academy 3D showcase meshes (P1-30).
+  // rebuild Foundry 3D showcase descriptors (GPU geometries live in render/).
   const simUnlocksKey = hub.profile.permanent.simUnlocks.join('\0');
-  const foundryShowcase = useMemo((): readonly FoundryShowcaseItem[] => {
+  const foundryShowcase = useMemo(() => {
     const unlockedSet = new Set(simUnlocksKey === '' ? [] : simUnlocksKey.split('\0'));
     return metaCatalog.foundryNodes.list.map((node) => {
       const structure =
@@ -209,29 +223,22 @@ export function useHubStageData({
       return {
         id: node.id,
         unlocked: unlockedSet.has(node.unlockId),
-        geometry: silhouetteGeos[structure?.visual.silhouette ?? 'block'],
+        silhouette: structure?.visual.silhouette ?? 'block',
       };
     });
-  }, [db.structures, metaCatalog.foundryNodes, silhouetteGeos, simUnlocksKey]);
+  }, [db.structures, metaCatalog.foundryNodes, simUnlocksKey]);
 
   const equippedDoctrinesKey = hub.profile.permanent.equippedDoctrines.join('\0');
+  const metaUnlocksKey = hub.profile.permanent.metaUnlocks.join('\0');
   const equippedCorpsCounts = useMemo(() => {
     const equippedIds = (
       equippedDoctrinesKey === '' ? [] : equippedDoctrinesKey.split('\0')
     ) as ContentId[];
-    const groups = resolveDoctrineGroups(metaCatalog, equippedIds);
-    let aero = 0;
-    let combat = 0;
-    let logistics = 0;
-    for (const group of groups) {
-      if (group.equippedId === null) continue;
-      const name = localName(group.groupId);
-      if (name.includes('aero')) aero += 1;
-      else if (name.includes('combat')) combat += 1;
-      else if (name.includes('logistics')) logistics += 1;
-    }
-    return { aero, combat, logistics };
-  }, [equippedDoctrinesKey, metaCatalog]);
+    const unlockedMetaIds = (
+      metaUnlocksKey === '' ? [] : metaUnlocksKey.split('\0')
+    ) as ContentId[];
+    return countEquippedCorps(resolveDoctrineGroups(metaCatalog, equippedIds, unlockedMetaIds));
+  }, [equippedDoctrinesKey, metaCatalog, metaUnlocksKey]);
   const doctrinesEquippedCount =
     equippedCorpsCounts.aero + equippedCorpsCounts.combat + equippedCorpsCounts.logistics;
 
@@ -357,25 +364,40 @@ export function useHubStageData({
   const saveDisplayName = activeSlot?.meta.displayName ?? hub.activeSaveId ?? '';
   const isEphemeralBackend = storageBackend === 'ephemeral' || storageBackend === 'noop';
 
-  const sharedSaveOverlayProps = {
-    activeSaveId: hub.activeSaveId,
-    saveDisplayName,
-    storageBackend,
-    isEphemeralBackend,
-    saves: hub.saves,
-    backupsBySaveId: hub.backupsBySaveId,
-    incompatibleSaveWarning: hub.incompatibleSaveWarning,
-    readOnlyReason: hub.readOnlyReason,
-    storageError: hub.storageError,
-    onOpenSettings: handleOpenSettings,
-    onCreateSave: saveController.createSave,
-    onSwitchSave: saveController.switchSave,
-    onRenameSave: saveController.renameSave,
-    onCreateBackup: saveController.createBackup,
-    onRestoreBackup: saveController.restoreBackup,
-    onDeleteSave: saveController.deleteSave,
-    onRequestBackups: saveController.requestBackups,
-  };
+  const sharedSaveOverlayProps = useMemo(
+    () => ({
+      activeSaveId: hub.activeSaveId,
+      saveDisplayName,
+      storageBackend,
+      isEphemeralBackend,
+      saves: hub.saves,
+      backupsBySaveId: hub.backupsBySaveId,
+      incompatibleSaveWarning: hub.incompatibleSaveWarning,
+      readOnlyReason: hub.readOnlyReason,
+      storageError: hub.storageError,
+      onOpenSettings: handleOpenSettings,
+      onCreateSave: saveController.createSave,
+      onSwitchSave: saveController.switchSave,
+      onRenameSave: saveController.renameSave,
+      onCreateBackup: saveController.createBackup,
+      onRestoreBackup: saveController.restoreBackup,
+      onDeleteSave: saveController.deleteSave,
+      onRequestBackups: saveController.requestBackups,
+    }),
+    [
+      handleOpenSettings,
+      hub.activeSaveId,
+      hub.backupsBySaveId,
+      hub.incompatibleSaveWarning,
+      hub.readOnlyReason,
+      hub.saves,
+      hub.storageError,
+      isEphemeralBackend,
+      saveController,
+      saveDisplayName,
+      storageBackend,
+    ],
+  );
 
   return {
     hubRef,

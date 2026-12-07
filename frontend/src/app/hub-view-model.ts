@@ -1,7 +1,6 @@
 // Pure view-model projection, slot sanitization, and match-settlement helpers for AppRoot (ADR 0071).
 import { useCameraStore } from '../client/camera-store';
 import { useHubStageStore } from '../client/hub-stage-store';
-import { buildMapPreview, type MapPreviewData } from '../client/map-preview';
 import { useOverlayStore } from '../client/overlay-store';
 import type { SimClient } from '../client/sim-client';
 import { localName, type ContentDb, type ResolvedMap } from '../content/index';
@@ -45,14 +44,16 @@ export {
 } from './hub-slot-helpers';
 
 export interface MatchInputBridge {
-  isWebglContextLost(): boolean;
-  setWebglContextLost(lost: boolean): void;
   setOnRestart(fn: () => void): void;
   setOnCancelPointer(fn: () => void): void;
   setOnCancelDiveAutoResume(fn: () => void): void;
   triggerRestart(): void;
   cancelPointer(): void;
   cancelDiveAutoResume(): void;
+}
+
+export function isWebglContextLost(): boolean {
+  return useOverlayStore.getState().stack.some((entry) => entry.id === 'context-lost');
 }
 
 export function isMatchScreenActive(): boolean {
@@ -64,12 +65,11 @@ export function isMatchEndedSnapshot(snapshot: Snapshot | null): boolean {
   return snapshot !== null && readChannel(snapshot, MatchSummaryChannel)?.ended === true;
 }
 
-export function isGameInputBlocked(bridge: MatchInputBridge, client: SimClient): boolean {
+export function isGameInputBlocked(client: SimClient): boolean {
   return (
     !isMatchScreenActive() ||
     useOverlayStore.getState().hasInputBlocker() ||
-    isMatchEndedSnapshot(client.snapshots().latest) ||
-    bridge.isWebglContextLost()
+    isMatchEndedSnapshot(client.snapshots().latest)
   );
 }
 
@@ -80,10 +80,6 @@ export function centerOnStart(setup: MatchSetup, map: ResolvedMap): void {
     .setCenter(
       start !== undefined ? { x: start.x, y: start.y } : { x: map.width / 2, y: map.height / 2 },
     );
-}
-
-export function buildMapPreviewCache(simDb: ContentDb): ReadonlyMap<ContentId, MapPreviewData> {
-  return new Map(simDb.maps.list.map((m) => [m.id, buildMapPreview(m, simDb)]));
 }
 
 function toHubPackView(pack: ModifierPackDef, unlocked = true, canUnlock = false): HubPackView {
@@ -229,11 +225,9 @@ function buildMailViews(metaCatalog: MetaCatalog, profile: PlayerProfileV1): Mai
 }
 
 export function buildHubViewModel(
-  simDb: ContentDb,
   metaCatalog: MetaCatalog,
   profile: PlayerProfileV1,
   selectedScenarioId: ContentId | null,
-  previewsByMapId: ReadonlyMap<ContentId, MapPreviewData>,
 ) {
   const campaign = profile.activeCampaign;
   const project = campaign !== null ? metaCatalog.projects.byId(campaign.projectId) : undefined;
@@ -269,32 +263,18 @@ export function buildHubViewModel(
     for (const node of project.sectors) {
       const scenario = metaCatalog.scenarios.byId(node.scenarioId);
       if (scenario === undefined) continue;
-      const map = simDb.maps.byId(scenario.mapId);
       const unlocked = unlockedSet.has(scenario.id);
       const record = profile.permanent.records[scenario.id];
       const borderBonusDefs = resolvePackDefs(
         metaCatalog,
         resolveBorderBonusesForSector(project, scenario.id, campaign.conqueredSectors),
       );
-      const activeAnchors = new Set<string>();
-      for (const pack of borderBonusDefs) {
-        for (const effect of pack.effects) {
-          if (effect.kind === 'anchor_structure') activeAnchors.add(effect.point);
-        }
-      }
-      const preview =
-        map !== undefined
-          ? activeAnchors.size > 0
-            ? buildMapPreview(map, simDb, { activeAnchors })
-            : (previewsByMapId.get(scenario.mapId) ?? buildMapPreview(map, simDb))
-          : { width: 1, height: 1, pixels: new Uint8ClampedArray(4), points: [] };
       sectors.push({
         scenarioId: scenario.id,
         localName: localName(scenario.id).replace(/^sector_/, ''),
         titleKey: scenario.titleKey,
         descKey: scenario.descKey,
         difficulty: scenario.difficulty,
-        preview,
         unlocked,
         conquered: conqueredSet.has(scenario.id),
         ...(!unlocked ? { lockedReasonKey: 'hub.sector.locked' } : {}),
@@ -424,7 +404,9 @@ export function buildHubTerrainData(
   };
 }
 
-export function countEquippedCorps(groups: readonly HubDoctrineGroupView[]): {
+export function countEquippedCorps(
+  groups: readonly Pick<HubDoctrineGroupView, 'groupId' | 'equippedId'>[],
+): {
   readonly aero: number;
   readonly combat: number;
   readonly logistics: number;

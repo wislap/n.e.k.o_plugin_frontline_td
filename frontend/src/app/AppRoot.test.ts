@@ -42,7 +42,6 @@ const {
   applyMatchSettlement,
   buildHubTerrainData,
   buildHubViewModel,
-  buildMapPreviewCache,
   countEquippedCorps,
   createFreshSlotProfile,
   createSandboxSlotProfile,
@@ -62,7 +61,6 @@ import type { HubSlotState, LoadedSaveSlot, MatchInputBridge } from './hub-view-
 
 const simDb = loadContent();
 const metaCatalog = loadMetaCatalog(simDb);
-const previewsByMapId = buildMapPreviewCache(simDb);
 const SECTOR_PROTO = contentId('frontline_td:sector_proto_01');
 const SECTOR_CANYON = contentId('frontline_td:sector_canyon_02');
 const STARTER_MAIL_ID = contentId('frontline_td:mail_onboarding');
@@ -132,8 +130,6 @@ function makeSummarySnapshot(opts: { readonly ended: boolean; readonly winner: n
 
 function makeBridge(): MatchInputBridge {
   return {
-    isWebglContextLost: () => false,
-    setWebglContextLost: vi.fn(),
     setOnRestart: vi.fn(),
     setOnCancelPointer: vi.fn(),
     setOnCancelDiveAutoResume: vi.fn(),
@@ -146,6 +142,7 @@ function makeBridge(): MatchInputBridge {
 describe('hub-view-model & AppRoot', () => {
   beforeEach(() => {
     resetClientState();
+    useOverlayStore.getState().reset();
     useHubStageStore.getState().reset();
   });
 
@@ -153,9 +150,9 @@ describe('hub-view-model & AppRoot', () => {
     vi.restoreAllMocks();
   });
 
-  it('projects fresh profile into both sectors unlocked, 2 doctrine groups, hidden border anchors, and starter mail', () => {
+  it('projects fresh profile into both sectors unlocked, 3 doctrine groups, zero border bonuses before conquest, and starter mail', () => {
     const profile = createFreshSlotProfile(metaCatalog, '2026-12-03T10:00:00Z');
-    const vm = buildHubViewModel(simDb, metaCatalog, profile, null, previewsByMapId);
+    const vm = buildHubViewModel(metaCatalog, profile, null);
 
     expect(vm.activeProject?.projectId).toBe(contentId('frontline_td:project_red_ridge'));
     expect(vm.activeProject?.conqueredCount).toBe(0);
@@ -176,8 +173,8 @@ describe('hub-view-model & AppRoot', () => {
       unlocked: true,
       conquered: false,
     });
-    // Border anchor on canyon_02 stays hidden until proto_01 is conquered.
-    expect(vm.sectors[1]?.preview.points.some((p) => p.name === 'border_south_supply')).toBe(false);
+    // Border bonus on canyon_02 stays empty until proto_01 is conquered.
+    expect(vm.sectors[1]?.borderBonuses).toEqual([]);
     expect(vm.selectedScenarioId).toBe(SECTOR_PROTO);
 
     expect(vm.doctrineGroups).toHaveLength(3);
@@ -215,7 +212,7 @@ describe('hub-view-model & AppRoot', () => {
         currencies: { ...profile.permanent.currencies, practice: 50 },
       },
     };
-    const richVm = buildHubViewModel(simDb, metaCatalog, richProfile, null, previewsByMapId);
+    const richVm = buildHubViewModel(metaCatalog, richProfile, null);
     const richSkyShield = richVm.doctrineGroups
       .flatMap((g) => g.options)
       .find((o) => o.id === contentId('frontline_td:doctrine_sky_shield'));
@@ -226,7 +223,7 @@ describe('hub-view-model & AppRoot', () => {
     expect(vm.mails[0]?.read).toBe(false);
   });
 
-  it('reveals border anchor on preview after conquest, settles directives, and supports abandon', () => {
+  it('reveals border bonus after conquest, settles directives, and supports abandon', () => {
     let profile = createFreshSlotProfile(metaCatalog, '2026-12-03T10:00:00Z');
     profile = equipDoctrine(profile, metaCatalog, contentId('frontline_td:doctrine_heavy_hub'));
 
@@ -249,24 +246,23 @@ describe('hub-view-model & AppRoot', () => {
     expect(settled.kpiResults.every((k) => k.met)).toBe(true);
     expect(settled.offerGenerated).toBe(true);
 
-    let vm = buildHubViewModel(simDb, metaCatalog, settled.profile, null, previewsByMapId);
+    let vm = buildHubViewModel(metaCatalog, settled.profile, null);
     expect(vm.selectedScenarioId).toBe(SECTOR_CANYON);
     expect(vm.sectors[1]?.borderBonuses.map((b) => b.localName)).toEqual(['bonus_proto_to_canyon']);
-    expect(vm.sectors[1]?.preview.points.some((p) => p.name === 'border_south_supply')).toBe(true);
     expect(vm.pendingOffer?.choices).toHaveLength(3);
 
     const chosenId = vm.pendingOffer?.choices[0]?.id;
     expect(chosenId).toBeDefined();
     if (chosenId !== undefined) {
       const afterPick = chooseDirective(settled.profile, metaCatalog, chosenId);
-      vm = buildHubViewModel(simDb, metaCatalog, afterPick, SECTOR_PROTO, previewsByMapId);
+      vm = buildHubViewModel(metaCatalog, afterPick, SECTOR_PROTO);
       expect(vm.pendingOffer).toBeNull();
       expect(vm.activeDirectives.map((d) => d.id)).toEqual([chosenId]);
       expect(vm.selectedScenarioId).toBe(SECTOR_PROTO);
     }
 
     const abandoned = abandonCampaign(settled.profile);
-    const emptyVm = buildHubViewModel(simDb, metaCatalog, abandoned, SECTOR_PROTO, previewsByMapId);
+    const emptyVm = buildHubViewModel(metaCatalog, abandoned, SECTOR_PROTO);
     expect(emptyVm.activeProject).toBeNull();
     expect(emptyVm.sectors).toEqual([]);
     expect(emptyVm.selectedScenarioId).toBeNull();
@@ -564,10 +560,15 @@ describe('hub-view-model & AppRoot', () => {
     // Single screen truth via useHubStageStore: deploy-dive blocks battle input until landed (5A).
     useHubStageStore.getState().beginDeployDive(SECTOR_PROTO, true, 1);
     expect(isMatchScreenActive()).toBe(false);
-    expect(isGameInputBlocked(bridge, client)).toBe(true);
+    expect(isGameInputBlocked(client)).toBe(true);
     useHubStageStore.getState().finishDeployDive();
     expect(isMatchScreenActive()).toBe(true);
-    expect(isGameInputBlocked(bridge, client)).toBe(false);
+    expect(isGameInputBlocked(client)).toBe(false);
+    // Single context-lost truth via useOverlayStore blocks input without MatchInputBridge state.
+    useOverlayStore.getState().openContextLost();
+    expect(isGameInputBlocked(client)).toBe(true);
+    useOverlayStore.getState().closeContextLost();
+    expect(isGameInputBlocked(client)).toBe(false);
     useHubStageStore.getState().enterHub(true);
     useHubStageStore.getState().finishTitleToHub();
 
@@ -576,13 +577,7 @@ describe('hub-view-model & AppRoot', () => {
       metaCatalog,
       contentId('frontline_td:doctrine_heavy_hub'),
     );
-    const equippedVm = buildHubViewModel(
-      simDb,
-      metaCatalog,
-      equippedProfile,
-      null,
-      previewsByMapId,
-    );
+    const equippedVm = buildHubViewModel(metaCatalog, equippedProfile, null);
     expect(countEquippedCorps(equippedVm.doctrineGroups)).toEqual({
       aero: 0,
       combat: 0,
@@ -839,7 +834,7 @@ describe('hub-view-model & AppRoot', () => {
 
   it('creates sandbox slot profile with all Foundry unlocks, Academy doctrines, currencies, and all Star Belt sectors', async () => {
     const profile = createSandboxSlotProfile(metaCatalog, '2026-12-05T02:00:00Z');
-    const vm = buildHubViewModel(simDb, metaCatalog, profile, null, previewsByMapId);
+    const vm = buildHubViewModel(metaCatalog, profile, null);
 
     expect(profile.permanent.simUnlocks).toHaveLength(metaCatalog.foundryNodes.list.length);
     const paidDoctrines = metaCatalog.modifierPacks.list.filter(

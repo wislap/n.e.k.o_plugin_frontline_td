@@ -31,9 +31,9 @@ import { installPointer } from '../input/pointer';
 import { prewarmBattleGroupAsync } from './battle-prewarm';
 import { CameraRig } from './camera/CameraRig';
 import {
+  FRAME_PRIORITY,
   activeSceneCameraRef,
   getSceneCameras,
-  hasActivePostPipeline,
   renderPipelineRef,
 } from './composer-ref';
 import { installGpuInstrumentation, type GpuInstrumentation } from './gpu-instrument';
@@ -133,8 +133,8 @@ function publishPerfStats(
     frameMs,
     drawCalls: perf.drawCalls,
     triangles: perf.triangles,
-    lines: gl.info.render.lines,
-    points: gl.info.render.points,
+    lines: perf.lines,
+    points: perf.points,
     programs: perf.programs,
     geometries: perf.geometries,
     textures: perf.textures,
@@ -155,14 +155,10 @@ function publishPerfStats(
 
 export function PerfProbe() {
   const gl = useThree((s) => s.gl);
-  const scene = useThree((s) => s.scene);
-  const gpuPerObject = useUiStore((s) => s.gpuPerObject);
   const acc = useRef({ initialized: false, frames: 0, ms: 0 });
   const instr = useRef<GpuInstrumentation | null>(null);
   useEffect(() => {
-    const installed = installGpuInstrumentation(gl, scene, {
-      perObject: useUiStore.getState().gpuPerObject,
-    });
+    const installed = installGpuInstrumentation(gl);
     instr.current = installed;
     return () => {
       installed.uninstall();
@@ -170,21 +166,13 @@ export function PerfProbe() {
       useUiStore.getState().setRenderStats(null);
       useUiStore.getState().setGpuStats(null);
     };
-  }, [gl, scene]);
-  useEffect(() => {
-    instr.current?.setPerObject(gpuPerObject);
-  }, [gpuPerObject]);
-  // Frame begin runs before every other subscriber; frame end runs after
-  // RenderPipeline's render (priority 1) so gl.info covers the whole frame.
-  // Because any positive-priority subscriber disables R3F's built-in render,
-  // explicitly render when no post pipeline is active (software fallback).
+  }, [gl]);
+  // Pure telemetry probe: beginFrame runs before every subscriber and endFrame
+  // runs after PostEffects / SoftwareDirectRender (FRAME_PRIORITY.POST_RENDER).
   useFrame(() => {
     instr.current?.beginFrame();
-  }, -1000);
+  }, FRAME_PRIORITY.PERF_BEGIN);
   useFrame((state, delta) => {
-    if (!hasActivePostPipeline()) {
-      state.gl.render(state.scene, activeSceneCameraRef.current ?? state.camera);
-    }
     instr.current?.endFrame();
     const a = acc.current;
     a.frames += 1;
@@ -195,7 +183,7 @@ export function PerfProbe() {
       a.frames = 0;
       a.ms = 0;
     }
-  }, 1000);
+  }, FRAME_PRIORITY.PERF_END);
   return null;
 }
 
@@ -365,9 +353,7 @@ export function ContextLossBridge({
           reason: null,
           originalEvent: null,
         });
-        return;
       }
-      gl.domElement.dispatchEvent(new Event('webglcontextlost', { cancelable: true }));
     };
     const globalTarget = globalThis as { __ftdTriggerRendererLoss?: () => void };
     globalTarget.__ftdTriggerRendererLoss = triggerLoss;
@@ -648,6 +634,7 @@ export function BattleSceneContent({
         ortho,
         mountedScene,
         renderPipelineRef.current?.scenePass ?? null,
+        { signal: abort.signal },
       ).catch(() => {
         // Background ortho prewarm failure is non-fatal (e.g. device loss or unmount).
       });
