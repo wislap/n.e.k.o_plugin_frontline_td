@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from 'nod
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { longFileOffenders, measure, run } from './ratchet.ts';
+import { LONG_FILE_EXEMPTIONS, longFileOffenders, measure, run } from './ratchet.ts';
 
 let root: string;
 
@@ -107,6 +107,11 @@ describe('measure', () => {
   });
 
   it('supports named exemptions for longFiles without exempting escape-hatch metrics', () => {
+    for (const [relPath, reason] of Object.entries(LONG_FILE_EXEMPTIONS)) {
+      expect(reason.trim().length, `${relPath} exemption needs a non-empty reason`).toBeGreaterThan(
+        0,
+      );
+    }
     writeFileSync(
       path.join(root, 'src', 'exempt.ts'),
       `${lines(850)}\nconst a = 1 ${AS_ANY};\n// ${TS_IGNORE}\n`,
