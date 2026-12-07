@@ -145,7 +145,8 @@ export function WardrobeModal({
           <h3 className={styles['sectionHeading']}>{t('hub.wardrobe.builtin_heading')}</h3>
           <div className={styles['builtinGrid']}>
             {BUILTIN_AVATARS.map((item) => {
-              const isActive = avatarPref.source === 'builtin';
+              const isActive =
+                avatarPref.source === 'builtin' && Object.is(avatarPref.builtinId, item.id);
               return (
                 <button
                   key={item.id}

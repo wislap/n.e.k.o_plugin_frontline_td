@@ -269,6 +269,40 @@ describe('overlayStore', () => {
     unsub();
   });
 
+  it('keeps context-lost pinned on top if hub-directive-offer, pause, settings, or end-screen open afterwards', () => {
+    const store = useOverlayStore.getState();
+    store.openContextLost();
+    const unsubGlobal = store.registerEscapeInterceptor(() => true);
+    const unsubPause = store.registerEscapeInterceptor(() => true, 'pause');
+
+    store.openHubOverlay('hub-directive-offer', { dismissible: false });
+    store.openPause();
+    store.openSettings('general');
+    store.openEndScreen();
+
+    const stack = useOverlayStore.getState().stack;
+    expect(stack.map((e) => e.id)).toEqual([
+      'hub-directive-offer',
+      'pause',
+      'settings',
+      'end-screen',
+      'context-lost',
+    ]);
+    expect(store.topOverlay()?.id).toBe('context-lost');
+    expect(resolveOverlayLayer(stack, 'hub-directive-offer')).toEqual({
+      open: true,
+      zIndex: 1000,
+      isTopMost: false,
+      inert: true,
+    });
+    expect(store.hasEscapeInterceptors()).toBe(false);
+    expect(store.consumeEscape()).toBe(true);
+    expect(useOverlayStore.getState().topOverlay()?.id).toBe('context-lost');
+
+    unsubPause();
+    unsubGlobal();
+  });
+
   it('tracks active escape interceptors via hasEscapeInterceptors() across register, unsubscribe, and reset', () => {
     const store = useOverlayStore.getState();
     expect(store.hasEscapeInterceptors()).toBe(false);

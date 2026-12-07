@@ -317,7 +317,7 @@ export function useHubStageData({
   }, [fastTransition]);
 
   const handleBackToTitle = useCallback((): void => {
-    useOverlayStore.getState().closeAll(true);
+    useOverlayStore.getState().closeAll(false);
     useWarTableStore.getState().reset({ preserveBindings: true });
     useHubStageStore.getState().returnToTitle();
   }, []);

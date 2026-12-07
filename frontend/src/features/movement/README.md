@@ -1,7 +1,7 @@
 # movement
 
 ## 职责
-单位移动结算：按净空分档（1×1 / 2×2）沿寻路方向与走廊链转向、
+单位移动结算：按统一单档净空沿寻路方向与走廊链转向、
 均匀网格分离推挤、带通行校验的积分。小队巡航限速与方向惯性在
 这里结算。移动命令 `frontline_td:movement.move` 在此登记。
 
@@ -36,8 +36,7 @@
   `RouteFollow` 与 `stall`。
 - 流场不可达走 `stopUnit`（释放目标、`active=0`）；到达释放目标并
   `active=2` 守位，被推离死区外才回拉。
-- 重型（2×2）与标准单位分档结算；混编 `MoveIntent` 优先共用重型档
-  目标防分道，标准成员在重型流场到不了的位置回落到标准档流场。
+- 统一采用单档净空路径；混编 `MoveIntent` 按目标与成员同格分离协同推进。
 - `FormationGuide` 的限速只做标量上限，不走 `MoveSpeed` 修正值通道；
   `MoveSpeed` 统一以整数 milli-cells/s 结算并受地形单步 1 格上限（`20_000`）约束。
 - `separate` 按 `terrain.separationLayer(cls)` 隔离碰撞，空地不互挤、同层正常分离；

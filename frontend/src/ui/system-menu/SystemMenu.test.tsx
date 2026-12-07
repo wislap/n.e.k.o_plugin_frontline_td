@@ -24,6 +24,8 @@ vi.mock('zustand', async () => {
 await import('../../i18n');
 const { useKeybindingStore } = await import('../../client/keybinding-store');
 const { useOverlayStore } = await import('../../client/overlay-store');
+const { applyBootstrapPreferences, patchDebugGraphicsOverride, patchGraphicsPreference } =
+  await import('../../client/preferences');
 const { resetClientState } = await import('../../client/session');
 const { useUiStore } = await import('../../client/ui-store');
 const { HudShell } = await import('../HudShell');
@@ -34,6 +36,7 @@ describe('SystemMenu markup', () => {
     useOverlayStore.getState().reset({ clearInterceptors: true });
     resetClientState();
     useKeybindingStore.getState().resetAll();
+    applyBootstrapPreferences(null, { writePrefs: () => Promise.resolve() });
     useUiStore.setState({ info2d: true });
   });
 
@@ -83,7 +86,14 @@ describe('SystemMenu markup', () => {
     // General reset button starts disabled while info2d matches default.
     expect(generalHtml).toMatch(/resetTextBtn[^"]*" disabled=""/);
 
-    useUiStore.setState({ info2d: false });
+    // DebugPanel overrides info2d=false must NOT leak into GeneralSection persisted state.
+    patchDebugGraphicsOverride({ info2d: false });
+    const debugOnlyGeneralHtml = renderToStaticMarkup(
+      <SystemMenu onRestart={vi.fn()} mapName="proto_01" />,
+    );
+    expect(debugOnlyGeneralHtml).toMatch(/resetTextBtn[^"]*" disabled=""/);
+
+    patchGraphicsPreference({ info2d: false });
     const dirtyGeneralHtml = renderToStaticMarkup(
       <SystemMenu onRestart={vi.fn()} mapName="proto_01" />,
     );

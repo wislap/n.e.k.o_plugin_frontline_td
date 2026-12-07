@@ -301,4 +301,48 @@ describe('hub-save-controller race & failure guards', () => {
     expect(writeSpy).not.toHaveBeenCalled();
     expect((await storage.readSave('slot_2')).exists).toBe(false);
   });
+
+  it('reloads active slot profile and invalidates queued persist when renameSave hits conflict', async () => {
+    const { storage, controller, getState, setState } = await setupController();
+    const tabBProfile = equipDoctrine(getState().profile, metaCatalog, DOC_HEAVY);
+    const tabBWrite = await storage.writeSave(
+      'slot_1',
+      tabBProfile,
+      {
+        displayName: 'Alpha',
+        schemaVersion: 1,
+        summary: buildSaveSummary(tabBProfile),
+      },
+      { expectedRevision: 1 },
+    );
+    expect(tabBWrite.ok).toBe(true);
+
+    // Trigger renameSave first so renameSave hits conflict against Tab B's rev 2,
+    // while queuing a stale persistProfile behind it in the controller queue.
+    const renamePromise = controller.renameSave('slot_1', 'Conflict Name');
+    const tabAEdit = equipDoctrine(getState().profile, metaCatalog, DOC_SKY);
+    setState({ ...getState(), profile: tabAEdit });
+    const queuedPersist = controller.persistProfile(tabAEdit);
+
+    expect(await renamePromise).toBe('hub.save.error_conflict');
+    expect(await queuedPersist).toBe('hub.save.error_conflict');
+
+    // Tab A must reload Tab B's profile instead of writing stale DOC_SKY over rev 2.
+    expect(getState().profile.permanent.equippedDoctrines).toContain(DOC_HEAVY);
+    expect(getState().profile.permanent.equippedDoctrines).not.toContain(DOC_SKY);
+    const onDisk = await storage.readSave('slot_1');
+    expect(onDisk.meta?.revision).toBe(2);
+    expect((onDisk.profile as PlayerProfileV1).permanent.equippedDoctrines).toContain(DOC_HEAVY);
+
+    // Subsequent edit on Tab A merges cleanly onto Tab B's rev 2 profile -> rev 3.
+    const nextEdit = equipDoctrine(getState().profile, metaCatalog, DOC_FORTIFIED);
+    setState({ ...getState(), profile: nextEdit });
+    expect(await controller.persistProfile(nextEdit)).toBeNull();
+    const afterNext = await storage.readSave('slot_1');
+    expect(afterNext.meta?.revision).toBe(3);
+    expect((afterNext.profile as PlayerProfileV1).permanent.equippedDoctrines).toContain(DOC_HEAVY);
+    expect((afterNext.profile as PlayerProfileV1).permanent.equippedDoctrines).toContain(
+      DOC_FORTIFIED,
+    );
+  });
 });

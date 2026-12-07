@@ -144,14 +144,10 @@ export function isMatchEndTrackingActive(): boolean {
 
 export function openMatchEndOverlayPreservingContextLost(): void {
   const overlay = useOverlayStore.getState();
-  const hadContextLost = overlay.stack.some((entry) => entry.id === 'context-lost');
-  // Preserve non-dismissible overlays (such as 'context-lost') on match end
-  // and keep 'context-lost' top-most if GPU recovery is currently active.
+  // Preserve non-dismissible overlays (such as 'context-lost'); overlay-store's
+  // upsertTop keeps 'context-lost' pinned above 'end-screen'.
   overlay.closeAll(false);
   overlay.openEndScreen();
-  if (hadContextLost) {
-    overlay.openContextLost();
-  }
 }
 
 export function evaluateMatchEndSnapshot(ctx: MatchEndEvaluationContext): boolean {

@@ -4,6 +4,7 @@ import type { PassNode, RenderPipeline } from 'three/webgpu';
 import {
   activateStageRenderer,
   activeSceneCameraRef,
+  clearRenderPipelineIfMatch,
   getActivePassCount,
   hasActivePostPipeline,
   renderPipelineRef,
@@ -109,6 +110,14 @@ describe('composer-ref', () => {
     expect(renderPipelineRef.current).toBe(handleB);
     expect(activeSceneCameraRef.current).toBe(camB);
     expect(getActivePassCount(rendererA)).toBe(5);
+    expect(getActivePassCount(rendererB)).toBe(3);
+
+    clearRenderPipelineIfMatch(handleB, rendererA);
+    expect(getActivePassCount(rendererA)).toBe(5);
+    expect(getActivePassCount(rendererB)).toBe(3);
+
+    clearRenderPipelineIfMatch(handleA, rendererA);
+    expect(getActivePassCount(rendererA)).toBe(0);
     expect(getActivePassCount(rendererB)).toBe(3);
 
     rtA.dispose();

@@ -430,7 +430,7 @@ TS strict、ESLint、Prettier、Vitest、dependency-cruiser、knip、Playwright�
 
 | 事项 | 状态 |
 |---|---|
-| 局外进度、VRM 与存档位置 | 浏览器侧底座已由 `SaveStorage` 本地分槽存档+滚动备份（`frontline_td.v2.*`，[ADR 0071](../adr/0071-meta-foundation-hub-lifecycle-and-local-saves.md)）与 `host/vrm-storage.ts` 自定义 VRM IndexedDB 存储（[ADR 0080](../adr/0080-orbital-bridge-vrm-glb-and-war-table-hologram.md)）落地；**宿主侧持久化与生产 `/static/vrm/*` 挂载待定**：面板 iframe 共用插件服务器源，若端口回退变化会导致 `localStorage`/IndexedDB 随源失效，后续需通过 Python 薄壳或 SDK `PluginStore` / `data_path` 接入宿主插件数据目录与内置 VRM 生产路径 |
+| 局外进度、VRM 与存档位置 | 浏览器侧底座已由 `SaveStorage` 本地分槽存档+滚动备份（`frontline_td.v2.*`，[ADR 0071](../adr/0071-meta-foundation-hub-lifecycle-and-local-saves.md)）与 `host/vrm-storage.ts` 自定义 VRM IndexedDB 存储（[ADR 0080](../adr/0080-orbital-bridge-vrm-glb-and-war-table-hologram.md)）落地；默认 `sensei.vrm` 与 VRMA 动作随 `frontend/public/assets/vrm/`（构建输出至 `static/assets/vrm/`）完全自包含；**宿主侧持久化待定**：面板 iframe 共用插件服务器源，若端口回退变化会导致 `localStorage`/IndexedDB 随源失效，后续需通过 Python 薄壳或 SDK `PluginStore` / `data_path` 接入宿主插件数据目录 |
 | 关闭 / 切换面板时 iframe 是否销毁 | 跨局档案与偏好已由 `SaveStorage` 持久化（[ADR 0071](../adr/0071-meta-foundation-hub-lifecycle-and-local-saves.md)），但**对局中途**状态尚未自动存盘/恢复，关闭或销毁 iframe 仍会丢失进行中对局；后续随宿主侧持久化一并评估 |
 | 具体规模数值（地图格数、预期单位数） | 随地图设计确定；全局单位按千级以上考虑（设计清单 D16，见 [ADR 0033](../adr/0033-design-checklist-referenced-items.md)），不设上限 |
 | 重复代码检测（jscpd）、许可证白名单检查、CODEOWNERS | 出现实际需要时引入 |

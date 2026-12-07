@@ -652,6 +652,7 @@ export function reconcileCommittedLooseGroup(
   unitOrderByHandle: ReadonlyMap<number, UnitMoveOrderView>,
   pausedUnitMap: ReadonlyMap<number, PausedUnitCommandPlan>,
   claimedGroupKeys: Set<string>,
+  isEphemeralPreview = false,
 ): ReconciledLooseGroup {
   const clusterSet = new Set(clusterHandles);
   let matched: CommittedLooseGroup | undefined;
@@ -679,7 +680,9 @@ export function reconcileCommittedLooseGroup(
   }
 
   if (matched !== undefined) {
-    claimedGroupKeys.add(matched.groupKey);
+    if (!isEphemeralPreview) {
+      claimedGroupKeys.add(matched.groupKey);
+    }
     matched.lastSeenFrame = cache.frameSeq;
     const seen = new Set<number>();
     const activeSlots: { handle: number; x: number; y: number }[] = [];
@@ -725,23 +728,8 @@ export function reconcileCommittedLooseGroup(
   }
 
   const sortedHandles = [...clusterHandles].sort((a, b) => a - b);
-  const splitHandleSet = new Set(sortedHandles);
-  // If this cluster split off from an existing sibling group with the same goalId,
-  // detach its handles from sibling lockedSlots so arrived units cannot be double-claimed,
-  // while keeping sibling.lockedGoalX/Y stable to avoid shifting its committed leg key.
-  for (const [k, sibling] of cache.looseGroups) {
-    if (sibling.goalId !== goalId) {
-      continue;
-    }
-    const remaining = sibling.lockedSlots.filter((s) => !splitHandleSet.has(s.handle));
-    if (remaining.length !== sibling.lockedSlots.length && remaining.length > 0) {
-      cache.looseGroups.set(k, {
-        ...sibling,
-        lockedSlots: remaining,
-      });
-    }
-  }
-
+  const minH = sortedHandles[0] ?? 0;
+  const baseKey = `lu:g:${goalId}`;
   const lockedSlots: { handle: number; x: number; y: number }[] = [];
   let sumX = 0;
   let sumY = 0;
@@ -757,8 +745,27 @@ export function reconcileCommittedLooseGroup(
   const lockedGoalX = sumX / nSlots;
   const lockedGoalY = sumY / nSlots;
 
-  const baseKey = `lu:g:${goalId}`;
-  const minH = sortedHandles[0] ?? 0;
+  // Ephemeral Shift/hover preview must NEVER strip siblings or mutate cache.looseGroups.
+  if (isEphemeralPreview) {
+    return {
+      groupKey: `${baseKey}:prev:${minH}`,
+      lockedGoalX,
+      lockedGoalY,
+      activeSlots: lockedSlots,
+      centroidHandles: [...clusterHandles],
+    };
+  }
+
+  const splitHandleSet = new Set(sortedHandles);
+  // Detach split handles from sibling lockedSlots while keeping sibling.lockedGoalX/Y stable.
+  for (const [k, sibling] of cache.looseGroups) {
+    if (sibling.goalId !== goalId) continue;
+    const remaining = sibling.lockedSlots.filter((s) => !splitHandleSet.has(s.handle));
+    if (remaining.length !== sibling.lockedSlots.length && remaining.length > 0) {
+      cache.looseGroups.set(k, { ...sibling, lockedSlots: remaining });
+    }
+  }
+
   let groupKey =
     !cache.looseGroups.has(baseKey) && !claimedGroupKeys.has(baseKey)
       ? baseKey
