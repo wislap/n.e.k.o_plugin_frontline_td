@@ -1,15 +1,59 @@
 import { expect, type Page } from '@playwright/test';
 
+const SDK_404 = '/plugin-ui-sdk/display.js';
+const FATAL_CONSOLE_RE = /ShaderCompileError|GPUValidationError/i;
+const DEFAULT_READY_TIMEOUT_MS = 15_000;
+const SIM_READY_TIMEOUT_MS = 25_000;
+
+export const MAIN_STAGE_CANVAS_SELECTOR = 'canvas:not([role="img"])';
+
+export function collectFailures(
+  page: Page,
+  options: { readonly ignoreConsoleError?: (text: string) => boolean } = {},
+): string[] {
+  const failures: string[] = [];
+  page.on('pageerror', (error) => {
+    failures.push(`pageerror: ${error.message}`);
+  });
+  page.on('console', (message) => {
+    const text = message.text();
+    if (FATAL_CONSOLE_RE.test(text)) {
+      if (options.ignoreConsoleError?.(text) === true) {
+        return;
+      }
+      failures.push(`console.${message.type()}: ${text}`);
+      return;
+    }
+    if (message.type() === 'error' && !message.location().url.includes(SDK_404)) {
+      if (options.ignoreConsoleError?.(text) === true) {
+        return;
+      }
+      failures.push(`console.error: ${text}`);
+    }
+  });
+  page.on('requestfailed', (request) => {
+    if (!request.url().includes(SDK_404)) {
+      failures.push(`requestfailed: ${request.url()}`);
+    }
+  });
+  page.on('response', (response) => {
+    if (response.status() >= 400 && !response.url().includes(SDK_404)) {
+      failures.push(`http ${response.status()}: ${response.url()}`);
+    }
+  });
+  return failures;
+}
+
 export async function enterHubFromTitle(page: Page): Promise<void> {
   const titleScreen = page.getByTestId('title-screen');
   const hubScreen = page.getByTestId('hub-screen');
-  await expect(titleScreen.or(hubScreen)).toBeVisible({ timeout: 15_000 });
+  await expect(titleScreen.or(hubScreen)).toBeVisible({ timeout: DEFAULT_READY_TIMEOUT_MS });
   if (await titleScreen.isVisible()) {
     const enterBtn = page.getByTestId('title-enter-btn');
-    await expect(enterBtn).toBeEnabled({ timeout: 15_000 });
+    await expect(enterBtn).toBeEnabled({ timeout: DEFAULT_READY_TIMEOUT_MS });
     await enterBtn.click();
   }
-  await expect(hubScreen).toBeVisible({ timeout: 15_000 });
+  await expect(hubScreen).toBeVisible({ timeout: DEFAULT_READY_TIMEOUT_MS });
 }
 
 export async function deployFromHub(
@@ -20,26 +64,28 @@ export async function deployFromHub(
   const modeGalaxy = page.getByTestId('wt-mode-galaxy');
   if (!(await modeGalaxy.isVisible())) {
     await page.getByTestId('hub-wartable-btn').click();
-    await expect(modeGalaxy).toBeVisible({ timeout: 15_000 });
+    await expect(modeGalaxy).toBeVisible({ timeout: DEFAULT_READY_TIMEOUT_MS });
   }
   const planetBtn = page.getByTestId(`wt-planet-${sectorLocalName}`);
-  const sectorBtn = page.getByTestId(`hub-sector-${sectorLocalName}`);
-  if (await planetBtn.isVisible()) {
-    await planetBtn.click();
-  } else {
-    await expect(sectorBtn).toBeVisible({ timeout: 15_000 });
-    await sectorBtn.click();
-  }
+  await expect(planetBtn).toBeVisible({ timeout: DEFAULT_READY_TIMEOUT_MS });
+  await planetBtn.click();
 
   const deployBtn = page.getByTestId('hub-deploy-btn');
-  await expect(deployBtn).toBeVisible({ timeout: 15_000 });
+  await expect(deployBtn).toBeVisible({ timeout: DEFAULT_READY_TIMEOUT_MS });
   await expect(deployBtn).toBeEnabled();
   await deployBtn.click();
-  // Move pointer back to canvas center so stale hover does not overlap battle bottomCenter BuildMenu.
-  await page.mouse.move(640, 360);
+  // Move pointer back to viewport center so stale hover does not overlap battle bottomCenter BuildMenu.
+  const vp = page.viewportSize();
+  const cx = vp !== null ? Math.floor(vp.width / 2) : 640;
+  const cy = vp !== null ? Math.floor(vp.height / 2) : 360;
+  await page.mouse.move(cx, cy);
 
-  await expect(page.getByTestId('hub-screen')).toHaveCount(0, { timeout: 15_000 });
+  await expect(page.getByTestId('hub-screen')).toHaveCount(0, {
+    timeout: DEFAULT_READY_TIMEOUT_MS,
+  });
   // Allow cold WebGPURenderer/WebGLBackend TSL->GLSL compile margin under 4-worker ANGLE D3D11 runs.
-  await expect(page.locator('[data-sim-tick]')).toBeAttached({ timeout: 25_000 });
-  await expect(page.locator('canvas:not([role="img"])').first()).toBeVisible({ timeout: 15_000 });
+  await expect(page.locator('[data-sim-tick]')).toBeAttached({ timeout: SIM_READY_TIMEOUT_MS });
+  await expect(page.locator(MAIN_STAGE_CANVAS_SELECTOR).first()).toBeVisible({
+    timeout: DEFAULT_READY_TIMEOUT_MS,
+  });
 }

@@ -1,12 +1,12 @@
 // Browser resilience spec over the production build (static/ via vite preview):
-// verifies WebGPU device loss / WebGL context loss pauses the sim, surfaces
+// verifies WebGPU device loss / WebGL2 context loss pauses the sim, surfaces
 // the recovery overlay, and cleanly remounts a non-flat canvas on restore.
 import { expect, test } from '@playwright/test';
-import { deployFromHub } from './helpers';
+import { collectFailures, deployFromHub, MAIN_STAGE_CANVAS_SELECTOR } from './helpers';
 
-const SDK_404 = '/plugin-ui-sdk/display.js';
-
-const EXPECTED_DEVICE_LOSS_RE = /WebGPURenderer:\s*Web(?:GL|GPU)\s*Device Lost/i;
+const EXPECTED_DEVICE_LOSS_RE =
+  /WebGPURenderer:\s*Web(?:GL|GPU)\s*Device Lost|WebGPU.*Device Lost|WebGL.*Context Lost/i;
+const RECOVERY_ALERT_TEXT_RE = /WebGPU|WebGL|图形上下文|图形设备|渲染|graphics|GPU|device|context/i;
 
 interface WindowWithResilienceHooks {
   __ftdLoseExt?: WEBGL_lose_context;
@@ -16,28 +16,9 @@ interface WindowWithResilienceHooks {
 test('renderer device/context loss pauses sim, shows recovery overlay, and restores cleanly', async ({
   page,
 }) => {
-  const failures: string[] = [];
   let expectingDeviceLoss = false;
-  page.on('pageerror', (error) => {
-    failures.push(`pageerror: ${error.message}`);
-  });
-  page.on('console', (message) => {
-    if (message.type() === 'error' && !message.location().url.includes(SDK_404)) {
-      if (expectingDeviceLoss && EXPECTED_DEVICE_LOSS_RE.test(message.text())) {
-        return;
-      }
-      failures.push(`console.error: ${message.text()}`);
-    }
-  });
-  page.on('requestfailed', (request) => {
-    if (!request.url().includes(SDK_404)) {
-      failures.push(`requestfailed: ${request.url()}`);
-    }
-  });
-  page.on('response', (response) => {
-    if (response.status() >= 400 && !response.url().includes(SDK_404)) {
-      failures.push(`http ${response.status()}: ${response.url()}`);
-    }
+  const failures = collectFailures(page, {
+    ignoreConsoleError: (text) => expectingDeviceLoss && EXPECTED_DEVICE_LOSS_RE.test(text),
   });
 
   await page.goto('/');
@@ -50,8 +31,8 @@ test('renderer device/context loss pauses sim, shows recovery overlay, and resto
 
   await expect.poll(readTick, { timeout: 15_000 }).toBeGreaterThan(0);
 
-  const lossMode = await page.evaluate((): 'webgl-ext' | 'renderer-hook' | 'none' => {
-    const el = document.querySelector('canvas');
+  const lossMode = await page.evaluate((canvasSelector): 'webgl-ext' | 'renderer-hook' | 'none' => {
+    const el = document.querySelector<HTMLCanvasElement>(canvasSelector);
     if (el === null) {
       return 'none';
     }
@@ -70,8 +51,11 @@ test('renderer device/context loss pauses sim, shows recovery overlay, and resto
       return 'renderer-hook';
     }
     return 'none';
-  });
-  test.skip(lossMode === 'none', 'Neither WEBGL_lose_context nor renderer loss hook available');
+  }, MAIN_STAGE_CANVAS_SELECTOR);
+  expect(
+    lossMode,
+    'Neither WEBGL_lose_context nor __ftdTriggerRendererLoss hook is available on main stage canvas',
+  ).not.toBe('none');
 
   expectingDeviceLoss = true;
   await page.evaluate((mode) => {
@@ -83,7 +67,7 @@ test('renderer device/context loss pauses sim, shows recovery overlay, and resto
     }
   }, lossMode);
 
-  const recoveryAlert = page.locator('[role="alert"]', { hasText: /WebGL/ });
+  const recoveryAlert = page.locator('[role="alert"]', { hasText: RECOVERY_ALERT_TEXT_RE });
   await expect(recoveryAlert).toBeVisible();
 
   // Device/context loss must auto-pause a running sim.
@@ -115,7 +99,7 @@ test('renderer device/context loss pauses sim, shows recovery overlay, and resto
   await expect(recoveryAlert).toBeHidden({ timeout: 10_000 });
   expectingDeviceLoss = false;
 
-  const restoredCanvas = page.locator('canvas').first();
+  const restoredCanvas = page.locator(MAIN_STAGE_CANVAS_SELECTOR).first();
   await expect(restoredCanvas).toBeVisible();
 
   await expect
@@ -152,25 +136,7 @@ test('renderer device/context loss pauses sim, shows recovery overlay, and resto
 test('host display SDK stub enables fullscreen button and toggles state cleanly', async ({
   page,
 }) => {
-  const failures: string[] = [];
-  page.on('pageerror', (error) => {
-    failures.push(`pageerror: ${error.message}`);
-  });
-  page.on('console', (message) => {
-    if (message.type() === 'error' && !message.location().url.includes(SDK_404)) {
-      failures.push(`console.error: ${message.text()}`);
-    }
-  });
-  page.on('requestfailed', (request) => {
-    if (!request.url().includes(SDK_404)) {
-      failures.push(`requestfailed: ${request.url()}`);
-    }
-  });
-  page.on('response', (response) => {
-    if (response.status() >= 400 && !response.url().includes(SDK_404)) {
-      failures.push(`http ${response.status()}: ${response.url()}`);
-    }
-  });
+  const failures = collectFailures(page);
 
   await page.addInitScript(() => {
     let state: {

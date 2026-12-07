@@ -1,7 +1,7 @@
 import { createReadStream, existsSync, statSync } from 'node:fs';
 import path from 'node:path';
 import react from '@vitejs/plugin-react';
-import type { Plugin } from 'vite';
+import type { Connect, Plugin } from 'vite';
 import { defineConfig } from 'vitest/config';
 
 const VRM_URL_PREFIX = '/static/vrm/';
@@ -36,81 +36,89 @@ function vrmMimeType(filePath: string): string {
   return 'application/octet-stream';
 }
 
+function attachVrmStaticMiddleware(middlewares: Connect.Server): void {
+  const vrmRoot = resolveVrmRoot();
+  if (vrmRoot === null) {
+    return;
+  }
+  const rootWithSep = vrmRoot.endsWith(path.sep) ? vrmRoot : `${vrmRoot}${path.sep}`;
+  middlewares.use((req, res, next) => {
+    const rawUrl = req.url;
+    if (rawUrl === undefined) {
+      next();
+      return;
+    }
+    const method = req.method ?? 'GET';
+    if (method !== 'GET' && method !== 'HEAD') {
+      next();
+      return;
+    }
+    const urlPath = rawUrl.split('?')[0] ?? '';
+    if (!urlPath.startsWith(VRM_URL_PREFIX)) {
+      next();
+      return;
+    }
+    let decodedRel: string;
+    try {
+      decodedRel = decodeURIComponent(urlPath.slice(VRM_URL_PREFIX.length));
+    } catch {
+      next();
+      return;
+    }
+    if (decodedRel === '' || decodedRel.includes('\0')) {
+      next();
+      return;
+    }
+    const candidate = path.resolve(vrmRoot, decodedRel);
+    if (!candidate.startsWith(rootWithSep)) {
+      res.statusCode = 403;
+      res.end('Forbidden');
+      return;
+    }
+    let stat: ReturnType<typeof statSync>;
+    try {
+      if (!existsSync(candidate)) {
+        next();
+        return;
+      }
+      stat = statSync(candidate);
+      if (!stat.isFile()) {
+        next();
+        return;
+      }
+    } catch {
+      next();
+      return;
+    }
+    res.statusCode = 200;
+    res.setHeader('Content-Type', vrmMimeType(candidate));
+    res.setHeader('Content-Length', String(stat.size));
+    res.setHeader('Cache-Control', 'no-cache');
+    if (method === 'HEAD') {
+      res.end();
+      return;
+    }
+    const stream = createReadStream(candidate);
+    stream.on('error', () => {
+      if (!res.headersSent) {
+        res.statusCode = 500;
+      }
+      res.end();
+    });
+    stream.pipe(res);
+  });
+}
+
 function devVrmStaticPlugin(): Plugin {
   return {
     name: 'dev-vrm-static',
-    apply: 'serve',
+    // Omit `apply: 'serve'` so both `vite dev` (configureServer) and `vite preview`
+    // (configurePreviewServer — used by Playwright E2E and shots.ts) serve /static/vrm/*.
     configureServer(server) {
-      const vrmRoot = resolveVrmRoot();
-      if (vrmRoot === null) {
-        return;
-      }
-      const rootWithSep = vrmRoot.endsWith(path.sep) ? vrmRoot : `${vrmRoot}${path.sep}`;
-      server.middlewares.use((req, res, next) => {
-        const rawUrl = req.url;
-        if (rawUrl === undefined) {
-          next();
-          return;
-        }
-        const method = req.method ?? 'GET';
-        if (method !== 'GET' && method !== 'HEAD') {
-          next();
-          return;
-        }
-        const urlPath = rawUrl.split('?')[0] ?? '';
-        if (!urlPath.startsWith(VRM_URL_PREFIX)) {
-          next();
-          return;
-        }
-        let decodedRel: string;
-        try {
-          decodedRel = decodeURIComponent(urlPath.slice(VRM_URL_PREFIX.length));
-        } catch {
-          next();
-          return;
-        }
-        if (decodedRel === '' || decodedRel.includes('\0')) {
-          next();
-          return;
-        }
-        const candidate = path.resolve(vrmRoot, decodedRel);
-        if (!candidate.startsWith(rootWithSep)) {
-          res.statusCode = 403;
-          res.end('Forbidden');
-          return;
-        }
-        let stat: ReturnType<typeof statSync>;
-        try {
-          if (!existsSync(candidate)) {
-            next();
-            return;
-          }
-          stat = statSync(candidate);
-          if (!stat.isFile()) {
-            next();
-            return;
-          }
-        } catch {
-          next();
-          return;
-        }
-        res.statusCode = 200;
-        res.setHeader('Content-Type', vrmMimeType(candidate));
-        res.setHeader('Content-Length', String(stat.size));
-        res.setHeader('Cache-Control', 'no-cache');
-        if (method === 'HEAD') {
-          res.end();
-          return;
-        }
-        const stream = createReadStream(candidate);
-        stream.on('error', () => {
-          if (!res.headersSent) {
-            res.statusCode = 500;
-          }
-          res.end();
-        });
-        stream.pipe(res);
-      });
+      attachVrmStaticMiddleware(server.middlewares);
+    },
+    configurePreviewServer(server) {
+      attachVrmStaticMiddleware(server.middlewares);
     },
   };
 }
@@ -123,6 +131,19 @@ export default defineConfig({
     emptyOutDir: true,
     assetsDir: 'app',
     sourcemap: false,
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            { name: 'vendor-vrm', test: /node_modules[\\/]@pixiv[\\/]/ },
+            { name: 'vendor-three', test: /node_modules[\\/]three[\\/]/ },
+            { name: 'vendor-r3f', test: /node_modules[\\/]@react-three[\\/]/ },
+            { name: 'vendor-react', test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/ },
+            { name: 'vendor-app', test: /node_modules[\\/](i18next|react-i18next|zustand)[\\/]/ },
+          ],
+        },
+      },
+    },
   },
   test: {
     // Why Not jsdom/happy-dom: unit and scenario tests run in pure Node.

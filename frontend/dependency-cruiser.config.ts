@@ -210,6 +210,19 @@ const config: IConfiguration = {
       },
     },
     {
+      name: 'app-features-public-only',
+      severity: 'error',
+      comment:
+        'src/app/ may only consume features through their public entry points' +
+        ' (sim/index.ts, rules/index.ts, render/index.ts(x), ui/index.ts(x),' +
+        ' protocol.ts, content.ts) — never deep feature internals (ADR 0007).',
+      from: { path: '^src/app/' },
+      to: {
+        path: '^src/features/',
+        pathNot: `^${CROSS_FEATURE_PUBLIC}$`,
+      },
+    },
+    {
       name: 'shell-not-to-features',
       severity: 'error',
       comment:
@@ -270,28 +283,40 @@ const config: IConfiguration = {
       name: 'three-only-in-render',
       severity: 'error',
       comment:
-        'three/@react-three may only be imported under src/render/,' +
-        ' src/features/*/render/, and src/app/ (M2 C0).',
+        'three/@react-three/@pixiv/three-vrm* may only be imported under src/render/,' +
+        ' src/features/*/render/, and src/app/ (M2 C0 / ADR 0082).',
       from: {
         path: '^src/',
         pathNot: '^(src/render/|src/features/[^/]+/render/|src/app/)',
       },
-      to: { path: 'node_modules/(three|@react-three)/' },
+      to: { path: 'node_modules/(three|@react-three|@pixiv/three-vrm[^/]*)/' },
     },
     {
       name: 'no-three-reachable-outside-render',
       severity: 'error',
       comment:
         'Only src/render/, src/features/*/render/, and src/app/ may transitively' +
-        ' depend on three or @react-three (M3A).',
+        ' depend on three, @react-three, or @pixiv/three-vrm* (M3A / ADR 0082).',
       from: {
         path: '^src/',
         pathNot: '^(src/render/|src/features/[^/]+/render/|src/app/)',
       },
       to: {
-        path: 'node_modules/(three|@react-three)/',
+        path: 'node_modules/(three|@react-three|@pixiv/three-vrm[^/]*)/',
         reachable: true,
       },
+    },
+    {
+      name: 'vrm-only-in-render-hub',
+      severity: 'error',
+      comment:
+        '@pixiv/three-vrm* packages may only be directly imported under src/render/hub/' +
+        ' (ADR 0080 / ADR 0082).',
+      from: {
+        path: '^src/',
+        pathNot: '^src/render/hub/',
+      },
+      to: { path: 'node_modules/@pixiv/three-vrm[^/]*/' },
     },
     {
       name: 'ui-not-to-render',

@@ -110,10 +110,129 @@ describe('dependency rules on the fixture tree', () => {
     }
   });
 
+  it('flags vrm-only-in-render-hub and prevents @pixiv/three-vrm* reachability outside render', async () => {
+    const tmp = mkdtempSync(path.join(tmpdir(), 'depcruise-vrm-'));
+    try {
+      mkdirSync(path.join(tmp, 'node_modules', '@pixiv', 'three-vrm'), { recursive: true });
+      mkdirSync(path.join(tmp, 'node_modules', '@pixiv', 'three-vrm-animation'), {
+        recursive: true,
+      });
+      writeFileSync(
+        path.join(tmp, 'node_modules', '@pixiv', 'three-vrm', 'package.json'),
+        '{"name":"@pixiv/three-vrm","main":"index.js","exports":{".":"./index.js","./nodes":"./nodes.js"}}\n',
+      );
+      writeFileSync(
+        path.join(tmp, 'node_modules', '@pixiv', 'three-vrm', 'index.js'),
+        'export const VRM = 1;\n',
+      );
+      writeFileSync(
+        path.join(tmp, 'node_modules', '@pixiv', 'three-vrm', 'nodes.js'),
+        'export const MToonNodeMaterial = 1;\n',
+      );
+      writeFileSync(
+        path.join(tmp, 'node_modules', '@pixiv', 'three-vrm-animation', 'package.json'),
+        '{"name":"@pixiv/three-vrm-animation","main":"index.js"}\n',
+      );
+      writeFileSync(
+        path.join(tmp, 'node_modules', '@pixiv', 'three-vrm-animation', 'index.js'),
+        'export const VRMAnimation = 1;\n',
+      );
+
+      mkdirSync(path.join(tmp, 'src', 'render', 'hub'), { recursive: true });
+      mkdirSync(path.join(tmp, 'src', 'app'), { recursive: true });
+      mkdirSync(path.join(tmp, 'src', 'client'), { recursive: true });
+
+      writeFileSync(
+        path.join(tmp, 'src', 'render', 'hub', 'ok_vrm.ts'),
+        "import { VRM } from '@pixiv/three-vrm';\nimport { MToonNodeMaterial } from '@pixiv/three-vrm/nodes';\nimport { VRMAnimation } from '@pixiv/three-vrm-animation';\nexport const ok = [VRM, MToonNodeMaterial, VRMAnimation];\n",
+      );
+      writeFileSync(
+        path.join(tmp, 'src', 'render', 'bad_vrm.ts'),
+        "import { VRM } from '@pixiv/three-vrm';\nexport const bad = VRM;\n",
+      );
+      writeFileSync(
+        path.join(tmp, 'src', 'app', 'bad_vrm_anim.ts'),
+        "import { VRMAnimation } from '@pixiv/three-vrm-animation';\nexport const bad = VRMAnimation;\n",
+      );
+      writeFileSync(
+        path.join(tmp, 'src', 'client', 'bad_vrm_client.ts'),
+        "import { VRM } from '@pixiv/three-vrm';\nexport const bad = VRM;\n",
+      );
+      writeFileSync(
+        path.join(tmp, 'src', 'client', 'bad_vrm_transitive.ts'),
+        "import { ok } from '../render/hub/ok_vrm';\nexport const bad = ok;\n",
+      );
+
+      const { cruise } = await import('dependency-cruiser');
+      const result = await cruise(['src'], {
+        ruleSet: loadedConfig,
+        validate: true,
+        baseDir: tmp,
+      });
+      const all = (result.output as ICruiseResult).summary.violations;
+      const rulesFor = (file: string) => all.filter((v) => v.from === file).map((v) => v.rule.name);
+
+      expect(rulesFor('src/render/hub/ok_vrm.ts')).toEqual([]);
+      expect(rulesFor('src/render/bad_vrm.ts')).toContain('vrm-only-in-render-hub');
+      expect(rulesFor('src/app/bad_vrm_anim.ts')).toContain('vrm-only-in-render-hub');
+      expect(rulesFor('src/client/bad_vrm_client.ts')).toContain('vrm-only-in-render-hub');
+      expect(rulesFor('src/client/bad_vrm_client.ts')).toContain('three-only-in-render');
+      expect(rulesFor('src/client/bad_vrm_transitive.ts')).toContain(
+        'no-three-reachable-outside-render',
+      );
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('flags app-features-public-only on deep feature imports from src/app/ while allowing public barrels', async () => {
+    const tmp = mkdtempSync(path.join(tmpdir(), 'depcruise-app-features-'));
+    try {
+      mkdirSync(path.join(tmp, 'src', 'app'), { recursive: true });
+      mkdirSync(path.join(tmp, 'src', 'features', 'f1', 'render'), { recursive: true });
+      writeFileSync(
+        path.join(tmp, 'src', 'features', 'f1', 'render', 'internal.ts'),
+        'export const internal = 1;\n',
+      );
+      writeFileSync(
+        path.join(tmp, 'src', 'features', 'f1', 'render', 'index.ts'),
+        "export { internal as pub } from './internal';\n",
+      );
+      writeFileSync(
+        path.join(tmp, 'src', 'features', 'f1', 'protocol.ts'),
+        'export const proto = 1;\n',
+      );
+      writeFileSync(
+        path.join(tmp, 'src', 'app', 'bad_feature_internal.ts'),
+        "import { internal } from '../features/f1/render/internal';\nexport const bad = internal;\n",
+      );
+      writeFileSync(
+        path.join(tmp, 'src', 'app', 'ok_feature_public.ts'),
+        "import { pub } from '../features/f1/render/index';\nimport { proto } from '../features/f1/protocol';\nexport const ok = [pub, proto];\n",
+      );
+
+      const { cruise } = await import('dependency-cruiser');
+      const result = await cruise(['src'], {
+        ruleSet: loadedConfig,
+        validate: true,
+        baseDir: tmp,
+      });
+      const all = (result.output as ICruiseResult).summary.violations;
+      const rulesFor = (file: string) => all.filter((v) => v.from === file).map((v) => v.rule.name);
+
+      expect(rulesFor('src/app/bad_feature_internal.ts')).toContain('app-features-public-only');
+      expect(rulesFor('src/app/ok_feature_public.ts')).toEqual([]);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
   it('exercises every declared forbidden rule in dependency-cruiser.config.ts', () => {
     const tested = new Set([
       ...FIXTURE_RULE_CASES.map(([ruleName]) => ruleName),
       'content-index-not-to-meta',
+      'vrm-only-in-render-hub',
+      'app-features-public-only',
     ]);
     const declared = (loadedConfig.forbidden ?? []).map((rule) => rule.name ?? '');
     const untested = declared.filter((name) => !tested.has(name));

@@ -1,38 +1,9 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { expect, test, type Page, type TestInfo } from '@playwright/test';
-import { deployFromHub } from './helpers';
-
-const SDK_404 = '/plugin-ui-sdk/display.js';
+import { collectFailures, deployFromHub } from './helpers';
 
 test.use({ locale: 'zh-CN' });
-
-function collectFailures(page: Page): string[] {
-  const failures: string[] = [];
-  page.on('pageerror', (error) => {
-    failures.push(`pageerror: ${error.message}`);
-  });
-  page.on('console', (message) => {
-    const text = message.text();
-    if (
-      (message.type() === 'error' && !message.location().url.includes(SDK_404)) ||
-      text.includes('ShaderCompileError')
-    ) {
-      failures.push(`console.${message.type()}: ${text}`);
-    }
-  });
-  page.on('requestfailed', (request) => {
-    if (!request.url().includes(SDK_404)) {
-      failures.push(`requestfailed: ${request.url()}`);
-    }
-  });
-  page.on('response', (response) => {
-    if (response.status() >= 400 && !response.url().includes(SDK_404)) {
-      failures.push(`http ${response.status()}: ${response.url()}`);
-    }
-  });
-  return failures;
-}
 
 async function saveShot(page: Page, testInfo: TestInfo, fileName: string): Promise<void> {
   const png = await page.screenshot({ animations: 'allow' });

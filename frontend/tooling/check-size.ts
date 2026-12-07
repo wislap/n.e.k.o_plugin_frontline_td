@@ -1,11 +1,11 @@
 // Bundle-size guard for the static output (tooling/check-size.ts):
 // - hard fail over 32 MiB total,
-// - warning over 4 MiB.
+// - warning over 6 MiB.
 //
 // Why Not fail below 32 MiB or move into ratchet.ts:
 // - FAIL_BYTES = 32 MiB mirrors the N.E.K.O Plugin Market archive hard limit
-//   (ADR 0023); WARN_BYTES = 4 MiB (~2x the procedural build) warns early on
-//   unintended asset/dependency bloat.
+//   (ADR 0023); WARN_BYTES = 6 MiB (ADR 0082) leaves headroom for the
+//   WebGPU/TSL + GLB/VRM bundle while still warning early on unintended bloat.
 // - ratchet.ts tracks discrete source anti-pattern counts ratcheting monotonically
 //   down to 0; bundle byte size grows legitimately with features and locales.
 import { readdirSync, statSync } from 'node:fs';
@@ -13,7 +13,7 @@ import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const MIB = 1024 * 1024;
-export const WARN_BYTES = 4 * MIB;
+export const WARN_BYTES = 6 * MIB;
 export const FAIL_BYTES = 32 * MIB;
 
 function totalBytes(dir: string): number {

@@ -24,6 +24,10 @@ function dirWithBytes(bytes: number): string {
 }
 
 describe('check-size', () => {
+  it('uses a 6 MiB warning threshold aligned with ADR 0082', () => {
+    expect(WARN_BYTES).toBe(6 * 1024 * 1024);
+  });
+
   it('passes silently under the warn threshold', () => {
     expect(main(dirWithBytes(1024))).toBe(0);
   });

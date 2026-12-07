@@ -1,7 +1,6 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { deployFromHub } from './helpers';
+import { collectFailures, deployFromHub } from './helpers';
 
-const SDK_404 = '/plugin-ui-sdk/display.js';
 const TRANSITION_SETTLE_MS = 550;
 const TRANSITION_SAMPLE_WINDOW_MS = 450;
 const TRANSITION_SAMPLE_COUNT = 4;
@@ -14,33 +13,6 @@ interface FrameMetrics {
   meanLuminance: number;
   topBandLuminance: number;
   distinctColors: number;
-}
-
-function collectFailures(page: Page): string[] {
-  const failures: string[] = [];
-  page.on('pageerror', (error) => {
-    failures.push(`pageerror: ${error.message}`);
-  });
-  page.on('console', (message) => {
-    const text = message.text();
-    if (
-      (message.type() === 'error' && !message.location().url.includes(SDK_404)) ||
-      text.includes('ShaderCompileError')
-    ) {
-      failures.push(`console.${message.type()}: ${text}`);
-    }
-  });
-  page.on('requestfailed', (request) => {
-    if (!request.url().includes(SDK_404)) {
-      failures.push(`requestfailed: ${request.url()}`);
-    }
-  });
-  page.on('response', (response) => {
-    if (response.status() >= 400 && !response.url().includes(SDK_404)) {
-      failures.push(`http ${response.status()}: ${response.url()}`);
-    }
-  });
-  return failures;
 }
 
 async function bootAndWaitForScene(page: Page): Promise<Locator> {

@@ -1,22 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
-import { deployFromHub } from './helpers';
-
-const SDK_404 = '/plugin-ui-sdk/display.js';
+import { collectFailures, deployFromHub } from './helpers';
 
 test.use({ locale: 'zh-CN' });
-
-function collectFailures(page: Page): string[] {
-  const failures: string[] = [];
-  page.on('pageerror', (error) => {
-    failures.push(`pageerror: ${error.message}`);
-  });
-  page.on('console', (message) => {
-    if (message.type() === 'error' && !message.location().url.includes(SDK_404)) {
-      failures.push(`console.error: ${message.text()}`);
-    }
-  });
-  return failures;
-}
 
 async function bootAndWaitForTick(page: Page): Promise<void> {
   await page.goto('/');

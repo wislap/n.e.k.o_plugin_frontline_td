@@ -94,6 +94,18 @@ describe('measure', () => {
     expect(longFileWarnings(root)).toEqual([]);
   });
 
+  it('counts *.module.css over 800 lines into longFiles and warns in the (600, 800] band', () => {
+    const cssLines = (n: number): string => new Array(n).fill('.x { opacity: 1; }').join('\n');
+    writeFileSync(path.join(root, 'src', 'red.module.css'), cssLines(801));
+    writeFileSync(path.join(root, 'src', 'yellow.module.css'), cssLines(650));
+    writeFileSync(path.join(root, 'src', 'ok.module.css'), cssLines(600));
+    writeFileSync(path.join(root, 'src', 'global.css'), cssLines(900));
+    const metrics = measure(root);
+    expect(metrics.longFiles).toBe(1);
+    expect(metrics.asAny).toBe(0);
+    expect(longFileWarnings(root)).toEqual([`${path.join('src', 'yellow.module.css')}: 650 lines`]);
+  });
+
   it('scans eval and e2e helpers for all metrics including longFiles', () => {
     mkdirSync(path.join(root, 'eval'), { recursive: true });
     mkdirSync(path.join(root, 'e2e'), { recursive: true });

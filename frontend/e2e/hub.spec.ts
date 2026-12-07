@@ -4,35 +4,10 @@
 // - MailDrawer unread badge & mark read
 // - Standalone Hub Settings (Back / Esc straight to Hub without Pause underneath)
 // - DirectiveOfferModal Tab focus trap & Esc non-dismissibility
-import { expect, test, type Page } from '@playwright/test';
-import { enterHubFromTitle } from './helpers';
-
-const SDK_404 = '/plugin-ui-sdk/display.js';
+import { expect, test } from '@playwright/test';
+import { collectFailures, enterHubFromTitle, MAIN_STAGE_CANVAS_SELECTOR } from './helpers';
 
 test.use({ locale: 'zh-CN' });
-
-function collectFailures(page: Page): string[] {
-  const failures: string[] = [];
-  page.on('pageerror', (error) => {
-    failures.push(`pageerror: ${error.message}`);
-  });
-  page.on('console', (message) => {
-    if (message.type() === 'error' && !message.location().url.includes(SDK_404)) {
-      failures.push(`console.error: ${message.text()}`);
-    }
-  });
-  page.on('requestfailed', (request) => {
-    if (!request.url().includes(SDK_404)) {
-      failures.push(`requestfailed: ${request.url()}`);
-    }
-  });
-  page.on('response', (response) => {
-    if (response.status() >= 400 && !response.url().includes(SDK_404)) {
-      failures.push(`http ${response.status()}: ${response.url()}`);
-    }
-  });
-  return failures;
-}
 
 test('800x600 Title fits cleanly and Hub keeps deploy button visible above the fold and TopBar unclipped with 40-char save name', async ({
   page,
@@ -596,8 +571,12 @@ test('WardrobeModal switches built-in avatar preference and persists across relo
   await page.getByTestId('hub-wardrobe-btn').click();
   const wardrobe = page.getByTestId('hub-wardrobe-modal');
   await expect(wardrobe).toBeVisible();
-  await wardrobe.getByTestId('wardrobe-builtin-sister').click();
   await expect(wardrobe.getByTestId('wardrobe-builtin-sister')).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
+  await wardrobe.getByTestId('wardrobe-builtin-sensei').click();
+  await expect(wardrobe.getByTestId('wardrobe-builtin-sensei')).toHaveAttribute(
     'aria-pressed',
     'true',
   );
@@ -607,7 +586,7 @@ test('WardrobeModal switches built-in avatar preference and persists across relo
   await page.reload();
   await enterHubFromTitle(page);
   await page.getByTestId('hub-wardrobe-btn').click();
-  await expect(page.getByTestId('wardrobe-builtin-sister')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByTestId('wardrobe-builtin-sensei')).toHaveAttribute('aria-pressed', 'true');
 
   expect(failures).toEqual([]);
 });
@@ -795,8 +774,13 @@ test('Level-2 Hub suppresses native contextmenu outside inputs without sticking 
   await page.goto('/');
   await enterHubFromTitle(page);
 
-  const ctxResult = await page.evaluate(() => {
-    const canvas = document.querySelector('canvas');
+  const interactPrompt = page.getByTestId('hub-interact-prompt');
+  await expect(interactPrompt).toBeVisible();
+  // Wait for the 750ms title-to-hub camera transition so Hub free-roam WASD is live.
+  await page.waitForTimeout(850);
+
+  const ctxResult = await page.evaluate((canvasSelector) => {
+    const canvas = document.querySelector(canvasSelector);
     const stationBtn = document.querySelector('[data-testid="hub-wartable-btn"]');
     const dispatchCtx = (el: Element | null) => {
       if (el === null) return false;
@@ -814,17 +798,34 @@ test('Level-2 Hub suppresses native contextmenu outside inputs without sticking 
       canvasPrevented: dispatchCtx(canvas),
       hudPrevented: dispatchCtx(stationBtn),
     };
-  });
+  }, MAIN_STAGE_CANVAS_SELECTOR);
   expect(ctxResult.canvasPrevented).toBe(true);
   expect(ctxResult.hudPrevented).toBe(true);
 
-  // Hold W + right-drag camera + release W cleanly with zero console/page errors.
-  await page.keyboard.down('KeyW');
+  // 1) Brief KeyS + right-drag camera + clean KeyS release must not stick KeyS:
+  //    a stuck KeyS (4.8 m/s backward) would walk out of the 2.15m War Table radius within 1s.
+  await page.keyboard.down('KeyS');
   await page.mouse.move(400, 300);
   await page.mouse.down({ button: 'right' });
   await page.mouse.move(460, 310, { steps: 3 });
   await page.mouse.up({ button: 'right' });
-  await page.keyboard.up('KeyW');
+  await page.keyboard.up('KeyS');
+  await page.waitForTimeout(1_000);
+  await expect(interactPrompt).toBeVisible();
+
+  // 2) Window blur while holding KeyS must clear held keys instead of sticking locomotion.
+  await page.keyboard.down('KeyS');
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event('blur'));
+  });
+  await page.waitForTimeout(1_000);
+  await expect(interactPrompt).toBeVisible();
+  await page.keyboard.up('KeyS');
+
+  // 3) Non-vacuous check: actually holding KeyS walks the avatar out of War Table interact radius.
+  await page.keyboard.down('KeyS');
+  await expect(interactPrompt).toHaveCount(0, { timeout: 5_000 });
+  await page.keyboard.up('KeyS');
 
   // Text inputs inside SaveManagerModal must still allow native right-click context menus.
   await page.getByTestId('hub-save-btn').click();

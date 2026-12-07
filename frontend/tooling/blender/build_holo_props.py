@@ -23,6 +23,7 @@ import math
 import os
 import sys
 import time
+
 import bmesh
 import bpy
 from mathutils import Euler, Matrix, Vector
@@ -387,10 +388,12 @@ def build_drop_pod():
 
 def build_assault_craft():
     bm = bmesh.new()
-    # Forward-swept twin-wing tactical hover gunship centered around origin, facing +Y in Blender (-> +Z in Three.js)
+    # Build centered around origin facing +Y first, then rotate 180 deg around Z
+    # so the sculpted mesh faces -Y in Blender, which glTF export_yup=True maps to
+    # +Z forward in Three.js (matching War Table flight tangent orientation).
     # Elongated faceted fuselage spine
     add_box(bm, 0.24, 1.05, 0.16, pos=(0.0, 0.02, 0.0))
-    # Tapered needle nose prow (+Y forward)
+    # Tapered needle nose prow (+Y prior to Z-180 flip -> +Z in glTF)
     nose_bm = bmesh.new()
     add_cylinder(nose_bm, 0.14, 0.0, 0.0, 0.48, segs=4, rot_z=math.pi / 4)
     bmesh.ops.transform(
@@ -410,6 +413,12 @@ def build_assault_craft():
     for side in (-1.0, 1.0):
         add_box(bm, 0.72, 0.24, 0.05, pos=(side * 0.42, 0.04, 0.0), rot=(0.0, side * 0.08, side * -0.42))
         add_box(bm, 0.16, 0.52, 0.14, pos=(side * 0.24, -0.34, 0.03))
+    # Flip +Y -> -Y so export_yup=True outputs nose-forward along +Z in Three.js.
+    bmesh.ops.transform(
+        bm,
+        matrix=Euler((0.0, 0.0, math.pi), "XYZ").to_matrix().to_4x4(),
+        verts=bm.verts,
+    )
     return new_bm_object("Holo_AssaultCraft", bm, flat_shaded=True)
 
 

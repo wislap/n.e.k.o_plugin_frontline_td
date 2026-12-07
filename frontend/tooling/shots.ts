@@ -12,7 +12,8 @@
  */
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
 import { chromium, type Browser, type Page } from '@playwright/test';
 import { chromiumGlArgs } from './browser-gl.ts';
 
@@ -23,14 +24,72 @@ const BASE_URL = `http://127.0.0.1:${PREVIEW_PORT}`;
 const WIDTH = 1920;
 const HEIGHT = 1080;
 const READY_TIMEOUT_MS = 120_000;
-// Wait for a fixed number of rendered frames after the snapshot pin:
-// the frame count both converges temporal effects (TRAA / GTAO accumulation)
-// and makes the captured state identical between runs regardless of
-// host speed or renderer (SwiftShader vs GPU).
+const SDK_404 = '/plugin-ui-sdk/display.js';
+const FATAL_CONSOLE_RE = /GPUValidationError|ShaderCompileError|Uncaptured WebGPU error/i;
+// Wait for a fixed number of rendered frames AFTER the first battle snapshot
+// is pinned: this guarantees async WebGPU/WebGL2 pipeline compilation,
+// render-target initialization, and first-frame GPU uploads settle
+// deterministically regardless of host speed or cold-start frame count.
 const SETTLE_FRAMES = 60;
 
 // Keep in sync with src/client/capture-mode.ts PRESETS.
 const PRESETS = ['open', 'near', 'far', 'build', 'tactical'] as const;
+
+export function computeSettleTargetFrames(
+  baseFrames: number,
+  settleFrames: number = SETTLE_FRAMES,
+): number {
+  const safeBase = Number.isFinite(baseFrames) ? Math.max(0, Math.floor(baseFrames)) : 0;
+  return safeBase + settleFrames;
+}
+
+export function classifyShotConsoleFailure(type: string, text: string, url: string): string | null {
+  if (FATAL_CONSOLE_RE.test(text)) {
+    return `console.${type}: ${text}`;
+  }
+  if (type === 'error' && !url.includes(SDK_404)) {
+    return `console.error: ${text}`;
+  }
+  return null;
+}
+
+export function validateLabel(label: string): string {
+  const trimmed = label.trim();
+  if (trimmed === '' || trimmed.startsWith('-')) {
+    throw new Error(`invalid shot label '${label}'`);
+  }
+  return trimmed;
+}
+
+export function killProcessTree(
+  proc: Pick<ChildProcess, 'pid' | 'kill'> | null,
+  platform: NodeJS.Platform = process.platform,
+  runSync: typeof spawnSync = spawnSync,
+): void {
+  if (proc === null) {
+    return;
+  }
+  if (proc.pid !== undefined) {
+    if (platform === 'win32') {
+      // `shell: true` on Windows spawns cmd.exe -> npx -> node (vite preview);
+      // proc.kill() alone only terminates cmd.exe and leaves vite orphaned.
+      const res = runSync('taskkill', ['/PID', String(proc.pid), '/T', '/F'], {
+        stdio: 'ignore',
+      });
+      if (res.error === undefined) {
+        return;
+      }
+    } else {
+      try {
+        process.kill(-proc.pid, 'SIGTERM');
+        return;
+      } catch {
+        // Process group may already have exited; fall back to direct kill.
+      }
+    }
+  }
+  proc.kill();
+}
 
 async function isServerUp(): Promise<boolean> {
   try {
@@ -45,7 +104,12 @@ function startPreview(): ChildProcess {
   const proc = spawn(
     'npx',
     ['vite', 'preview', '--host', '127.0.0.1', '--port', String(PREVIEW_PORT), '--strictPort'],
-    { cwd: FRONTEND_ROOT, stdio: 'ignore', shell: true },
+    {
+      cwd: FRONTEND_ROOT,
+      stdio: 'ignore',
+      shell: true,
+      detached: process.platform !== 'win32',
+    },
   );
   return proc;
 }
@@ -64,7 +128,7 @@ async function ensurePreview(): Promise<ChildProcess | null> {
     }
     await new Promise((r) => setTimeout(r, 250));
   }
-  proc.kill();
+  killProcessTree(proc);
   throw new Error(`preview server at ${BASE_URL} did not start`);
 }
 
@@ -75,12 +139,17 @@ async function waitForCaptureReady(page: Page): Promise<number> {
     undefined,
     { timeout: READY_TIMEOUT_MS },
   );
-  const tick = await page.evaluate(
-    () => (globalThis as unknown as { __ftdCaptureTick?: number }).__ftdCaptureTick ?? -1,
-  );
+  const { tick, baseFrames } = await page.evaluate(() => {
+    const w = globalThis as unknown as { __ftdCaptureTick?: number; __ftdFrames?: number };
+    return {
+      tick: w.__ftdCaptureTick ?? -1,
+      baseFrames: w.__ftdFrames ?? 0,
+    };
+  });
+  const targetFrames = computeSettleTargetFrames(baseFrames, SETTLE_FRAMES);
   await page.waitForFunction(
     (n) => ((globalThis as unknown as { __ftdFrames?: number }).__ftdFrames ?? 0) >= n,
-    SETTLE_FRAMES,
+    targetFrames,
     { timeout: READY_TIMEOUT_MS },
   );
   return tick;
@@ -88,10 +157,30 @@ async function waitForCaptureReady(page: Page): Promise<number> {
 
 async function capturePreset(browser: Browser, preset: string, outDir: string): Promise<number> {
   const page = await browser.newPage({ viewport: { width: WIDTH, height: HEIGHT } });
+  const failures: string[] = [];
+  page.on('pageerror', (error) => {
+    failures.push(`pageerror: ${error.message}`);
+  });
+  page.on('console', (message) => {
+    const failure = classifyShotConsoleFailure(
+      message.type(),
+      message.text(),
+      message.location().url,
+    );
+    if (failure !== null) {
+      failures.push(failure);
+    }
+  });
   try {
     await page.goto(`${BASE_URL}/?capture=${preset}`);
     const tick = await waitForCaptureReady(page);
+    if (failures.length > 0) {
+      throw new Error(`preset '${preset}' hit runtime errors:\n  - ${failures.join('\n  - ')}`);
+    }
     await page.screenshot({ path: path.join(outDir, `${preset}.png`) });
+    if (failures.length > 0) {
+      throw new Error(`preset '${preset}' hit runtime errors:\n  - ${failures.join('\n  - ')}`);
+    }
     console.log(`${preset}: captured (pinned tick ${tick})`);
     return tick;
   } finally {
@@ -105,32 +194,69 @@ interface BrowserGl {
   getExtension(name: string): { UNMASKED_RENDERER_WEBGL: number } | null;
   getParameter(param: number): unknown;
 }
+interface BrowserGpuAdapterInfo {
+  readonly vendor?: string;
+  readonly architecture?: string;
+  readonly device?: string;
+  readonly description?: string;
+}
+interface BrowserGpu {
+  requestAdapter(): Promise<{ info?: BrowserGpuAdapterInfo } | null>;
+}
 interface GlBrowserGlobal {
   document: { createElement(tag: string): { getContext(kind: string): BrowserGl | null } };
+  navigator?: { gpu?: BrowserGpu };
+}
+
+interface RendererProvenance {
+  readonly webgpu: string;
+  readonly webgl2: string;
 }
 
 // Record which renderer produced the shots: GPU baselines cannot be
-// diffed against SwiftShader captures (different rasterizer).
-async function logRenderer(browser: Browser): Promise<void> {
+// diffed against SwiftShader or cross-backend (WebGPU vs WebGL2) captures.
+async function probeRendererInfo(browser: Browser): Promise<RendererProvenance> {
   const page = await browser.newPage();
   try {
-    const renderer = await page.evaluate(() => {
+    const info = await page.evaluate(async (): Promise<RendererProvenance> => {
       const w = globalThis as unknown as GlBrowserGlobal;
-      const gl = w.document.createElement('canvas').getContext('webgl2');
-      if (gl === null) {
-        return 'no webgl2';
+      let webgpu = 'unavailable';
+      const gpu = w.navigator?.gpu;
+      if (gpu !== undefined) {
+        try {
+          const adapter = await gpu.requestAdapter();
+          if (adapter === null) {
+            webgpu = 'no adapter';
+          } else {
+            const parts = [
+              adapter.info?.description,
+              adapter.info?.device,
+              adapter.info?.vendor,
+              adapter.info?.architecture,
+            ].filter((part): part is string => part !== undefined && part.trim() !== '');
+            webgpu = parts.length > 0 ? parts.join(' / ') : 'available';
+          }
+        } catch {
+          webgpu = 'requestAdapter failed';
+        }
       }
-      const ext = gl.getExtension('WEBGL_debug_renderer_info');
-      const param = ext?.UNMASKED_RENDERER_WEBGL ?? gl.RENDERER;
-      return String(gl.getParameter(param));
+      const gl = w.document.createElement('canvas').getContext('webgl2');
+      let webgl2 = 'no webgl2';
+      if (gl !== null) {
+        const ext = gl.getExtension('WEBGL_debug_renderer_info');
+        const param = ext?.UNMASKED_RENDERER_WEBGL ?? gl.RENDERER;
+        webgl2 = String(gl.getParameter(param));
+      }
+      return { webgpu, webgl2 };
     });
-    console.log(`renderer: ${renderer}`);
+    console.log(`renderer: webgpu=${info.webgpu} | webgl2=${info.webgl2}`);
+    return info;
   } finally {
     await page.close();
   }
 }
 
-function parsePresetFilter(args: string[]): string[] {
+export function parsePresetFilter(args: string[]): string[] {
   const idx = args.indexOf('--preset');
   if (idx === -1) {
     return [...PRESETS];
@@ -149,29 +275,34 @@ function parsePresetFilter(args: string[]): string[] {
 }
 
 async function capture(label: string, presets: string[]): Promise<void> {
-  const outDir = path.join(SHOTS_ROOT, label);
+  const safeLabel = validateLabel(label);
+  const outDir = path.join(SHOTS_ROOT, safeLabel);
   mkdirSync(outDir, { recursive: true });
   const spawned = await ensurePreview();
-  const meta: Record<string, number> = {};
+  const ticksByPreset: Record<string, number> = {};
+  let renderer: RendererProvenance;
   try {
     const browser = await chromium.launch({ args: chromiumGlArgs() });
     try {
-      await logRenderer(browser);
+      renderer = await probeRendererInfo(browser);
       const ticks = await Promise.all(
         presets.map((preset) =>
           capturePreset(browser, preset, outDir).then((t) => [preset, t] as const),
         ),
       );
       for (const [preset, tick] of ticks) {
-        meta[preset] = tick;
+        ticksByPreset[preset] = tick;
       }
     } finally {
       await browser.close();
     }
   } finally {
-    spawned?.kill();
+    killProcessTree(spawned);
   }
-  writeFileSync(path.join(outDir, 'meta.json'), JSON.stringify(meta, null, 2) + '\n');
+  writeFileSync(
+    path.join(outDir, 'meta.json'),
+    JSON.stringify({ renderer, ticks: ticksByPreset }, null, 2) + '\n',
+  );
   console.log(`shots: wrote ${presets.length} presets to ${outDir}`);
 }
 
@@ -301,11 +432,50 @@ async function diffPair(page: Page, fileA: string, fileB: string): Promise<DiffR
   );
 }
 
+function readRendererProvenance(dir: string): RendererProvenance | null {
+  const metaPath = path.join(dir, 'meta.json');
+  if (!existsSync(metaPath)) {
+    return null;
+  }
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(metaPath, 'utf8'));
+    if (typeof parsed !== 'object' || parsed === null || !('renderer' in parsed)) {
+      return null;
+    }
+    const r = (parsed as { renderer?: unknown }).renderer;
+    if (
+      typeof r === 'object' &&
+      r !== null &&
+      typeof (r as { webgpu?: unknown }).webgpu === 'string' &&
+      typeof (r as { webgl2?: unknown }).webgl2 === 'string'
+    ) {
+      return {
+        webgpu: (r as { webgpu: string }).webgpu,
+        webgl2: (r as { webgl2: string }).webgl2,
+      };
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 async function diff(labelA: string, labelB: string): Promise<void> {
   const dirA = path.join(SHOTS_ROOT, labelA);
   const dirB = path.join(SHOTS_ROOT, labelB);
   if (!existsSync(dirA) || !existsSync(dirB)) {
     throw new Error(`missing label dir under ${SHOTS_ROOT}: ${labelA} or ${labelB}`);
+  }
+  const provA = readRendererProvenance(dirA);
+  const provB = readRendererProvenance(dirB);
+  if (
+    provA !== null &&
+    provB !== null &&
+    (provA.webgpu !== provB.webgpu || provA.webgl2 !== provB.webgl2)
+  ) {
+    console.warn(
+      `shots:diff WARNING — renderer mismatch: '${labelA}' (webgpu=${provA.webgpu}, webgl2=${provA.webgl2}) vs '${labelB}' (webgpu=${provB.webgpu}, webgl2=${provB.webgl2})`,
+    );
   }
   const outDir = path.join(SHOTS_ROOT, `diff-${labelA}-vs-${labelB}`);
   mkdirSync(outDir, { recursive: true });
@@ -343,12 +513,14 @@ async function diff(labelA: string, labelB: string): Promise<void> {
   console.log(`shots:diff OK — ${labelA} vs ${labelB} identical`);
 }
 
-const [command, ...args] = process.argv.slice(2);
-if (command === 'capture' && args.length >= 1) {
-  await capture(args[0] ?? '', parsePresetFilter(args.slice(1)));
-} else if (command === 'diff' && args.length === 2) {
-  await diff(args[0] ?? '', args[1] ?? '');
-} else {
-  console.error('usage: shots.ts capture <label> [--preset a,b] | shots.ts diff <a> <b>');
-  process.exit(2);
+if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const [command, ...args] = process.argv.slice(2);
+  if (command === 'capture' && args.length >= 1) {
+    await capture(args[0] ?? '', parsePresetFilter(args.slice(1)));
+  } else if (command === 'diff' && args.length === 2) {
+    await diff(args[0] ?? '', args[1] ?? '');
+  } else {
+    console.error('usage: shots.ts capture <label> [--preset a,b] | shots.ts diff <a> <b>');
+    process.exit(2);
+  }
 }

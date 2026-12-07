@@ -417,6 +417,7 @@ const REQUIRED_SURFACE_FILES = [
   'src/testing/index.ts',
   'src/ui/kit/index.ts',
   'src/ui/hub/index.ts',
+  'src/ui/loading/index.ts',
   'src/ui/hud-panels.ts',
   'src/ui/inspector/index.ts',
   'src/ui/minimap/index.tsx',
@@ -426,6 +427,8 @@ const REQUIRED_SURFACE_FILES = [
   'src/client/canvas-input.ts',
   'src/host/storage.ts',
   'src/host/display.ts',
+  'src/host/hub-assets.ts',
+  'src/host/vrm-storage.ts',
 ];
 
 function subdirs(dir: string): string[] {

@@ -6,32 +6,7 @@
 // The NEKO display SDK script (/plugin-ui-sdk/display.js) is expected
 // to 404 outside the plugin host — it is the only tolerated failure.
 import { expect, test, type Page } from '@playwright/test';
-import { deployFromHub, enterHubFromTitle } from './helpers';
-
-const SDK_404 = '/plugin-ui-sdk/display.js';
-
-function collectFailures(page: Page): string[] {
-  const failures: string[] = [];
-  page.on('pageerror', (error) => {
-    failures.push(`pageerror: ${error.message}`);
-  });
-  page.on('console', (message) => {
-    if (message.type() === 'error' && !message.location().url.includes(SDK_404)) {
-      failures.push(`console.error: ${message.text()}`);
-    }
-  });
-  page.on('requestfailed', (request) => {
-    if (!request.url().includes(SDK_404)) {
-      failures.push(`requestfailed: ${request.url()}`);
-    }
-  });
-  page.on('response', (response) => {
-    if (response.status() >= 400 && !response.url().includes(SDK_404)) {
-      failures.push(`http ${response.status()}: ${response.url()}`);
-    }
-  });
-  return failures;
-}
+import { collectFailures, deployFromHub, enterHubFromTitle } from './helpers';
 
 async function assertTicksAndPause(page: Page): Promise<void> {
   const tickEl = page.locator('[data-sim-tick]');

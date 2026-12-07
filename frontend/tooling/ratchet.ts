@@ -16,15 +16,23 @@ import { pathToFileURL } from 'node:url';
 const FRONTEND_ROOT = path.resolve(import.meta.dirname, '..');
 const BASELINE_PATH = path.join(FRONTEND_ROOT, 'ratchet.json');
 const SCANNED_DIRS = ['src', 'tooling', 'eval', 'e2e'];
-// File-length policy (replaces ADR 0017's flat 400-line limit): files
-// over LONG_FILE_RED_LINES count into the ratcheted `longFiles` metric;
-// files in the yellow band are only printed as warnings. Unit/E2E tests
-// (*.test.ts(x), *.spec.ts(x)) and kernel testing scaffolding are exempt
-// from line-count limits ONLY (never from asAny/tsIgnore/eslintDisable).
+// File-length policy (replaces ADR 0017's flat 400-line limit): non-exempt
+// *.ts(x) and *.module.css files over LONG_FILE_RED_LINES count into the
+// ratcheted `longFiles` metric; files in the yellow band are only printed as
+// warnings. Unit/E2E tests (*.test.ts(x), *.spec.ts(x)) and kernel testing
+// scaffolding are exempt from line-count limits ONLY (never from
+// asAny/tsIgnore/eslintDisable).
 const LONG_FILE_RED_LINES = 800;
 const LONG_FILE_YELLOW_LINES = 600;
 const LONG_FILE_EXEMPT = /\.(?:test|spec)\.tsx?$|test-world\.ts$/;
 const LONG_FILE_EXEMPT_DIR = `${path.sep}src${path.sep}kernel${path.sep}testing${path.sep}`;
+const TS_SOURCE_EXT = /\.(ts|tsx)$/;
+const CSS_MODULE_EXT = /\.module\.css$/;
+
+interface ScannedFile {
+  readonly file: string;
+  readonly kind: 'ts' | 'css';
+}
 
 function isLongFileExempt(file: string): boolean {
   return LONG_FILE_EXEMPT.test(file) || file.includes(LONG_FILE_EXEMPT_DIR);
@@ -48,16 +56,18 @@ const METRIC_NAMES = Object.keys({
   viMockReact: 0,
 } satisfies Metrics) as (keyof Metrics)[];
 
-function* sourceFiles(root: string): Generator<string> {
+function* scannedFiles(root: string): Generator<ScannedFile> {
   for (const entry of readdirSync(root, { withFileTypes: true })) {
     const full = path.join(root, entry.name);
     if (entry.isDirectory()) {
       if (entry.name === 'fixtures' || entry.name === 'node_modules') {
         continue;
       }
-      yield* sourceFiles(full);
-    } else if (/\.(ts|tsx)$/.test(entry.name)) {
-      yield full;
+      yield* scannedFiles(full);
+    } else if (TS_SOURCE_EXT.test(entry.name)) {
+      yield { file: full, kind: 'ts' };
+    } else if (CSS_MODULE_EXT.test(entry.name)) {
+      yield { file: full, kind: 'css' };
     }
   }
 }
@@ -93,13 +103,15 @@ export function measure(frontendRoot: string = FRONTEND_ROOT): Metrics {
     if (!existsSync(dirPath)) {
       continue;
     }
-    for (const file of sourceFiles(dirPath)) {
+    for (const { file, kind } of scannedFiles(dirPath)) {
       const text = readFileSync(file, 'utf8');
-      metrics.asAny += countInText(text, PATTERNS.asAny);
-      metrics.tsIgnore += countInText(text, PATTERNS.tsIgnore);
-      metrics.tsExpectError += countInText(text, PATTERNS.tsExpectError);
-      metrics.eslintDisable += countInText(text, PATTERNS.eslintDisable);
-      metrics.viMockReact += countInText(text, PATTERNS.viMockReact);
+      if (kind === 'ts') {
+        metrics.asAny += countInText(text, PATTERNS.asAny);
+        metrics.tsIgnore += countInText(text, PATTERNS.tsIgnore);
+        metrics.tsExpectError += countInText(text, PATTERNS.tsExpectError);
+        metrics.eslintDisable += countInText(text, PATTERNS.eslintDisable);
+        metrics.viMockReact += countInText(text, PATTERNS.viMockReact);
+      }
       if (!isLongFileExempt(file) && splitLines(text).length > LONG_FILE_RED_LINES) {
         metrics.longFiles += 1;
       }
@@ -117,7 +129,7 @@ export function longFileWarnings(frontendRoot: string = FRONTEND_ROOT): string[]
     if (!existsSync(dirPath)) {
       continue;
     }
-    for (const file of sourceFiles(dirPath)) {
+    for (const { file } of scannedFiles(dirPath)) {
       if (isLongFileExempt(file)) {
         continue;
       }

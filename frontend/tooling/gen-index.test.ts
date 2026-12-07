@@ -427,9 +427,12 @@ describe('exportSurfaceFiles', () => {
     expect(files).toContain('src/content/meta.ts');
     expect(files).toContain('src/meta/index.ts');
     expect(files).toContain('src/ui/hub/index.ts');
+    expect(files).toContain('src/ui/loading/index.ts');
     expect(files).toContain('src/render/theme/index.ts');
     expect(files).toContain('src/host/storage.ts');
     expect(files).toContain('src/host/display.ts');
+    expect(files).toContain('src/host/hub-assets.ts');
+    expect(files).toContain('src/host/vrm-storage.ts');
     expect(files).toContain('src/features/logistics/content.ts');
     expect(files).toContain('src/modes/assault/index.ts');
     expect(files).toContain('src/modes/assault/protocol.ts');
