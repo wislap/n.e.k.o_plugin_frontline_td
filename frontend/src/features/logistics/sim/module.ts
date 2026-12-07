@@ -299,6 +299,7 @@ export function createLogisticsModule(
     }
 
     syncServiceLayer(ctx: SystemContext): void {
+      this.ensureHydrated(ctx);
       for (const f of ctx.factions()) {
         const slot = this.slotOf(f);
         const ids = collectNodeIds(ctx, f);

@@ -6,9 +6,9 @@ import {
   DEFAULT_GRAPHICS,
   patchGraphicsPreference,
   setLanguagePreference,
+  usePersistedGraphicsPreferences,
   type SupportedLanguage,
 } from '../../client/preferences';
-import { useUiStore } from '../../client/ui-store';
 import {
   displayState,
   exitDisplayMode,
@@ -23,7 +23,7 @@ import styles from './MenuControls.module.css';
 
 export function GeneralSection() {
   const { t, i18n } = useTranslation();
-  const info2d = useUiStore((s) => s.info2d);
+  const { info2d } = usePersistedGraphicsPreferences();
   const [display, setDisplay] = useState<DisplayState>(() => displayState());
 
   useEffect(() => {

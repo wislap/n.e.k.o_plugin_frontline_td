@@ -169,6 +169,18 @@ export function setRenderPipeline(
   }
 }
 
+export function clearRenderPipelineIfMatch(
+  handle: StagePipelineHandle,
+  rendererKey?: object | null,
+): void {
+  const slot = resolveStageSlot(rendererKey);
+  if (slot.pipeline === handle) {
+    slot.pipeline = null;
+    slot.lastSyncedPipeline = null;
+    slot.lastSyncedPipelineCamera = null;
+  }
+}
+
 export function getPrewarmPassNodes(rendererKey?: object | null): readonly PassNode[] {
   const handle = resolveStageSlot(rendererKey).pipeline;
   if (handle === null) return [];

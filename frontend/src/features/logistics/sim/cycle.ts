@@ -280,7 +280,7 @@ function allocateOutbound(
     finalizeDemandUnmet(ctx, store, state, d, failure);
   }
 
-  // Non-lifeline classes (construction, production, reserve) keep FIFO order.
+  // Non-lifeline classes (construction, production, reserve, surplus) keep FIFO order.
   rankDemands(rest, state.priorities);
   for (const d of rest) {
     const attaches = attachesFor(d.id);

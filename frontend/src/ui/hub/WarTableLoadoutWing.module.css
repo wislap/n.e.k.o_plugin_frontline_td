@@ -245,6 +245,11 @@
 
 @media (max-width: 900px), (max-height: 680px) {
   .rightWing {
+    top: 46px;
     right: 10px;
+    width: 196px;
+    max-height: calc(100vh - 108px);
+    padding: 8px 9px;
+    gap: 7px;
   }
 }

@@ -35,8 +35,8 @@ import { cameraTransitionState } from '../camera-transition';
 import {
   FRAME_PRIORITY,
   activeSceneCameraRef,
+  clearRenderPipelineIfMatch,
   getSceneCameras,
-  renderPipelineRef,
   resyncActiveSceneCamera,
   setRenderPipeline,
   type SceneCameras,
@@ -260,9 +260,7 @@ function PostEffectsPipeline({
     setRenderPipeline(bundle.handle, renderer);
     resyncActiveSceneCamera(renderer);
     return () => {
-      if (renderPipelineRef.current === bundle.handle) {
-        setRenderPipeline(null, renderer);
-      }
+      clearRenderPipelineIfMatch(bundle.handle, renderer);
       if (bundleRef.current === bundle) {
         bundleRef.current = null;
       }

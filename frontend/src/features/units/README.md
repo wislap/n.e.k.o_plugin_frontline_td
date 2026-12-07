@@ -20,7 +20,7 @@
   归 movement。本模块不拥有 `StatDef`。
 
 ## 不变量
-- 开局与运行期 `units.spawn` 按净空档螺旋找足迹：标准档占单格、重型档校验四格均通行且未占用；运行期同 tick 在 `capture_fog` 发出 `UnitsSpawned`，实体经 `flushStructural` 于下一 tick 查询可见。
+- 开局与运行期 `units.spawn` 按统一单档净空螺旋找可通行未占单格（空地按 `separationLayer` 隔离），同 tick 在 `capture_fog` 发出 `UnitsSpawned`，实体经 `flushStructural` 于下一 tick 查询可见。
 - 密集通道按实体 id 升序输出、数组等长；接受注入的 `VisibilityQuery`（己方恒见，他阵营按所在格可见，ADR 0039）。
 - `onStart` 放不下全部请求数量视为配置错误直接抛错；运行期无可通行空格则跳过该次产出，不重试。
 

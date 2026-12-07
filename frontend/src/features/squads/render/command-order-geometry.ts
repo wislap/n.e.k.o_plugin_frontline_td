@@ -343,7 +343,15 @@ function collectLooseOrderSubjects(opts: {
   }
 
   const claimedLooseGroupKeys = new Set<string>();
-  for (const group of looseGroups.values()) {
+  // Reconcile committed (non-preview) loose groups before preview-augmented
+  // subsets so partial Shift/hover selection never steals or splits sibling cache entries.
+  const orderedLooseGroups = [...looseGroups.values()].sort((a, b) => {
+    const aPrev = a.legs.some((l) => l.isPreview) ? 1 : 0;
+    const bPrev = b.legs.some((l) => l.isPreview) ? 1 : 0;
+    return aPrev - bPrev;
+  });
+  for (const group of orderedLooseGroups) {
+    const isEphemeralPreview = group.legs.some((l) => l.isPreview);
     const mobileHandles: number[] = [];
     const strandedInfos: UnitDenseInfo[] = [];
     for (const h of group.handles) {
@@ -379,6 +387,7 @@ function collectLooseOrderSubjects(opts: {
               unitOrderByHandle,
               pausedUnitMap,
               claimedLooseGroupKeys,
+              isEphemeralPreview,
             )
           : null;
 

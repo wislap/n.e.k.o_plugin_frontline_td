@@ -239,37 +239,36 @@ export function createHubSaveController(
     return null;
   };
 
-  const resyncAfterWriteFailure = async (
+  const resyncActiveSlot = async (
     b: HubSaveBindings,
-    entry: PendingPersist,
+    targetSaveId: string,
     errKey: string,
     opts?: {
       readonly conflictCurrentRevision?: number | undefined;
       readonly keepNeedsPreMigrateBackup?: boolean | undefined;
+      readonly rollbackProfile?: PlayerProfileV1 | undefined;
+      readonly isStale?: (() => boolean) | undefined;
     },
   ): Promise<void> => {
-    if (isStaleEntry(entry)) {
+    if (opts?.isStale?.() === true) {
       return;
     }
     if (opts?.conflictCurrentRevision !== undefined) {
-      revisionsBySaveId.set(entry.targetSaveId, opts.conflictCurrentRevision);
+      revisionsBySaveId.set(targetSaveId, opts.conflictCurrentRevision);
     }
-    const [read, saves] = await Promise.all([
-      storage.readSave(entry.targetSaveId),
-      storage.listSaves(),
-    ]);
-    if (isStaleEntry(entry)) {
+    const [read, saves] = await Promise.all([storage.readSave(targetSaveId), storage.listSaves()]);
+    if (opts?.isStale?.() === true) {
       return;
     }
     if (read.exists && read.error === undefined) {
-      const reloaded = toSlot(entry.targetSaveId, read);
+      const reloaded = toSlot(targetSaveId, read);
       const syncedRev =
         opts?.conflictCurrentRevision !== undefined
           ? Math.max(reloaded.revision, opts.conflictCurrentRevision)
           : reloaded.revision;
-      revisionsBySaveId.set(entry.targetSaveId, syncedRev);
+      revisionsBySaveId.set(targetSaveId, syncedRev);
       b.updateHub((prev) => {
-        if (prev.activeSaveId !== entry.targetSaveId) return prev;
+        if (prev.activeSaveId !== targetSaveId) return prev;
         const nextBackups = { ...prev.backupsBySaveId, [reloaded.saveId]: reloaded.backups };
         const projected = projectSaveSlots(saves, {
           corruptedSaveIds: saves.filter((s) => s.corrupted).map((s) => s.meta.saveId),
@@ -291,13 +290,12 @@ export function createHubSaveController(
         };
       });
       slotEpoch += 1;
-      cancelPendingPersist(entry.targetSaveId, errKey);
+      cancelPendingPersist(targetSaveId, errKey);
       return;
     }
-    const fallbackProfile =
-      lastCommittedProfileBySaveId.get(entry.targetSaveId) ?? entry.rollbackProfile;
+    const fallbackProfile = lastCommittedProfileBySaveId.get(targetSaveId) ?? opts?.rollbackProfile;
     b.updateHub((prev) =>
-      prev.activeSaveId !== entry.targetSaveId
+      prev.activeSaveId !== targetSaveId
         ? prev
         : {
             ...prev,
@@ -308,8 +306,23 @@ export function createHubSaveController(
           },
     );
     slotEpoch += 1;
-    cancelPendingPersist(entry.targetSaveId, errKey);
+    cancelPendingPersist(targetSaveId, errKey);
   };
+
+  const resyncAfterWriteFailure = async (
+    b: HubSaveBindings,
+    entry: PendingPersist,
+    errKey: string,
+    opts?: {
+      readonly conflictCurrentRevision?: number | undefined;
+      readonly keepNeedsPreMigrateBackup?: boolean | undefined;
+    },
+  ): Promise<void> =>
+    resyncActiveSlot(b, entry.targetSaveId, errKey, {
+      ...opts,
+      rollbackProfile: entry.rollbackProfile,
+      isStale: () => isStaleEntry(entry),
+    });
 
   const flushPersist = async (
     b: HubSaveBindings,
@@ -511,8 +524,16 @@ export function createHubSaveController(
         const res = await storage.renameSave(saveId, displayName, revFor(saveId, b.getHub().saves));
         if (!res.ok) {
           if (res.reason === 'conflict' && res.currentRevision !== undefined) {
-            revisionsBySaveId.set(saveId, res.currentRevision);
-            await syncSlot(b, saveId, false);
+            const errKey = saveWriteErrorKey(res.reason);
+            if (b.getHub().activeSaveId === saveId) {
+              await resyncActiveSlot(b, saveId, errKey, {
+                conflictCurrentRevision: res.currentRevision,
+              });
+            } else {
+              revisionsBySaveId.set(saveId, res.currentRevision);
+              await syncSlot(b, saveId, false);
+            }
+            return errKey;
           }
           return saveWriteErrorKey(res.reason);
         }

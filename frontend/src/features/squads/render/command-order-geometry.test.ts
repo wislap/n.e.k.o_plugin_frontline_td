@@ -753,4 +753,92 @@ describe('collectCommandOverlay', () => {
     expect(third).not.toBe(first);
     expect(buildDrainRateTable(clonedDb)).toBe(third);
   });
+
+  it('does not split or mutate looseGroups when hovering Shift on a partial selection of a shared-goalId cluster', () => {
+    const handles = [71, 72, 73];
+    const snap = makeSnapshot({
+      [DenseUnitsChannel.id]: {
+        handles: new Float64Array(handles),
+        x: new Float32Array([6.2, 6.8, 7.4]),
+        y: new Float32Array([10.5, 10.5, 10.5]),
+        kind: new Uint16Array([0, 0, 0]),
+        faction: new Uint16Array([1, 1, 1]),
+        moving: new Uint8Array([1, 1, 1]),
+        hpBp: new Uint16Array([10000, 10000, 10000]),
+        energyBp: new Uint16Array([10000, 10000, 10000]),
+      },
+      [MoveOrdersChannel.id]: {
+        orders: handles.map((h, i) => ({
+          handle: h,
+          goalId: 7,
+          targetX: 16.5 + i * 1.1,
+          targetY: 10.5,
+          waypoints: [],
+        })),
+      },
+    });
+    const cache = createCommandRouteCache();
+    collectCommandOverlay({
+      db,
+      map,
+      snapshot: snap,
+      unitPositions: new Map(),
+      observer: 1,
+      mode: 'command',
+      selected: new Set(handles),
+      hovered: null,
+      pausedSquadPlans: [],
+      pausedUnitPlans: [],
+      pausedBuildPlacements: [],
+      shiftHeld: false,
+      cursorGround: null,
+      cache,
+    });
+    const baselineGroup = cache.looseGroups.get('lu:g:7');
+    expect(baselineGroup).toBeDefined();
+    expect(baselineGroup?.lockedSlots.map((s) => s.handle)).toEqual([71, 72, 73]);
+    const baselineGoalX = baselineGroup?.lockedGoalX;
+
+    // Select only unit 71 and hold Shift hovering over another point:
+    // unselected peers 72/73 must keep lu:g:7 intact with all 3 lockedSlots.
+    collectCommandOverlay({
+      db,
+      map,
+      snapshot: snap,
+      unitPositions: new Map(),
+      observer: 1,
+      mode: 'command',
+      selected: new Set([71]),
+      hovered: null,
+      pausedSquadPlans: [],
+      pausedUnitPlans: [],
+      pausedBuildPlacements: [],
+      shiftHeld: true,
+      cursorGround: { x: 18.5, y: 15.5 },
+      cache,
+    });
+    expect(cache.looseGroups.size).toBe(1);
+    expect(cache.looseGroups.get('lu:g:7')?.lockedSlots.map((s) => s.handle)).toEqual([71, 72, 73]);
+    expect(cache.looseGroups.get('lu:g:7')?.lockedGoalX).toBe(baselineGoalX);
+
+    // Releasing Shift merges 71,72,73 back onto the exact original lu:g:7 goal.
+    collectCommandOverlay({
+      db,
+      map,
+      snapshot: snap,
+      unitPositions: new Map(),
+      observer: 1,
+      mode: 'command',
+      selected: new Set(handles),
+      hovered: null,
+      pausedSquadPlans: [],
+      pausedUnitPlans: [],
+      pausedBuildPlacements: [],
+      shiftHeld: false,
+      cursorGround: null,
+      cache,
+    });
+    expect(cache.looseGroups.size).toBe(1);
+    expect(cache.looseGroups.get('lu:g:7')?.lockedGoalX).toBe(baselineGoalX);
+  });
 });

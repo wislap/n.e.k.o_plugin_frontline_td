@@ -156,7 +156,20 @@ function makeSettingsEntry(tab: SettingsTabId): OverlayEntry {
 }
 
 function upsertTop(stack: readonly OverlayEntry[], entry: OverlayEntry): readonly OverlayEntry[] {
-  return [...stack.filter((e) => e.id !== entry.id), entry];
+  const withoutEntry = stack.filter((e) => e.id !== entry.id);
+  if (entry.id === CONTEXT_LOST_OVERLAY_ID) {
+    return [...withoutEntry, entry];
+  }
+  const existingContextLost = withoutEntry.find((e) => e.id === CONTEXT_LOST_OVERLAY_ID);
+  if (existingContextLost === undefined) {
+    return [...withoutEntry, entry];
+  }
+  // Pin non-dismissible GPU recovery overlay above any subsequently opened modal.
+  return [
+    ...withoutEntry.filter((e) => e.id !== CONTEXT_LOST_OVERLAY_ID),
+    entry,
+    existingContextLost,
+  ];
 }
 
 export const useOverlayStore = create<OverlayState>()((set, get) => {

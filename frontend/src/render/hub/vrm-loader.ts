@@ -514,9 +514,12 @@ function disposeVrmScene(root: THREE.Object3D): void {
 }
 
 export function resetVrmSpringBones(root: THREE.Object3D, vrm: VRM): void {
-  // VRMSpringBoneManager.reset() calls bone.updateWorldMatrix(false, false) without
-  // refreshing parent chains; synchronize the full ancestor + subtree matrixWorld
-  // first so Verlet tail state never inherits a stale pre-mount or pre-teleport pose.
+  // Animation clips drive humanoid's normalized rig; flush normalized -> raw bones
+  // first, then refresh ancestor + subtree world matrices so VRMSpringBoneManager
+  // captures pose-accurate _currentTail/_prevTail instead of the bind T-pose.
+  const humanoid = (vrm as { readonly humanoid?: { update(): void } }).humanoid;
+  humanoid?.update();
+  vrm.nodeConstraintManager?.update();
   root.updateWorldMatrix(true, false);
   root.updateMatrixWorld(true);
   vrm.springBoneManager?.reset();

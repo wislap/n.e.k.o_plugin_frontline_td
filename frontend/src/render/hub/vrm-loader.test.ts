@@ -102,19 +102,30 @@ describe('disposeTextureWithBitmap & VRM lifecycle hygiene', () => {
 
     let observedXAtReset = Number.NaN;
     let observedZAtReset = Number.NaN;
+    const callOrder: string[] = [];
+    const humanoidUpdate = vi.fn(() => {
+      callOrder.push('humanoid.update');
+      hairBone.position.set(0.25, 1.5, 0);
+    });
+    const constraintUpdate = vi.fn(() => {
+      callOrder.push('constraint.update');
+    });
     const reset = vi.fn(() => {
+      callOrder.push('springBone.reset');
       observedXAtReset = hairBone.matrixWorld.elements[12];
       observedZAtReset = hairBone.matrixWorld.elements[14];
     });
     const fakeVrm = {
       scene: vrmScene,
+      humanoid: { update: humanoidUpdate },
+      nodeConstraintManager: { update: constraintUpdate },
       springBoneManager: { reset },
     } as unknown as VRM;
 
     resetVrmSpringBones(avatarRoot, fakeVrm);
 
-    expect(reset).toHaveBeenCalledTimes(1);
-    expect(observedXAtReset).toBeCloseTo(-2.4, 5);
+    expect(callOrder).toEqual(['humanoid.update', 'constraint.update', 'springBone.reset']);
+    expect(observedXAtReset).toBeCloseTo(-2.15, 5);
     expect(observedZAtReset).toBeCloseTo(4.5, 5);
   });
 });
