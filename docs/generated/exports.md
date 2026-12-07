@@ -288,6 +288,8 @@
 | 名称 | 种类 | 说明 |
 |---|---|---|
 | `constructionSceneLayers` | const |  |
+| `createSilhouetteGeometries` | function | Per-theme geometry set: `bevel` is the language's chamfer radius (RoundedBoxGeometry) applied to every MeshBuilder box part. |
+| `disposeSilhouetteGeometries` | function |  |
 | `renderStructureThumbnails` | function |  |
 
 ## src/features/construction/rules/index.ts
@@ -409,9 +411,11 @@
 | `EnergyLowModifier` | modifier def | Supply-state modifiers (Stage 3 mult_bp so -10000 blackout cannot be diluted by additive rate_bp buffs; ADR 0067). |
 | `exportStoreInit` | function | A CargoStore whose filled slots are pure export buffers (cargo, amt = cap = refund, export flag, since = tick + 1). |
 | `Interceptor` | component def | Interception strength (bp) this entity applies to hostile link quotas inside the corridor around link polylines. |
+| `isEntityPowerOffline` | function | Live lifeline-energy offline predicate shared by logistics, vision, and construction grants: reads the live non-export lifeline energy slot amount when present (so same-tick allocation/depletion takes effect immediately before tick-end applyStructural), falling back to the PowerOffline tag. |
 | `LinkPath` | interface | The upgrade query for construction: the link polyline oriented upstream (warehouse side per the budget-free full tree) -> downstream, per-cell cumulative path cost, the upstream node's handle and the link index. |
 | `LogisticsModule` | interface |  |
 | `LogisticsNode` | component def | connect: max link path cost in cost units (cell = 10); service: coverage radius in cells; w/h: structure footprint (B1 uses it for link rings). |
+| `PowerOffline` | component def | Orthogonal blackout state tag for operational entities whose non-export lifeline energy slot is empty: decouples facility blackout (radar aura revocation, vision cap, blackout KPI telemetry) from combat FireRate PowerOutModifier. |
 | `PowerOutModifier` | modifier def |  |
 | `readLiveSlot` | function | Read live slot capacity and clamped amount from a CargoStore without waiting for Logistics' Phase-7 epoch sync (ADR 0067 / Phase 1-6 callers). |
 | `roadSegmentParts` | function | Road-segment parts (E1): construction-class site slots for the segment's material cost and a FixedAttach pinning it to the project's upstream node. |
@@ -750,6 +754,12 @@
 | `requestDisplayMode` | function |  |
 | `resetDisplayCacheForTests` | function |  |
 
+## src/host/hub-assets.ts
+
+| 名称 | 种类 | 说明 |
+|---|---|---|
+| `fetchCachedAssetBytes` | function |  |
+
 ## src/host/storage.ts
 
 | 名称 | 种类 | 说明 |
@@ -766,6 +776,20 @@
 | `SaveSummarySnapshot` | interface |  |
 | `StorageBackendKind` | type |  |
 | `StorageBootstrap` | interface |  |
+
+## src/host/vrm-storage.ts
+
+| 名称 | 种类 | 说明 |
+|---|---|---|
+| `BuiltinVrmId` | type |  |
+| `clearCustomVrm` | function |  |
+| `fetchVrmAssetBytes` | function |  |
+| `isValidGlbVrmBytes` | function |  |
+| `loadCustomVrm` | function |  |
+| `loadVrmAvatarPref` | function |  |
+| `MAX_CUSTOM_VRM_BYTES` | const |  |
+| `saveCustomVrm` | function |  |
+| `saveVrmAvatarPref` | function |  |
 
 ## src/kernel/index.ts
 
@@ -904,7 +928,7 @@
 
 | 名称 | 种类 | 说明 |
 |---|---|---|
-| `isSoftwareRenderer` | function | Accepts StageRenderer, WebGLRenderingContext, WebGL2RenderingContext, GPUCanvasContext, or WebGPUAdapterSummary. |
+| `isSoftwareRenderer` | function | Accepts StageRenderer, WebGLRenderingContext, WebGL2RenderingContext, or WebGPUAdapterSummary. |
 | `PostEffects` | function |  |
 | `RenderVisual` | interface |  |
 | `SceneLighting` | function |  |
@@ -978,6 +1002,12 @@
 | `TacticalPanel` | function |  |
 | `ToastItem` | interface |  |
 | `ToastStack` | function |  |
+
+## src/ui/loading/index.ts
+
+| 名称 | 种类 | 说明 |
+|---|---|---|
+| `LoadingOverlay` | function |  |
 
 ## src/ui/minimap/index.tsx
 

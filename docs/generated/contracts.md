@@ -30,6 +30,8 @@
 | construction | `frontline_td:production.craft` | `frontline_td:production` | 1 | 0 |
 | capture_fog | `frontline_td:terrain.mirror_blocked` | `frontline_td:terrain` | 1 | 0 |
 | capture_fog | `frontline_td:logistics.mirror_roads` | `frontline_td:logistics` | 1 | 0 |
+| capture_fog | `frontline_td:logistics.sync_completed_power` | `frontline_td:logistics` | 1 | 0 |
+| capture_fog | `frontline_td:construction.sync_grants_post` | `frontline_td:construction` | 1 | 0 |
 | capture_fog | `frontline_td:construction.tick_state` | `frontline_td:construction` | 1 | 0 |
 | capture_fog | `frontline_td:units.spawn` | `frontline_td:units` | 1 | 0 |
 | capture_fog | `frontline_td:combat.heal` | `frontline_td:combat` | 1 | 0 |
@@ -79,6 +81,7 @@
 | `frontline_td:logistics.resolve` | logistics | 1 | 0 | `frontline_td:logistics.consume`、`frontline_td:logistics.deposit` | — |
 | `frontline_td:logistics.allocate` | logistics | 20 | 0 | — | — |
 | `frontline_td:logistics.mirror_roads` | capture_fog | 1 | 0 | — | — |
+| `frontline_td:logistics.sync_completed_power` | capture_fog | 1 | 0 | `frontline_td:construction.completed` | — |
 
 - 命令：`frontline_td:logistics.set_priorities`
 
@@ -99,6 +102,7 @@
 | `frontline_td:construction.salvage_gc` | construction | 20 | 0 | — | — |
 | `frontline_td:construction.capture_rebuild` | construction | 1 | 0 | `frontline_td:capture.completed` | — |
 | `frontline_td:construction.road_progress` | construction | 1 | 0 | — | `frontline_td:construction.road_completed` |
+| `frontline_td:construction.sync_grants_post` | capture_fog | 1 | 0 | `frontline_td:construction.completed` | — |
 | `frontline_td:construction.tick_state` | capture_fog | 1 | 0 | — | — |
 
 - 命令：`frontline_td:construction.activate`、`frontline_td:construction.cancel`、`frontline_td:construction.deactivate`、`frontline_td:construction.place`、`frontline_td:construction.upgrade_links`
@@ -232,6 +236,7 @@
 | `frontline_td:logistics.fixed_attach` | node: u32、gen: u32、lastMile: i32 | frontline_td:logistics | — |
 | `frontline_td:logistics.interceptor` | strengthBp: i32 | frontline_td:logistics | — |
 | `frontline_td:logistics.node` | connect: i32、service: f64、vehicles: u16、warehouse: u8、w: u8、h: u8 | frontline_td:logistics | — |
+| `frontline_td:logistics.power_offline` | — | frontline_td:logistics | frontline_td:logistics |
 | `frontline_td:logistics.power_out` | value: i32 | frontline_td:logistics | frontline_td:logistics |
 | `frontline_td:logistics.site` | kind: u16、converted: u8 | frontline_td:logistics | frontline_td:logistics |
 | `frontline_td:movement.formation_guide` | maxSpeed: f64、active: u8 | frontline_td:movement | frontline_td:movement |

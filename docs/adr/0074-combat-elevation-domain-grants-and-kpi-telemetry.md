@@ -11,6 +11,8 @@
 - 部分取代：0011（武器扩展为 `instant`/`homing`/`ballistic` 三类投送、最小射程、范围溅射、`targetDomains`、状态效果与能耗打击）
 - 部分取代：0014（新增运营建筑 `factionGrant` 声明式阵营解锁与修饰符授予，由 `construction` 单一写者聚合进 kernel 阵营域）
 - 部分取代：0021（kernel 延迟调度队列接入首批生产消费者：`frontline_td:combat.impact` 与 `frontline_td:combat.status_expire`）
+- 部分取代：0038（空中单位不参与据点占领，`canCapture` 排除空域单位）
+- 部分取代：0039（视野计算加入高地视野半径加成与停电设施视野封顶，详见 ADR 0081）
 - 部分取代：0071（`MatchSummaryChannel` 扩充无雾泄 KPI 遥测字段：`powerOutEntityTicks`、`interceptedCycles`、`peakUnitsAlive`、`capturesByTag`）
 
 ## 背景

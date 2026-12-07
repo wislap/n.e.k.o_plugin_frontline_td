@@ -6,7 +6,10 @@
 - 决策者：wislap
 - 批次：Milestone E 多星区平衡对拍与数值校准
 - 领域：内容
+- 部分取代：0007（`eval-src-public-only` 依赖规则向 `eval/` 开放 `src/content/meta.ts` 与 `src/meta/index.ts` 公共入口）
+- 部分取代：0024（离线平衡评测扩展为跨星区合同与研发所解锁矩阵）
 - 部分取代：0037（将无头平衡运行器从单一 `proto_01` 原型图扩展为四扇区全量覆盖并纳入研发所科技合成机器人）
+- 部分取代：0071（评估工具链直接复用局外 `composeMatchSetup` 与 `evaluateContractKpis` 进行多星区对拍）
 
 ## 背景
 
