@@ -17,9 +17,11 @@ import {
 } from '../../core/index';
 import { STATE_OPERATIONAL, StructuresChannel } from '../../features/construction/protocol';
 import {
+  SquadsAssign,
   SquadsChannel,
   SquadsCreate,
   SquadsGather,
+  SquadsSetStrength,
   type SquadView,
 } from '../../features/squads/protocol';
 import { DenseUnitsChannel, type DenseUnits } from '../../features/units/protocol';
@@ -447,5 +449,99 @@ describe('assault director stats', () => {
     expect(gatherCmd).toBeDefined();
     const launchTick = (gatherCmd?.payload as { launchTick: number }).launchTick;
     expect(launchTick).toBeGreaterThanOrEqual(3620 + 10 * TICKS_PER_SECOND);
+  });
+
+  it('recovers stray raiders from hive_guard, garrison, and wave squads into raid (create & assign)', () => {
+    const director = createDirectorController({
+      faction: F2,
+      db: DB,
+      rally: { x: 20, y: 10 },
+      hostile: new Set([Number(F1)]),
+    });
+    const hive: StructureStub = {
+      handle: 8001,
+      kind: HIVE.index,
+      x: 30,
+      y: 10,
+      faction: 2,
+      state: STATE_OPERATIONAL,
+    };
+    const outpost: StructureStub = {
+      handle: 8002,
+      kind: OUTPOST.index,
+      x: 10,
+      y: 10,
+      faction: 2,
+      state: STATE_OPERATIONAL,
+    };
+    // Tick 20: init with crawlers only so phase transitions to gather and no raid squad exists yet.
+    stepDirector(director, 20, {
+      units: [
+        { handle: 101, x: 30, y: 10, kind: CRAWLER.index },
+        { handle: 102, x: 10, y: 10, kind: CRAWLER.index },
+      ],
+      structures: [hive, outpost],
+    });
+
+    // Case 1: raid squad missing; stray raiders were pulled by generic reinforcement into
+    // hive_guard (201) and garrison:10,10 (202), plus a wave squad (203).
+    const allUnits: UnitStub[] = [
+      { handle: 101, x: 30, y: 10, kind: CRAWLER.index },
+      { handle: 102, x: 10, y: 10, kind: CRAWLER.index },
+      { handle: 201, x: 30, y: 11, kind: RAIDER.index },
+      { handle: 202, x: 11, y: 10, kind: RAIDER.index },
+      { handle: 203, x: 20, y: 10, kind: RAIDER.index },
+    ];
+    const mkSquad = (id: number, tag: string, members: number[]): SquadView => ({
+      id,
+      faction: 2,
+      tag,
+      members,
+      memberCount: members.length,
+      strength: 6,
+      order: { kind: 'guard', x: 20, y: 10, radius: 6 },
+      phase: 'hold',
+      centroid: { x: 20, y: 10 },
+    });
+    const createIssued = stepDirector(director, 40, {
+      units: allUnits,
+      squads: [
+        mkSquad(1, 'hive_guard', [101, 201]),
+        mkSquad(2, 'garrison:10,10', [102, 202]),
+        mkSquad(3, 'wave:1', [203]),
+      ],
+      structures: [hive, outpost],
+    });
+    const raidCreate = createIssued.find(
+      (c) => c.type === SquadsCreate.type && (c.payload as { tag?: string }).tag === 'raid',
+    );
+    expect(raidCreate).toBeDefined();
+    expect((raidCreate?.payload as { units: number[] }).units).toEqual([201, 202, 203]);
+
+    // Case 2: raid squad already exists (id 4 with handle 201); new stray raiders end up in
+    // hive_guard (204) and garrison:10,10 (205) -> both are reassigned into raid and strength bumped.
+    const assignUnits: UnitStub[] = [
+      ...allUnits.slice(0, 3),
+      { handle: 204, x: 30, y: 12, kind: RAIDER.index },
+      { handle: 205, x: 11, y: 11, kind: RAIDER.index },
+    ];
+    const assignIssued = stepDirector(director, 60, {
+      units: assignUnits,
+      squads: [
+        mkSquad(1, 'hive_guard', [101, 204]),
+        mkSquad(2, 'garrison:10,10', [102, 205]),
+        mkSquad(4, 'raid', [201]),
+      ],
+      structures: [hive, outpost],
+    });
+    const raidAssign = assignIssued.find(
+      (c) => c.type === SquadsAssign.type && (c.payload as { squad?: number }).squad === 4,
+    );
+    expect(raidAssign).toBeDefined();
+    expect((raidAssign?.payload as { units: number[] }).units).toEqual([204, 205]);
+    const raidStrength = assignIssued.find(
+      (c) => c.type === SquadsSetStrength.type && (c.payload as { squad?: number }).squad === 4,
+    );
+    expect((raidStrength?.payload as { strength: number }).strength).toBe(3);
   });
 });

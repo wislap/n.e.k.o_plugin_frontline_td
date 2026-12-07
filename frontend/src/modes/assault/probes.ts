@@ -12,19 +12,17 @@ import type { LogisticsModule } from '../../features/logistics/sim/index';
 import { UnitKind } from '../../features/units/sim/index';
 import { Faction, InWorld } from '../../kernel/index';
 import type { SimModule } from '../../kernel/index';
-import type { AssaultWavesSlot } from './summary';
+import type { AssaultWavesRef } from './summary';
 
 export function createAssaultProbesModule(
   db: ContentDb,
   logistics: LogisticsModule,
   factions: readonly FactionId[],
-  wavesSlot?: AssaultWavesSlot,
+  wavesRef?: AssaultWavesRef,
 ): SimModule {
   return {
     id: 'frontline_td:assault.probes',
     install(builder) {
-      const getWavesReader = wavesSlot?.bindConsumer();
-
       for (const f of factions) {
         for (const cargo of db.cargos.list) {
           builder.probe(`frontline_td:assault.stock.f${f}.${localName(cargo.id)}`, () => {
@@ -50,7 +48,7 @@ export function createAssaultProbesModule(
           }
           return n;
         });
-        builder.probe(`frontline_td:assault.waves.f${f}`, () => getWavesReader?.()(f) ?? 0);
+        builder.probe(`frontline_td:assault.waves.f${f}`, (ctx) => wavesRef?.read(ctx, f) ?? 0);
         // Lowest core health bp (10000 = intact, −1 = no core).
         builder.probe(`frontline_td:assault.hivehp.f${f}`, (ctx) => {
           let best = -1;

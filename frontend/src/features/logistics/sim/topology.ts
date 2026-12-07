@@ -107,68 +107,70 @@ export function buildFactionTopo(
   });
   const links: TopoLink[] = [];
   const adj: number[][] = sorted.map(() => []);
-  // Directed-edge step cache shared by this rebuild's searches.
-  const edge = new Int16Array(size * 8).fill(-2);
-  for (let i = 0; i < sorted.length; i++) {
-    // Node i's distance field serves every j > i; it is only needed for
-    // this row, so the searches share one scratch buffer. The search
-    // stops as soon as every candidate j is settled (its minimum ring
-    // distance pops first, ordered by cost then cell — the same pick
-    // the old full-field scan produced) or proven unreachable.
-    const a = sorted[i] as TopoNode;
-    const ring = rings[i] ?? [];
-    if (ring.length === 0) {
-      continue;
-    }
-    const remaining = new Map<number, number>();
-    let maxBound = 0;
-    for (let j = i + 1; j < sorted.length; j++) {
-      const bound = Math.min(a.connect, (sorted[j] as TopoNode).connect);
-      remaining.set(j, bound);
-      maxBound = Math.max(maxBound, bound);
-    }
-    // j -> the first settled ring cell (its minimum distance).
-    const found = new Map<number, { cell: number; cost: number }>();
-    const search = ringSearch(
-      terrain,
-      cls,
-      ring,
-      a.connect,
-      (cell, cost) => {
-        if (cost > maxBound) {
-          return true;
-        }
-        for (const j of ringOf.get(cell) ?? []) {
-          const bound = remaining.get(j);
-          if (bound === undefined) {
-            continue;
+  if (sorted.length > 1) {
+    // Directed-edge step cache shared by this rebuild's searches (skipped when <= 1 node).
+    const edge = new Int16Array(size * 8).fill(-2);
+    for (let i = 0; i < sorted.length - 1; i++) {
+      // Node i's distance field serves every j > i; it is only needed for
+      // this row, so the searches share one scratch buffer. The search
+      // stops as soon as every candidate j is settled (its minimum ring
+      // distance pops first, ordered by cost then cell — the same pick
+      // the old full-field scan produced) or proven unreachable.
+      const a = sorted[i] as TopoNode;
+      const ring = rings[i] ?? [];
+      if (ring.length === 0) {
+        continue;
+      }
+      const remaining = new Map<number, number>();
+      let maxBound = 0;
+      for (let j = i + 1; j < sorted.length; j++) {
+        const bound = Math.min(a.connect, (sorted[j] as TopoNode).connect);
+        remaining.set(j, bound);
+        maxBound = Math.max(maxBound, bound);
+      }
+      // j -> the first settled ring cell (its minimum distance).
+      const found = new Map<number, { cell: number; cost: number }>();
+      const search = ringSearch(
+        terrain,
+        cls,
+        ring,
+        a.connect,
+        (cell, cost) => {
+          if (cost > maxBound) {
+            return true;
           }
-          remaining.delete(j);
-          if (cost <= bound) {
-            found.set(j, { cell, cost });
+          for (const j of ringOf.get(cell) ?? []) {
+            const bound = remaining.get(j);
+            if (bound === undefined) {
+              continue;
+            }
+            remaining.delete(j);
+            if (cost <= bound) {
+              found.set(j, { cell, cost });
+            }
+            // j is decided either way: later pops are no nearer.
           }
-          // j is decided either way: later pops are no nearer.
-        }
-        return remaining.size === 0;
-      },
-      edge,
-    );
-    const dist = search.dist;
-    for (const [j, hit] of [...found.entries()].sort((x, y) => x[0] - y[0])) {
-      const best = hit.cell;
-      const bestD = hit.cost;
-      const index = links.length;
-      const path = descentPath(dist, terrain, cls, best);
-      links.push({
-        a: i,
-        b: j,
-        cost: bestD,
-        m: linkMultiplier({ cost: bestD, cells: path.cells, steps: path.steps }, roads, roadMult),
-        cells: path.cells,
-        steps: path.steps,
-      });
-      adj[i]?.push(index);
-      adj[j]?.push(index);
+          return remaining.size === 0;
+        },
+        edge,
+      );
+      const dist = search.dist;
+      for (const [j, hit] of [...found.entries()].sort((x, y) => x[0] - y[0])) {
+        const best = hit.cell;
+        const bestD = hit.cost;
+        const index = links.length;
+        const path = descentPath(dist, terrain, cls, best);
+        links.push({
+          a: i,
+          b: j,
+          cost: bestD,
+          m: linkMultiplier({ cost: bestD, cells: path.cells, steps: path.steps }, roads, roadMult),
+          cells: path.cells,
+          steps: path.steps,
+        });
+        adj[i]?.push(index);
+        adj[j]?.push(index);
+      }
     }
   }
 

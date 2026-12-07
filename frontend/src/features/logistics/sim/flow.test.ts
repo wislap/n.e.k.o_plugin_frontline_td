@@ -9,6 +9,7 @@ import {
   CARGO_PRODUCTION,
   CARGO_RESERVE,
   ConsumeIntent,
+  DepositIntent,
   SLOT_EXPORT,
   SLOT_SITE,
   UNMET_NO_CAPACITY,
@@ -350,6 +351,123 @@ describe('demand ordering by since', () => {
     // Entity 2 consumed first (tick 3) so it must win the 2u stock over lower-id entity 1 (tick 7).
     expect(w.inspect(2)?.slots[0]?.amount).toBe(5000);
     expect(w.inspect(1)?.slots[0]?.amount).toBe(3000);
+  });
+
+  it('clears since when a rate=0 slot refills to cap so older consumers do not hold permanent FIFO priority', () => {
+    const w = buildWorld({
+      rows: FLAT,
+      entities: [
+        { parts: nodeParts(4, 4, { connect: 600, service: 30, vehicles: 8, warehouse: true }) },
+        // Entity 1 starts below cap (since=1); entity 2 starts full (since=0).
+        {
+          parts: consumerParts(
+            10,
+            4,
+            storeInit([{ cargo: ENERGY, cap: 5000, amt: 3000, cls: CARGO_PRODUCTION, since: 1 }]),
+          ),
+        },
+        {
+          parts: consumerParts(
+            12,
+            4,
+            storeInit([{ cargo: ENERGY, cap: 5000, amt: 5000, cls: CARGO_PRODUCTION }]),
+          ),
+        },
+      ],
+      // Enough stock (4u) to refill entity 1 in cycle 0 (uses 2u -> leaves 2u for cycle 1).
+      starts: [{ faction: F1, stock: new Map([[ENERGY, 4]]) }],
+    });
+    w.modules.push({
+      id: 'frontline_td:test.fifo_reset',
+      install(builder) {
+        builder.system({
+          id: 'frontline_td:test.fifo_reset.sys',
+          phase: 'resolve',
+          emits: [ConsumeIntent],
+          run(ctx) {
+            // Cycle 0 (tick 0) refilled entity 1 to 5000 and must have cleared its since to 0.
+            // Now in cycle 1: entity 2 consumes FIRST (tick 3), entity 1 consumes SECOND (tick 7).
+            if (ctx.tick === 3) {
+              ctx.emit(ConsumeIntent, {
+                handle: Number(w.handles[2] ?? 0),
+                cargo: ENERGY,
+                amount: 2000,
+              });
+            } else if (ctx.tick === 7) {
+              ctx.emit(ConsumeIntent, {
+                handle: Number(w.handles[1] ?? 0),
+                cargo: ENERGY,
+                amount: 2000,
+              });
+            }
+          },
+        });
+      },
+    });
+    w.open();
+    run(w.sim, CYCLE + 1);
+    // Entity 2 must win the remaining 2u stock over entity 1 (proving entity 1's old since=1 was cleared).
+    expect(w.inspect(2)?.slots[0]?.amount).toBe(5000);
+    expect(w.inspect(1)?.slots[0]?.amount).toBe(3000);
+  });
+
+  it('stamps export since on DepositIntent and clears on drain for fair inbound FIFO', () => {
+    const w = buildWorld({
+      rows: FLAT,
+      entities: [
+        // Warehouse with 1 vehicle (budget = 50); 200-cost lastMile at (24,4) -> qMax(50, 200) = 625 milli/cycle.
+        { parts: nodeParts(4, 4, { connect: 600, service: 30, vehicles: 1, warehouse: true }) },
+        {
+          parts: consumerParts(
+            24,
+            4,
+            storeInit([
+              { cargo: ENERGY, cap: 10_000, amt: 0, cls: CARGO_PRODUCTION, flags: SLOT_EXPORT },
+            ]),
+          ),
+        },
+        {
+          parts: consumerParts(
+            24,
+            4,
+            storeInit([
+              { cargo: ENERGY, cap: 10_000, amt: 0, cls: CARGO_PRODUCTION, flags: SLOT_EXPORT },
+            ]),
+          ),
+        },
+      ],
+    });
+    w.modules.push({
+      id: 'frontline_td:test.export_fifo',
+      install(builder) {
+        builder.system({
+          id: 'frontline_td:test.export_fifo.sys',
+          phase: 'construction',
+          emits: [DepositIntent],
+          run(ctx) {
+            // Higher-id entity 2 deposits EARLIER (tick 2); lower-id entity 1 deposits LATER (tick 6).
+            if (ctx.tick === 2) {
+              ctx.emit(DepositIntent, {
+                handle: Number(w.handles[2] ?? 0),
+                cargo: ENERGY,
+                amount: 600,
+              });
+            } else if (ctx.tick === 6) {
+              ctx.emit(DepositIntent, {
+                handle: Number(w.handles[1] ?? 0),
+                cargo: ENERGY,
+                amount: 600,
+              });
+            }
+          },
+        });
+      },
+    });
+    w.open();
+    run(w.sim, CYCLE + 1);
+    // Entity 2 deposited first, so its 600 milli ships completely before entity 1 gets the leftover 25 milli.
+    expect(w.inspect(2)?.slots[0]?.amount).toBe(0);
+    expect(w.inspect(1)?.slots[0]?.amount).toBe(575);
   });
 });
 

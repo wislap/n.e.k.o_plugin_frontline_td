@@ -72,27 +72,23 @@ describe('terrain blocked overlay', () => {
     expect(calls).toEqual([[{ x: 1, y: 1 }], [{ x: 1, y: 1 }]]);
   });
 
-  it('mirrors the overlay into the blocked layer only when dirty', () => {
+  it('does not broadcast the unfiltered blocked overlay to client snapshots', () => {
     const grid = makeGrid();
     const { module, api } = createTerrainModule(grid, SURFACES);
     const sim = createSimulation(config(grid), [module]);
     sim.step();
     let snapshot = sim.snapshot(F1);
-    expect(snapshot.layers[TERRAIN_BLOCKED_LAYER_ID]?.[1 * 4 + 1]).toBe(0);
+    expect(snapshot.layers[TERRAIN_BLOCKED_LAYER_ID]).toBeUndefined();
+    expect(snapshot.changedLayers).not.toContain(TERRAIN_BLOCKED_LAYER_ID);
     api.setBlocked([{ x: 1, y: 1 }], true);
     sim.step();
     snapshot = sim.snapshot(F1);
-    expect(snapshot.layers[TERRAIN_BLOCKED_LAYER_ID]?.[1 * 4 + 1]).toBe(1);
-    expect(snapshot.changedLayers).toContain(TERRAIN_BLOCKED_LAYER_ID);
-    sim.step();
-    snapshot = sim.snapshot(F1);
+    expect(api.blocked(1, 1)).toBe(true);
+    expect(snapshot.layers[TERRAIN_BLOCKED_LAYER_ID]).toBeUndefined();
     expect(snapshot.changedLayers).not.toContain(TERRAIN_BLOCKED_LAYER_ID);
   });
 
-  it('mirrors blockers set in the construction phase before the tick boundary', () => {
-    // Regression: construction runs after cleanup; if the mirror ran in
-    // cleanup, a dirty flag surviving the boundary (unserialized) would
-    // leave a restored sim's layer permanently stale.
+  it('persists blockers set in the construction phase across save/restore without leaking a layer', () => {
     const grid = makeGrid();
     const make = () => {
       const { module, api } = createTerrainModule(grid, SURFACES);
@@ -117,14 +113,15 @@ describe('terrain blocked overlay', () => {
     simA.step();
     const saved = simA.serialize();
     simA.step();
-    // The mirror ran in the same tick the blocker was set.
-    expect(simA.snapshot(F1).layers[TERRAIN_BLOCKED_LAYER_ID]?.[3 * 4 + 3]).toBe(1);
+    expect(a.api.blocked(3, 3)).toBe(true);
+    expect(simA.snapshot(F1).layers[TERRAIN_BLOCKED_LAYER_ID]).toBeUndefined();
 
     const b = make();
     const simB = restoreSimulation(config(grid), b.modules, saved);
     simB.step();
     expect(simB.hash()).toBe(simA.hash());
-    expect(simB.snapshot(F1).layers[TERRAIN_BLOCKED_LAYER_ID]?.[3 * 4 + 3]).toBe(1);
+    expect(b.api.blocked(3, 3)).toBe(true);
+    expect(simB.snapshot(F1).layers[TERRAIN_BLOCKED_LAYER_ID]).toBeUndefined();
   });
 
   it('save/restore round-trips the overlay with an identical hash', () => {
@@ -143,6 +140,6 @@ describe('terrain blocked overlay', () => {
     expect(b.api.blocked(2, 2)).toBe(true);
     simB.step();
     expect(simB.hash()).toBe(simA.hash());
-    expect(simB.snapshot(F1).layers[TERRAIN_BLOCKED_LAYER_ID]?.[2 * 4 + 2]).toBe(1);
+    expect(simB.snapshot(F1).layers[TERRAIN_BLOCKED_LAYER_ID]).toBeUndefined();
   });
 });

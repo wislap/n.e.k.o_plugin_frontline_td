@@ -171,6 +171,9 @@ export interface Controller {
 }
 
 export interface SimBuilder {
+  // Stable per-simulation sorted faction list — identical object reference to
+  // `ctx.factions()`, so modules may key per-sim WeakMaps at install time.
+  readonly factions: readonly FactionId[];
   // Declares that this module owns the component: it is registered
   // eagerly so the manifest always lists it (components spawned with an
   // entity but never field-written still have an owner). Kernel contract
@@ -208,12 +211,18 @@ export interface SimBuilder {
   // of every tick (not on restoreSimulation). Write-enabled for components;
   // structural ops, message channels, and domain writes throw inside it.
   onAfterStructural(fn: (ctx: SystemContext) => void): void;
+  // Runs once in createSimulation after onStart, applyStructural, and
+  // onAfterStructural have completed (not on restoreSimulation, not per tick),
+  // before pre-tick-0 changedLayers capture and initial snapshot creation.
+  // Write-enabled for components and grid layers (e.g. tick-0 vision);
+  // structural ops, message channels, and domain writes throw inside it.
+  onPostStart(fn: (ctx: SystemContext) => void): void;
   // Binds an applicability predicate for `stat` so ctx.modifiersOf includes
   // faction modifiers for `stat` only when at least one bound predicate holds.
   bindStat(stat: StatRef, applicability: (ctx: SystemContext, id: EntityId) => boolean): void;
   // Contributes a section to Simulation.inspect for entities this module
-  // explains (returns null to omit). Runs read-only: emit/read/schedule/
-  // reject/write/spawn/despawn/add/remove throw inside the callback.
+  // explains (returns null to omit). Runs read-only: mutating context methods
+  // and ctx.rng throw inside the callback (same guard as snapshotChannel/probe).
   inspector(
     id: string,
     fn: (ctx: SystemContext, entity: EntityId, observer: FactionId) => Serializable | null,

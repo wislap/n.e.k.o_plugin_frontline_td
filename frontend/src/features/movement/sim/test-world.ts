@@ -8,12 +8,7 @@ import { createSimulation } from '../../../kernel/index';
 import type { SimConfig, SimModule } from '../../../kernel/index';
 import type { PathingApi } from '../../pathing/sim/index';
 import { createPathingModule } from '../../pathing/sim/index';
-import {
-  clearanceAnchorCell,
-  clearanceAnchorCenter,
-  clearanceTierForRadius,
-  type ClearanceTier,
-} from '../../terrain/rules/index';
+import { clearanceAnchorCell, clearanceAnchorCenter } from '../../terrain/rules/index';
 import { createTerrainApi } from '../../terrain/sim/index';
 import type { TerrainApi } from '../../terrain/sim/index';
 import { MoveTarget, Mover, Position, Velocity } from './components';
@@ -71,8 +66,8 @@ export function makeWorld(
   const released: number[] = [];
   const pathingApi: PathingApi = {
     ...pathing.api,
-    acquireGoal(x: number, y: number, cls: number, tier?: ClearanceTier): number {
-      const id = pathing.api.acquireGoal(x, y, cls, tier);
+    acquireGoal(x: number, y: number, cls: number): number {
+      const id = pathing.api.acquireGoal(x, y, cls);
       goals.push(id);
       return id;
     },
@@ -90,14 +85,13 @@ export function makeWorld(
         for (const u of units) {
           const radius = u.radius ?? RADIUS;
           const speed = u.speed ?? SPEED;
-          const tier = clearanceTierForRadius(radius);
           handles.push(
             ctx.spawn([
               [Faction, { id: u.faction ?? 1 }],
               [InWorld],
               ...moverComponents(
-                clearanceAnchorCenter(u.x, tier),
-                clearanceAnchorCenter(u.y, tier),
+                clearanceAnchorCenter(u.x),
+                clearanceAnchorCenter(u.y),
                 speed,
                 radius,
                 CLS,
@@ -148,10 +142,9 @@ export function makeWorld(
           const mover = ctx.read(Mover);
           for (const id of ctx.query([Position, Mover])) {
             const cls = mover.cls[id] ?? 0;
-            const tier = clearanceTierForRadius(mover.radius[id] ?? 0);
-            const cx = clearanceAnchorCell(pos.x[id] ?? 0, tier);
-            const cy = clearanceAnchorCell(pos.y[id] ?? 0, tier);
-            if (!terrain.passable(cx, cy, cls, tier)) {
+            const cx = clearanceAnchorCell(pos.x[id] ?? 0);
+            const cy = clearanceAnchorCell(pos.y[id] ?? 0);
+            if (!terrain.passable(cx, cy, cls)) {
               throw new Error(`entity ${id} in impassable cell ${cx},${cy}`);
             }
             const prev = prevCell.get(id);
@@ -162,7 +155,7 @@ export function makeWorld(
               if (
                 Math.abs(cx - pcx) <= 1 &&
                 Math.abs(cy - pcy) <= 1 &&
-                terrain.stepCost(pcx, pcy, cx, cy, cls, tier) < 0
+                terrain.stepCost(pcx, pcy, cx, cy, cls) < 0
               ) {
                 throw new Error(`entity ${id} crossed a cliff ${pcx},${pcy} -> ${cx},${cy}`);
               }

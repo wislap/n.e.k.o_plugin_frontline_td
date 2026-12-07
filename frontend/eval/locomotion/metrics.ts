@@ -1,10 +1,4 @@
-import {
-  CLEARANCE_HEAVY,
-  CLEARANCE_STANDARD,
-  clearanceAnchorCell,
-  spiralOffsets,
-  type ClearanceTier,
-} from '../../src/features/terrain/rules/index';
+import { clearanceAnchorCell, spiralOffsets } from '../../src/features/terrain/rules/index';
 import type {
   ChokepointGate,
   RecordedUnit,
@@ -108,18 +102,17 @@ function nearestPassableGoalCell(
   run: ScenarioRunOutput,
   x: number,
   y: number,
-  tier: ClearanceTier,
 ): { gx: number; gy: number } | null {
-  const ax = clearanceAnchorCell(x, tier);
-  const ay = clearanceAnchorCell(y, tier);
-  if (run.terrain.inBounds(ax, ay) && run.terrain.passable(ax, ay, 0, tier)) {
+  const ax = clearanceAnchorCell(x, run.terrain.width);
+  const ay = clearanceAnchorCell(y, run.terrain.height);
+  if (run.terrain.inBounds(ax, ay) && run.terrain.passable(ax, ay, 0)) {
     return { gx: ax, gy: ay };
   }
   for (const [dx, dy] of spiralOffsets(ax, ay, run.terrain.width, run.terrain.height)) {
     if (Math.max(Math.abs(dx), Math.abs(dy)) > 4) {
       break;
     }
-    if (run.terrain.passable(ax + dx, ay + dy, 0, tier)) {
+    if (run.terrain.passable(ax + dx, ay + dy, 0)) {
       return { gx: ax + dx, gy: ay + dy };
     }
   }
@@ -269,14 +262,13 @@ export function computeScenarioMetrics(
       for (let t = sTick + 1; t <= u.lastTick; t++) {
         arc += Math.hypot((u.xs[t] ?? 0) - (u.xs[t - 1] ?? 0), (u.ys[t] ?? 0) - (u.ys[t - 1] ?? 0));
       }
-      const tier: ClearanceTier = u.radius > 0.45 ? CLEARANCE_HEAVY : CLEARANCE_STANDARD;
-      const cell = nearestPassableGoalCell(run, ex, ey, tier);
+      const cell = nearestPassableGoalCell(run, ex, ey);
       let geoDist: number | null = null;
       if (cell !== null) {
-        const key = `${tier}:${cell.gx}:${cell.gy}`;
+        const key = `${cell.gx}:${cell.gy}`;
         let goalId = acquiredGoals.get(key);
         if (goalId === undefined) {
-          goalId = run.pathing.acquireGoal(cell.gx, cell.gy, 0, tier);
+          goalId = run.pathing.acquireGoal(cell.gx, cell.gy, 0);
           acquiredGoals.set(key, goalId);
         }
         geoDist = run.pathing.distanceAt(goalId, sx, sy);

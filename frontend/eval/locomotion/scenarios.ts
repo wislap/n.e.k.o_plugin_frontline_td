@@ -5,7 +5,7 @@ import {
   unitParts as combatUnitParts,
 } from '../../src/features/combat/sim/index';
 import { MoveCommand, moverComponents, Position } from '../../src/features/movement/sim/index';
-import { CLEARANCE_HEAVY, clearanceAnchorCenter } from '../../src/features/terrain/rules/index';
+import { clearanceAnchorCenter } from '../../src/features/terrain/rules/index';
 import { Faction, InWorld, type SimModule } from '../../src/kernel/index';
 import type { ScenarioSpec } from './types';
 import {
@@ -59,15 +59,15 @@ function makeHeavyVanguardModule(
     install(builder) {
       builder.onStart((ctx) => {
         for (const [ax, ay] of anchors) {
-          if (!terrain.passable(ax, ay, groundCls, CLEARANCE_HEAVY)) {
+          if (!terrain.passable(ax, ay, groundCls)) {
             throw new Error(`heavy anchor (${ax},${ay}) not passable`);
           }
           ctx.spawn([
             [Faction, { id: F1 }],
             [InWorld],
             ...moverComponents(
-              clearanceAnchorCenter(ax, CLEARANCE_HEAVY),
-              clearanceAnchorCenter(ay, CLEARANCE_HEAVY),
+              clearanceAnchorCenter(ax),
+              clearanceAnchorCenter(ay),
               heavyUnit.cellsPerTick,
               heavyUnit.radius,
               groundCls,

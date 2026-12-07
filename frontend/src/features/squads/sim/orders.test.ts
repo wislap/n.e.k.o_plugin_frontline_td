@@ -11,7 +11,8 @@ import { Health } from '../../combat/sim/index';
 import { CargoCapacity } from '../../logistics/protocol';
 import { CargoStore } from '../../logistics/sim/index';
 import { MoveCommand, StopIntent } from '../../movement/protocol';
-import { CLEARANCE_HEAVY, clearanceAnchorCell } from '../../terrain/rules/index';
+import { FormationGuide } from '../../movement/sim/index';
+import { clearanceAnchorCell } from '../../terrain/rules/index';
 import { SpawnIntent } from '../../units/protocol';
 import {
   BASE,
@@ -494,12 +495,12 @@ describe('squads AI', () => {
 
     for (const i of [2, 3]) {
       const p = w.pos(i);
-      const ax = clearanceAnchorCell(p.x, CLEARANCE_HEAVY);
-      const ay = clearanceAnchorCell(p.y, CLEARANCE_HEAVY);
+      const ax = clearanceAnchorCell(p.x, 30);
+      const ay = clearanceAnchorCell(p.y, 20);
       expect(ax).toBeGreaterThanOrEqual(0);
-      expect(ax + 1).toBeLessThan(30);
+      expect(ax).toBeLessThan(30);
       expect(ay).toBeGreaterThanOrEqual(0);
-      expect(ay + 1).toBeLessThan(20);
+      expect(ay).toBeLessThan(20);
     }
   });
 
@@ -1291,5 +1292,98 @@ describe('squads AI', () => {
     expect(sq1?.order.kind).toBe('guard');
     expect(sq1?.order.facing?.hx ?? 0).toBeCloseTo(-1, 4);
     expect(sq1?.heading?.hx ?? 0).toBeCloseTo(-1, 4);
+  });
+
+  it('completes advance and waypoint promotion when target snaps outside an impassable rock block', () => {
+    // 30x20 map with a 7x7 rock plateau at x=16..22, y=7..13.
+    // Raw target (19, 10) sits 3.5+ cells inside the rock (> ARRIVE_DIST=2 and > WAYPOINT_PASS_DIST=3),
+    // so snapping places the real goal on the west edge (15, 10).
+    const rows = Array.from({ length: 20 }, (_, y) =>
+      Array.from({ length: 30 }, (__, x) =>
+        x >= 16 && x <= 22 && y >= 7 && y <= 13 ? '#' : '.',
+      ).join(''),
+    );
+
+    // Case 1: Single advance onto the deep rock center transitions advance -> guard / holding.
+    const w1 = world({ rows, entities: robots(2, 6, 10) });
+    createAll(w1);
+    w1.issue('frontline_td:squads.order', { squad: 1, kind: 'advance', x: 19, y: 10 });
+    run(w1, 260);
+    const sq1 = squad(w1);
+    expect(sq1?.order.kind).toBe('guard');
+    expect(sq1?.phase).toBe('holding');
+    expect(w1.pos(0).x).toBeGreaterThan(12);
+    expect(w1.pos(0).x).toBeLessThan(16);
+
+    // Case 2: Snapped intermediate waypoint (19, 10) promotes cleanly to final waypoint (12, 17).
+    const w2 = world({ rows, entities: robots(2, 6, 10) });
+    createAll(w2);
+    w2.issue('frontline_td:squads.order', { squad: 1, kind: 'advance', x: 19, y: 10 });
+    w2.issue('frontline_td:squads.order', {
+      squad: 1,
+      kind: 'advance',
+      x: 12,
+      y: 17,
+      append: true,
+    });
+    run(w2, 420);
+    const sq2 = squad(w2);
+    expect(sq2?.order.kind).toBe('guard');
+    expect(sq2?.order.x).toBe(12);
+    expect(sq2?.order.y).toBe(17);
+    expect(sq2?.phase).toBe('holding');
+    expect(distance(sq2?.centroid.x ?? 0, sq2?.centroid.y ?? 0, 12.5, 17.5)).toBeLessThan(2.5);
+  });
+
+  it('clears FormationGuide speed cap when MoveCommand pulls a member out of a marching squad', () => {
+    const slow = { ...ROBOT, cellsPerTick: 0.06 };
+    const fast = { ...ROBOT, cellsPerTick: 0.24 };
+    let guideActiveProbe: number[] = [];
+    let guideSpeedProbe: number[] = [];
+    const guideProbeMod: SimModule = {
+      id: 'frontline_td:test.guide_probe',
+      install(builder) {
+        builder.probe('frontline_td:test.guide_active', (ctx) => {
+          const g = ctx.read(FormationGuide);
+          guideActiveProbe = w.handles.map((h) => {
+            const id = ctx.resolve(h);
+            return id === null ? -1 : (g.active[id] ?? 0);
+          });
+          return guideActiveProbe.length;
+        });
+        builder.probe('frontline_td:test.guide_speed', (ctx) => {
+          const g = ctx.read(FormationGuide);
+          guideSpeedProbe = w.handles.map((h) => {
+            const id = ctx.resolve(h);
+            return id === null ? -1 : (g.maxSpeed[id] ?? 0);
+          });
+          return guideSpeedProbe.length;
+        });
+      },
+    };
+    const w = world({
+      entities: [
+        { parts: robotInit(slow, 3, 10) },
+        { parts: robotInit(fast, 4, 9) },
+        { parts: robotInit(fast, 4, 11) },
+      ],
+      extraModules: [guideProbeMod],
+    });
+    createAll(w);
+    w.issue('frontline_td:squads.order', { squad: 1, kind: 'advance', x: 26, y: 10 });
+    run(w, 25);
+    w.sim.probes();
+    // Both fast members (indices 1 & 2) are being speed-capped by the slow member's FormationGuide.
+    expect(guideActiveProbe[1]).toBe(1);
+    expect(guideSpeedProbe[1] ?? 0).toBeGreaterThan(0);
+
+    // Pull member 1 out with Shift+Right-click (MoveCommand) while 2 members remain in the squad.
+    w.issue(MoveCommand.type, { units: [Number(w.handles[1])], x: 20, y: 4, append: true });
+    run(w, 3);
+    w.sim.probes();
+    expect(squad(w)?.members).not.toContain(Number(w.handles[1]));
+    expect(squad(w)?.members?.length).toBe(2);
+    expect(guideActiveProbe[1]).toBe(0);
+    expect(guideSpeedProbe[1]).toBe(0);
   });
 });

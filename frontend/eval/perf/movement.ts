@@ -211,8 +211,12 @@ export function main(args: string[]): void {
       }
       prevTimings = now;
       tickMs.push(total);
-      // Commands at tick T apply while stepping to T+1.
-      if ((sim.tick as number) % RETARGET_EVERY <= 1) {
+      const tick = sim.tick as number;
+      // Commands scheduled for tick T (RETARGET_EVERY..TICKS-1) apply while
+      // stepping tick T, so onTick observes them when sim.tick === T + 1.
+      // Exclude tick=1 startup spike and non-retarget ticks so avg/p95/max
+      // reflect only the real retarget samples.
+      if (tick >= RETARGET_EVERY && tick < TICKS && tick % RETARGET_EVERY === 1) {
         retargetTickMs.push(total);
       }
     },

@@ -24,12 +24,13 @@ const TICKS = 6000; // 5 minutes
 const SAMPLE_EVERY = 20; // 1 s
 const RESUPPLY_LIMIT = 120 * TPS; // continuous resupplying budget
 
-// Golden hash (updated for P1-16 FoW combat/squad target gating, P1-17
-// PowerOffline blackout & immediate completion sync, P1-18 capture_fog
-// structure grants, P1-19 pending-despawn guards, P1-23 refinery reserve
-// stores, and P2-07 bot placement unit-footprint avoidance):
+// Golden hash (updated for Batch 2 sim/eval fixes: #28 inbound logistics
+// conservation + CARGO_SURPLUS split + FIFO since + interception rerouting,
+// #22 GATE_CLEAR_INSET & snapped-goal arrival + air/ground formation layers,
+// #24 Tick-0 vision init + director stray-raider recovery + air elevation &
+// air/ground spawn separation, and #29 A4 balanced bot wave event counting):
 // rule/content changes may legitimately change it — update with reason.
-const GOLDEN_HASH = '0f7307ab371489c1';
+const GOLDEN_HASH = '957f9993706483be';
 
 describe('match smoke (proto_01, balanced bot vs director)', () => {
   it('plays 5 minutes: hash golden, waves launch, sane unit state', () => {

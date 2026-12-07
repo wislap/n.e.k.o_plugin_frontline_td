@@ -29,8 +29,9 @@ export function installSquadsUpdate(
     run(ctx) {
       const member = ctx.read(SquadMember);
 
-      // Player override: a plain move command drops the member from its
-      // squad. Runs every tick, independent of the squad's stagger slot.
+      // Player override: a plain move command (or Shift+Right-click waypoint
+      // append) drops the member from its squad. Release its FormationGuide
+      // before removing it so detached movers never inherit stale cruise caps.
       for (const h of ctx.read(MoveOrdered).flatMap((p) => p.units)) {
         const id = ctx.resolve(h as EntityHandle);
         if (id === null || !ctx.has(SquadMember, id)) {
@@ -39,6 +40,9 @@ export function installSquadsUpdate(
         const sid = member.squad[id] ?? 0;
         const squad = env.squads.get(sid);
         if (squad !== undefined) {
+          if (squad.guideActive === true) {
+            ctx.emit(FormationGuideIntent, { units: [h], active: false });
+          }
           squad.members = squad.members.filter((m) => m !== h);
           if (squad.slots !== undefined) {
             squad.slots = squad.slots.filter((s) => s.handle !== h);

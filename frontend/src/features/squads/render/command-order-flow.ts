@@ -2,7 +2,6 @@
 // Immutable corridor baking/rail emission live in command-order-stream.ts;
 // live hover preview lives in command-order-hover.ts.
 import type { CorridorSample, KnownFormationMember, KnownGrid } from '../../pathing/rules/index';
-import type { ClearanceTier } from '../../terrain/rules/index';
 import {
   pushS1DestinationHologram,
   pushUnreachableCross,
@@ -49,7 +48,6 @@ export function pushBlockedLegRibbon(
   goalX: number,
   goalY: number,
   cls: number,
-  tier: ClearanceTier,
   halfW: number,
   flowSpeed: number,
   lineHalfW: number,
@@ -57,18 +55,8 @@ export function pushBlockedLegRibbon(
   isPreview: boolean,
   emitRails: boolean,
 ): void {
-  const splitPt = findFurthestPassableAlongRay(grid, startX, startY, goalX, goalY, cls, tier);
-  const goodSeg = predictCached(
-    cache,
-    grid,
-    startX,
-    startY,
-    splitPt.x,
-    splitPt.y,
-    cls,
-    tier,
-    halfW,
-  );
+  const splitPt = findFurthestPassableAlongRay(grid, startX, startY, goalX, goalY, cls);
+  const goodSeg = predictCached(cache, grid, startX, startY, splitPt.x, splitPt.y, cls, halfW);
   if (goodSeg.reachable && goodSeg.samples.length >= 2) {
     if (emitRails) {
       const plan = bakeCorridorPlan(goodSeg.samples, halfW, []);

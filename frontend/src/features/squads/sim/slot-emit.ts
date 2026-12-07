@@ -5,11 +5,7 @@ import { distance } from '../../../core/index';
 import type { SystemContext } from '../../../kernel/index';
 import { MoveIntent } from '../../movement/protocol';
 import { MoveTarget } from '../../movement/sim/index';
-import {
-  clearanceAnchorCell,
-  clearanceAnchorCenter,
-  type ClearanceTier,
-} from '../../terrain/rules/index';
+import { clearanceAnchorCell, clearanceAnchorCenter } from '../../terrain/rules/index';
 import type { SquadsDeps } from './deps';
 import {
   computeFormationLayout,
@@ -20,13 +16,12 @@ import {
 import type { Squad, SquadSlot } from './state';
 import {
   acquireClassProbes,
-  acquireProbeWithFallback,
+  acquireProbe,
   ARRIVE_DIST,
   groupByMoveClass,
   pickPassableRef,
   releaseClassProbes,
-  resolveGoalCellWithFallback,
-  squadGoalTier,
+  resolveGoalCell,
   type AcquiredProbe,
 } from './transit';
 
@@ -85,7 +80,6 @@ function projectSquadMembersWithProbe(
   goalX: number,
   goalY: number,
   cls: number,
-  goalTier: ClearanceTier,
   preferredHeading?: { hx: number; hy: number },
   reservedCells?: ReadonlySet<number>,
 ): {
@@ -102,17 +96,8 @@ function projectSquadMembersWithProbe(
   const singleClass = memberInfos.every((m) => m.cls === cls);
   const probes = new Map<number, AcquiredProbe>();
   if (singleClass) {
-    const ref = pickPassableRef(deps.terrain, memberInfos, cls, goalTier, c);
-    const probe = acquireProbeWithFallback(
-      deps.terrain,
-      deps.pathing,
-      cls,
-      goalTier,
-      goalX,
-      goalY,
-      ref.x,
-      ref.y,
-    );
+    const ref = pickPassableRef(deps.terrain, memberInfos, cls, c);
+    const probe = acquireProbe(deps.terrain, deps.pathing, cls, goalX, goalY, ref.x, ref.y);
     if (probe !== null) {
       probes.set(cls, probe);
     }
@@ -126,17 +111,15 @@ function projectSquadMembersWithProbe(
     const targetByCls = new Map<number, EmitTargetByCls>();
     for (const [k, p] of probes) {
       targetByCls.set(k, {
-        effX: clearanceAnchorCenter(p.gx, p.tier),
-        effY: clearanceAnchorCenter(p.gy, p.tier),
+        effX: clearanceAnchorCenter(p.gx),
+        effY: clearanceAnchorCenter(p.gy),
         emitGx: p.gx,
         emitGy: p.gy,
       });
     }
     const singleProbe = singleClass ? (probes.get(cls) ?? null) : null;
-    const effX =
-      singleProbe !== null ? clearanceAnchorCenter(singleProbe.gx, singleProbe.tier) : goalX;
-    const effY =
-      singleProbe !== null ? clearanceAnchorCenter(singleProbe.gy, singleProbe.tier) : goalY;
+    const effX = singleProbe !== null ? clearanceAnchorCenter(singleProbe.gx) : goalX;
+    const effY = singleProbe !== null ? clearanceAnchorCenter(singleProbe.gy) : goalY;
     const emitGx = singleProbe !== null ? singleProbe.gx : Math.floor(goalX);
     const emitGy = singleProbe !== null ? singleProbe.gy : Math.floor(goalY);
     const layout = computeFormationLayout(memberInfos);
@@ -192,7 +175,6 @@ function rebuildSquadSlots(
   goalX: number,
   goalY: number,
   cls: number,
-  goalTier: ClearanceTier,
   emitted: Set<number>,
 ): void {
   const res = projectSquadMembersWithProbe(
@@ -203,7 +185,6 @@ function rebuildSquadSlots(
     goalX,
     goalY,
     cls,
-    goalTier,
     squad.order.facing,
   );
   squad.heading = { hx: res.hx, hy: res.hy };
@@ -263,12 +244,7 @@ function classifySquadMembers(
       missing.push(m);
     } else if (
       !deps.terrain.inBounds(Math.floor(s.destX), Math.floor(s.destY)) ||
-      !deps.terrain.passable(
-        clearanceAnchorCell(s.destX, m.tier),
-        clearanceAnchorCell(s.destY, m.tier),
-        m.cls,
-        m.tier,
-      )
+      !deps.terrain.passable(clearanceAnchorCell(s.destX), clearanceAnchorCell(s.destY), m.cls)
     ) {
       obstructedHandles.add(m.handle);
       slotByHandle.delete(m.handle);
@@ -289,7 +265,7 @@ function classifySquadMembers(
 }
 
 // Reserve the destination cells of members that keep their current slot so
-// reinforcements cannot be projected onto occupied ground.
+// reinforcements cannot be projected onto occupied cells in the same separation layer.
 function reserveSettledCells(
   deps: SquadsDeps,
   slotByHandle: Map<number, SquadSlot>,
@@ -307,7 +283,7 @@ function reserveSettledCells(
           deps.terrain.height,
           s.destX,
           s.destY,
-          m.tier,
+          deps.terrain.separationLayer(m.cls),
         );
       }
     }
@@ -344,7 +320,6 @@ function projectMissingMembers(
   goalX: number,
   goalY: number,
   cls: number,
-  goalTier: ClearanceTier,
   reservedCells: ReadonlySet<number>,
   subsetMembers: FormationMemberInfo[],
   destByHandle: Map<number, { x: number; y: number }>,
@@ -358,7 +333,6 @@ function projectMissingMembers(
     goalX,
     goalY,
     cls,
-    goalTier,
     squad.heading,
     reservedCells,
   );
@@ -419,10 +393,9 @@ export function ensureSquadSlotsAndEmitMove(
   const first = memberInfos[0];
   const cls = first?.cls ?? 0;
   const singleClass = memberInfos.every((m) => m.cls === cls);
-  const goalTier = squadGoalTier(memberInfos);
 
   if (fullRebuild) {
-    rebuildSquadSlots(ctx, deps, squad, memberInfos, c, goalX, goalY, cls, goalTier, emitted);
+    rebuildSquadSlots(ctx, deps, squad, memberInfos, c, goalX, goalY, cls, emitted);
     return emitted;
   }
 
@@ -461,7 +434,6 @@ export function ensureSquadSlotsAndEmitMove(
       goalX,
       goalY,
       cls,
-      goalTier,
       reservedCells,
       subsetMembers,
       destByHandle,
@@ -470,31 +442,21 @@ export function ensureSquadSlotsAndEmitMove(
     fallback = emit.fallback;
     targetByCls = emit.targetByCls;
   } else if (singleClass) {
-    const snapped = resolveGoalCellWithFallback(
-      deps.terrain,
-      deps.pathing,
-      cls,
-      goalTier,
-      goalX,
-      goalY,
-      memberInfos,
-      c,
-    );
+    const snapped = resolveGoalCell(deps.terrain, deps.pathing, cls, goalX, goalY, memberInfos, c);
     if (snapped !== null) {
       fallback = {
-        effX: clearanceAnchorCenter(snapped.gx, snapped.tier),
-        effY: clearanceAnchorCenter(snapped.gy, snapped.tier),
+        effX: clearanceAnchorCenter(snapped.gx),
+        effY: clearanceAnchorCenter(snapped.gy),
         emitGx: snapped.gx,
         emitGy: snapped.gy,
       };
     }
   } else {
     for (const g of groupByMoveClass(memberInfos)) {
-      const snapped = resolveGoalCellWithFallback(
+      const snapped = resolveGoalCell(
         deps.terrain,
         deps.pathing,
         g.cls,
-        g.tier,
         goalX,
         goalY,
         g.members,
@@ -502,8 +464,8 @@ export function ensureSquadSlotsAndEmitMove(
       );
       if (snapped !== null) {
         targetByCls.set(g.cls, {
-          effX: clearanceAnchorCenter(snapped.gx, snapped.tier),
-          effY: clearanceAnchorCenter(snapped.gy, snapped.tier),
+          effX: clearanceAnchorCenter(snapped.gx),
+          effY: clearanceAnchorCenter(snapped.gy),
           emitGx: snapped.gx,
           emitGy: snapped.gy,
         });

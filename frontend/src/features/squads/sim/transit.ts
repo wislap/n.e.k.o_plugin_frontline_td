@@ -1,20 +1,14 @@
 // Squad transit guidance: member info snapshot collection, O(1) component
-// reachability checks with Heavy->Standard fallback, persistent slot
-// assignment/subset preservation, and 1D Eikonal geodesic trimmed-median
-// cruise speed pacing (ADR 0054 / ADR 0057).
+// reachability & goal snapping, persistent slot assignment/subset preservation,
+// and 1D Eikonal geodesic trimmed-median cruise speed pacing (ADR 0054 / ADR 0057).
 import type { EntityId } from '../../../core/index';
 import type { SystemContext } from '../../../kernel/index';
 import { FormationGuideIntent } from '../../movement/protocol';
 import { effectiveMoveSpeed, Mover, Position } from '../../movement/sim/index';
 import {
-  CLEARANCE_HEAVY,
-  CLEARANCE_STANDARD,
-  HEAVY_COVER_OFFSETS,
   clearanceAnchorCell,
   clearanceAnchorCenter,
-  clearanceTierForRadius,
-  spiralOffsets,
-  type ClearanceTier,
+  snapPassableCell,
 } from '../../terrain/rules/index';
 import type { SquadsDeps } from './deps';
 import {
@@ -31,25 +25,21 @@ export const STRAY_DIST = 10;
 
 const GUIDE_RELEASE_DIST = 7;
 const SQUAD_GOAL_SNAP_RING = 6;
-// Slot score: squared snap-ring distance dominates, anchor-facing distance
-// breaks ties (scaled up so any ring step outweighs facing).
-const SLOT_SCORE_CELL_WEIGHT = 1024;
 // Formation guide is released when the cruise cap lands within this
 // tolerance of the geodesic reference speed.
 const GUIDE_RELEASE_CRUISE_TOLERANCE = 1.02;
 
-function resolveSquadGoalAtTier(
+function resolveSquadGoal(
   terrain: SquadsDeps['terrain'],
   pathing: SquadsDeps['pathing'],
   cls: number,
-  tier: ClearanceTier,
   goalX: number,
   goalY: number,
   refX: number,
   refY: number,
 ): { gx: number; gy: number } | null {
-  const rx = clearanceAnchorCell(refX, tier);
-  const ry = clearanceAnchorCell(refY, tier);
+  const rx = clearanceAnchorCell(refX);
+  const ry = clearanceAnchorCell(refY);
   if (!terrain.inBounds(rx, ry)) {
     return null;
   }
@@ -58,122 +48,108 @@ function resolveSquadGoalAtTier(
   if (!terrain.inBounds(cx, cy)) {
     return null;
   }
-  if (tier === CLEARANCE_STANDARD) {
-    if (terrain.passable(cx, cy, cls, CLEARANCE_STANDARD)) {
-      return pathing.reachable(rx, ry, cx, cy, cls, CLEARANCE_STANDARD) ? { gx: cx, gy: cy } : null;
-    }
-  } else {
-    let hasPassableCover = false;
-    for (const [ox, oy] of HEAVY_COVER_OFFSETS) {
-      const ax = cx - ox;
-      const ay = cy - oy;
-      if (terrain.passable(ax, ay, cls, CLEARANCE_HEAVY)) {
-        hasPassableCover = true;
-        if (pathing.reachable(rx, ry, ax, ay, cls, CLEARANCE_HEAVY)) {
-          return { gx: ax, gy: ay };
-        }
-      }
-    }
-    if (hasPassableCover) {
-      return null;
-    }
+  if (terrain.passable(cx, cy, cls)) {
+    return pathing.reachable(rx, ry, cx, cy, cls) ? { gx: cx, gy: cy } : null;
   }
-  let bestScore = Infinity;
-  let bestX = -1;
-  let bestY = -1;
-  for (const [dx, dy] of spiralOffsets(cx, cy, terrain.width, terrain.height)) {
-    const ring = Math.max(Math.abs(dx), Math.abs(dy));
-    if (ring > SQUAD_GOAL_SNAP_RING) {
-      break;
-    }
-    const sx = cx + dx;
-    const sy = cy + dy;
-    if (!terrain.passable(sx, sy, cls, tier) || !pathing.reachable(rx, ry, sx, sy, cls, tier)) {
-      continue;
-    }
-    const ccx = clearanceAnchorCenter(sx, tier);
-    const ccy = clearanceAnchorCenter(sy, tier);
-    const faceDistSq = (ccx - refX) * (ccx - refX) + (ccy - refY) * (ccy - refY);
-    const score = (dx * dx + dy * dy) * SLOT_SCORE_CELL_WEIGHT + faceDistSq;
-    if (score < bestScore) {
-      bestScore = score;
-      bestX = sx;
-      bestY = sy;
-    }
-  }
-  return bestX >= 0 ? { gx: bestX, gy: bestY } : null;
+  return snapPassableCell(terrain, cls, goalX, goalY, refX, refY, SQUAD_GOAL_SNAP_RING, (sx, sy) =>
+    pathing.reachable(rx, ry, sx, sy, cls),
+  );
 }
 
 export function pickPassableRef(
   terrain: SquadsDeps['terrain'],
   memberInfos: readonly FormationMemberInfo[],
   cls: number,
-  tier: ClearanceTier,
   c: { x: number; y: number },
 ): { x: number; y: number } {
-  const cx = clearanceAnchorCell(c.x, tier);
-  const cy = clearanceAnchorCell(c.y, tier);
-  if (terrain.inBounds(cx, cy) && terrain.passable(cx, cy, cls, tier)) {
+  const cx = clearanceAnchorCell(c.x);
+  const cy = clearanceAnchorCell(c.y);
+  if (terrain.inBounds(cx, cy) && terrain.passable(cx, cy, cls)) {
     return c;
   }
   for (const m of memberInfos) {
-    const mx = clearanceAnchorCell(m.x, tier);
-    const my = clearanceAnchorCell(m.y, tier);
-    if (terrain.inBounds(mx, my) && terrain.passable(mx, my, cls, tier)) {
+    const mx = clearanceAnchorCell(m.x);
+    const my = clearanceAnchorCell(m.y);
+    if (terrain.inBounds(mx, my) && terrain.passable(mx, my, cls)) {
       return { x: m.x, y: m.y };
     }
   }
   return c;
 }
 
-export function squadGoalTier(members: readonly FormationMemberInfo[]): ClearanceTier {
-  return members.some((m) => m.tier === CLEARANCE_HEAVY) ? CLEARANCE_HEAVY : CLEARANCE_STANDARD;
+export interface ResolvedSquadGoal {
+  gx: number;
+  gy: number;
+  effX: number;
+  effY: number;
 }
 
-export function resolveGoalCellWithFallback(
+export function resolveGoalCell(
   terrain: SquadsDeps['terrain'],
   pathing: SquadsDeps['pathing'],
   cls: number,
-  preferredTier: ClearanceTier,
   goalX: number,
   goalY: number,
   memberInfos: readonly FormationMemberInfo[],
   c: { x: number; y: number },
-): { gx: number; gy: number; tier: ClearanceTier } | null {
-  const attempts = preferredTier === CLEARANCE_HEAVY ? 2 : 1;
-  for (let i = 0; i < attempts; i++) {
-    const tier = i === 0 ? preferredTier : CLEARANCE_STANDARD;
-    const ref = pickPassableRef(terrain, memberInfos, cls, tier, c);
-    const hit = resolveSquadGoalAtTier(terrain, pathing, cls, tier, goalX, goalY, ref.x, ref.y);
+): ResolvedSquadGoal | null {
+  const ref = pickPassableRef(terrain, memberInfos, cls, c);
+  const hit = resolveSquadGoal(terrain, pathing, cls, goalX, goalY, ref.x, ref.y);
+  if (hit === null) {
+    return null;
+  }
+  const snapped = hit.gx !== Math.floor(goalX) || hit.gy !== Math.floor(goalY);
+  return {
+    gx: hit.gx,
+    gy: hit.gy,
+    effX: snapped ? clearanceAnchorCenter(hit.gx) : goalX,
+    effY: snapped ? clearanceAnchorCenter(hit.gy) : goalY,
+  };
+}
+
+// Member-weighted centroid of per-class resolved (snapped) goal coordinates so
+// arrival and waypoint handoff checks match the true reachable anchor rather
+// than an unwalkable raw click coordinate.
+export function effectiveGoalCenter(
+  groups: readonly MoveClassGroup[],
+  resolvedByCls: ReadonlyMap<number, ResolvedSquadGoal>,
+  fallbackX: number,
+  fallbackY: number,
+): { x: number; y: number } {
+  let sx = 0;
+  let sy = 0;
+  let totalWeight = 0;
+  for (const g of groups) {
+    const res = resolvedByCls.get(g.cls);
+    if (res === undefined) {
+      continue;
+    }
+    const w = Math.max(1, g.members.length);
+    sx += res.effX * w;
+    sy += res.effY * w;
+    totalWeight += w;
+  }
+  if (totalWeight <= 0) {
+    return { x: fallbackX, y: fallbackY };
+  }
+  return { x: sx / totalWeight, y: sy / totalWeight };
+}
+
+export function resolveEffectiveGoalCenter(
+  terrain: SquadsDeps['terrain'],
+  pathing: SquadsDeps['pathing'],
+  groups: readonly MoveClassGroup[],
+  goalX: number,
+  goalY: number,
+): { x: number; y: number } {
+  const resolved = new Map<number, ResolvedSquadGoal>();
+  for (const g of groups) {
+    const hit = resolveGoalCell(terrain, pathing, g.cls, goalX, goalY, g.members, g.c);
     if (hit !== null) {
-      return { gx: hit.gx, gy: hit.gy, tier };
+      resolved.set(g.cls, hit);
     }
   }
-  return null;
-}
-
-export function isGoalReachableWithFallback(
-  terrain: SquadsDeps['terrain'],
-  pathing: SquadsDeps['pathing'],
-  cls: number,
-  preferredTier: ClearanceTier,
-  goalX: number,
-  goalY: number,
-  memberInfos: readonly FormationMemberInfo[],
-  c: { x: number; y: number },
-): boolean {
-  return (
-    resolveGoalCellWithFallback(
-      terrain,
-      pathing,
-      cls,
-      preferredTier,
-      goalX,
-      goalY,
-      memberInfos,
-      c,
-    ) !== null
-  );
+  return effectiveGoalCenter(groups, resolved, goalX, goalY);
 }
 
 export function collectMemberInfos(
@@ -199,7 +175,6 @@ export function collectMemberInfos(
       radius,
       speed: effectiveMoveSpeed(ctx, id, baseSpeed),
       cls: mover.cls[id] ?? 0,
-      tier: clearanceTierForRadius(radius),
       range: deps.combat.weaponRange(ctx, id),
     });
   }
@@ -219,50 +194,43 @@ export function releaseGuideIfActive(ctx: SystemContext, squad: Squad): void {
   }
 }
 
-export function acquireProbeWithFallback(
+export function acquireProbe(
   terrain: SquadsDeps['terrain'],
   pathing: SquadsDeps['pathing'],
   cls: number,
-  preferredTier: ClearanceTier,
   goalX: number,
   goalY: number,
   refX: number,
   refY: number,
-): { goalId: number; tier: ClearanceTier; gx: number; gy: number } | null {
-  const attempts = preferredTier === CLEARANCE_HEAVY ? 2 : 1;
-  for (let i = 0; i < attempts; i++) {
-    const tier = i === 0 ? preferredTier : CLEARANCE_STANDARD;
-    const resolved = resolveSquadGoalAtTier(terrain, pathing, cls, tier, goalX, goalY, refX, refY);
-    if (resolved === null) {
-      continue;
-    }
-    const probe = pathing.acquireGoal(resolved.gx, resolved.gy, cls, tier);
-    const rx = clearanceAnchorCell(refX, tier);
-    const ry = clearanceAnchorCell(refY, tier);
-    if (pathing.directionAt(probe, rx, ry) !== null) {
-      return { goalId: probe, tier, gx: resolved.gx, gy: resolved.gy };
-    }
-    pathing.releaseGoal(probe);
+): AcquiredProbe | null {
+  const resolved = resolveSquadGoal(terrain, pathing, cls, goalX, goalY, refX, refY);
+  if (resolved === null) {
+    return null;
   }
+  const probe = pathing.acquireGoal(resolved.gx, resolved.gy, cls);
+  const rx = clearanceAnchorCell(refX);
+  const ry = clearanceAnchorCell(refY);
+  if (pathing.directionAt(probe, rx, ry) !== null) {
+    return { goalId: probe, gx: resolved.gx, gy: resolved.gy };
+  }
+  pathing.releaseGoal(probe);
   return null;
 }
 
 export interface MoveClassGroup {
   cls: number;
   members: FormationMemberInfo[];
-  tier: ClearanceTier;
   c: { x: number; y: number };
 }
 
 export interface AcquiredProbe {
   goalId: number;
-  tier: ClearanceTier;
   gx: number;
   gy: number;
 }
 
 // Partition squad members by movement class (ascending cls order for determinism)
-// with per-class clearance tier and centroid.
+// with per-class centroid.
 export function groupByMoveClass(members: readonly FormationMemberInfo[]): MoveClassGroup[] {
   const byCls = new Map<number, FormationMemberInfo[]>();
   for (const m of members) {
@@ -286,7 +254,6 @@ export function groupByMoveClass(members: readonly FormationMemberInfo[]): MoveC
     return {
       cls,
       members: group,
-      tier: squadGoalTier(group),
       c: { x: sx / n, y: sy / n },
     };
   });
@@ -303,17 +270,8 @@ export function acquireClassProbes(
 ): Map<number, AcquiredProbe> {
   const probes = new Map<number, AcquiredProbe>();
   for (const g of groups) {
-    const ref = pickPassableRef(terrain, g.members, g.cls, g.tier, g.c);
-    const probe = acquireProbeWithFallback(
-      terrain,
-      pathing,
-      g.cls,
-      g.tier,
-      goalX,
-      goalY,
-      ref.x,
-      ref.y,
-    );
+    const ref = pickPassableRef(terrain, g.members, g.cls, g.c);
+    const probe = acquireProbe(terrain, pathing, g.cls, goalX, goalY, ref.x, ref.y);
     if (probe !== null) {
       probes.set(g.cls, probe);
     }
@@ -355,17 +313,8 @@ export function emitTransitGuide(
           const g = groups[0];
           const map = new Map<number, AcquiredProbe>();
           if (g !== undefined) {
-            const ref = pickPassableRef(deps.terrain, memberInfos, g.cls, g.tier, c);
-            const p = acquireProbeWithFallback(
-              deps.terrain,
-              deps.pathing,
-              g.cls,
-              g.tier,
-              goalX,
-              goalY,
-              ref.x,
-              ref.y,
-            );
+            const ref = pickPassableRef(deps.terrain, memberInfos, g.cls, c);
+            const p = acquireProbe(deps.terrain, deps.pathing, g.cls, goalX, goalY, ref.x, ref.y);
             if (p !== null) {
               map.set(g.cls, p);
             }
@@ -378,7 +327,6 @@ export function emitTransitGuide(
     return;
   }
 
-  const stdFallbackByCls = new Map<number, number>();
   try {
     const fwdByHandle = new Map<number, number>();
     for (const s of squad.slots) {
@@ -399,15 +347,7 @@ export function emitTransitGuide(
       const distByHandle = new Map<number, number | null>();
       const samples: GeodesicSample[] = [];
       for (const m of g.members) {
-        let d = deps.pathing.distanceAt(probe.goalId, m.x, m.y);
-        if (d === null && probe.tier === CLEARANCE_HEAVY && m.tier === CLEARANCE_STANDARD) {
-          let fb = stdFallbackByCls.get(m.cls);
-          if (fb === undefined) {
-            fb = deps.pathing.acquireGoal(probe.gx, probe.gy, m.cls, CLEARANCE_STANDARD);
-            stdFallbackByCls.set(m.cls, fb);
-          }
-          d = deps.pathing.distanceAt(fb, m.x, m.y);
-        }
+        const d = deps.pathing.distanceAt(probe.goalId, m.x, m.y);
         distByHandle.set(m.handle, d);
         if (d !== null) {
           samples.push({
@@ -452,19 +392,21 @@ export function emitTransitGuide(
       return;
     }
     if (uncappedUnits.length > 0 && squad.guideActive === true) {
-      ctx.emit(FormationGuideIntent, { units: uncappedUnits, active: false });
+      ctx.emit(FormationGuideIntent, {
+        units: uncappedUnits,
+        active: false,
+      });
     }
     ctx.emit(FormationGuideIntent, {
       units: cappedUnits,
-      maxSpeeds: cappedMaxSpeeds,
       active: true,
+      maxSpeeds: cappedMaxSpeeds,
     });
     squad.guideActive = true;
-    squad.cruiseSpeed = minCruise;
-  } finally {
-    for (const fb of stdFallbackByCls.values()) {
-      deps.pathing.releaseGoal(fb);
+    if (Number.isFinite(minCruise)) {
+      squad.cruiseSpeed = minCruise;
     }
+  } finally {
     releaseClassProbes(deps.pathing, probes);
   }
 }

@@ -11,6 +11,7 @@ import { createTerrainApi } from '../../terrain/sim/index';
 import { makeGrid } from '../../../testing/index';
 import { RouteFollow } from './components';
 import { createMovementModule, moverComponents } from './module';
+import { assignClusterRoutes, createRouteChainStore } from './route-chain';
 import { F1, SURFACES, makeWorld, move, run } from './test-world';
 
 function obstacleMap(
@@ -290,5 +291,66 @@ describe('route chains & spatial clustering (ADR 0056)', () => {
     expect(bandSamples).toBeGreaterThan(0);
     // Previously collapsed to ~0.03 (~24% of 0.125); must stay well above 0.085.
     expect(minBandSpeed).toBeGreaterThan(0.085);
+  });
+
+  it('does not double-deduct GATE_CLEAR_INSET when computing corridor gate apertures', () => {
+    // 3-cell wide tunnel from x=12..18 (y=5..7) after an obstacle at x=7, y=4..8
+    // so clusterOpenGroundSkip returns false and a corridor RouteChain is built.
+    const tunnelRows = Array.from({ length: 13 }, (_, y) =>
+      Array.from({ length: 28 }, (__, x) => {
+        if (x >= 12 && x <= 18 && (y < 5 || y > 7)) return '#';
+        if (x === 7 && y >= 4 && y <= 8) return '#';
+        return '.';
+      }).join(''),
+    );
+    const terrain = createTerrainApi(makeGrid(tunnelRows), SURFACES);
+    const pathing = createPathingModule(terrain, 1);
+    const store = createRouteChainStore();
+    const goalId = pathing.api.acquireGoal(24, 6, 0);
+    const ids = [1, 2];
+    const posX = new Float64Array(4);
+    const posY = new Float64Array(4);
+    posX[1] = 3.5;
+    posY[1] = 5.0;
+    posX[2] = 3.5;
+    posY[2] = 7.0;
+    const routeOut = {
+      chain: new Uint32Array(4),
+      gate: new Uint16Array(4),
+      lane: new Float64Array(4),
+      active: new Uint8Array(4),
+    };
+    const slotMap = new Map([
+      [1, { x: 24.5, y: 5.5 }],
+      [2, { x: 24.5, y: 7.5 }],
+    ]);
+    assignClusterRoutes(
+      store,
+      terrain,
+      pathing.api,
+      { x: posX, y: posY },
+      routeOut,
+      ids,
+      0,
+      goalId,
+      24,
+      6,
+      slotMap,
+      { x: 24.5, y: 6.5 },
+    );
+    const chainId = routeOut.chain[1] ?? 0;
+    expect(chainId).toBeGreaterThan(0);
+    const chain = store.getChain(chainId);
+    expect(chain).toBeDefined();
+    // Gates inside the 3-cell tunnel (x in [13, 17]): buildWideGate already deducts
+    // GATE_CLEAR_INSET (0.35), leaving halfW ~ 0.90. With clusterHalfW ~ 1.0,
+    // single-deducted aperture is ~0.90 (vs ~0.55 if GATE_CLEAR_INSET were deducted twice).
+    const tunnelGates = (chain?.gates ?? []).filter((g) => g.x >= 13 && g.x <= 17);
+    expect(tunnelGates.length).toBeGreaterThan(0);
+    for (const g of tunnelGates) {
+      expect(g.halfW).toBeGreaterThanOrEqual(0.8);
+      expect(g.aperture).toBeGreaterThan(0.75);
+    }
+    pathing.api.releaseGoal(goalId);
   });
 });

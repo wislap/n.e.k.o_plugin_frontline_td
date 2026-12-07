@@ -3,6 +3,7 @@
 // the shared cargo-class / unmet-reason codes.
 import {
   defineCommand,
+  defineEvent,
   defineIntent,
   defineSnapshotChannel,
   defineStat,
@@ -43,12 +44,19 @@ export const CargoCapacity = defineStat('frontline_td:logistics.cargo_capacity',
 export const CARGO_CONSTRUCTION = 1;
 export const CARGO_PRODUCTION = 2;
 export const CARGO_RESERVE = 3;
-export const CARGO_CLASSES = ['lifeline', 'construction', 'production', 'reserve'] as const;
+export const CARGO_SURPLUS = 4;
+export const CARGO_CLASSES = [
+  'lifeline',
+  'construction',
+  'production',
+  'reserve',
+  'surplus',
+] as const;
 export type CargoClassName = (typeof CARGO_CLASSES)[number];
 export function cargoClassCode(name: CargoClassName): number {
   return CARGO_CLASSES.indexOf(name);
 }
-// Classes a faction can reorder; lifeline is always first, reserve last.
+// Classes a faction can reorder; lifeline is always first, reserve then surplus last.
 export const ADJUSTABLE_CLASSES = ['construction', 'production'] as const;
 
 // Unmet-demand reason codes (CargoStore.unmet{i}).
@@ -81,14 +89,29 @@ export const SLOT_SPAWN_FILLED = 8;
 
 // Other features only emit these; logistics is the sole reader/resolver.
 // cargo is the content-registry index, amount is milli.
+// Set `burst: true` for sporadic non-structural drains (e.g. weapon shots)
+// so logistics emits LogisticsBurstConsumedEvent for client-side smoothing.
 export type StoreTransferPayload = {
   handle: number;
   cargo: number;
   amount: number;
-  source?: 'production' | 'combat';
+  burst?: boolean;
 };
 export const ConsumeIntent = defineIntent<StoreTransferPayload>('frontline_td:logistics.consume');
 export const DepositIntent = defineIntent<StoreTransferPayload>('frontline_td:logistics.deposit');
+
+export type LogisticsBurstConsumedPayload = {
+  faction: number;
+  cargo: number;
+  amount: number;
+};
+
+// Stateless per-faction burst consumption event (FoW-scoped to the owning faction)
+// for client-side sliding-window HUD rate smoothing.
+export const LogisticsBurstConsumedEvent = defineEvent<LogisticsBurstConsumedPayload>(
+  'frontline_td:logistics.burst_consumed',
+  (payload, observer) => payload.faction === Number(observer),
+);
 
 export const SetPrioritiesCommand = defineCommand(
   'frontline_td:logistics.set_priorities',

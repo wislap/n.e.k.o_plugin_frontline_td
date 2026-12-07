@@ -136,16 +136,23 @@ function requireNotOnStart(i: SimInternals, op: string): void {
   }
 }
 
-// Inspector callbacks are read-only: every mutating context method throws.
-function requireNotInspector(i: SimInternals, op: string): void {
-  if (i.inInspector) {
-    throw new Error(`ctx.${op} is not available inside an inspector callback`);
+// Read-only observation callbacks (inspect, snapshot channels, probes) forbid
+// every mutating context method and ctx.rng().
+function requireWritable(i: SimInternals, op: string): void {
+  if (i.readOnlyScope !== null) {
+    throw new Error(`ctx.${op} is not available inside a read-only ${i.readOnlyScope} callback`);
   }
 }
 
 function requireNotAfterStructural(i: SimInternals, op: string): void {
   if (i.inAfterStructural) {
     throw new Error(`ctx.${op} is not available inside an onAfterStructural hook`);
+  }
+}
+
+function requireNotPostStart(i: SimInternals, op: string): void {
+  if (i.inPostStart) {
+    throw new Error(`ctx.${op} is not available inside an onPostStart hook`);
   }
 }
 
@@ -176,8 +183,9 @@ export function createContext(i: SimInternals): SystemContext {
     requireNotOnStart(i, 'read');
     const candidate = arg as { kind?: string; type?: string };
     if (candidate.kind === 'event' || candidate.kind === 'intent') {
-      requireNotInspector(i, 'read');
+      requireWritable(i, 'read');
       requireNotAfterStructural(i, 'read');
+      requireNotPostStart(i, 'read');
       return readChannel(i, candidate.type ?? '');
     }
     const ref = arg as ComponentRef;
@@ -193,7 +201,7 @@ export function createContext(i: SimInternals): SystemContext {
     read,
 
     write<F extends FieldMap>(writer: ComponentWriter<F>): WriteView<F> {
-      requireNotInspector(i, 'write');
+      requireWritable(i, 'write');
       requireIssuedWriter(i, writer);
       const storage = ensureComponent(i, writer.ref);
       return storage.fields as unknown as WriteView<F>;
@@ -224,14 +232,16 @@ export function createContext(i: SimInternals): SystemContext {
     },
 
     spawn(init: SpawnInit): EntityHandle {
-      requireNotInspector(i, 'spawn');
+      requireWritable(i, 'spawn');
       requireNotAfterStructural(i, 'spawn');
+      requireNotPostStart(i, 'spawn');
       return queueSpawn(i, init, () => addEntity(i.world));
     },
 
     despawn(handle: EntityHandle): void {
-      requireNotInspector(i, 'despawn');
+      requireWritable(i, 'despawn');
       requireNotAfterStructural(i, 'despawn');
+      requireNotPostStart(i, 'despawn');
       queueDespawn(i, handle);
     },
 
@@ -240,15 +250,17 @@ export function createContext(i: SimInternals): SystemContext {
       handle: EntityHandle,
       values?: Partial<FieldValues<F>>,
     ): void {
-      requireNotInspector(i, 'addComponent');
+      requireWritable(i, 'addComponent');
       requireNotAfterStructural(i, 'addComponent');
+      requireNotPostStart(i, 'addComponent');
       requireIssuedWriter(i, writer);
       i.structural.push({ kind: 'add', writer, handle, values });
     },
 
     removeComponent<F extends FieldMap>(writer: ComponentWriter<F>, handle: EntityHandle): void {
-      requireNotInspector(i, 'removeComponent');
+      requireWritable(i, 'removeComponent');
       requireNotAfterStructural(i, 'removeComponent');
+      requireNotPostStart(i, 'removeComponent');
       requireIssuedWriter(i, writer);
       i.structural.push({ kind: 'remove', writer, handle });
     },
@@ -290,8 +302,9 @@ export function createContext(i: SimInternals): SystemContext {
 
     emit<P extends Serializable>(def: EventDef<P> | IntentDef<P>, payload: P): void {
       requireNotOnStart(i, 'emit');
-      requireNotInspector(i, 'emit');
+      requireWritable(i, 'emit');
       requireNotAfterStructural(i, 'emit');
+      requireNotPostStart(i, 'emit');
       const state = assertRunning(i);
       if (!state.allowedEmits.has(def.type) || i.emitDefs.get(def.type) !== def) {
         throw new Error(
@@ -308,8 +321,9 @@ export function createContext(i: SimInternals): SystemContext {
       handles: readonly EntityHandle[],
     ): void {
       requireNotOnStart(i, 'schedule');
-      requireNotInspector(i, 'schedule');
+      requireWritable(i, 'schedule');
       requireNotAfterStructural(i, 'schedule');
+      requireNotPostStart(i, 'schedule');
       if (!i.effects.has(type)) {
         throw new Error(`no effect handler registered for '${type}'`);
       }
@@ -333,6 +347,7 @@ export function createContext(i: SimInternals): SystemContext {
     },
 
     rng(id: string): RngState {
+      requireWritable(i, 'rng');
       const state = i.rngStreams.get(id);
       if (state === undefined) {
         throw new Error(`undeclared rng stream '${id}'`);
@@ -357,7 +372,7 @@ export function createContext(i: SimInternals): SystemContext {
     },
 
     writeLayer(writer: GridLayerWriter, faction?: FactionId): FieldArray {
-      requireNotInspector(i, 'writeLayer');
+      requireWritable(i, 'writeLayer');
       requireIssuedLayerWriter(i, writer);
       const array = layerArray(i, writer.layer, faction);
       ensureLayer(i, writer.layer);
@@ -367,8 +382,9 @@ export function createContext(i: SimInternals): SystemContext {
 
     reject(reason: string): void {
       requireNotOnStart(i, 'reject');
-      requireNotInspector(i, 'reject');
+      requireWritable(i, 'reject');
       requireNotAfterStructural(i, 'reject');
+      requireNotPostStart(i, 'reject');
       const issuer = i.commandIssuer;
       if (issuer === undefined) {
         throw new Error('ctx.reject is only available inside a command handler');
@@ -397,7 +413,7 @@ export function createContext(i: SimInternals): SystemContext {
     },
 
     internTags(tags: readonly string[]): number {
-      requireNotInspector(i, 'internTags');
+      requireWritable(i, 'internTags');
       return internDomainTags(i, tags);
     },
 
@@ -410,16 +426,18 @@ export function createContext(i: SimInternals): SystemContext {
       faction: FactionId,
       entries: readonly FactionModifierInput[],
     ): void {
-      requireNotInspector(i, 'setModifierDomain');
+      requireWritable(i, 'setModifierDomain');
       requireNotAfterStructural(i, 'setModifierDomain');
+      requireNotPostStart(i, 'setModifierDomain');
       requireIssuedModifierDomain(i, writer);
       requireKnownFaction(i, faction);
       setDomainModifiers(i, writer, faction, entries);
     },
 
     clearModifierDomain(writer: ModifierDomainWriter, faction?: FactionId): void {
-      requireNotInspector(i, 'clearModifierDomain');
+      requireWritable(i, 'clearModifierDomain');
       requireNotAfterStructural(i, 'clearModifierDomain');
+      requireNotPostStart(i, 'clearModifierDomain');
       requireIssuedModifierDomain(i, writer);
       if (faction !== undefined) {
         requireKnownFaction(i, faction);
@@ -432,8 +450,9 @@ export function createContext(i: SimInternals): SystemContext {
       faction: FactionId,
       unlockedIds: readonly string[],
     ): void {
-      requireNotInspector(i, 'setUnlockDomain');
+      requireWritable(i, 'setUnlockDomain');
       requireNotAfterStructural(i, 'setUnlockDomain');
+      requireNotPostStart(i, 'setUnlockDomain');
       requireIssuedUnlockDomain(i, writer);
       requireKnownFaction(i, faction);
       setDomainUnlocks(i, writer, faction, unlockedIds);

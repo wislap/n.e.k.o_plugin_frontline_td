@@ -276,14 +276,24 @@ export function createDirectorController(options: DirectorOptions): Controller {
       }
 
       // Raider squad: recreate from unassigned raiders (or stray raiders
-      // pulled into the wave squad) when missing; advance on the nearest
-      // hostile non-warehouse logistics node and retarget when it falls.
+      // pulled into wave / hive_guard / garrison squads by generic
+      // reinforcement) when missing; advance on the nearest hostile
+      // non-warehouse logistics node and retarget when it falls.
       const raiderHandles = new Set(units.raiders.map((r) => r.handle));
       const freeRaiders = units.raiders.filter((r) => !assigned.has(r.handle)).map((r) => r.handle);
-      const strayWaveRaiders =
-        wave !== undefined ? (wave.members ?? []).filter((h) => raiderHandles.has(h)) : [];
+      const strayRaiders: number[] = [];
+      for (const s of squads) {
+        if (s.tag === RAID_TAG) {
+          continue;
+        }
+        for (const h of s.members ?? []) {
+          if (raiderHandles.has(h)) {
+            strayRaiders.push(h);
+          }
+        }
+      }
       if (raid === undefined) {
-        const raiderPool = [...freeRaiders, ...strayWaveRaiders].slice(0, 64);
+        const raiderPool = [...freeRaiders, ...strayRaiders].slice(0, 64);
         if (raiderPool.length > 0) {
           input.issue(SquadsCreate.type, {
             units: raiderPool,
@@ -313,9 +323,10 @@ export function createDirectorController(options: DirectorOptions): Controller {
             raiderTarget = { x: target.x, y: target.y };
           }
         }
-        // Pull newly spawned or stray wave raiders into the raid squad so
-        // raid strength tracks live raiders without admitting non-raiders.
-        const extra = [...freeRaiders, ...strayWaveRaiders];
+        // Pull newly spawned or stray raiders (from wave/hive_guard/garrison)
+        // into the raid squad so raid strength tracks live raiders without
+        // admitting non-raiders.
+        const extra = [...freeRaiders, ...strayRaiders];
         if (extra.length > 0) {
           const currentCount = raid.members?.length ?? 0;
           const room = Math.max(0, 64 - currentCount);

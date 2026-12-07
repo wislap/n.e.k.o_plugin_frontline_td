@@ -55,9 +55,10 @@ export function createRushBot(options: BotOptions): Controller {
         tryBuild(issue, db, map, snapshot, faction, FACTORY, base, 12);
       }
 
-      // Idle squads keep pushing the nearest remaining hostile.
+      // Idle or arrived (settled into guard after clearing an outpost) squads
+      // keep pushing the nearest remaining hostile structure.
       for (const squad of squads) {
-        if (squad.order.kind !== 'idle') {
+        if (squad.order.kind !== 'idle' && squad.order.kind !== 'guard') {
           continue;
         }
         const target = nearest(squad.centroid, hostileAll);

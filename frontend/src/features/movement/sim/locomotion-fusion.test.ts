@@ -33,47 +33,6 @@ function intentEmitter(queue: { units: number[]; x: number; y: number }[]): SimM
 }
 
 describe('H4 fusion locomotion (ADR 0059)', () => {
-  it('keeps heavy + standard MoveIntent units cohesive via wide pass without taking 1-cell north shortcut', () => {
-    // Wall along x=14..16 with a 1-cell north shortcut (y=3) and a 3-cell south pass (y=13..15).
-    const rows = Array.from({ length: 19 }, (_, y) =>
-      Array.from({ length: 30 }, (__, x) =>
-        x >= 14 && x <= 16 && y !== 3 && !(y >= 13 && y <= 15) ? '#' : '.',
-      ).join(''),
-    );
-    const queue: { units: number[]; x: number; y: number }[] = [];
-    const units = [
-      { x: 6, y: 9, radius: 0.8 },
-      { x: 6, y: 10, radius: 0.8 },
-      { x: 4, y: 8, radius: 0.35 },
-      { x: 4, y: 9, radius: 0.35 },
-      { x: 4, y: 10, radius: 0.35 },
-      { x: 5, y: 8, radius: 0.35 },
-      { x: 5, y: 10, radius: 0.35 },
-      { x: 3, y: 9, radius: 0.35 },
-    ];
-    const world = makeWorld(rows, units, [intentEmitter(queue)]);
-    queue.push({ units: world.handles.map(Number), x: 24, y: 9 });
-
-    let minYInGapBand = Infinity;
-    for (let t = 0; t < 480; t++) {
-      world.sim.step();
-      for (let i = 0; i < units.length; i++) {
-        const p = world.pos(i);
-        if (p.x >= 13.5 && p.x <= 17.5) {
-          minYInGapBand = Math.min(minYInGapBand, p.y);
-        }
-      }
-    }
-
-    // Standard units must route with heavy armor through y=13..15 rather than y=3.
-    expect(minYInGapBand).toBeGreaterThan(11);
-    for (let i = 0; i < units.length; i++) {
-      expect(world.active(i)).toBe(2);
-      expect(world.pos(i).x).toBeGreaterThan(20);
-    }
-    expect(world.pathingApi.goalRefCount(world.goals.at(-1) ?? -1)).toBe(0);
-  });
-
   it('settles packed crowd via contagious arrival and preserves identical mid-run save/restore hashes', () => {
     const rows = Array.from({ length: 12 }, () => '.'.repeat(16));
     const grid = makeGrid(rows);

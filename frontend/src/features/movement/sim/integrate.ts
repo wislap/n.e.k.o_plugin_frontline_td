@@ -1,30 +1,19 @@
 // Integrate system: apply velocity with passability checks (axis slide,
-// per-tier footprint margin clamping) and write the effective velocity.
+// wall/corner footprint margin clamping) and write the effective velocity.
 import type { ComponentWriter, SystemContext } from '../../../kernel/index';
-import {
-  CLEARANCE_HEAVY,
-  clearanceAnchorCell,
-  clearanceFootprintSize,
-  clearanceTierForRadius,
-  type ClearanceTier,
-} from '../../terrain/rules/index';
+import { clearanceAnchorCell } from '../../terrain/rules/index';
 import type { TerrainApi } from '../../terrain/sim/index';
 import { Mover, Position, Velocity } from './components';
 import { canStep } from './line';
 
-const HEAVY_TIER = CLEARANCE_HEAVY;
-
-// Footprint margin per tier: fraction of the mover radius, capped.
-const MARGIN_RADIUS_HEAVY = 0.85;
-const MARGIN_MAX_HEAVY = 0.75;
-const MARGIN_RADIUS_LIGHT = 0.75;
-const MARGIN_MAX_LIGHT = 0.3;
+// Footprint margin: fraction of the mover radius, capped inside a 1x1 cell.
+const MARGIN_RADIUS = 0.75;
+const MARGIN_MAX = 0.3;
 
 function clampCornerMargin(
   marginScratch: { x: number; y: number },
   terrain: TerrainApi,
   cls: number,
-  tier: ClearanceTier,
   acx: number,
   acy: number,
   ox: number,
@@ -37,135 +26,86 @@ function clampCornerMargin(
   const dx = marginScratch.x - cxCorner;
   const dy = marginScratch.y - cyCorner;
   const d2 = dx * dx + dy * dy;
-  if (
-    d2 < marginSq &&
-    d2 > 1e-12 &&
-    terrain.stepCost(acx, acy, acx + ox, acy + oy, cls, tier) < 0
-  ) {
+  if (d2 < marginSq && d2 > 1e-12 && terrain.stepCost(acx, acy, acx + ox, acy + oy, cls) < 0) {
     const d = Math.sqrt(d2);
     marginScratch.x = cxCorner + (dx / d) * margin;
     marginScratch.y = cyCorner + (dy / d) * margin;
   }
 }
 
-// Allocation-free wall and convex-corner margin clamping per clearance tier.
+// Allocation-free wall and convex-corner margin clamping.
 // Writes into the caller-provided marginScratch; read .x/.y immediately.
 function clampFootprintMargin(
   marginScratch: { x: number; y: number },
   terrain: TerrainApi,
   cls: number,
-  tier: ClearanceTier,
   radius: number,
   x: number,
   y: number,
 ): { x: number; y: number } {
   let nx = x;
   let ny = y;
-  const margin =
-    tier === HEAVY_TIER
-      ? Math.min(radius * MARGIN_RADIUS_HEAVY, MARGIN_MAX_HEAVY)
-      : Math.min(radius * MARGIN_RADIUS_LIGHT, MARGIN_MAX_LIGHT);
+  const margin = Math.min(radius * MARGIN_RADIUS, MARGIN_MAX);
   if (margin <= 0) {
     marginScratch.x = nx;
     marginScratch.y = ny;
     return marginScratch;
   }
-  const acx = clearanceAnchorCell(nx, tier);
-  const acy = clearanceAnchorCell(ny, tier);
-  const size = clearanceFootprintSize(tier);
+  const acx = clearanceAnchorCell(nx);
+  const acy = clearanceAnchorCell(ny);
   const nearW = nx < acx + margin;
-  const nearE = nx > acx + size - margin;
+  const nearE = nx > acx + 1 - margin;
   const nearN = ny < acy + margin;
-  const nearS = ny > acy + size - margin;
+  const nearS = ny > acy + 1 - margin;
   if (!nearW && !nearE && !nearN && !nearS) {
     marginScratch.x = nx;
     marginScratch.y = ny;
     return marginScratch;
   }
-  if (!terrain.passable(acx, acy, cls, tier)) {
+  if (!terrain.passable(acx, acy, cls)) {
     marginScratch.x = nx;
     marginScratch.y = ny;
     return marginScratch;
   }
-  const wClosed = nearW && terrain.stepCost(acx, acy, acx - 1, acy, cls, tier) < 0;
+  const wClosed = nearW && terrain.stepCost(acx, acy, acx - 1, acy, cls) < 0;
   if (wClosed) {
     nx = acx + margin;
   }
-  const eClosed = nearE && terrain.stepCost(acx, acy, acx + 1, acy, cls, tier) < 0;
+  const eClosed = nearE && terrain.stepCost(acx, acy, acx + 1, acy, cls) < 0;
   if (eClosed) {
-    nx = acx + size - margin;
+    nx = acx + 1 - margin;
   }
-  const nClosed = nearN && terrain.stepCost(acx, acy, acx, acy - 1, cls, tier) < 0;
+  const nClosed = nearN && terrain.stepCost(acx, acy, acx, acy - 1, cls) < 0;
   if (nClosed) {
     ny = acy + margin;
   }
-  const sClosed = nearS && terrain.stepCost(acx, acy, acx, acy + 1, cls, tier) < 0;
+  const sClosed = nearS && terrain.stepCost(acx, acy, acx, acy + 1, cls) < 0;
   if (sClosed) {
-    ny = acy + size - margin;
+    ny = acy + 1 - margin;
   }
   marginScratch.x = nx;
   marginScratch.y = ny;
   const marginSq = margin * margin;
   if (nearW && nearN && !wClosed && !nClosed) {
-    clampCornerMargin(
-      marginScratch,
-      terrain,
-      cls,
-      tier,
-      acx,
-      acy,
-      -1,
-      -1,
-      acx,
-      acy,
-      margin,
-      marginSq,
-    );
+    clampCornerMargin(marginScratch, terrain, cls, acx, acy, -1, -1, acx, acy, margin, marginSq);
   }
   if (nearE && nearN && !eClosed && !nClosed) {
-    clampCornerMargin(
-      marginScratch,
-      terrain,
-      cls,
-      tier,
-      acx,
-      acy,
-      1,
-      -1,
-      acx + size,
-      acy,
-      margin,
-      marginSq,
-    );
+    clampCornerMargin(marginScratch, terrain, cls, acx, acy, 1, -1, acx + 1, acy, margin, marginSq);
   }
   if (nearW && nearS && !wClosed && !sClosed) {
-    clampCornerMargin(
-      marginScratch,
-      terrain,
-      cls,
-      tier,
-      acx,
-      acy,
-      -1,
-      1,
-      acx,
-      acy + size,
-      margin,
-      marginSq,
-    );
+    clampCornerMargin(marginScratch, terrain, cls, acx, acy, -1, 1, acx, acy + 1, margin, marginSq);
   }
   if (nearE && nearS && !eClosed && !sClosed) {
     clampCornerMargin(
       marginScratch,
       terrain,
       cls,
-      tier,
       acx,
       acy,
       1,
       1,
-      acx + size,
-      acy + size,
+      acx + 1,
+      acy + 1,
       margin,
       marginSq,
     );
@@ -215,22 +155,21 @@ export function makeIntegrate(
       }
       const radius = moverRadius[id] ?? 0;
       const cls = moverCls[id] ?? 0;
-      const tier = clearanceTierForRadius(radius);
-      const ccx = clearanceAnchorCell(px, tier);
-      const ccy = clearanceAnchorCell(py, tier);
+      const ccx = clearanceAnchorCell(px);
+      const ccy = clearanceAnchorCell(py);
       let nx = px + vx;
       let ny = py + vy;
-      if (!canStep(terrain, cls, tier, ccx, ccy, nx, ny)) {
-        if (canStep(terrain, cls, tier, ccx, ccy, nx, py)) {
+      if (!canStep(terrain, cls, ccx, ccy, nx, ny)) {
+        if (canStep(terrain, cls, ccx, ccy, nx, py)) {
           ny = py;
-        } else if (canStep(terrain, cls, tier, ccx, ccy, px, ny)) {
+        } else if (canStep(terrain, cls, ccx, ccy, px, ny)) {
           nx = px;
         } else {
           nx = px;
           ny = py;
         }
       }
-      const clamped = clampFootprintMargin(marginScratch, terrain, cls, tier, radius, nx, ny);
+      const clamped = clampFootprintMargin(marginScratch, terrain, cls, radius, nx, ny);
       const finalX = Math.min(Math.max(clamped.x, 0), maxX);
       const finalY = Math.min(Math.max(clamped.y, 0), maxY);
       outX[id] = finalX;

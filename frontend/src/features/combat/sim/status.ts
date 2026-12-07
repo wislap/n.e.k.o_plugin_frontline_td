@@ -198,7 +198,7 @@ export function applyDeferredHitEffects(
         handle: Number(eff.handle),
         cargo: energyCargo,
         amount: drain,
-        source: 'combat',
+        burst: true,
       });
     }
   }

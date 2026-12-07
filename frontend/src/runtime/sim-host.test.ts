@@ -132,11 +132,65 @@ describe('createSimHost', () => {
       [markModule()],
     );
     const host = createSimHost({ sim, localQueue, observer: F1, ended: () => ended });
+    expect(host.ended).toBe(false);
     host.advance(0);
     expect(host.advance(50)).toBe(1);
     ended = true;
     expect(host.advance(100)).toBe(0);
+    expect(host.ended).toBe(true);
+    expect(host.stats(100).tickRate).toBe(0);
     expect(host.advance(1000)).toBe(0);
+  });
+
+  it('latches ended immediately on construction or right after the winning sim.step()', () => {
+    const localQueue = createQueuedController(F1);
+    const simAlreadyEnded = createSimulation(
+      baseConfig({ factions: [{ id: F1 }], controllers: [localQueue] }),
+      [markModule()],
+    );
+    const alreadyEndedHost = createSimHost({
+      sim: simAlreadyEnded,
+      localQueue,
+      observer: F1,
+      ended: () => true,
+    });
+    expect(alreadyEndedHost.ended).toBe(true);
+    alreadyEndedHost.advance(0);
+    expect(alreadyEndedHost.advance(250)).toBe(0);
+    expect(alreadyEndedHost.stats(250).tickRate).toBe(0);
+
+    const simMid = createSimulation(
+      baseConfig({ factions: [{ id: F1 }], controllers: [createQueuedController(F1)] }),
+      [markModule()],
+    );
+    const midHost = createSimHost({
+      sim: simMid,
+      localQueue: null,
+      observer: F1,
+      ended: () => simMid.tick >= 2,
+    });
+    midHost.advance(0);
+    // Catch-up wants 4 ticks (200ms), but match ends right after tick 2.
+    expect(midHost.advance(200)).toBe(2);
+    expect(midHost.ended).toBe(true);
+    expect(simMid.tick).toBe(2);
+    expect(midHost.stats(200).tickRate).toBe(0);
+  });
+
+  it('clears tickRate and clock baseline when paused so unpausing never bursts catch-up ticks', () => {
+    const { host } = makeHost();
+    host.advance(0);
+    expect(host.advance(100)).toBe(2);
+    expect(host.stats(100).tickRate).toBe(2);
+
+    host.setSpeedIndex(0);
+    expect(host.stats(100).tickRate).toBe(0);
+
+    // Stay paused for 10 seconds without calling advance(), then unpause.
+    host.setSpeedIndex(1);
+    // First advance after unpause re-anchors lastNow instead of counting the 10s pause.
+    expect(host.advance(10_100)).toBe(0);
+    expect(host.advance(10_150)).toBe(1);
   });
 
   it('takeEvents accumulates events across all stepped ticks and clears on take', () => {

@@ -42,6 +42,14 @@ interface MemoryRow {
   state: number;
 }
 
+// Per-Simulation vision state allocated inside install() so reusing the same
+// SimModule[] across createSimulation() / restoreSimulation() never contaminates
+// live simulations.
+interface VisionState {
+  memory: Map<number, Map<number, MemoryRow>>;
+  seeded: boolean;
+}
+
 export interface VisionOptions {
   // Factions declared 'omniscient' in the match setup; they still get a
   // layer (cheap) but the query treats them as all-visible.
@@ -82,10 +90,10 @@ export function createVisionModule(
   options: VisionOptions = {},
 ): { module: SimModule; api: VisionApi } {
   const omniscient = options.omniscient ?? new Set<number>();
-  // Per-observer memory: faction -> entityHandle -> row. Serialized via
-  // builder.state (sorted) — this is the module's only state.
-  const memory = new Map<number, Map<number, MemoryRow>>();
-  let seeded = false;
+  // Per-simulation state lookup keyed by builder.factions / ctx.factions()
+  // (unique per SimInternals) so api.rememberedOccupied stays isolated across
+  // concurrent Simulations sharing the same modules[] array with zero strong refs.
+  const statesBySim = new WeakMap<readonly FactionId[], VisionState>();
   // Integer disc offsets per radius, precomputed lazily (deterministic).
   const discs = new Map<number, readonly { dx: number; dy: number }[]>();
   const disc = (r: number): readonly { dx: number; dy: number }[] => {
@@ -109,11 +117,11 @@ export function createVisionModule(
   const inBounds = (x: number, y: number): boolean =>
     x >= 0 && y >= 0 && x < grid.width && y < grid.height;
 
-  const memoryOf = (f: number): Map<number, MemoryRow> => {
-    let m = memory.get(f);
+  const memoryOf = (state: VisionState, f: number): Map<number, MemoryRow> => {
+    let m = state.memory.get(f);
     if (m === undefined) {
       m = new Map();
-      memory.set(f, m);
+      state.memory.set(f, m);
     }
     return m;
   };
@@ -159,11 +167,15 @@ export function createVisionModule(
       }
       return (ctx.layer(VisionLayer, observer)[cellIndex(x, y)] ?? 0) >= 1;
     },
-    rememberedOccupied(_ctx, observer, x, y) {
+    rememberedOccupied(ctx, observer, x, y) {
       if (!inBounds(x, y)) {
         return false;
       }
-      const mem = memory.get(Number(observer));
+      const state = statesBySim.get(ctx.factions());
+      if (state === undefined) {
+        return false;
+      }
+      const mem = state.memory.get(Number(observer));
       if (mem === undefined) {
         return false;
       }
@@ -194,6 +206,14 @@ export function createVisionModule(
       id: 'frontline_td:vision',
       install(builder) {
         const visionW = builder.claimLayerWriter(VisionLayer);
+        // Per-observer memory: faction -> entityHandle -> row. Serialized via
+        // builder.state (sorted) — allocated per install() for sim isolation.
+        const state: VisionState = {
+          memory: new Map(),
+          seeded: false,
+        };
+        statesBySim.set(builder.factions, state);
+
         // Vision fields are baked at spawn (radius/x/y from content).
         builder.ownComponent(Vision);
         builder.bindStat(
@@ -204,9 +224,9 @@ export function createVisionModule(
         builder.state('frontline_td:vision', {
           save(): Serializable {
             const rows: Serializable[] = [];
-            const factions = [...memory.keys()].sort((a, b) => a - b);
+            const factions = [...state.memory.keys()].sort((a, b) => a - b);
             for (const f of factions) {
-              const m = memory.get(f);
+              const m = state.memory.get(f);
               if (m === undefined) {
                 continue;
               }
@@ -218,15 +238,15 @@ export function createVisionModule(
                 }
               }
             }
-            return { seeded, rows };
+            return { seeded: state.seeded, rows };
           },
           load(data) {
             const d = data as { seeded?: boolean; rows?: MemoryRow[] };
-            seeded = d.seeded === true;
-            memory.clear();
+            state.seeded = d.seeded === true;
+            state.memory.clear();
             for (const row of d.rows ?? []) {
               const r = row as MemoryRow & { f: number };
-              memoryOf(r.f).set(r.handle, {
+              memoryOf(state, r.f).set(r.handle, {
                 handle: r.handle,
                 kind: r.kind,
                 x: r.x,
@@ -314,7 +334,7 @@ export function createVisionModule(
 
         const pruneDeadMemory = (ctx: SystemContext, factions: readonly FactionId[]): void => {
           for (const f of factions) {
-            const mem = memoryOf(Number(f));
+            const mem = memoryOf(state, Number(f));
             for (const [handleKey, row] of [...mem.entries()]) {
               // Keyed by EntityHandle (ADR 0040): recycled entity IDs do not
               // collide with or overwrite remembered dead structures.
@@ -338,65 +358,72 @@ export function createVisionModule(
           }
         };
 
+        const refreshVision = (ctx: SystemContext): void => {
+          const fac = ctx.read(Faction);
+          const st = ctx.read(Structure);
+          const factions = ctx.factions();
+          // Prune dead entries against pre-downgrade visibility first so
+          // mutual kills do not leave permanent phantom ghosts after the
+          // sight disc downgrades 2 -> 1.
+          pruneDeadMemory(ctx, factions);
+          stampSightDiscs(ctx);
+
+          // Memory: (re)record non-own structures with any visible
+          // footprint cell; drop entries whose footprint is visible
+          // but whose entity is gone. First run seeds landmarks.
+          const first = !state.seeded;
+          for (const f of factions) {
+            const mem = memoryOf(state, Number(f));
+            for (const id of ctx.query([Structure, InWorld])) {
+              if (ctx.isPendingDespawn(id as EntityId)) {
+                continue;
+              }
+              // Ruins carry no Faction — record them as faction 0
+              // instead of reading a recycled slot (ADR 0040).
+              const owner = ctx.has(Faction, id as EntityId) ? (fac.id[id] ?? 0) : 0;
+              const kind = db.structures.byIndex(st.kind[id] ?? -1);
+              if (owner === Number(f) || kind === undefined) {
+                continue;
+              }
+              const x = st.x[id] ?? 0;
+              const y = st.y[id] ?? 0;
+              const visible = footprintVisible(ctx, f, x, y, kind.footprint.w, kind.footprint.h);
+              if (visible || (first && kind.visionLandmark === true)) {
+                const handle = ctx.handleOf(id as EntityId);
+                if (handle === null) {
+                  continue;
+                }
+                const hNum = Number(handle);
+                mem.set(hNum, {
+                  handle: hNum,
+                  kind: kind.index,
+                  x,
+                  y,
+                  faction: owner,
+                  state: structureStateOf(ctx, id),
+                });
+              }
+            }
+          }
+          // Drop dead entries newly revealed by the updated sight discs.
+          pruneDeadMemory(ctx, factions);
+          state.seeded = true;
+        };
+
+        // Materialize initial sight discs and landmark memory right after
+        // start-state spawns land so the pre-tick-0 snapshot and tick-0
+        // pre-fog phases observe valid vision immediately.
+        builder.onPostStart(refreshVision);
+
         builder.system({
           id: 'frontline_td:vision.recompute',
           phase: 'capture_fog',
           everyTicks: RECOMPUTE_TICKS,
-          run(ctx) {
-            const fac = ctx.read(Faction);
-            const st = ctx.read(Structure);
-            const factions = ctx.factions();
-            // Prune dead entries against pre-downgrade visibility first so
-            // mutual kills do not leave permanent phantom ghosts after the
-            // sight disc downgrades 2 -> 1.
-            pruneDeadMemory(ctx, factions);
-            stampSightDiscs(ctx);
-
-            // Memory: (re)record non-own structures with any visible
-            // footprint cell; drop entries whose footprint is visible
-            // but whose entity is gone. First run seeds landmarks.
-            const first = !seeded;
-            for (const f of factions) {
-              const mem = memoryOf(Number(f));
-              for (const id of ctx.query([Structure, InWorld])) {
-                if (ctx.isPendingDespawn(id as EntityId)) {
-                  continue;
-                }
-                // Ruins carry no Faction — record them as faction 0
-                // instead of reading a recycled slot (ADR 0040).
-                const owner = ctx.has(Faction, id as EntityId) ? (fac.id[id] ?? 0) : 0;
-                const kind = db.structures.byIndex(st.kind[id] ?? -1);
-                if (owner === Number(f) || kind === undefined) {
-                  continue;
-                }
-                const x = st.x[id] ?? 0;
-                const y = st.y[id] ?? 0;
-                const visible = footprintVisible(ctx, f, x, y, kind.footprint.w, kind.footprint.h);
-                if (visible || (first && kind.visionLandmark === true)) {
-                  const handle = ctx.handleOf(id as EntityId);
-                  if (handle === null) {
-                    continue;
-                  }
-                  const hNum = Number(handle);
-                  mem.set(hNum, {
-                    handle: hNum,
-                    kind: kind.index,
-                    x,
-                    y,
-                    faction: owner,
-                    state: structureStateOf(ctx, id),
-                  });
-                }
-              }
-            }
-            // Drop dead entries newly revealed by the updated sight discs.
-            pruneDeadMemory(ctx, factions);
-            seeded = true;
-          },
+          run: refreshVision,
         });
 
         builder.snapshotChannel(VisionMemoryChannel, (ctx, observer) => {
-          const mem = memoryOf(Number(observer));
+          const mem = memoryOf(state, Number(observer));
           const rows = [...mem.entries()]
             .filter(([, row]) => {
               const kind = db.structures.byIndex(row.kind);

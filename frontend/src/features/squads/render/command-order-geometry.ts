@@ -265,7 +265,7 @@ export function collectCommandOverlay(input: CollectCommandOverlayInput): Comman
 
     let cx = 0;
     let cy = 0;
-    const { cls, tier: squadTier } = selectRepresentativePreviewClass(grid, activeInfos);
+    const { cls } = selectRepresentativePreviewClass(grid, activeInfos);
     const memberInfos: (KnownFormationMember & { readonly x: number; readonly y: number })[] = [];
     for (const info of activeInfos) {
       cx += info.x;
@@ -277,7 +277,6 @@ export function collectCommandOverlay(input: CollectCommandOverlayInput): Comman
         radius: info.radius,
         range: info.range,
         cls: info.cls,
-        tier: info.tier,
       });
     }
     if (activeInfos.length > 0) {
@@ -295,7 +294,6 @@ export function collectCommandOverlay(input: CollectCommandOverlayInput): Comman
         radius: 0.35,
         range: 4,
         cls,
-        tier: squadTier,
       });
     }
 
@@ -318,7 +316,6 @@ export function collectCommandOverlay(input: CollectCommandOverlayInput): Comman
         sq.resupplyTarget.x,
         sq.resupplyTarget.y,
         cls,
-        squadTier,
         halfW,
       );
       pushRibbon(
@@ -371,7 +368,6 @@ export function collectCommandOverlay(input: CollectCommandOverlayInput): Comman
         leg.x,
         leg.y,
         cls,
-        squadTier,
         halfW,
         leg.isPreview,
         li === 0,
@@ -404,7 +400,6 @@ export function collectCommandOverlay(input: CollectCommandOverlayInput): Comman
           leg.x,
           leg.y,
           cls,
-          squadTier,
           halfW,
           flowSpeed,
           LINE_HALF_W,
@@ -605,7 +600,6 @@ export function collectCommandOverlay(input: CollectCommandOverlayInput): Comman
         targetX: liveHoverCursor.x,
         targetY: liveHoverCursor.y,
         cls,
-        tier: squadTier,
         halfW,
         avgSpeed: cruiseSpeed,
         activeInfos,

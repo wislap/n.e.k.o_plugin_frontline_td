@@ -122,6 +122,9 @@ export interface ConstructionEnv {
   // Sites cancelled this tick (despawn lands at tick end). Cleared with
   // pendingDemolish so same-tick Cancel -> Place under gray fog sees the freed cells.
   pendingDespawn: Set<number>;
+  // Cells occupied by own structures spawned this tick (ctx.spawn lands at tick end).
+  // Prevents same-tick Place(site) + Place(blueprint) from overlapping on fogged cells.
+  pendingSpawnCells: Map<number, Set<number>>;
   // Serialized road projects keyed by a monotonically increasing id
   // (referenced by RoadSegment.project); the counter is serialized with
   // the state and finished projects are deleted so it never grows.
@@ -149,6 +152,10 @@ export function ownStructureAt(
   y: number,
   excludeDemolishing: boolean,
 ): boolean {
+  const pending = env.pendingSpawnCells.get(faction);
+  if (pending !== undefined && pending.has(y * env.terrain.width + x)) {
+    return true;
+  }
   const st = ctx.read(Structure);
   const fac = ctx.read(Faction);
   const cons = ctx.read(Construction);

@@ -172,7 +172,13 @@ describe('logistics state', () => {
       });
     }
     run(w.sim, 2);
-    expect(w.network().priorities).toEqual(['lifeline', 'construction', 'production', 'reserve']);
+    expect(w.network().priorities).toEqual([
+      'lifeline',
+      'construction',
+      'production',
+      'reserve',
+      'surplus',
+    ]);
   });
 
   it('deterministic: identical runs hash equally', () => {

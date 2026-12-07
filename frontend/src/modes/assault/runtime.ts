@@ -11,9 +11,9 @@ import { AssaultChannel } from './protocol';
 import type { AssaultState } from './protocol';
 import { createDirectorController } from './director';
 import type { VictoryOptions } from './victory';
-import { createVictoryModule, createVictoryOutcomeSlot } from './victory';
+import { createVictoryModule, createVictoryOutcomeRef } from './victory';
 import { createAssaultProbesModule } from './probes';
-import { createAssaultSummaryModule, createAssaultWavesSlot } from './summary';
+import { createAssaultSummaryModule, createAssaultWavesRef } from './summary';
 
 export const ASSAULT_MODE_ID = 'frontline_td:assault';
 
@@ -40,12 +40,12 @@ export interface AssaultModeContext {
 
 // Create the assault mode sim modules (victory checks, match probes, and summary).
 export function assaultModules(ctx: AssaultModeContext, options: VictoryOptions = {}): SimModule[] {
-  const outcomeSlot = createVictoryOutcomeSlot();
-  const wavesSlot = createAssaultWavesSlot();
+  const outcomeRef = createVictoryOutcomeRef();
+  const wavesRef = createAssaultWavesRef();
   return [
-    createVictoryModule(options, outcomeSlot),
-    createAssaultProbesModule(ctx.db, ctx.logistics, ctx.factions, wavesSlot),
-    createAssaultSummaryModule(ctx.db, ctx.logistics, ctx.factions, outcomeSlot, wavesSlot),
+    createVictoryModule(options, outcomeRef),
+    createAssaultProbesModule(ctx.db, ctx.logistics, ctx.factions, wavesRef),
+    createAssaultSummaryModule(ctx.db, ctx.logistics, ctx.factions, outcomeRef, wavesRef),
   ];
 }
 

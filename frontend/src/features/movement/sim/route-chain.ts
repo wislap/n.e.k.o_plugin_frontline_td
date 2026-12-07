@@ -4,9 +4,10 @@
 import type { ReadonlyNumberArray } from '../../../kernel/index';
 import type { PathingApi } from '../../pathing/sim/index';
 import {
+  CORRIDOR_WIDTH_GROWTH,
   clearanceAnchorCell,
   clearanceAnchorCenter,
-  type ClearanceTier,
+  computeApertureProfile,
 } from '../../terrain/rules/index';
 import type { TerrainApi } from '../../terrain/sim/index';
 import { lineWalkable } from './line';
@@ -14,7 +15,6 @@ import {
   boundedLocalRejoin,
   buildWideGate,
   createRouteChainStore,
-  GATE_CLEAR_INSET,
   MAX_GATE_HALF_W,
   releaseRouteFollow,
   type RouteChainStore,
@@ -42,22 +42,12 @@ const GOAL_CUTOFF_DIST = 4.5;
 const GOAL_SWAP_DIST_SQ = 64; // 8 cells
 // Minimum arc distance between successive corridor gates.
 const GATE_MIN_ARC_GAP = 0.5;
-// Per-gate width propagation margin walking backward through the chain.
-const GATE_WIDTH_GROWTH = 0.7;
 // Floor for the lateral cluster half-width before member offsets apply.
 const LANE_LAT_FLOOR = 0.5;
-// Aperture lookahead: narrowest gate within this arc distance sets the
-// profile, smoothed twice with a binomial kernel so morphing never kinks.
-const APERTURE_LOOKAHEAD = 4.5;
-const APERTURE_DENOM_FLOOR = 0.8;
-const APERTURE_MIN = 0.22;
-const APERTURE_SMOOTH_SIDE = 0.25;
-const APERTURE_SMOOTH_CENTER = 0.5;
 
 function clusterOpenGroundSkip(
   terrain: TerrainApi,
   cls: number,
-  tier: ClearanceTier,
   cluster: readonly number[],
   ux: Float64Array,
   uy: Float64Array,
@@ -68,9 +58,7 @@ function clusterOpenGroundSkip(
   slotMap: ReadonlyMap<number, { x: number; y: number }>,
   fallback: { x: number; y: number },
 ): boolean {
-  if (
-    !lineWalkable(terrain, cls, ux[repIdx] as number, uy[repIdx] as number, goalCx, goalCy, tier)
-  ) {
+  if (!lineWalkable(terrain, cls, ux[repIdx] as number, uy[repIdx] as number, goalCx, goalCy)) {
     return false;
   }
   const exIdx = [0, 0, 0, 0, 0, 0, 0, 0];
@@ -105,7 +93,7 @@ function clusterOpenGroundSkip(
   for (let k = 0; k < sampleCount; k++) {
     const idx = (cluster.length <= 8 ? cluster[k] : exIdx[k]) as number;
     const dest = slotMap.get(clsIds[idx] as number) ?? fallback;
-    if (!lineWalkable(terrain, cls, ux[idx] as number, uy[idx] as number, dest.x, dest.y, tier)) {
+    if (!lineWalkable(terrain, cls, ux[idx] as number, uy[idx] as number, dest.x, dest.y)) {
       return false;
     }
   }
@@ -120,7 +108,6 @@ export function assignClusterRoutes(
   routeOut: RouteFollowView,
   clsIds: readonly number[],
   cls: number,
-  tier: ClearanceTier,
   goalId: number,
   goalX: number,
   goalY: number,
@@ -146,13 +133,13 @@ export function assignClusterRoutes(
     const py = pos.y[id] ?? 0;
     ux[i] = px;
     uy[i] = py;
-    uax[i] = clearanceAnchorCell(px, tier);
-    uay[i] = clearanceAnchorCell(py, tier);
+    uax[i] = clearanceAnchorCell(px);
+    uay[i] = clearanceAnchorCell(py);
     rem[i] = i;
   }
 
-  const goalCx = clearanceAnchorCenter(goalX, tier);
-  const goalCy = clearanceAnchorCenter(goalY, tier);
+  const goalCx = clearanceAnchorCenter(goalX);
+  const goalCy = clearanceAnchorCenter(goalY);
   let remCount = n;
 
   while (remCount > 0) {
@@ -171,7 +158,7 @@ export function assignClusterRoutes(
         if (
           dx * dx + dy * dy <= CLUSTER_LINK_DIST_SQ &&
           (((uax[j] as number) === iax && (uay[j] as number) === iay) ||
-            lineWalkable(terrain, cls, ix, iy, ux[j] as number, uy[j] as number, tier))
+            lineWalkable(terrain, cls, ix, iy, ux[j] as number, uy[j] as number))
         ) {
           cluster.push(j);
           rem[jPos] = rem[--remCount] as number;
@@ -215,7 +202,6 @@ export function assignClusterRoutes(
       clusterOpenGroundSkip(
         terrain,
         cls,
-        tier,
         cluster,
         ux,
         uy,
@@ -245,7 +231,7 @@ export function assignClusterRoutes(
     if (d0 !== null && d0Len > 1e-9) {
       lastTx = d0.dx / d0Len;
       lastTy = d0.dy / d0Len;
-      gates.push(buildWideGate(terrain, cls, tier, px, py, lastTx, lastTy, 0));
+      gates.push(buildWideGate(terrain, cls, px, py, lastTx, lastTy, 0));
     }
 
     for (let step = 0; step < MAX_TRACE_STEPS; step++) {
@@ -265,22 +251,17 @@ export function assignClusterRoutes(
       const nyPos = py + ty * TRACE_SUBSTEP;
       if (
         !terrain.inBounds(Math.floor(nxPos), Math.floor(nyPos)) ||
-        !terrain.passable(
-          clearanceAnchorCell(nxPos, tier),
-          clearanceAnchorCell(nyPos, tier),
-          cls,
-          tier,
-        )
+        !terrain.passable(clearanceAnchorCell(nxPos), clearanceAnchorCell(nyPos), cls)
       ) {
         break;
       }
       const prevGate = gates[gates.length - 1];
       if (
         prevGate !== undefined &&
-        !lineWalkable(terrain, cls, prevGate.x, prevGate.y, nxPos, nyPos, tier) &&
+        !lineWalkable(terrain, cls, prevGate.x, prevGate.y, nxPos, nyPos) &&
         (px !== prevGate.x || py !== prevGate.y)
       ) {
-        gates.push(buildWideGate(terrain, cls, tier, px, py, tx, ty, arc, prevGate));
+        gates.push(buildWideGate(terrain, cls, px, py, tx, ty, arc, prevGate));
         nextEmit = arc + GATE_STEP_DIST;
       }
       px = nxPos;
@@ -292,22 +273,22 @@ export function assignClusterRoutes(
       lastTx = tx;
       lastTy = ty;
       if (arc >= nextEmit) {
-        gates.push(buildWideGate(terrain, cls, tier, px, py, tx, ty, arc, gates[gates.length - 1]));
+        gates.push(buildWideGate(terrain, cls, px, py, tx, ty, arc, gates[gates.length - 1]));
         nextEmit = arc + GATE_STEP_DIST;
       }
     }
     const lastGate = gates[gates.length - 1];
     if (gates.length === 0 && steps >= 2) {
-      gates.push(buildWideGate(terrain, cls, tier, lastX, lastY, lastTx, lastTy, arc));
+      gates.push(buildWideGate(terrain, cls, lastX, lastY, lastTx, lastTy, arc));
     } else if (lastGate !== undefined && arc > lastGate.arc + GATE_MIN_ARC_GAP) {
-      gates.push(buildWideGate(terrain, cls, tier, lastX, lastY, lastTx, lastTy, arc, lastGate));
+      gates.push(buildWideGate(terrain, cls, lastX, lastY, lastTx, lastTy, arc, lastGate));
     }
     for (let k = gates.length - 2; k >= 0; k--) {
       const cur = gates[k];
       const nxt = gates[k + 1];
       if (cur !== undefined && nxt !== undefined) {
-        cur.leftW = Math.min(cur.leftW, nxt.leftW + GATE_WIDTH_GROWTH);
-        cur.rightW = Math.min(cur.rightW, nxt.rightW + GATE_WIDTH_GROWTH);
+        cur.leftW = Math.min(cur.leftW, nxt.leftW + CORRIDOR_WIDTH_GROWTH);
+        cur.rightW = Math.min(cur.rightW, nxt.rightW + CORRIDOR_WIDTH_GROWTH);
         cur.halfW = (cur.leftW + cur.rightW) * 0.5;
       }
     }
@@ -326,49 +307,28 @@ export function assignClusterRoutes(
       }
     }
     const clusterHalfW = Math.min(MAX_GATE_HALF_W, maxAbsLat);
-    // Bake lookahead aperture profile (0.22..1.0) and C1-smooth twice so column morphing never kinks.
+    // Bake lookahead aperture profile (0.22..1.0) via shared primitive (no
+    // double GATE_CLEAR_INSET deduction) and C1-smooth twice so column morphing never kinks.
     const gLen = gates.length;
-    const denom = Math.max(APERTURE_DENOM_FLOOR, clusterHalfW);
-    let rawAp = new Float64Array(gLen);
-    let smoothAp = new Float64Array(gLen);
-    for (let i = 0; i < gLen; i++) {
-      const gi = gates[i];
-      if (gi === undefined) {
-        continue;
-      }
-      const lookEnd = gi.arc + APERTURE_LOOKAHEAD;
-      let minHalfW = clusterHalfW;
-      for (let j = i; j < gLen; j++) {
-        const gj = gates[j];
-        if (gj === undefined || gj.arc > lookEnd) {
-          break;
-        }
-        if (gj.halfW < minHalfW) {
-          minHalfW = gj.halfW;
-        }
-      }
-      rawAp[i] = Math.max(APERTURE_MIN, Math.min(1, (minHalfW - GATE_CLEAR_INSET) / denom));
-    }
-    for (let pass = 0; pass < 2; pass++) {
-      for (let i = 0; i < gLen; i++) {
-        const prev = rawAp[i > 0 ? i - 1 : i] as number;
-        const cur = rawAp[i] as number;
-        const next = rawAp[i + 1 < gLen ? i + 1 : i] as number;
-        smoothAp[i] =
-          APERTURE_SMOOTH_SIDE * prev + APERTURE_SMOOTH_CENTER * cur + APERTURE_SMOOTH_SIDE * next;
-      }
-      const tmp = rawAp;
-      rawAp = smoothAp;
-      smoothAp = tmp;
-    }
+    const gateArcs = new Float64Array(gLen);
+    const gateHalfWs = new Float64Array(gLen);
     for (let i = 0; i < gLen; i++) {
       const gi = gates[i];
       if (gi !== undefined) {
-        gi.aperture = rawAp[i] ?? 1;
+        gateArcs[i] = gi.arc;
+        gateHalfWs[i] = gi.halfW;
+      }
+    }
+    const apertures = new Float64Array(gLen);
+    computeApertureProfile(gateArcs, gateHalfWs, gLen, clusterHalfW, apertures, 2);
+    for (let i = 0; i < gLen; i++) {
+      const gi = gates[i];
+      if (gi !== undefined) {
+        gi.aperture = apertures[i] ?? 1;
       }
     }
 
-    const chainId = store.acquireChain(cls, tier, clusterHalfW, gates, cluster.length);
+    const chainId = store.acquireChain(cls, clusterHalfW, gates, cluster.length);
     for (let k = 0; k < cluster.length; k++) {
       const id = clsIds[cluster[k] as number] as number;
       routeOut.chain[id] = chainId;

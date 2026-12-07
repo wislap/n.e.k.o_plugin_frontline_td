@@ -322,7 +322,6 @@ export function collectLooseUnitOrderOverlays(input: CollectLooseUnitOrderInput)
           radius: info.radius,
           range: info.range,
           cls: info.cls,
-          tier: info.tier,
         });
         cx += info.x;
         cy += info.y;
@@ -330,7 +329,7 @@ export function collectLooseUnitOrderOverlays(input: CollectLooseUnitOrderInput)
         if (info.radius > maxRadius) maxRadius = info.radius;
       }
       if (clusterInfos.length === 0) continue;
-      const { cls, tier } = selectRepresentativePreviewClass(grid, clusterInfos);
+      const { cls } = selectRepresentativePreviewClass(grid, clusterInfos);
       cx /= clusterInfos.length;
       cy /= clusterInfos.length;
 
@@ -396,7 +395,6 @@ export function collectLooseUnitOrderOverlays(input: CollectLooseUnitOrderInput)
           targetX,
           targetY,
           cls,
-          tier,
           halfW,
           leg.isPreview,
           li === 0,
@@ -423,7 +421,6 @@ export function collectLooseUnitOrderOverlays(input: CollectLooseUnitOrderInput)
             targetX,
             targetY,
             cls,
-            tier,
             halfW,
             flowSpeed,
             lineHalfW,
@@ -538,7 +535,6 @@ export function collectLooseUnitOrderOverlays(input: CollectLooseUnitOrderInput)
                 terminalX,
                 terminalY,
                 cls,
-                tier,
                 orderedMembers.map((m) => m.handle),
               );
       }
@@ -675,7 +671,6 @@ export function collectLooseUnitOrderOverlays(input: CollectLooseUnitOrderInput)
           targetX: liveHoverCursor.x,
           targetY: liveHoverCursor.y,
           cls,
-          tier,
           halfW,
           avgSpeed,
           activeInfos: clusterInfos,

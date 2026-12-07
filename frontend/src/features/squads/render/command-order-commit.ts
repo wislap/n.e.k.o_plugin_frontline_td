@@ -9,7 +9,7 @@ import {
   type KnownGrid,
   type PredictedCorridorRoute,
 } from '../../pathing/rules/index';
-import { clearanceAnchorCell, type ClearanceTier } from '../../terrain/rules/index';
+import { clearanceAnchorCell } from '../../terrain/rules/index';
 import type { PausedUnitCommandPlan } from '../ui/index';
 import {
   FOG_COLOR,
@@ -139,7 +139,6 @@ function interpolateSampleAtArc(
 function isRemainingRouteWalkable(
   grid: KnownGrid,
   cls: number,
-  tier: ClearanceTier,
   samples: readonly CorridorSample[],
   startIdx: number,
 ): boolean {
@@ -147,9 +146,9 @@ function isRemainingRouteWalkable(
   if (last === undefined) {
     return false;
   }
-  const endAx = clearanceAnchorCell(last.x, tier, grid.width);
-  const endAy = clearanceAnchorCell(last.y, tier, grid.height);
-  if (!knownPassable(grid, endAx, endAy, cls, tier)) {
+  const endAx = clearanceAnchorCell(last.x, grid.width);
+  const endAy = clearanceAnchorCell(last.y, grid.height);
+  if (!knownPassable(grid, endAx, endAy, cls)) {
     return false;
   }
   const clampedStart = Math.max(0, Math.min(samples.length - 2, startIdx));
@@ -160,13 +159,13 @@ function isRemainingRouteWalkable(
       continue;
     }
     if (i === 0 && clampedStart === 0) {
-      const aAx = clearanceAnchorCell(a.x, tier, grid.width);
-      const aAy = clearanceAnchorCell(a.y, tier, grid.height);
-      if (!knownPassable(grid, aAx, aAy, cls, tier)) {
+      const aAx = clearanceAnchorCell(a.x, grid.width);
+      const aAy = clearanceAnchorCell(a.y, grid.height);
+      if (!knownPassable(grid, aAx, aAy, cls)) {
         continue;
       }
     }
-    if (!knownLineWalkable(grid, cls, a.x, a.y, b.x, b.y, tier)) {
+    if (!knownLineWalkable(grid, cls, a.x, a.y, b.x, b.y)) {
       return false;
     }
   }
@@ -206,7 +205,7 @@ function sliceCommittedLeg(
 
   const blockerChanged = entry.verifiedBlockerVersion !== blockerVersion;
   if (!consumePrefix) {
-    if (blockerChanged && !isRemainingRouteWalkable(grid, cls, entry.route.usedTier, samples, 0)) {
+    if (blockerChanged && !isRemainingRouteWalkable(grid, cls, samples, 0)) {
       return null;
     }
     return {
@@ -265,10 +264,7 @@ function sliceCommittedLeg(
     }
     segIdx = i;
   }
-  if (
-    blockerChanged &&
-    !isRemainingRouteWalkable(grid, cls, entry.route.usedTier, samples, segIdx)
-  ) {
+  if (blockerChanged && !isRemainingRouteWalkable(grid, cls, samples, segIdx)) {
     return null;
   }
 
@@ -276,10 +272,9 @@ function sliceCommittedLeg(
   const dxS = curX - spineAnchor.x;
   const dyS = curY - spineAnchor.y;
   const distToSpine = Math.sqrt(dxS * dxS + dyS * dyS);
-  const curAx = clearanceAnchorCell(curX, entry.route.usedTier, grid.width);
-  const curAy = clearanceAnchorCell(curY, entry.route.usedTier, grid.height);
-  const canLead =
-    distToSpine > 0.25 && knownPassable(grid, curAx, curAy, cls, entry.route.usedTier);
+  const curAx = clearanceAnchorCell(curX, grid.width);
+  const curAy = clearanceAnchorCell(curY, grid.height);
+  const canLead = distToSpine > 0.25 && knownPassable(grid, curAx, curAy, cls);
 
   const outSamples: CorridorSample[] = [];
   let arcOffset = consumedArc;
@@ -291,7 +286,7 @@ function sliceCommittedLeg(
       consumedArc + Math.min(LEAD_CONNECT_MAX, distToSpine * 1.1),
     );
     const leadPt = interpolateSampleAtArc(samples, leadArc);
-    if (knownLineWalkable(grid, cls, curX, curY, leadPt.x, leadPt.y, entry.route.usedTier)) {
+    if (knownLineWalkable(grid, cls, curX, curY, leadPt.x, leadPt.y)) {
       const ldx = leadPt.x - curX;
       const ldy = leadPt.y - curY;
       const dLead = Math.sqrt(ldx * ldx + ldy * ldy);
@@ -344,7 +339,6 @@ export interface ResolveCommittedRouteOptions {
   readonly goalX: number;
   readonly goalY: number;
   readonly cls: number;
-  readonly preferredTier: ClearanceTier;
   readonly targetHalfW: number;
   readonly consumePrefix: boolean;
   readonly initialUnits?: readonly { readonly x: number; readonly y: number }[];
@@ -364,19 +358,13 @@ export function resolveCommittedRoute(
     goalX,
     goalY,
     cls,
-    preferredTier,
     targetHalfW,
     consumePrefix,
     initialUnits,
     inheritedPlan,
   } = opts;
   const existing = cache.committed.get(key);
-  if (
-    existing !== undefined &&
-    existing.goalKey === goalKey &&
-    existing.cls === cls &&
-    existing.preferredTier === preferredTier
-  ) {
+  if (existing !== undefined && existing.goalKey === goalKey && existing.cls === cls) {
     if (!existing.route.reachable) {
       if (existing.verifiedBlockerVersion === cache.blockerVersion) {
         existing.lastSeenFrame = cache.frameSeq;
@@ -418,24 +406,13 @@ export function resolveCommittedRoute(
     }
   }
 
-  const route = predictCached(
-    cache,
-    grid,
-    startX,
-    startY,
-    goalX,
-    goalY,
-    cls,
-    preferredTier,
-    targetHalfW,
-  );
+  const route = predictCached(cache, grid, startX, startY, goalX, goalY, cls, targetHalfW);
   const baked = route.reachable
     ? bakeCorridorPlan(route.samples, targetHalfW, initialUnits ?? [], inheritedPlan)
     : null;
   cache.committed.set(key, {
     goalKey,
     cls,
-    preferredTier,
     targetHalfW,
     route,
     baked,
@@ -461,7 +438,6 @@ export function resolveOrderLeg(
   targetX: number,
   targetY: number,
   cls: number,
-  preferredTier: ClearanceTier,
   targetHalfW: number,
   isPreview: boolean,
   consumePrefix: boolean,
@@ -470,7 +446,7 @@ export function resolveOrderLeg(
 ): ResolvedCommittedLeg {
   const gxKey = Math.floor(targetX);
   const gyKey = Math.floor(targetY);
-  const baseGoalKey = `${gxKey},${gyKey}|${cls}|${preferredTier}`;
+  const baseGoalKey = `${gxKey},${gyKey}|${cls}`;
   const occ = goalOcc.get(baseGoalKey) ?? 0;
   goalOcc.set(baseGoalKey, occ + 1);
   if (isPreview) {
@@ -482,7 +458,6 @@ export function resolveOrderLeg(
       targetX,
       targetY,
       cls,
-      preferredTier,
       targetHalfW,
     );
     const last = predicted.samples[predicted.samples.length - 1];
@@ -506,7 +481,6 @@ export function resolveOrderLeg(
     goalX: targetX,
     goalY: targetY,
     cls,
-    preferredTier,
     targetHalfW,
     consumePrefix,
     ...(initialUnits !== undefined ? { initialUnits } : {}),

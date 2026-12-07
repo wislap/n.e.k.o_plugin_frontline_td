@@ -4,23 +4,18 @@ import type { Serializable } from '../../../core/index';
 import type { WriteView } from '../../../kernel/index';
 import { DIR_ORDER } from '../../pathing/sim/index';
 import {
-  CLEARANCE_HEAVY,
-  CLEARANCE_STANDARD,
+  GATE_CLEAR_INSET,
+  MAX_CORRIDOR_HALF_W,
   clearanceAnchorCell,
   clearanceAnchorCenter,
-  type ClearanceTier,
+  probeLateralClearance,
 } from '../../terrain/rules/index';
 import type { TerrainApi } from '../../terrain/sim/index';
 import { lineWalkable } from './line';
 
-const STD_TIER = CLEARANCE_STANDARD;
-const HEAVY_TIER = CLEARANCE_HEAVY;
 const DIRS = DIR_ORDER;
 
-export const MAX_GATE_HALF_W = 4.5;
-// Gate half-width inset from measured clearance so the lane stays clear
-// of walls. Shared with route-chain's aperture profile.
-export const GATE_CLEAR_INSET = 0.35;
+export const MAX_GATE_HALF_W = MAX_CORRIDOR_HALF_W;
 // Lane recentering bias: half the right/left clearance difference, clamped.
 const LANE_BIAS_MAX = 2.25;
 const LANE_BIAS_FACTOR = 0.5;
@@ -49,7 +44,6 @@ export interface RouteGate {
 interface RouteChain {
   id: number;
   cls: number;
-  tier: ClearanceTier;
   clusterHalfW: number;
   totalArc: number;
   refcount: number;
@@ -71,13 +65,7 @@ interface RejoinBfsScratch {
 }
 
 export interface RouteChainStore {
-  acquireChain(
-    cls: number,
-    tier: ClearanceTier,
-    clusterHalfW: number,
-    gates: RouteGate[],
-    refcount: number,
-  ): number;
+  acquireChain(cls: number, clusterHalfW: number, gates: RouteGate[], refcount: number): number;
   releaseChain(chainId: number): void;
   getChain(chainId: number): RouteChain | undefined;
   readonly rejoinMemo: RejoinMemo;
@@ -116,10 +104,10 @@ export function createRouteChainStore(): RouteChainStore {
     rejoinMemo,
     bfs,
 
-    acquireChain(cls, tier, clusterHalfW, gates, refcount) {
+    acquireChain(cls, clusterHalfW, gates, refcount) {
       const id = freeIds.length > 0 ? (freeIds.shift() ?? nextId++) : nextId++;
       const totalArc = gates.length > 0 ? (gates[gates.length - 1]?.arc ?? 0) : 0;
-      chainSlots[id] = { id, cls, tier, clusterHalfW, totalArc, refcount, gates };
+      chainSlots[id] = { id, cls, clusterHalfW, totalArc, refcount, gates };
       return id;
     },
 
@@ -174,7 +162,6 @@ export function createRouteChainStore(): RouteChainStore {
         chainSlots[c.id] = {
           id: c.id,
           cls: c.cls,
-          tier: c.tier === HEAVY_TIER ? HEAVY_TIER : STD_TIER,
           clusterHalfW: c.clusterHalfW,
           totalArc: c.totalArc,
           refcount: c.refcount,
@@ -199,43 +186,9 @@ export function releaseRouteFollow(
   }
 }
 
-function probeSide(
-  terrain: TerrainApi,
-  cls: number,
-  tier: ClearanceTier,
-  px: number,
-  py: number,
-  sxStep: number,
-  syStep: number,
-): number {
-  let clear = 0;
-  let prevCx = clearanceAnchorCell(px, tier);
-  let prevCy = clearanceAnchorCell(py, tier);
-  for (let d = 0.5; d <= MAX_GATE_HALF_W + 1e-9; d += 0.5) {
-    const sx = px + sxStep * d;
-    const sy = py + syStep * d;
-    const cx = clearanceAnchorCell(sx, tier);
-    const cy = clearanceAnchorCell(sy, tier);
-    if (!terrain.inBounds(Math.floor(sx), Math.floor(sy)) || !terrain.passable(cx, cy, cls, tier)) {
-      break;
-    }
-    if (
-      (cx !== prevCx || cy !== prevCy) &&
-      terrain.stepCost(prevCx, prevCy, cx, cy, cls, tier) < 0
-    ) {
-      break;
-    }
-    prevCx = cx;
-    prevCy = cy;
-    clear = d;
-  }
-  return clear;
-}
-
 export function buildWideGate(
   terrain: TerrainApi,
   cls: number,
-  tier: ClearanceTier,
   px: number,
   py: number,
   tx: number,
@@ -245,8 +198,8 @@ export function buildWideGate(
 ): RouteGate {
   const nx = -ty;
   const ny = tx;
-  const rightClear = probeSide(terrain, cls, tier, px, py, nx, ny);
-  const leftClear = probeSide(terrain, cls, tier, px, py, -nx, -ny);
+  const rightClear = probeLateralClearance(terrain, cls, px, py, nx, ny, MAX_GATE_HALF_W);
+  const leftClear = probeLateralClearance(terrain, cls, px, py, -nx, -ny, MAX_GATE_HALF_W);
   const bias = Math.max(
     -LANE_BIAS_MAX,
     Math.min(LANE_BIAS_MAX, (rightClear - leftClear) * LANE_BIAS_FACTOR),
@@ -256,26 +209,24 @@ export function buildWideGate(
   const recenter =
     Math.abs(bias) > 1e-4 &&
     terrain.inBounds(Math.floor(candX), Math.floor(candY)) &&
-    terrain.passable(
-      clearanceAnchorCell(candX, tier),
-      clearanceAnchorCell(candY, tier),
-      cls,
-      tier,
-    ) &&
-    lineWalkable(terrain, cls, px, py, candX, candY, tier) &&
-    (prevGate === undefined ||
-      lineWalkable(terrain, cls, prevGate.x, prevGate.y, candX, candY, tier));
+    terrain.passable(clearanceAnchorCell(candX), clearanceAnchorCell(candY), cls) &&
+    lineWalkable(terrain, cls, px, py, candX, candY) &&
+    (prevGate === undefined || lineWalkable(terrain, cls, prevGate.x, prevGate.y, candX, candY));
   const gx = recenter ? candX : px;
   const gy = recenter ? candY : py;
-  const rClear = recenter ? probeSide(terrain, cls, tier, gx, gy, nx, ny) : rightClear;
-  const lClear = recenter ? probeSide(terrain, cls, tier, gx, gy, -nx, -ny) : leftClear;
+  const rClear = recenter
+    ? probeLateralClearance(terrain, cls, gx, gy, nx, ny, MAX_GATE_HALF_W)
+    : rightClear;
+  const lClear = recenter
+    ? probeLateralClearance(terrain, cls, gx, gy, -nx, -ny, MAX_GATE_HALF_W)
+    : leftClear;
   const leftW = Math.max(0, Math.min(MAX_GATE_HALF_W, lClear - GATE_CLEAR_INSET));
   const rightW = Math.max(0, Math.min(MAX_GATE_HALF_W, rClear - GATE_CLEAR_INSET));
   return {
     x: gx,
     y: gy,
-    ax: clearanceAnchorCell(gx, tier),
-    ay: clearanceAnchorCell(gy, tier),
+    ax: clearanceAnchorCell(gx),
+    ay: clearanceAnchorCell(gy),
     tx,
     ty,
     nx,
@@ -292,7 +243,6 @@ function writeRejoinDir(
   first: number,
   startAx: number,
   startAy: number,
-  tier: ClearanceTier,
   px: number,
   py: number,
   outDir: { dx: number; dy: number },
@@ -301,8 +251,8 @@ function writeRejoinDir(
   if (firstDir === undefined) {
     return false;
   }
-  const tx = clearanceAnchorCenter(startAx + firstDir[0], tier) - px;
-  const ty = clearanceAnchorCenter(startAy + firstDir[1], tier) - py;
+  const tx = clearanceAnchorCenter(startAx + firstDir[0]) - px;
+  const ty = clearanceAnchorCenter(startAy + firstDir[1]) - py;
   const valid = tx * tx + ty * ty > 1e-6;
   outDir.dx = valid ? tx : firstDir[0];
   outDir.dy = valid ? ty : firstDir[1];
@@ -313,17 +263,16 @@ export function boundedLocalRejoin(
   store: RouteChainStore,
   terrain: TerrainApi,
   cls: number,
-  tier: ClearanceTier,
   px: number,
   py: number,
   gx: number,
   gy: number,
   outDir: { dx: number; dy: number },
 ): boolean {
-  const startAx = clearanceAnchorCell(px, tier);
-  const startAy = clearanceAnchorCell(py, tier);
-  const targetAx = clearanceAnchorCell(gx, tier);
-  const targetAy = clearanceAnchorCell(gy, tier);
+  const startAx = clearanceAnchorCell(px);
+  const startAy = clearanceAnchorCell(py);
+  const targetAx = clearanceAnchorCell(gx);
+  const targetAy = clearanceAnchorCell(gy);
   if (
     (startAx === targetAx && startAy === targetAy) ||
     Math.abs(targetAx - startAx) > LOCAL_REJOIN_RADIUS ||
@@ -333,13 +282,12 @@ export function boundedLocalRejoin(
   }
 
   const memo = store.rejoinMemo;
-  const lo =
-    (startAx & 0xfff) | ((startAy & 0xfff) << 12) | ((cls & 0x3f) << 24) | ((tier & 1) << 30);
+  const lo = (startAx & 0xfff) | ((startAy & 0xfff) << 12) | ((cls & 0x3f) << 24);
   const hi = (targetAx & 0xfff) | ((targetAy & 0xfff) << 12);
   const idx = (Math.imul(lo, -1640531527) ^ Math.imul(hi, -2048144777)) & 255;
   if ((memo.keyLo[idx] as number) === lo && (memo.keyHi[idx] as number) === hi) {
     const first = memo.val[idx] as number;
-    return first < 0 ? false : writeRejoinDir(first, startAx, startAy, tier, px, py, outDir);
+    return first < 0 ? false : writeRejoinDir(first, startAx, startAy, px, py, outDir);
   }
 
   const bfs = store.bfs;
@@ -383,7 +331,7 @@ export function boundedLocalRejoin(
       }
       const nwx = startAx + nlx - LOCAL_REJOIN_RADIUS;
       const nwy = startAy + nly - LOCAL_REJOIN_RADIUS;
-      if (terrain.stepCost(wx, wy, nwx, nwy, cls, tier) < 0) {
+      if (terrain.stepCost(wx, wy, nwx, nwy, cls) < 0) {
         continue;
       }
       const first = curFirst === -1 ? d : curFirst;
@@ -391,7 +339,7 @@ export function boundedLocalRejoin(
         memo.keyLo[idx] = lo;
         memo.keyHi[idx] = hi;
         memo.val[idx] = first;
-        return writeRejoinDir(first, startAx, startAy, tier, px, py, outDir);
+        return writeRejoinDir(first, startAx, startAy, px, py, outDir);
       }
       bfsSeen[nli] = stamp;
       bfsQueue[tail] = nli;

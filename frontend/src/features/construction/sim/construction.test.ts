@@ -369,4 +369,30 @@ describe('construction.cancel', () => {
     run(w, 1); // deferred salvage spawn visible from the next tick
     expect(w.salvage().handles.length).toBe(1);
   });
+
+  it('rejects same-tick Place(site) + Place(blueprint) overlapping on a fogged cell (#28 A6)', () => {
+    // Fog boundary at x = 11: cells x <= 11 are visible, cells x >= 12 are fogged.
+    const w = makeWorld({
+      rows: FLAT,
+      factions: [1, 2],
+      visible: (_ctx, _observer, x) => x <= 11,
+      starts: [
+        {
+          faction: F1,
+          units: [],
+          stock: new Map([[MATERIAL, 200]]),
+          structures: [{ kind: BASE.index, x: 2, y: 2 }],
+        },
+      ],
+    });
+    run(w, 1);
+    // Same tick: 3x3 refinery at (10,4) covers visible (10..11) + fogged (12);
+    // 2x2 turret blueprint at (12,4) overlaps the fogged column x=12.
+    w.issue(PlaceCommand.type, { kind: 'frontline_td:refinery', x: 10, y: 4, blueprint: false });
+    w.issue(PlaceCommand.type, { kind: 'frontline_td:turret', x: 12, y: 4, blueprint: true });
+    run(w, 2);
+    expect(w.rejections()).toEqual(['occupied']);
+    // Only main_base + refinery site exist; no overlapping turret blueprint spawned.
+    expect(w.structures().handles.length).toBe(2);
+  });
 });

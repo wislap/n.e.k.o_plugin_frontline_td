@@ -23,11 +23,11 @@ export function defineGridLayer(
     throw new Error(`invalid grid layer id '${id}'`);
   }
   const existing = LAYER_REGISTRY.get(id);
-  if (
-    existing !== undefined &&
-    (existing.type !== type || existing.perFaction !== opts.perFaction)
-  ) {
-    throw new Error(`grid layer id '${id}' already defined with different type or perFaction`);
+  if (existing !== undefined) {
+    if (existing.type !== type || existing.perFaction !== opts.perFaction) {
+      throw new Error(`grid layer id '${id}' already defined with different type or perFaction`);
+    }
+    return existing;
   }
   const ref: GridLayerRef = { kind: 'gridLayer', id, type, perFaction: opts.perFaction };
   LAYER_REGISTRY.set(id, ref);

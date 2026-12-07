@@ -1,11 +1,14 @@
 // Fog-safe client route & corridor-width envelope predictor (ADR 0073).
-// Runs purely on observer-visible KnownGrid (built in ./known-grid).
+// Runs purely on observer-visible KnownGrid (built in ./known-grid) and shares
+// terrain/rules corridor primitives with simulation.
 import {
-  CLEARANCE_HEAVY,
-  CLEARANCE_STANDARD,
-  clearanceAnchorCell,
+  CORRIDOR_WIDTH_GROWTH,
+  GATE_CLEAR_INSET,
+  MAX_CORRIDOR_HALF_W,
   clearanceAnchorCenter,
-  type ClearanceTier,
+  computeApertureProfile,
+  createPassabilityGridView,
+  probeLateralClearance,
 } from '../../terrain/rules/index';
 import {
   clsIgnoresSurfaceSlow,
@@ -13,7 +16,6 @@ import {
   inGridBounds,
   isExplored,
   knownLineWalkable,
-  knownPassable,
   knownStepCost,
   snapAnchorGoal,
   type KnownGrid,
@@ -22,12 +24,6 @@ import {
 const COST_INF = 1e9;
 const ASTAR_NODE_BUDGET = 6000;
 const RESAMPLE_STEP = 1.25;
-const MAX_CORRIDOR_HALF_W = 4.5;
-const CORRIDOR_CLEAR_INSET = 0.35;
-const CORRIDOR_WIDTH_GROWTH = 0.7;
-const APERTURE_LOOKAHEAD = 4.5;
-const APERTURE_DENOM_FLOOR = 0.8;
-const APERTURE_MIN = 0.22;
 
 // 8-neighbour offsets matching terrain/pathing step rules.
 const DIRS: readonly (readonly [number, number])[] = [
@@ -56,7 +52,6 @@ export interface CorridorSample {
 
 export interface PredictedCorridorRoute {
   readonly reachable: boolean;
-  readonly usedTier: ClearanceTier;
   readonly goalX: number;
   readonly goalY: number;
   readonly arcLength: number;
@@ -70,7 +65,6 @@ interface PredictCorridorOptions {
   readonly goalX: number;
   readonly goalY: number;
   readonly cls: number;
-  readonly preferredTier: ClearanceTier;
   readonly targetHalfW?: number;
 }
 
@@ -143,14 +137,13 @@ function astarCells(
   gx: number,
   gy: number,
   cls: number,
-  tier: ClearanceTier,
 ): { x: number; y: number }[] | null {
   const w = grid.width;
   const total = w * grid.height;
   const startIdx = sy * w + sx;
   const goalIdx = gy * w + gx;
   if (startIdx === goalIdx) {
-    return [{ x: clearanceAnchorCenter(sx, tier), y: clearanceAnchorCenter(sy, tier) }];
+    return [{ x: clearanceAnchorCenter(sx), y: clearanceAnchorCenter(sy) }];
   }
   const gScore = new Float64Array(total).fill(COST_INF);
   const parent = new Int32Array(total).fill(-1);
@@ -188,7 +181,7 @@ function astarCells(
       if (closed[ni] !== 0) {
         continue;
       }
-      const step = knownStepCost(grid, cx, cy, nx, ny, cls, tier);
+      const step = knownStepCost(grid, cx, cy, nx, ny, cls);
       if (step < 0) {
         continue;
       }
@@ -211,7 +204,7 @@ function astarCells(
   while (walk !== -1) {
     const wx = walk % w;
     const wy = (walk - wx) / w;
-    cells.push({ x: clearanceAnchorCenter(wx, tier), y: clearanceAnchorCenter(wy, tier) });
+    cells.push({ x: clearanceAnchorCenter(wx), y: clearanceAnchorCenter(wy) });
     if (walk === startIdx) {
       break;
     }
@@ -224,7 +217,6 @@ function astarCells(
 function stringPullPolyline(
   grid: KnownGrid,
   cls: number,
-  tier: ClearanceTier,
   rawPoints: readonly { x: number; y: number }[],
 ): { x: number; y: number }[] {
   const first = rawPoints[0];
@@ -241,7 +233,7 @@ function stringPullPolyline(
       const candidate = rawPoints[probe];
       if (
         candidate !== undefined &&
-        knownLineWalkable(grid, cls, anchor.x, anchor.y, candidate.x, candidate.y, tier)
+        knownLineWalkable(grid, cls, anchor.x, anchor.y, candidate.x, candidate.y)
       ) {
         nextIdx = probe;
         break;
@@ -260,7 +252,6 @@ function stringPullPolyline(
 function smoothPolylineCorners(
   grid: KnownGrid,
   cls: number,
-  tier: ClearanceTier,
   pts: readonly { x: number; y: number }[],
 ): { x: number; y: number }[] {
   const first = pts[0];
@@ -281,9 +272,9 @@ function smoothPolylineCorners(
     const rx = cur.x * 0.75 + next.x * 0.25;
     const ry = cur.y * 0.75 + next.y * 0.25;
     if (
-      knownLineWalkable(grid, cls, outTail.x, outTail.y, qx, qy, tier) &&
-      knownLineWalkable(grid, cls, qx, qy, rx, ry, tier) &&
-      knownLineWalkable(grid, cls, rx, ry, next.x, next.y, tier)
+      knownLineWalkable(grid, cls, outTail.x, outTail.y, qx, qy) &&
+      knownLineWalkable(grid, cls, qx, qy, rx, ry) &&
+      knownLineWalkable(grid, cls, rx, ry, next.x, next.y)
     ) {
       out.push({ x: qx, y: qy }, { x: rx, y: ry });
     } else {
@@ -297,46 +288,9 @@ function smoothPolylineCorners(
   return out;
 }
 
-function probeLateralClearance(
-  grid: KnownGrid,
-  cls: number,
-  tier: ClearanceTier,
-  px: number,
-  py: number,
-  sxStep: number,
-  syStep: number,
-): number {
-  let clear = 0;
-  let prevCx = clearanceAnchorCell(px, tier);
-  let prevCy = clearanceAnchorCell(py, tier);
-  for (let d = 0.5; d <= MAX_CORRIDOR_HALF_W + 1e-9; d += 0.5) {
-    const sx = px + sxStep * d;
-    const sy = py + syStep * d;
-    const cx = clearanceAnchorCell(sx, tier);
-    const cy = clearanceAnchorCell(sy, tier);
-    if (
-      !inGridBounds(grid, Math.floor(sx), Math.floor(sy)) ||
-      !knownPassable(grid, cx, cy, cls, tier)
-    ) {
-      break;
-    }
-    if (
-      (cx !== prevCx || cy !== prevCy) &&
-      knownStepCost(grid, prevCx, prevCy, cx, cy, cls, tier) < 0
-    ) {
-      break;
-    }
-    prevCx = cx;
-    prevCy = cy;
-    clear = d;
-  }
-  return clear;
-}
-
 function buildCorridorSamples(
   grid: KnownGrid,
   cls: number,
-  tier: ClearanceTier,
   polyline: readonly { x: number; y: number }[],
   targetHalfW: number,
 ): { samples: CorridorSample[]; arcLength: number } {
@@ -380,13 +334,18 @@ function buildCorridorSamples(
   }
 
   const nominalHalfW = Math.max(0.45, Math.min(MAX_CORRIDOR_HALF_W, targetHalfW));
-  const rawLeft = new Float64Array(resampled.length);
-  const rawRight = new Float64Array(resampled.length);
-  const inFogArr = new Uint8Array(resampled.length);
-  const speedArr = new Float64Array(resampled.length);
-  for (let i = 0; i < resampled.length; i++) {
+  const gridView = createPassabilityGridView(grid);
+  const count = resampled.length;
+  const rawLeft = new Float64Array(count);
+  const rawRight = new Float64Array(count);
+  const arcs = new Float64Array(count);
+  const halfWidths = new Float64Array(count);
+  const inFogArr = new Uint8Array(count);
+  const speedArr = new Float64Array(count);
+  for (let i = 0; i < count; i++) {
     const pt = resampled[i];
     if (pt === undefined) continue;
+    arcs[i] = pt.arc;
     const cx = Math.max(0, Math.min(grid.width - 1, Math.floor(pt.x)));
     const cy = Math.max(0, Math.min(grid.height - 1, Math.floor(pt.y)));
     const inFog = !isExplored(grid, cx, cy);
@@ -405,15 +364,15 @@ function buildCorridorSamples(
       }
       const nx = -pt.ty;
       const ny = pt.tx;
-      const rClear = probeLateralClearance(grid, cls, tier, pt.x, pt.y, nx, ny);
-      const lClear = probeLateralClearance(grid, cls, tier, pt.x, pt.y, -nx, -ny);
-      rawLeft[i] = Math.min(nominalHalfW, Math.max(0.25, lClear - CORRIDOR_CLEAR_INSET));
-      rawRight[i] = Math.min(nominalHalfW, Math.max(0.25, rClear - CORRIDOR_CLEAR_INSET));
+      const rClear = probeLateralClearance(gridView, cls, pt.x, pt.y, nx, ny);
+      const lClear = probeLateralClearance(gridView, cls, pt.x, pt.y, -nx, -ny);
+      rawLeft[i] = Math.min(nominalHalfW, Math.max(0.25, lClear - GATE_CLEAR_INSET));
+      rawRight[i] = Math.min(nominalHalfW, Math.max(0.25, rClear - GATE_CLEAR_INSET));
     }
   }
 
   // Backward choke propagation matching route-chain width smoothing (ADR 0056).
-  for (let i = resampled.length - 2; i >= 0; i--) {
+  for (let i = count - 2; i >= 0; i--) {
     rawLeft[i] = Math.min(
       rawLeft[i] ?? nominalHalfW,
       (rawLeft[i + 1] ?? nominalHalfW) + CORRIDOR_WIDTH_GROWTH,
@@ -423,25 +382,17 @@ function buildCorridorSamples(
       (rawRight[i + 1] ?? nominalHalfW) + CORRIDOR_WIDTH_GROWTH,
     );
   }
+  for (let i = 0; i < count; i++) {
+    halfWidths[i] = ((rawLeft[i] ?? 0) + (rawRight[i] ?? 0)) * 0.5;
+  }
 
-  const denom = Math.max(APERTURE_DENOM_FLOOR, nominalHalfW);
+  const apertures = new Float64Array(count);
+  computeApertureProfile(arcs, halfWidths, count, nominalHalfW, apertures, 0);
+
   const samples: CorridorSample[] = [];
-  for (let i = 0; i < resampled.length; i++) {
+  for (let i = 0; i < count; i++) {
     const pt = resampled[i];
     if (pt === undefined) continue;
-    const lookEnd = pt.arc + APERTURE_LOOKAHEAD;
-    let minHalfW = nominalHalfW;
-    for (let j = i; j < resampled.length; j++) {
-      const pj = resampled[j];
-      if (pj === undefined || pj.arc > lookEnd) {
-        break;
-      }
-      const hw = ((rawLeft[j] ?? 0) + (rawRight[j] ?? 0)) * 0.5;
-      if (hw < minHalfW) {
-        minHalfW = hw;
-      }
-    }
-    const aperture = Math.max(APERTURE_MIN, Math.min(1, minHalfW / denom));
     samples.push({
       x: pt.x,
       y: pt.y,
@@ -450,7 +401,7 @@ function buildCorridorSamples(
       ty: pt.ty,
       leftW: rawLeft[i] ?? nominalHalfW,
       rightW: rawRight[i] ?? nominalHalfW,
-      aperture,
+      aperture: apertures[i] ?? 1,
       inFog: inFogArr[i] === 1,
       speedFactor: speedArr[i] ?? 1.0,
     });
@@ -460,28 +411,22 @@ function buildCorridorSamples(
 
 // Predict a fog-safe route polyline + corridor width envelope from (startX, startY) to (goalX, goalY).
 export function predictCorridorRoute(options: PredictCorridorOptions): PredictedCorridorRoute {
-  const { grid, startX, startY, goalX, goalY, cls, preferredTier, targetHalfW = 1.1 } = options;
+  const { grid, startX, startY, goalX, goalY, cls, targetHalfW = 1.1 } = options;
   const clampedStartX = Math.max(0.5, Math.min(grid.width - 0.5, startX));
   const clampedStartY = Math.max(0.5, Math.min(grid.height - 0.5, startY));
   const clampedGoalX = Math.max(0.5, Math.min(grid.width - 0.5, goalX));
   const clampedGoalY = Math.max(0.5, Math.min(grid.height - 0.5, goalY));
 
-  const attempts = preferredTier === CLEARANCE_HEAVY ? 2 : 1;
-  for (let attempt = 0; attempt < attempts; attempt++) {
-    const tier = attempt === 0 ? preferredTier : CLEARANCE_STANDARD;
-    const startAnchor = findNearestPassableAnchor(grid, clampedStartX, clampedStartY, cls, tier);
-    const goalSnap = snapAnchorGoal(
-      grid,
-      clampedGoalX,
-      clampedGoalY,
-      clampedStartX,
-      clampedStartY,
-      cls,
-      tier,
-    );
-    if (startAnchor === null || goalSnap === null) {
-      continue;
-    }
+  const startAnchor = findNearestPassableAnchor(grid, clampedStartX, clampedStartY, cls);
+  const goalSnap = snapAnchorGoal(
+    grid,
+    clampedGoalX,
+    clampedGoalY,
+    clampedStartX,
+    clampedStartY,
+    cls,
+  );
+  if (startAnchor !== null && goalSnap !== null) {
     const rawCells = astarCells(
       grid,
       startAnchor.ax,
@@ -489,27 +434,28 @@ export function predictCorridorRoute(options: PredictCorridorOptions): Predicted
       goalSnap.gx,
       goalSnap.gy,
       cls,
-      tier,
     );
-    if (rawCells === null) {
-      continue;
+    if (rawCells !== null) {
+      const endCenter = {
+        x: clearanceAnchorCenter(goalSnap.gx),
+        y: clearanceAnchorCenter(goalSnap.gy),
+      };
+      const anchored = [
+        { x: clampedStartX, y: clampedStartY },
+        ...rawCells.slice(1, -1),
+        endCenter,
+      ];
+      const pulled = stringPullPolyline(grid, cls, anchored);
+      const smoothed = smoothPolylineCorners(grid, cls, pulled);
+      const { samples, arcLength } = buildCorridorSamples(grid, cls, smoothed, targetHalfW);
+      return {
+        reachable: true,
+        goalX: endCenter.x,
+        goalY: endCenter.y,
+        arcLength,
+        samples,
+      };
     }
-    const endCenter = {
-      x: clearanceAnchorCenter(goalSnap.gx, tier),
-      y: clearanceAnchorCenter(goalSnap.gy, tier),
-    };
-    const anchored = [{ x: clampedStartX, y: clampedStartY }, ...rawCells.slice(1, -1), endCenter];
-    const pulled = stringPullPolyline(grid, cls, tier, anchored);
-    const smoothed = smoothPolylineCorners(grid, cls, tier, pulled);
-    const { samples, arcLength } = buildCorridorSamples(grid, cls, tier, smoothed, targetHalfW);
-    return {
-      reachable: true,
-      usedTier: tier,
-      goalX: endCenter.x,
-      goalY: endCenter.y,
-      arcLength,
-      samples,
-    };
   }
 
   // Fallback unreachable straight preview so the UI can clearly render red failure state.
@@ -522,7 +468,6 @@ export function predictCorridorRoute(options: PredictCorridorOptions): Predicted
   const endFog = !isExplored(grid, Math.floor(clampedGoalX), Math.floor(clampedGoalY));
   return {
     reachable: false,
-    usedTier: preferredTier,
     goalX: clampedGoalX,
     goalY: clampedGoalY,
     arcLength: dist,

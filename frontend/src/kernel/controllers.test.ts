@@ -2,12 +2,14 @@
 // the sim save keyed by faction, restored before the first step, and a
 // save/restore mid-match reproduces the uninterrupted run's hash.
 import { describe, expect, it } from 'vitest';
+import { defineSnapshotChannel } from '../core/index';
 import type { Serializable } from '../core/index';
+import { createQueuedController } from './controllers';
 import { CONTROLLER_STREAM_ID } from './internals';
 import { createSimulation, restoreSimulation } from './simulation';
 import { SpawnCommand, createExerciseModule, EXERCISE_RNG } from './testing/exercise';
-import { baseConfig, F1 } from './testing/helpers';
-import type { Controller, SimConfig } from './types';
+import { baseConfig, F1, F2 } from './testing/helpers';
+import type { Controller, SimConfig, SimModule } from './types';
 
 // Stateful test controller: issues one spawn every `period` decides,
 // driven entirely by its own counter — no state outside save/load.
@@ -77,5 +79,67 @@ describe('controller save/load', () => {
     simA.step();
     simB.step();
     expect(simB.hash()).toBe(simA.hash());
+  });
+
+  it('builds controller snapshots lazily: QueuedController never builds and periodic controllers build only on active ticks', () => {
+    const ProbeChannel = defineSnapshotChannel<{ built: number }>('frontline_td:test.ctrl.lazy');
+    let buildCount = 0;
+    const mod: SimModule = {
+      id: 'frontline_td:test.ctrl.lazy_mod',
+      install(builder) {
+        builder.snapshotChannel(ProbeChannel, () => {
+          buildCount += 1;
+          return { built: buildCount };
+        });
+      },
+    };
+    const queued = createQueuedController(F1);
+    queued.push({ type: 'frontline_td:nope', payload: {} });
+    const periodicTicks: number[] = [];
+    const periodic: Controller = {
+      faction: F2,
+      decide(input) {
+        if (input.tick % 5 !== 0) {
+          return;
+        }
+        // Reading snapshot twice within one decide() must reuse the cached snapshot.
+        const s1 = input.snapshot;
+        const s2 = input.snapshot;
+        expect(s1).toBe(s2);
+        periodicTicks.push(input.tick);
+      },
+    };
+    const sim = createSimulation(
+      baseConfig({
+        factions: [{ id: F1 }, { id: F2 }],
+        controllers: [queued, periodic],
+      }),
+      [mod],
+    );
+    for (let t = 0; t < 12; t++) {
+      sim.step();
+    }
+    // Periodic controller accessed snapshot on ticks 0, 5, 10 (3 builds total);
+    // QueuedController triggered 0 builds.
+    expect(periodicTicks).toEqual([0, 5, 10]);
+    expect(buildCount).toBe(3);
+  });
+
+  it('lazy tick-0 snapshot does not leak a rejection emitted earlier in the same decide()', () => {
+    let seenEventsCount = -1;
+    const ctrl: Controller = {
+      faction: F1,
+      decide(input) {
+        if (input.tick === 0) {
+          input.issue('frontline_td:unknown.cmd', {});
+          seenEventsCount = input.snapshot.events.length;
+        }
+      },
+    };
+    const sim = createSimulation(baseConfig({ controllers: [ctrl] }), []);
+    sim.step();
+    expect(seenEventsCount).toBe(0);
+    // The rejection still lands on tick 0's completed snapshot.
+    expect(sim.snapshot(F1).events).toHaveLength(1);
   });
 });

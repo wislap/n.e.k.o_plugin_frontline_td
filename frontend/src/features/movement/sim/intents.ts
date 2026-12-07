@@ -1,20 +1,14 @@
 // Move/stop intent resolution and the MoveCommand handler — one shared
 // applyMoveGroup path: release old goals, acquire one shared goal per
-// (class, tier) group, write slot targets. Intents resolve at
-// movement-phase start in emission order; a command additionally emits
-// MoveOrdered (the player override signal squads listen to).
+// movement class, write slot targets. Intents resolve at movement-phase start
+// in emission order; a command additionally emits MoveOrdered (the player
+// override signal squads listen to).
 import type { EntityHandle, EntityId } from '../../../core/index';
 import type { ComponentWriter, SimBuilder, SystemContext, WriteView } from '../../../kernel/index';
 import type { ReadonlyNumberArray } from '../../../kernel/index';
 import type { PathingApi } from '../../pathing/sim/index';
 import type { TerrainApi } from '../../terrain/sim/index';
-import {
-  CLEARANCE_HEAVY,
-  clearanceAnchorCell,
-  clearanceAnchorCenter,
-  clearanceTierForRadius,
-  type ClearanceTier,
-} from '../../terrain/rules/index';
+import { clearanceAnchorCell, clearanceAnchorCenter } from '../../terrain/rules/index';
 import {
   FormationGuideIntent,
   MAX_UNIT_WAYPOINTS,
@@ -34,14 +28,12 @@ import {
 import { assignSlots, collectSlots } from './slots';
 import {
   COMMAND_SNAP_RING,
-  groupByClassAndTier,
+  groupByClass,
   type MoveGroup,
-  resolveTierTarget,
-  resolveUnifiedIntentGroups,
+  resolveIntentGroups,
+  resolveMoveTarget,
 } from './target-resolve';
 import type { MoveWaypointQueue } from './waypoint-queue';
-
-const HEAVY_TIER = CLEARANCE_HEAVY;
 
 type TgtView = WriteView<{ goal: 'u32'; x: 'f64'; y: 'f64'; active: 'u8'; stall: 'u8' }>;
 type TgtWriter = ComponentWriter<{ goal: 'u32'; x: 'f64'; y: 'f64'; active: 'u8'; stall: 'u8' }>;
@@ -74,7 +66,7 @@ export function releaseHeldGoal(
 }
 
 // Shared goal/slot assignment used by MoveCommand and the move intent:
-// release each unit's old goal, acquire one shared goal for (cls, tier),
+// release each unit's old goal, acquire one shared goal per class,
 // write slot targets, and assign watershed-proof cluster corridor chains.
 function applyMoveGroup(
   ctx: SystemContext,
@@ -86,7 +78,6 @@ function applyMoveGroup(
   routeW: RouteFollowWriter,
   clsIds: readonly number[],
   cls: number,
-  tier: ClearanceTier,
   x: number,
   y: number,
   explicitSlots?: ReadonlyMap<number, { x: number; y: number }>,
@@ -96,34 +87,27 @@ function applyMoveGroup(
   const guideOut = ctx.write(guideW) as GuideView;
   const routeOut = ctx.write(routeW) as RouteFollowView;
   const pos = ctx.read(Position);
-  const mover = ctx.read(Mover);
   // Release old goals, clear stale formation guides, then one shared-goal
-  // ref per unit (the goal id is the same for the whole (cls, tier) group).
+  // ref per unit (the goal id is the same for the whole class group).
   let goal = -1;
   for (const id of clsIds) {
     releaseHeldGoal(pathing, target, id);
     clearFormationGuide(guideOut, id);
-    goal = pathing.acquireGoal(x, y, cls, tier);
+    goal = pathing.acquireGoal(x, y, cls);
   }
   const fallback = {
-    x: clearanceAnchorCenter(x, tier),
-    y: clearanceAnchorCenter(y, tier),
+    x: clearanceAnchorCenter(x),
+    y: clearanceAnchorCenter(y),
   };
   let resolvedMap: ReadonlyMap<number, { x: number; y: number }>;
   if (explicitSlots !== undefined && clsIds.every((id) => explicitSlots.has(id))) {
     const checked = new Map<number, { x: number; y: number }>();
     for (const id of clsIds) {
-      const uTier = clearanceTierForRadius(mover.radius[id] ?? 0);
       const s = explicitSlots.get(id);
       const dest =
         s !== undefined &&
         terrain.inBounds(Math.floor(s.x), Math.floor(s.y)) &&
-        terrain.passable(
-          clearanceAnchorCell(s.x, uTier),
-          clearanceAnchorCell(s.y, uTier),
-          cls,
-          uTier,
-        )
+        terrain.passable(clearanceAnchorCell(s.x), clearanceAnchorCell(s.y), cls)
           ? s
           : fallback;
       out.goal[id] = goal;
@@ -143,18 +127,15 @@ function applyMoveGroup(
           cls,
           fallback.x,
           fallback.y,
-          clearanceAnchorCenter(sx, tier),
-          clearanceAnchorCenter(sy, tier),
-          tier,
+          clearanceAnchorCenter(sx),
+          clearanceAnchorCenter(sy),
         ),
       cls,
       x,
       y,
       clsIds.length,
-      tier,
     );
     if (slots.length < clsIds.length) {
-      const step = tier === HEAVY_TIER ? 2 : 1;
       const extra = collectSlots(
         terrain,
         (sx, sy) => pathing.directionAt(goal, sx, sy) !== null,
@@ -162,13 +143,12 @@ function applyMoveGroup(
         x,
         y,
         clsIds.length,
-        tier,
       );
       for (const c of extra) {
         if (slots.length >= clsIds.length) {
           break;
         }
-        if (!slots.some((s) => Math.max(Math.abs(c.x - s.x), Math.abs(c.y - s.y)) < step)) {
+        if (!slots.some((s) => s.x === c.x && s.y === c.y)) {
           slots.push(c);
         }
       }
@@ -176,7 +156,6 @@ function applyMoveGroup(
     const assignment = assignSlots(
       clsIds.map((id) => ({ id, x: pos.x[id] ?? 0, y: pos.y[id] ?? 0 })),
       slots,
-      tier,
     );
     for (const id of clsIds) {
       const slot = assignment.get(id) ?? fallback;
@@ -197,7 +176,6 @@ function applyMoveGroup(
       routeOut,
       clsIds,
       cls,
-      tier,
       goal,
       x,
       y,
@@ -226,15 +204,14 @@ export function resolveAndApplyMoveGroups(
   }
   const mover = ctx.read(Mover);
   const pos = ctx.read(Position);
-  const groups = groupByClassAndTier(ids, mover);
+  const groups = groupByClass(ids, mover);
   const resolved: { group: MoveGroup; targetCell: { x: number; y: number } }[] = [];
   for (const group of groups) {
-    const targetCell = resolveTierTarget(
+    const targetCell = resolveMoveTarget(
       terrain,
       pathing,
       pos,
       group.cls,
-      group.tier,
       group.ids,
       targetX,
       targetY,
@@ -256,7 +233,6 @@ export function resolveAndApplyMoveGroups(
       routeW,
       group.ids,
       group.cls,
-      group.tier,
       targetCell.x,
       targetCell.y,
     );
@@ -315,11 +291,8 @@ export function installMovementIntents(
             waypointQueue.clear(Number(handle));
           }
         }
-        // Unified mixed-tier routing for MoveIntent: keep heavy + heavy-reachable
-        // standard units on one shared heavy goal & corridor chain to prevent
-        // 1-cell shortcut splitting.
         const pos = ctx.read(Position);
-        const resolved = resolveUnifiedIntentGroups(terrain, pathing, pos, mover, ids, p.x, p.y);
+        const resolved = resolveIntentGroups(terrain, pathing, pos, mover, ids, p.x, p.y);
         for (const { group, targetCell } of resolved) {
           applyMoveGroup(
             ctx,
@@ -331,7 +304,6 @@ export function installMovementIntents(
             routeW,
             group.ids,
             group.cls,
-            group.tier,
             targetCell.x,
             targetCell.y,
             explicitSlots,
@@ -447,15 +419,14 @@ export function installMovementIntents(
         return;
       }
       const pos = ctx.read(Position);
-      const groups = groupByClassAndTier(ids, mover);
+      const groups = groupByClass(ids, mover);
       const resolved: { group: MoveGroup; targetCell: { x: number; y: number } }[] = [];
       for (const group of groups) {
-        const targetCell = resolveTierTarget(
+        const targetCell = resolveMoveTarget(
           terrain,
           pathing,
           pos,
           group.cls,
-          group.tier,
           group.ids,
           payload.x,
           payload.y,
@@ -484,7 +455,6 @@ export function installMovementIntents(
           routeW,
           group.ids,
           group.cls,
-          group.tier,
           targetCell.x,
           targetCell.y,
         );

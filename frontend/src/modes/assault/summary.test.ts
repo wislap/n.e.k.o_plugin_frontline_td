@@ -39,7 +39,7 @@ import { Faction, InWorld, createSimulation, restoreSimulation } from '../../ker
 import type { SimConfig, SimModule } from '../../kernel/index';
 import { must } from '../../testing/index';
 import { AssaultChannel, MatchSummaryChannel, assaultModules } from './index';
-import { createVictoryModule, createVictoryOutcomeSlot } from './victory';
+import { createVictoryModule, createVictoryOutcomeRef } from './victory';
 import { createAssaultSummaryModule } from './summary';
 
 const DB = loadContent();
@@ -473,11 +473,11 @@ describe('assault summary module', () => {
         });
       },
     };
-    const outcomeSlot = createVictoryOutcomeSlot();
+    const outcomeRef = createVictoryOutcomeRef();
     const sharedModules: SimModule[] = [
       coreSpawnMod,
-      createVictoryModule({ timeLimitTicks: 40 }, outcomeSlot),
-      createAssaultSummaryModule(DB, logistics, [F1, F2], outcomeSlot),
+      createVictoryModule({ timeLimitTicks: 40 }, outcomeRef),
+      createAssaultSummaryModule(DB, logistics, [F1, F2], outcomeRef),
       makeObjectiveEmitter(12),
     ];
     const sharedConfig: SimConfig = {
@@ -604,12 +604,12 @@ describe('assault summary module', () => {
         });
       },
     };
-    const outcomeSlot = createVictoryOutcomeSlot();
-    // Register summary BEFORE victory (reversed order): explicit slot pairing must still work.
+    const outcomeRef = createVictoryOutcomeRef();
+    // Register summary BEFORE victory (reversed order): explicit per-sim ref pairing must still work.
     const reversedMods: SimModule[] = [
       coreSpawnMod,
-      createAssaultSummaryModule(DB, logistics, [F1, F2], outcomeSlot),
-      createVictoryModule({ timeLimitTicks: 20 }, outcomeSlot),
+      createAssaultSummaryModule(DB, logistics, [F1, F2], outcomeRef),
+      createVictoryModule({ timeLimitTicks: 20 }, outcomeRef),
       makeObjectiveEmitter(0),
     ];
     const cfg: SimConfig = {

@@ -23,12 +23,12 @@ export const structures = [
         export: true,
         ratePerSecond: 2,
       },
-      // Reserve priority so power_plant ('production') gets first claim on
-      // scarce ore; surplus warehouse ore refines into material.
+      // Surplus priority so power_plant ('production') gets first claim on
+      // scarce ore and Stage B never treats this refining input as a node reserve.
       {
         cargo: contentId('frontline_td:ore'),
         capacity: 10,
-        class: 'reserve',
+        class: 'surplus',
       },
       {
         cargo: contentId('frontline_td:material'),
@@ -575,18 +575,18 @@ export const structures = [
       category: 'production',
     },
     stores: [
-      // Reserve priority so power_plant ('production') always gets first claim
-      // on scarce ore and main_base refines baseline surplus for free before
-      // refineries scale mid/late-game material throughput beyond 1.0/s.
+      // Surplus priority so power_plant ('production') and node emergency
+      // reserves ('reserve') claim ore/energy first, and refinery never draws
+      // from covering nodes' emergency reserves during blackouts or trunk cuts.
       {
         cargo: contentId('frontline_td:ore'),
         capacity: 12,
-        class: 'reserve',
+        class: 'surplus',
       },
       {
         cargo: contentId('frontline_td:energy'),
         capacity: 10,
-        class: 'reserve',
+        class: 'surplus',
       },
       {
         cargo: contentId('frontline_td:material'),

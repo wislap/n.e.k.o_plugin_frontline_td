@@ -14,17 +14,29 @@ import { PowerOffline, type LogisticsModule } from '../../features/logistics/sim
 import { SquadsLaunched } from '../../features/squads/protocol';
 import { UnitKind } from '../../features/units/sim/index';
 import { Faction, InWorld, OPERATIONAL_EXCLUDE, SubjectTags } from '../../kernel/index';
-import type { SimModule } from '../../kernel/index';
+import type { SimModule, SystemContext } from '../../kernel/index';
 import { MatchSummaryChannel } from '../../protocol/index';
 import type { FactionMatchSummary, MatchSummary } from '../../protocol/index';
-import { createSharedSlot } from './shared-slot';
-import type { SharedSlot } from './shared-slot';
-import type { VictoryOutcome, VictoryOutcomeSlot } from './victory';
+import type { VictoryOutcome, VictoryOutcomeRef } from './victory';
 
-export type AssaultWavesSlot = SharedSlot<(faction: number) => number>;
+// Per-simulation waves counter bridge created locally inside assaultModules()
+// and keyed directly by builder.factions / ctx.factions() (unique per
+// SimInternals) with zero strong references.
+export interface AssaultWavesRef {
+  register(key: readonly FactionId[], read: (faction: number) => number): void;
+  read(ctx: SystemContext, faction: number): number;
+}
 
-export function createAssaultWavesSlot(): AssaultWavesSlot {
-  return createSharedSlot<(faction: number) => number>(() => 0);
+export function createAssaultWavesRef(): AssaultWavesRef {
+  const bySim = new WeakMap<readonly FactionId[], (faction: number) => number>();
+  return {
+    register(key, read) {
+      bySim.set(key, read);
+    },
+    read(ctx, faction) {
+      return bySim.get(ctx.factions())?.(faction) ?? 0;
+    },
+  };
 }
 
 interface FactionCounters {
@@ -90,8 +102,8 @@ export function createAssaultSummaryModule(
   db: ContentDb,
   logistics: LogisticsModule,
   factions: readonly FactionId[],
-  outcomeSlot?: VictoryOutcomeSlot,
-  wavesSlot?: AssaultWavesSlot,
+  outcomeRef?: VictoryOutcomeRef,
+  wavesRef?: AssaultWavesRef,
 ): SimModule {
   return {
     id: 'frontline_td:assault.summary',
@@ -100,8 +112,7 @@ export function createAssaultSummaryModule(
       for (const f of factions) {
         counters.set(f, emptyCounters());
       }
-      const getOutcomeReader = outcomeSlot?.bindConsumer();
-      wavesSlot?.bindProducer((faction) => counters.get(faction)?.wavesLaunched ?? 0);
+      wavesRef?.register(builder.factions, (faction) => counters.get(faction)?.wavesLaunched ?? 0);
 
       function ensureCounter(faction: number): FactionCounters {
         let entry = counters.get(faction);
@@ -245,7 +256,7 @@ export function createAssaultSummaryModule(
       });
 
       builder.snapshotChannel(MatchSummaryChannel, (ctx) => {
-        const outcome = getOutcomeReader?.()() ?? UNENDED_OUTCOME;
+        const outcome = outcomeRef?.read(ctx) ?? UNENDED_OUTCOME;
         if (!outcome.ended) {
           return UNENDED_SUMMARY;
         }

@@ -42,12 +42,8 @@ export function createBalancedBot(options: BotOptions): Controller {
     },
 
     decide(input) {
-      if (input.tick % DECIDE_PERIOD !== 0) {
-        return;
-      }
-      const issue: Issue = (type, payload) => {
-        input.issue(type, payload);
-      };
+      // Snapshot events only carry the last completed tick, so count hostile
+      // wave launches every tick before applying the 20-tick decision throttle.
       const snapshot = input.snapshot;
       for (const event of snapshot.events) {
         const faction_ = (event.payload as { faction?: number } | null)?.faction;
@@ -55,6 +51,12 @@ export function createBalancedBot(options: BotOptions): Controller {
           wavesSeen += 1;
         }
       }
+      if (input.tick % DECIDE_PERIOD !== 0) {
+        return;
+      }
+      const issue: Issue = (type, payload) => {
+        input.issue(type, payload);
+      };
       const own = structures(snapshot, db, (f) => f === Number(faction));
       const base = own.find((s) => s.state === 3) ?? own[0];
       if (base === undefined) {

@@ -745,4 +745,137 @@ describe('combat primitives (ADR 0074)', () => {
     expect(h.hpOf(1)).toBe(80_000);
     expect(h.hpOf(2)).toBe(100_000);
   });
+
+  it('does not grant ground-elevation range bonus against DOMAIN_AIR targets flying over low ground', () => {
+    const db = makeCustomDb([
+      {
+        id: contentId('frontline_td:hill_aa'),
+        speed: 1,
+        radius: 0.35,
+        movementClass: contentId('frontline_td:ground'),
+        domain: 'ground',
+        hp: 100,
+        weapon: { range: 5, damage: 10, cooldown: 1, delivery: 'instant', targetDomains: 'both' },
+      },
+      {
+        id: contentId('frontline_td:low_air_target'),
+        speed: 1,
+        radius: 0.35,
+        movementClass: contentId('frontline_td:air'),
+        domain: 'air',
+        hp: 100,
+      },
+      {
+        id: contentId('frontline_td:low_ground_target'),
+        speed: 1,
+        radius: 0.35,
+        movementClass: contentId('frontline_td:ground'),
+        domain: 'ground',
+        hp: 100,
+      },
+    ]);
+    const hillAa = must(db.units.byId('frontline_td:hill_aa'), 'hill_aa');
+    const airTarget = must(db.units.byId('frontline_td:low_air_target'), 'low_air_target');
+    const groundTarget = must(db.units.byId('frontline_td:low_ground_target'), 'low_ground_target');
+    const unitPartsFor = (u: ResolvedUnit, x: number, y: number): SpawnInit => [
+      ...moverComponents(x + 0.5, y + 0.5, u.cellsPerTick, u.radius, u.movementClass),
+      ...logisticsUnitParts(u),
+      ...combatUnitParts(u),
+    ];
+
+    const W = 16;
+    const H = 16;
+    const heights = new Uint8Array(W * H);
+    // High-ground perches at (1, 2) and (1, 10) (height 6 -> +2 vs ground, +0 vs air).
+    heights[2 * W + 1] = 6;
+    heights[10 * W + 1] = 6;
+
+    const h = createHarness({
+      db,
+      rows: new Array<string>(H).fill('.'.repeat(W)),
+      heights,
+      entities: [
+        // Row 2: ground attacker at (1,2) vs AIR target at (7,2): dist = 6 - 0.35 = 5.65 (> 5.0) -> miss!
+        { faction: 1, parts: unitPartsFor(hillAa, 1, 2) },
+        { faction: 2, parts: unitPartsFor(airTarget, 7, 2) },
+        // Row 10: identical geometry vs GROUND target at (7,10): dist = 5.65 (<= 7.0) -> hit!
+        { faction: 1, parts: unitPartsFor(hillAa, 1, 10) },
+        { faction: 2, parts: unitPartsFor(groundTarget, 7, 10) },
+      ],
+    });
+
+    h.sim.step();
+    expect(h.hpOf(1)).toBe(100_000);
+    expect(h.hpOf(3)).toBe(90_000);
+  });
+
+  it('resolves zero-AoE ballistic direct-hit fallback via bucketGrid when original target dies mid-flight', () => {
+    const db = makeCustomDb([
+      {
+        id: contentId('frontline_td:sniper_cannon'),
+        speed: 1,
+        radius: 0.35,
+        movementClass: contentId('frontline_td:ground'),
+        hp: 100,
+        weapon: {
+          range: 10,
+          damage: 25,
+          cooldown: 5,
+          delivery: 'ballistic',
+          projectileSpeed: 20, // 1 cell/tick
+        },
+      },
+      {
+        id: contentId('frontline_td:bystander_dummy'),
+        speed: 1,
+        radius: 0.45,
+        movementClass: contentId('frontline_td:ground'),
+        hp: 100,
+      },
+    ]);
+    const cannon = must(db.units.byId('frontline_td:sniper_cannon'), 'sniper_cannon');
+    const dummy = must(db.units.byId('frontline_td:bystander_dummy'), 'bystander_dummy');
+    const atPos = (u: ResolvedUnit, x: number, y: number): SpawnInit => [
+      ...moverComponents(x, y, u.cellsPerTick, u.radius, u.movementClass),
+      ...logisticsUnitParts(u),
+      ...combatUnitParts(u),
+    ];
+
+    const h = createHarness({
+      db,
+      rows: new Array<string>(6).fill('.'.repeat(16)),
+      entities: [
+        { faction: 1, parts: atPos(cannon, 1.5, 2.5) },
+        { faction: 2, parts: atPos(dummy, 6.5, 2.5) }, // primary target killed at tick 2
+        { faction: 2, parts: atPos(dummy, 6.65, 2.5) }, // overlapping impact point (dist = 0.15 - 0.45 <= 0)
+        { faction: 2, parts: atPos(dummy, 8.5, 2.5) }, // far away -> spared
+      ],
+      extraModules: (handles) => [
+        {
+          id: 'frontline_td:test.kill_primary_direct',
+          install(builder) {
+            builder.system({
+              id: 'frontline_td:test.kill_primary_direct.sys',
+              phase: 'cleanup',
+              run(ctx) {
+                if (ctx.tick === 2) {
+                  const orig = handles[1];
+                  if (orig !== undefined && ctx.isValid(orig)) {
+                    ctx.despawn(orig);
+                  }
+                }
+              },
+            });
+          },
+        },
+      ],
+    });
+
+    for (let t = 0; t <= 6; t++) {
+      h.sim.step();
+    }
+    expect(h.hpOf(1)).toBe(-1);
+    expect(h.hpOf(2)).toBe(75_000);
+    expect(h.hpOf(3)).toBe(100_000);
+  });
 });

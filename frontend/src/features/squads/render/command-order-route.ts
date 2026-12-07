@@ -15,12 +15,7 @@ import {
   type KnownGrid,
   type PredictedCorridorRoute,
 } from '../../pathing/rules/index';
-import {
-  CLEARANCE_HEAVY,
-  CLEARANCE_STANDARD,
-  clearanceAnchorCell,
-  type ClearanceTier,
-} from '../../terrain/rules/index';
+import { clearanceAnchorCell } from '../../terrain/rules/index';
 import { VISION_STATE_LAYER_ID, VisionMemoryChannel } from '../../vision/protocol';
 import type { PausedSquadCommandPlan, PausedUnitCommandPlan } from '../ui/index';
 
@@ -120,7 +115,6 @@ export interface CommandOverlayOutput {
 export interface CommittedRouteEntry {
   readonly goalKey: string;
   readonly cls: number;
-  readonly preferredTier: ClearanceTier;
   readonly targetHalfW: number;
   readonly route: PredictedCorridorRoute;
   baked: BakedCorridorPlan | null;
@@ -212,7 +206,6 @@ export interface UnitDenseInfo {
   readonly radius: number;
   readonly range: number;
   readonly cls: number;
-  readonly tier: ClearanceTier;
   readonly speed: number;
   readonly hpBp: number;
   readonly energyBp: number;
@@ -312,14 +305,13 @@ export function predictCached(
   goalX: number,
   goalY: number,
   cls: number,
-  tier: ClearanceTier,
   targetHalfW: number,
 ): PredictedCorridorRoute {
   const sxKey = Math.round(startX * 2);
   const syKey = Math.round(startY * 2);
   const gxKey = Math.floor(goalX);
   const gyKey = Math.floor(goalY);
-  const key = `${sxKey},${syKey}->${gxKey},${gyKey}|${cls}|${tier}|${Math.round(targetHalfW * 4)}`;
+  const key = `${sxKey},${syKey}->${gxKey},${gyKey}|${cls}|${Math.round(targetHalfW * 4)}`;
   const hit = cache.routes.get(key);
   if (hit !== undefined) {
     return hit;
@@ -331,7 +323,6 @@ export function predictCached(
     goalX,
     goalY,
     cls,
-    preferredTier: tier,
     targetHalfW,
   });
   if (cache.routes.size >= ROUTE_CACHE_MAX) {
@@ -494,7 +485,7 @@ export function isStrictUnreachable(
   }
   const cx = Math.floor(legX);
   const cy = Math.floor(legY);
-  if (knownPassable(grid, cx, cy, cls, CLEARANCE_STANDARD)) {
+  if (knownPassable(grid, cx, cy, cls)) {
     return false;
   }
   const dx = predicted.goalX - legX;
@@ -509,7 +500,6 @@ export function findFurthestPassableAlongRay(
   gx: number,
   gy: number,
   cls: number,
-  tier: ClearanceTier,
 ): Pt2D {
   const steps = 18;
   let lastGood: Pt2D = { x: sx, y: sy };
@@ -517,9 +507,9 @@ export function findFurthestPassableAlongRay(
     const t = i / steps;
     const px = sx + (gx - sx) * t;
     const py = sy + (gy - sy) * t;
-    const ax = clearanceAnchorCell(px, tier, grid.width);
-    const ay = clearanceAnchorCell(py, tier, grid.height);
-    if (knownPassable(grid, ax, ay, cls, tier)) {
+    const ax = clearanceAnchorCell(px, grid.width);
+    const ay = clearanceAnchorCell(py, grid.height);
+    if (knownPassable(grid, ax, ay, cls)) {
       lastGood = { x: px, y: py };
     } else {
       break;
@@ -531,7 +521,7 @@ export function findFurthestPassableAlongRay(
 export function selectRepresentativePreviewClass(
   grid: KnownGrid,
   infos: readonly UnitDenseInfo[],
-): { cls: number; tier: ClearanceTier } {
+): { cls: number } {
   const classes = grid.movementClasses;
   const ignoresBlockers = (c: number): boolean => classes?.[c]?.ignoresBlockers === true;
   if (infos.length === 0) {
@@ -542,7 +532,7 @@ export function selectRepresentativePreviewClass(
         fallbackCls = groundIdx;
       }
     }
-    return { cls: fallbackCls, tier: CLEARANCE_STANDARD };
+    return { cls: fallbackCls };
   }
   // Prefer the most constrained (non-flying) movement class present so mixed
   // air+ground previews respect terrain obstacles instead of flying over walls.
@@ -555,14 +545,7 @@ export function selectRepresentativePreviewClass(
       }
     }
   }
-  let tier: ClearanceTier = CLEARANCE_STANDARD;
-  for (const info of infos) {
-    if (info.cls === cls && info.tier === CLEARANCE_HEAVY) {
-      tier = CLEARANCE_HEAVY;
-      break;
-    }
-  }
-  return { cls, tier };
+  return { cls };
 }
 
 export function selectionKey(selected: ReadonlySet<number>): string {

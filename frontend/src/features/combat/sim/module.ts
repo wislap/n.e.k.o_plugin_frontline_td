@@ -31,14 +31,13 @@ import {
   WeaponShotCost,
 } from '../protocol';
 import type { DamagePayload, HealPayload } from '../protocol';
-import { createBucketGrid, isTargetVisible } from './buckets';
+import { createBucketGrid, elevationRangeBonus, isTargetVisible } from './buckets';
 import { FREE_COST_CARGO, FireRate, Health, StatusTimers, Targetable, Weapon } from './components';
 import { inspectCombatEntity } from './inspect';
 import {
   IMPACT_EFFECT,
   computeArmorMitigatedDamage,
   dispatchWeaponShot,
-  elevationRangeBonus,
   handleImpactEffect,
 } from './projectiles';
 import {
@@ -202,7 +201,7 @@ export function createCombatModule(options: CombatOptions = {}): CombatModule {
         IMPACT_EFFECT,
         'combat_intent',
         (ctx, params, handles) => {
-          handleImpactEffect(ctx, params, handles);
+          handleImpactEffect(ctx, bucketGrid, params, handles);
         },
         { emits: [DamageIntent] },
       );
@@ -287,8 +286,8 @@ export function createCombatModule(options: CombatOptions = {}): CombatModule {
         emits: [DamageIntent, ConsumeIntent, CombatShot],
         run(ctx) {
           syncMaxHealth(ctx);
-          // Unconditionally rebuild after movement so firing uses fresh positions.
-          bucketGrid.rebuild(ctx);
+          // Refresh once after movement (shared with IMPACT_EFFECT in combat_intent).
+          bucketGrid.ensurePostMovement(ctx);
           const pos = ctx.read(Position);
           const fac = ctx.read(Faction);
           const tar = ctx.read(Targetable);
@@ -315,7 +314,10 @@ export function createCombatModule(options: CombatOptions = {}): CombatModule {
             const attackerDomain = ctx.has(Targetable, id as EntityId)
               ? (tar.domain[id] ?? DOMAIN_GROUND)
               : DOMAIN_GROUND;
-            const useElevation = heightAt !== undefined && attackerDomain === DOMAIN_GROUND;
+            const useElevation =
+              heightAt !== undefined &&
+              attackerDomain === DOMAIN_GROUND &&
+              (mask & (1 << DOMAIN_GROUND)) !== 0;
             const sx = pos.x[id] ?? 0;
             const sy = pos.y[id] ?? 0;
             const attackerH = useElevation ? heightAt(sx, sy) : 0;
@@ -324,13 +326,15 @@ export function createCombatModule(options: CombatOptions = {}): CombatModule {
               if (minRange > 0 && d < minRange) {
                 return false;
               }
+              const targetDomain = tar.domain[t] ?? DOMAIN_GROUND;
               const effMax =
                 range +
-                (useElevation
+                (useElevation && targetDomain === DOMAIN_GROUND
                   ? elevationRangeBonus(
                       attackerH,
                       heightAt(pos.x[t] ?? 0, pos.y[t] ?? 0),
                       attackerDomain,
+                      targetDomain,
                     )
                   : 0);
               return d <= effMax;
@@ -417,11 +421,12 @@ export function createCombatModule(options: CombatOptions = {}): CombatModule {
                 handle: Number(self),
                 cargo: costCargo,
                 amount: costAmount,
-                source: 'combat',
+                burst: true,
               });
             }
             dispatchWeaponShot({
               ctx,
+              bucketGrid,
               shooterFaction,
               self,
               to,

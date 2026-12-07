@@ -7,7 +7,7 @@ import type { EntityHandle, Serializable } from '../../../core/index';
 import { contentId, toFactionId, toTick } from '../../../core/index';
 import type { FactionId } from '../../../core/index';
 import { Faction, InWorld, createSimulation, type SystemContext } from '../../../kernel/index';
-import type { SimConfig, SimModule, SpawnInit } from '../../../kernel/index';
+import type { SimConfig, SimModule, SpawnInit, VisibilityQuery } from '../../../kernel/index';
 import { COMMAND_REJECTED } from '../../../core/index';
 import type { CommandEnvelope, CommandRejectedPayload } from '../../../core/index';
 import type { ResolvedSurface } from '../../../content/index';
@@ -94,6 +94,8 @@ export interface WorldOpts {
   extraModules?: readonly SimModule[];
   // Initial unowned capture ruins spawned on match start.
   neutralRuins?: readonly { kind: number; x: number; y: number }[];
+  // Optional observer visibility override for fog-edge placement tests.
+  visible?: VisibilityQuery;
 }
 
 interface InspectConstruction {
@@ -147,6 +149,7 @@ export function buildWorld(opts: WorldOpts): BuiltWorld {
     starts: opts.starts ?? [],
     ...(opts.healthBp !== undefined ? { healthBp: opts.healthBp } : {}),
     ...(opts.neutralRuins !== undefined ? { neutralRuins: opts.neutralRuins } : {}),
+    ...(opts.visible !== undefined ? { visible: opts.visible } : {}),
   });
 
   const handles: EntityHandle[] = [];

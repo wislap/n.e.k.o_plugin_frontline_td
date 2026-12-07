@@ -1,6 +1,7 @@
 // Worker entry point: thin glue between the worker scope and the testable
 // runtime handler (ADR 0004). Interval and scope adaptation live here only;
-// the 16 ms pump runs only while a simulation host is active (DEBT-03).
+// the 16 ms pump runs only while a simulation host is actively stepping
+// (stopped when idle, paused, match ended, or crashed).
 import { createWorkerHandler } from '../runtime/worker-handler';
 import type { WorkerPort } from '../runtime/worker-handler';
 import { resolveSetup } from './resolve-setup';

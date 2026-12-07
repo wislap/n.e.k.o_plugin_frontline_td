@@ -6,13 +6,7 @@ import type { ComponentWriter, SimBuilder, SystemContext } from '../../../kernel
 import { Faction } from '../../../kernel/index';
 import { FormationGuideIntent } from '../../movement/protocol';
 import { Mover } from '../../movement/sim/index';
-import {
-  CLEARANCE_HEAVY,
-  CLEARANCE_STANDARD,
-  clearanceAnchorCenter,
-  clearanceTierForRadius,
-  type ClearanceTier,
-} from '../../terrain/rules/index';
+import { clearanceAnchorCenter } from '../../terrain/rules/index';
 import {
   MAX_SQUAD_WAYPOINTS,
   SquadsAssign,
@@ -26,7 +20,7 @@ import { SquadMember } from './components';
 import type { Squad, SquadsEnv } from './state';
 import type { SquadsDeps } from './deps';
 import { traceRoute } from './routing';
-import { releaseGuideIfActive, resolveGoalCellWithFallback } from './transit';
+import { releaseGuideIfActive, resolveGoalCell } from './transit';
 
 type MemberWriter = ComponentWriter<{ squad: 'u16' }>;
 
@@ -344,21 +338,10 @@ export function installSquadCommands(
         break;
       }
     }
-    let tier: ClearanceTier = CLEARANCE_STANDARD;
-    for (const id of liveIds) {
-      if (
-        (mover.cls[id] ?? 0) === cls &&
-        clearanceTierForRadius(mover.radius[id] ?? 0) === CLEARANCE_HEAVY
-      ) {
-        tier = CLEARANCE_HEAVY;
-        break;
-      }
-    }
-    const snapped = resolveGoalCellWithFallback(
+    const snapped = resolveGoalCell(
       deps.terrain,
       deps.pathing,
       cls,
-      tier,
       payload.targetX,
       payload.targetY,
       [],
@@ -371,9 +354,8 @@ export function installSquadCommands(
             cls,
             payload.x,
             payload.y,
-            clearanceAnchorCenter(snapped.gx, snapped.tier),
-            clearanceAnchorCenter(snapped.gy, snapped.tier),
-            snapped.tier,
+            clearanceAnchorCenter(snapped.gx),
+            clearanceAnchorCenter(snapped.gy),
           )
         : null;
     if (route !== null) {

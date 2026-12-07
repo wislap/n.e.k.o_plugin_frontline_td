@@ -94,6 +94,7 @@ export function createConstructionModule(
         reservations: new Map(),
         pendingDemolish: new Set(),
         pendingDespawn: new Set(),
+        pendingSpawnCells: new Map(),
         projects: new Map(),
         nextProjectId: 1,
         segmentParts: options.segmentParts ?? [],
@@ -109,6 +110,11 @@ export function createConstructionModule(
       env.nextProjectId = 1;
       env.pendingDemolish.clear();
       env.pendingDespawn.clear();
+      env.pendingSpawnCells.clear();
+
+      builder.onAfterStructural(() => {
+        env.pendingSpawnCells.clear();
+      });
 
       // Tag/spawn-only components this module owns but never writes
       // fields of (ADR 0047).
@@ -136,6 +142,7 @@ export function createConstructionModule(
         run() {
           env.pendingDemolish.clear();
           env.pendingDespawn.clear();
+          env.pendingSpawnCells.clear();
         },
       });
 

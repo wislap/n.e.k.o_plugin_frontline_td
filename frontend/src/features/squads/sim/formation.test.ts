@@ -4,11 +4,7 @@ import { contentId } from '../../../core/index';
 import type { ResolvedSurface } from '../../../content/index';
 import { makeGrid } from '../../../testing/index';
 import { createPathingModule } from '../../pathing/sim/index';
-import {
-  CLEARANCE_HEAVY,
-  CLEARANCE_STANDARD,
-  clearanceAnchorCell,
-} from '../../terrain/rules/index';
+import { clearanceAnchorCell } from '../../terrain/rules/index';
 import { createTerrainApi } from '../../terrain/sim/index';
 import {
   FORMATION_PAD,
@@ -37,7 +33,6 @@ function member(handle: number, overrides: Partial<FormationMemberInfo> = {}): F
     radius,
     speed: 0.12,
     cls: 0,
-    tier: radius > 0.45 ? CLEARANCE_HEAVY : CLEARANCE_STANDARD,
     range: 4,
     ...overrides,
   };
@@ -91,17 +86,15 @@ describe('formation layout & slot projection', () => {
     expect(halfWidth).toBeGreaterThan(1.0);
   });
 
-  it('tracks 1x1 and 2x2 footprints and avoids collisions and reservedCells', () => {
+  it('tracks 1x1 footprints and avoids collisions and reservedCells', () => {
     const rows = Array.from({ length: 16 }, () => '.'.repeat(16));
     const terrain = createTerrainApi(makeGrid(rows), SURFACES);
     const pathing = createPathingModule(terrain, 1);
 
     const occupied = new Set<number>();
-    markFootprintCells(occupied, terrain.width, terrain.height, 5.0, 5.0, CLEARANCE_HEAVY);
-    // 2x2 anchor at (4,4) covers (4,4),(5,4),(4,5),(5,5)
-    expect(isFootprintFree(occupied, terrain.width, 4.5, 4.5, CLEARANCE_STANDARD)).toBe(false);
-    expect(isFootprintFree(occupied, terrain.width, 5.5, 5.5, CLEARANCE_STANDARD)).toBe(false);
-    expect(isFootprintFree(occupied, terrain.width, 6.5, 4.5, CLEARANCE_STANDARD)).toBe(true);
+    markFootprintCells(occupied, terrain.width, terrain.height, 4.5, 4.5);
+    expect(isFootprintFree(occupied, terrain.width, 4.5, 4.5)).toBe(false);
+    expect(isFootprintFree(occupied, terrain.width, 5.5, 4.5)).toBe(true);
 
     const heavy = member(1, { radius: 0.7, range: 3 });
     const infA = member(2, { radius: 0.35, range: 5 });
@@ -110,10 +103,10 @@ describe('formation layout & slot projection', () => {
     const { offsets } = computeFormationLayout(members);
 
     const reserved = new Set<number>();
-    markFootprintCells(reserved, terrain.width, terrain.height, 10.5, 8.5, CLEARANCE_STANDARD);
+    markFootprintCells(reserved, terrain.width, terrain.height, 10.5, 8.5);
     const reservedCell = 8 * terrain.width + 10;
 
-    const goalId = pathing.api.acquireGoal(10, 8, 0, CLEARANCE_STANDARD);
+    const goalId = pathing.api.acquireGoal(10, 8, 0);
     const slots = projectFormationSlots(
       terrain,
       pathing.api,
@@ -136,13 +129,10 @@ describe('formation layout & slot projection', () => {
       if (s === undefined) {
         continue;
       }
-      expect(isFootprintFree(claimed, terrain.width, s.x, s.y, m.tier)).toBe(true);
-      markFootprintCells(claimed, terrain.width, terrain.height, s.x, s.y, m.tier);
-      if (m.tier === CLEARANCE_STANDARD) {
-        const cell =
-          clearanceAnchorCell(s.y, m.tier) * terrain.width + clearanceAnchorCell(s.x, m.tier);
-        expect(cell).not.toBe(reservedCell);
-      }
+      expect(isFootprintFree(claimed, terrain.width, s.x, s.y)).toBe(true);
+      markFootprintCells(claimed, terrain.width, terrain.height, s.x, s.y);
+      const cell = clearanceAnchorCell(s.y) * terrain.width + clearanceAnchorCell(s.x);
+      expect(cell).not.toBe(reservedCell);
     }
   });
 
@@ -249,8 +239,8 @@ describe('formation layout & slot projection', () => {
 
     // Hostile sits at (14.5, 12.5); vanguard holds directly west at (11.5, 12.5).
     const reserved = new Set<number>();
-    markFootprintCells(reserved, terrain.width, terrain.height, 11.5, 12.5, CLEARANCE_STANDARD);
-    const goalId = pathing.api.acquireGoal(14, 12, 0, CLEARANCE_STANDARD);
+    markFootprintCells(reserved, terrain.width, terrain.height, 11.5, 12.5);
+    const goalId = pathing.api.acquireGoal(14, 12, 0);
 
     const arcSlots = projectSurroundArcSlots(
       terrain,
@@ -274,14 +264,117 @@ describe('formation layout & slot projection', () => {
     expect(sLeft?.y ?? 99).toBeLessThan(sRight?.y ?? -99);
     // All projected slots sit outside the reserved cell and roughly within weapon range arc.
     for (const s of arcSlots.values()) {
-      expect(
-        clearanceAnchorCell(s.x, CLEARANCE_STANDARD) === 11 &&
-          clearanceAnchorCell(s.y, CLEARANCE_STANDARD) === 12,
-      ).toBe(false);
+      expect(clearanceAnchorCell(s.x) === 11 && clearanceAnchorCell(s.y) === 12).toBe(false);
       const distToEnemy = Math.sqrt((s.x - 14.5) * (s.x - 14.5) + (s.y - 12.5) * (s.y - 12.5));
       expect(distToEnemy).toBeGreaterThanOrEqual(2.5);
       expect(distToEnemy).toBeLessThanOrEqual(6.0);
     }
     pathing.api.releaseGoal(goalId);
+  });
+
+  it('isolates air and ground formation occupancy by separationLayer', () => {
+    const rows = Array.from({ length: 16 }, () => '.'.repeat(16));
+    const mixedSurfaces: ResolvedSurface[] = [
+      { id: contentId('a:g'), index: 0, costs: [10, 10], speedBp: 10000, color: '#000000' },
+      { id: contentId('a:x'), index: 1, costs: [-1, 10], speedBp: 10000, color: '#000000' },
+    ];
+    const classes = [
+      {
+        ignoresBlockers: false,
+        ignoresHeight: false,
+        ignoresSurfaceSlow: false,
+        layer: 'ground' as const,
+      },
+      {
+        ignoresBlockers: true,
+        ignoresHeight: true,
+        ignoresSurfaceSlow: true,
+        layer: 'air' as const,
+      },
+    ];
+    const terrain = createTerrainApi(makeGrid(rows), mixedSurfaces, classes);
+    const pathing = createPathingModule(terrain, 2);
+
+    // Direct occupancy helper check: ground (layer 0) and air (layer 1) do not block each other.
+    const occupied = new Set<number>();
+    markFootprintCells(occupied, terrain.width, terrain.height, 8.5, 8.5, 0);
+    expect(isFootprintFree(occupied, terrain.width, 8.5, 8.5, 0)).toBe(false);
+    expect(isFootprintFree(occupied, terrain.width, 8.5, 8.5, 1)).toBe(true);
+    markFootprintCells(occupied, terrain.width, terrain.height, 8.5, 8.5, 1);
+    expect(isFootprintFree(occupied, terrain.width, 8.5, 8.5, 1)).toBe(false);
+
+    // projectFormationSlots: an air member and a ground member with identical (0,0) offset
+    // can share the same (x, y) anchor cell because their separationLayer differs.
+    const groundA = member(1, { cls: 0, range: 4 });
+    const groundB = member(2, { cls: 0, range: 4 });
+    const airA = member(3, { cls: 1, range: 4 });
+    const airB = member(4, { cls: 1, range: 4 });
+    const offsets = new Map<number, { fwd: number; right: number }>([
+      [groundA.handle, { fwd: 0, right: 0 }],
+      [groundB.handle, { fwd: 0, right: 0 }],
+      [airA.handle, { fwd: 0, right: 0 }],
+      [airB.handle, { fwd: 0, right: 0 }],
+    ]);
+    const reserved = new Set<number>();
+    // Reserve (10, 8) on ground layer only: airA should still claim (10.5, 8.5).
+    markFootprintCells(reserved, terrain.width, terrain.height, 10.5, 8.5, 0);
+    const groundGoal = pathing.api.acquireGoal(10, 8, 0);
+    const slots = projectFormationSlots(
+      terrain,
+      pathing.api,
+      groundGoal,
+      10.5,
+      8.5,
+      1,
+      0,
+      [groundA, groundB, airA, airB],
+      offsets,
+      reserved,
+    );
+    pathing.api.releaseGoal(groundGoal);
+
+    const sGA = slots.get(groundA.handle);
+    const sGB = slots.get(groundB.handle);
+    const sAA = slots.get(airA.handle);
+    const sAB = slots.get(airB.handle);
+    expect(sGA).toBeDefined();
+    expect(sGB).toBeDefined();
+    expect(sAA).toBeDefined();
+    expect(sAB).toBeDefined();
+    // Air A takes the exact center (10.5, 8.5) despite ground reservation there.
+    expect(sAA).toEqual({ x: 10.5, y: 8.5 });
+    // Ground A avoids the ground-reserved cell (10, 8).
+    expect(
+      clearanceAnchorCell(sGA?.x ?? -1) === 10 && clearanceAnchorCell(sGA?.y ?? -1) === 8,
+    ).toBe(false);
+    // Same-layer pairs never collide.
+    expect(sGA).not.toEqual(sGB);
+    expect(sAA).not.toEqual(sAB);
+
+    // projectSurroundArcSlots: ground reservation at (6.5, 8.5) blocks ground but not air.
+    const arcReserved = new Set<number>();
+    markFootprintCells(arcReserved, terrain.width, terrain.height, 6.5, 8.5, 0);
+    const arcGoal = pathing.api.acquireGoal(10, 8, 0);
+    const arcSlots = projectSurroundArcSlots(
+      terrain,
+      pathing.api,
+      arcGoal,
+      10.5,
+      8.5,
+      4.5,
+      8.5,
+      [groundA, airA],
+      offsets,
+      arcReserved,
+    );
+    pathing.api.releaseGoal(arcGoal);
+    const arcG = arcSlots.get(groundA.handle);
+    const arcA = arcSlots.get(airA.handle);
+    expect(arcG).toBeDefined();
+    expect(arcA).toBeDefined();
+    expect(
+      clearanceAnchorCell(arcG?.x ?? -1) === 6 && clearanceAnchorCell(arcG?.y ?? -1) === 8,
+    ).toBe(false);
+    expect(arcA).toEqual({ x: 6.5, y: 8.5 });
   });
 });

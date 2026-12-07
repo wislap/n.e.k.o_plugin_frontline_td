@@ -6,9 +6,15 @@
 import { s } from '../../core/index';
 import type { Infer } from '../../core/index';
 
-// Slot class names; lifeline is fixed first and reserve last — see
+// Slot class names; lifeline is fixed first, reserve then surplus last — see
 // protocol.ts for the numeric codes used inside the sim.
-const cargoClassSchema = s.enumOf(['lifeline', 'construction', 'production', 'reserve'] as const);
+const cargoClassSchema = s.enumOf([
+  'lifeline',
+  'construction',
+  'production',
+  'reserve',
+  'surplus',
+] as const);
 
 // One CargoStore slot: capacity in units (converted to milli by the
 // loader), an optional per-second rate (negative = upkeep drain) and the

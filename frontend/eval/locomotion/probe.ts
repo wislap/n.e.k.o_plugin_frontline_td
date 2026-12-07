@@ -1,10 +1,7 @@
 import type { EntityId } from '../../src/core/index';
 import { CombatShot } from '../../src/features/combat/protocol';
 import { Mover, MoveTarget, Position } from '../../src/features/movement/sim/index';
-import {
-  clearanceAnchorCell,
-  clearanceTierForRadius,
-} from '../../src/features/terrain/rules/index';
+import { clearanceAnchorCell } from '../../src/features/terrain/rules/index';
 import type { TerrainApi } from '../../src/features/terrain/sim/index';
 import { Faction, InWorld } from '../../src/kernel/index';
 import type { SimModule, SystemContext } from '../../src/kernel/index';
@@ -52,9 +49,8 @@ function isNearImpassableWall(
   py: number,
   radius: number,
 ): boolean {
-  const tier = clearanceTierForRadius(radius);
-  const cx = clearanceAnchorCell(px, tier);
-  const cy = clearanceAnchorCell(py, tier);
+  const cx = clearanceAnchorCell(px, terrain.width);
+  const cy = clearanceAnchorCell(py, terrain.height);
   const probeDist = radius + 0.36;
   for (let dy = -1; dy <= 1; dy++) {
     for (let dx = -1; dx <= 1; dx++) {
@@ -63,7 +59,7 @@ function isNearImpassableWall(
       }
       const nx = cx + dx;
       const ny = cy + dy;
-      if (terrain.inBounds(nx, ny) && terrain.stepCost(cx, cy, nx, ny, cls, tier) >= 0) {
+      if (terrain.inBounds(nx, ny) && terrain.stepCost(cx, cy, nx, ny, cls) >= 0) {
         continue;
       }
       const minX = nx;

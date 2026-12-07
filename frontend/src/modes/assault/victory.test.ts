@@ -14,8 +14,8 @@ import type { SimConfig, SimModule } from '../../kernel/index';
 import { must } from '../../testing/index';
 import { AssaultChannel, MatchSummaryChannel, assaultModules } from './index';
 import { createAssaultProbesModule } from './probes';
-import { createAssaultSummaryModule, createAssaultWavesSlot } from './summary';
-import { createVictoryModule, createVictoryOutcomeSlot } from './victory';
+import { createAssaultSummaryModule, createAssaultWavesRef } from './summary';
+import { createVictoryModule, createVictoryOutcomeRef } from './victory';
 
 const DB = loadContent();
 const F1 = toFactionId(1);
@@ -202,15 +202,15 @@ describe('assault victory and shared slots', () => {
         });
       },
     };
-    const outcomeSlot = createVictoryOutcomeSlot();
-    const wavesSlot = createAssaultWavesSlot();
+    const outcomeRef = createVictoryOutcomeRef();
+    const wavesRef = createAssaultWavesRef();
     const logistics = stubLogistics();
     // Deliberately reversed order: summary -> probes -> victory.
     const sharedMods: SimModule[] = [
       coreMod,
-      createAssaultSummaryModule(DB, logistics, [F1, F2], outcomeSlot, wavesSlot),
-      createAssaultProbesModule(DB, logistics, [F1, F2], wavesSlot),
-      createVictoryModule({ timeLimitTicks: 20 }, outcomeSlot),
+      createAssaultSummaryModule(DB, logistics, [F1, F2], outcomeRef, wavesRef),
+      createAssaultProbesModule(DB, logistics, [F1, F2], wavesRef),
+      createVictoryModule({ timeLimitTicks: 20 }, outcomeRef),
     ];
 
     const simA = createSimulation(baseSimConfig(), sharedMods);
@@ -240,13 +240,60 @@ describe('assault victory and shared slots', () => {
     expect(simA.probes()[`frontline_td:assault.waves.f${F2}`]).toBe(1);
     expect(readChannel(simA.snapshot(F1), MatchSummaryChannel)?.ended).toBe(false);
 
-    // Restore an already-ended sim and immediately read MatchSummaryChannel without stepping.
-    const restoredEnded = restoreSimulation(baseSimConfig(), sharedMods, simB.serialize());
+    // Back-to-back restoreSimulation() calls sharing reversedMods (summary -> probes -> victory):
+    // before ANY snapshot() or step() runs on either restored sim, probes() and MatchSummaryChannel
+    // must immediately return each instance's exact restored state with zero cross-contamination.
+    const savedEnded = simB.serialize();
+    const restoredEnded = restoreSimulation(baseSimConfig(), sharedMods, savedEnded);
+    const restoredMid = restoreSimulation(baseSimConfig(), sharedMods, savedAt10);
+    expect(restoredEnded.probes()[`frontline_td:assault.waves.f${F2}`]).toBe(2);
+    expect(restoredMid.probes()[`frontline_td:assault.waves.f${F2}`]).toBe(1);
     expect(readChannel(restoredEnded.snapshot(F1), MatchSummaryChannel)).toMatchObject({
       ended: true,
       winner: -1,
       tick: 20,
     });
-    expect(restoredEnded.probes()[`frontline_td:assault.waves.f${F2}`]).toBe(2);
+    expect(readChannel(restoredMid.snapshot(F1), MatchSummaryChannel)?.ended).toBe(false);
+  });
+
+  it('does not cross-wire when producer is mounted without a consumer in an earlier simulation', () => {
+    const coreMod: SimModule = {
+      id: 'frontline_td:test.victory.unpaired_cores',
+      install(builder) {
+        builder.ownComponent(Structure);
+        builder.ownComponent(Core);
+        builder.onStart((ctx) => {
+          ctx.spawn([[Structure], [Core], [Faction, { id: F1 }], [InWorld]]);
+          ctx.spawn([[Structure], [Core], [Faction, { id: F2 }], [InWorld]]);
+        });
+      },
+    };
+    const outcomeRef = createVictoryOutcomeRef();
+    const logistics = stubLogistics();
+    const producerMods: SimModule[] = [
+      coreMod,
+      createVictoryModule({ timeLimitTicks: 20 }, outcomeRef),
+    ];
+    // Sim 1 mounts victory alone (0 consumers) and runs until time-limit draw.
+    const simProducerOnly = createSimulation(baseSimConfig(), producerMods);
+    for (let t = 0; t <= 20; t++) {
+      simProducerOnly.step();
+    }
+    expect(readChannel(simProducerOnly.snapshot(F1), AssaultChannel)?.ended).toBe(1);
+
+    // Also restore an ended producer-only sim WITHOUT calling snapshot()/step() on it.
+    const restoredProducerOnly = restoreSimulation(
+      baseSimConfig(),
+      producerMods,
+      simProducerOnly.serialize(),
+    );
+    expect(restoredProducerOnly.hash()).toBe(simProducerOnly.hash());
+
+    // Sim 2 mounts summary alone with the same outcomeRef: must NOT steal either producer's outcome.
+    const simConsumerOnly = createSimulation(baseSimConfig(), [
+      coreMod,
+      createAssaultSummaryModule(DB, logistics, [F1, F2], outcomeRef),
+    ]);
+    expect(readChannel(simConsumerOnly.snapshot(F1), MatchSummaryChannel)?.ended).toBe(false);
   });
 });

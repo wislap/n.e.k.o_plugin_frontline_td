@@ -8,8 +8,8 @@ import type { EntityId } from '../../../core/index';
 import { Faction, InWorld, OPERATIONAL_EXCLUDE, UnderConstruction } from '../../../kernel/index';
 import type { SystemContext } from '../../../kernel/index';
 import { Position } from '../../movement/sim/index';
-import { CARGO_RESERVE, SLOT_EXPORT, SLOT_SITE } from '../protocol';
-import type { CargoRead, CargoView } from './slots';
+import { CARGO_RESERVE, CARGO_SURPLUS, SLOT_EXPORT, SLOT_SITE } from '../protocol';
+import type { CargoView } from './slots';
 import { sget, sset } from './slots';
 import { buildBudgetTree } from './alloc';
 import type { BudgetTree } from './alloc';
@@ -74,8 +74,8 @@ export function collectDemands(
   return demands;
 }
 
-// Demand order: class rank (lifeline < adjustable order < reserve), then
-// oldest first, then entity id, then slot.
+// Demand order: class rank (lifeline < adjustable order < reserve < surplus),
+// then oldest first, then entity id, then slot.
 export function rankDemands(demands: Demand[], order: readonly number[]): void {
   const rankOf = (cls: number): number => {
     if (cls === 0) {
@@ -84,19 +84,24 @@ export function rankDemands(demands: Demand[], order: readonly number[]): void {
     if (cls === CARGO_RESERVE) {
       return order.length + 1;
     }
+    if (cls === CARGO_SURPLUS) {
+      return order.length + 2;
+    }
     const idx = order.indexOf(cls);
-    return idx < 0 ? order.length + 1 : 1 + idx;
+    return idx < 0 ? order.length + 2 : 1 + idx;
   };
   demands.sort(
     (a, b) => rankOf(a.cls) - rankOf(b.cls) || a.since - b.since || a.id - b.id || a.slot - b.slot,
   );
 }
 
-// Export slots with cargo on hand, oldest first.
+// Export slots with cargo on hand, oldest first. Stamps `since = tick + 1`
+// on any live export with `since === 0` so FIFO fairness holds uniformly.
 export function collectExports(
   ctx: SystemContext,
-  store: CargoRead,
+  store: CargoView,
   faction: number,
+  tick: number,
 ): ExportSlot[] {
   const fac = ctx.read(Faction);
   const out: ExportSlot[] = [];
@@ -112,7 +117,12 @@ export function collectExports(
       if (sget(store, 'amt', i, id) <= 0) {
         continue;
       }
-      out.push({ id, slot: i, since: sget(store, 'since', i, id), cargo });
+      let since = sget(store, 'since', i, id);
+      if (since === 0) {
+        since = tick + 1;
+        sset(store, 'since', i, id, since);
+      }
+      out.push({ id, slot: i, since, cargo });
     }
   }
   out.sort((a, b) => a.since - b.since || a.id - b.id || a.slot - b.slot);
@@ -145,8 +155,13 @@ export function newFlow(fullBudgets: readonly number[], linkCount: number): DirF
   };
 }
 
-export function flowTree(f: DirFlow, topo: FactionTopo, inbound: boolean): BudgetTree {
-  return (f.tree ??= buildBudgetTree(topo, f.budgets, inbound));
+export function flowTree(
+  f: DirFlow,
+  topo: FactionTopo,
+  inbound: boolean,
+  capBySide?: readonly number[],
+): BudgetTree {
+  return (f.tree ??= buildBudgetTree(topo, f.budgets, inbound, capBySide, f.sideVol));
 }
 
 function afterCharge(f: DirFlow, payer: number): void {
@@ -165,6 +180,7 @@ export function chargeLink(
   side: 0 | 1,
   t: number,
   q: number,
+  capBySide?: readonly number[],
 ): void {
   f.budgets[payer] = (f.budgets[payer] ?? 0) - t;
   f.flows[link] = (f.flows[link] ?? 0) + t;
@@ -172,7 +188,12 @@ export function chargeLink(
   const slot = link * 2 + side;
   f.sideFlows[slot] = (f.sideFlows[slot] ?? 0) + t;
   f.sideVol[slot] = (f.sideVol[slot] ?? 0) + q;
-  afterCharge(f, payer);
+  if (
+    (f.budgets[payer] ?? 0) <= 0 ||
+    (capBySide !== undefined && (f.sideVol[slot] ?? 0) >= (capBySide[slot] ?? 0))
+  ) {
+    f.tree = null;
+  }
 }
 
 // Last-mile charge: no link, but the payer can still saturate.

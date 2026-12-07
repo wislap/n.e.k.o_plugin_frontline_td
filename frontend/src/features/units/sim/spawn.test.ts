@@ -3,12 +3,12 @@
 // the handle is known, and the entity becomes query-visible next tick.
 import { describe, expect, it } from 'vitest';
 import { contentId, toFactionId } from '../../../core/index';
-import type { Serializable } from '../../../core/index';
+import { createSimulation, InWorld } from '../../../kernel/index';
+import type { EntityId, Serializable } from '../../../core/index';
+import type { SimConfig, SimModule } from '../../../kernel/index';
+import { createMovementModule, Mover } from '../../movement/sim/index';
 import { loadContent } from '../../../content/load';
 import type { ContentDb, ResolvedSurface } from '../../../content/load';
-import { createSimulation } from '../../../kernel/index';
-import type { SimConfig, SimModule } from '../../../kernel/index';
-import { createMovementModule } from '../../movement/sim/index';
 import { createPathingModule } from '../../pathing/sim/index';
 import { createTerrainModule } from '../../terrain/sim/index';
 import { SpawnIntent, UnitsSpawned } from '../protocol';
@@ -18,10 +18,6 @@ import { denseUnits, makeGrid } from '../../../testing/index';
 
 const F1 = toFactionId(1);
 const HEAVY_ID = contentId('frontline_td:heavy_test');
-const SURFACES: ResolvedSurface[] = [
-  { id: contentId('a:g'), index: 0, costs: [10, 10], speedBp: 10000, color: '#000000' },
-  { id: contentId('a:x'), index: 1, costs: [-1, -1], speedBp: 10000, color: '#000000' },
-];
 
 function makeHeavyDb(): ContentDb {
   const base = loadContent();
@@ -47,14 +43,20 @@ function makeHeavyDb(): ContentDb {
   };
 }
 
-function makeHeavySim(
+function makeGridSim(
   rows: string[],
   starts: readonly FactionStart[],
   extra: readonly SimModule[],
+  db: ContentDb = loadContent(),
 ) {
-  const db = makeHeavyDb();
   const grid = makeGrid(rows);
-  const terrain = createTerrainModule(grid, SURFACES);
+  const allCosts = db.movementClasses.list.map(() => 10);
+  const wallCosts = db.movementClasses.list.map((c) => (c.ignoresBlockers ? 10 : -1));
+  const surfaces: ResolvedSurface[] = [
+    { id: contentId('a:g'), index: 0, costs: allCosts, speedBp: 10000, color: '#000000' },
+    { id: contentId('a:x'), index: 1, costs: wallCosts, speedBp: 10000, color: '#000000' },
+  ];
+  const terrain = createTerrainModule(grid, surfaces, db.movementClasses.list);
   const pathing = createPathingModule(terrain.api, db.movementClasses.list.length);
   const movement = createMovementModule(terrain.api, pathing.api);
   const units = createUnitsModule(db, terrain.api, starts);
@@ -155,45 +157,111 @@ describe('units.spawn', () => {
     expect(c0).not.toBe(c1);
   });
 
-  it('places tier=1 heavy units on 2x2 passable anchors at (x+1,y+1), skipping 1-cell gaps without overlap', () => {
+  it('places large-radius units on unified single-cell center anchors (x+0.5, y+0.5)', () => {
     const rows = ['########', '#.#....#', '###....#', '#......#', '########'];
-    const queue: Serializable[] = [
-      // (1, 1) is a 1-cell narrow gap: heavy unit must skip it and land at anchor (3, 1) -> (4, 2).
-      { faction: 1, kind: HEAVY_ID, x: 1.5, y: 1.5, source: 0 },
-    ];
-    const { sim, terrain, db } = makeHeavySim(rows, [], [emitter(queue)]);
-    const heavyCls = db.units.byId(HEAVY_ID)?.movementClass ?? 0;
+    const db = makeHeavyDb();
+    const queue: Serializable[] = [{ faction: 1, kind: HEAVY_ID, x: 1.5, y: 1.5, source: 0 }];
+    const { sim } = makeGridSim(rows, [], [emitter(queue)], db);
     sim.step();
     const d1 = denseUnits(sim, F1);
     expect(d1.handles.length).toBe(1);
-    expect(d1.x[0]).toBe(4);
-    expect(d1.y[0]).toBe(2);
-    expect(terrain.passable((d1.x[0] ?? 0) - 1, (d1.y[0] ?? 0) - 1, heavyCls, 1)).toBe(true);
+    expect(d1.x[0]).toBe(1.5);
+    expect(d1.y[0]).toBe(1.5);
+  });
 
-    // Next tick: live heavy unit occupies 2x2 {3,4}x{1,2}, so a second spawn at (3.5, 1.5)
-    // must pick a disjoint 2x2 anchor (Chebyshev center distance >= 2).
-    queue.push({ faction: 1, kind: HEAVY_ID, x: 3.5, y: 1.5, source: 0 });
-    sim.step();
-    const d2 = denseUnits(sim, F1);
-    expect(d2.handles.length).toBe(2);
-    const dx = Math.abs((d2.x[0] ?? 0) - (d2.x[1] ?? 0));
-    const dy = Math.abs((d2.y[0] ?? 0) - (d2.y[1] ?? 0));
-    expect(Math.max(dx, dy)).toBeGreaterThanOrEqual(2);
-    expect(terrain.passable((d2.x[1] ?? 0) - 1, (d2.y[1] ?? 0) - 1, heavyCls, 1)).toBe(true);
-
-    // Also verify onStart heavy placement keeps adjacent 2x2 footprints disjoint.
-    const heavyIndex = db.units.byId(HEAVY_ID)?.index ?? -1;
-    const startSim = makeHeavySim(
-      rows,
-      [{ faction: F1, units: [{ kind: heavyIndex, x: 1, y: 1, count: 2 }] }],
-      [],
+  it('isolates occupied cells by separationLayer so air and ground spawns do not displace each other', () => {
+    const rows = ['........', '........', '........', '........', '........'];
+    const db = loadContent();
+    const airUnit = db.units.list.find(
+      (u) => db.movementClasses.byIndex(u.movementClass)?.layer === 'air',
     );
-    const ds = denseUnits(startSim.sim, F1);
-    expect(ds.handles.length).toBe(2);
-    expect(ds.x[0]).toBe(4);
-    expect(ds.y[0]).toBe(2);
-    const sdx = Math.abs((ds.x[0] ?? 0) - (ds.x[1] ?? 0));
-    const sdy = Math.abs((ds.y[0] ?? 0) - (ds.y[1] ?? 0));
-    expect(Math.max(sdx, sdy)).toBeGreaterThanOrEqual(2);
+    const groundUnit = db.units.byId('frontline_td:robot');
+    if (airUnit === undefined || groundUnit === undefined) {
+      throw new Error('air or ground unit missing from base pack');
+    }
+    const queue: Serializable[] = [
+      { faction: 1, kind: airUnit.id, x: 3.5, y: 2.5, source: 0 },
+      { faction: 1, kind: groundUnit.id, x: 3.5, y: 2.5, source: 0 },
+    ];
+    // Start with a ground unit at (2, 2) and an air unit at (2, 2) on the exact same cell.
+    const { sim } = makeGridSim(
+      rows,
+      [
+        {
+          faction: F1,
+          units: [
+            { kind: groundUnit.index, x: 2, y: 2, count: 1 },
+            { kind: airUnit.index, x: 2, y: 2, count: 1 },
+          ],
+        },
+      ],
+      [emitter(queue)],
+      db,
+    );
+    // Start spawns share (2.5, 2.5) across air and ground layers.
+    const startDense = denseUnits(sim, F1);
+    expect(startDense.handles.length).toBe(2);
+    expect(startDense.x[0]).toBe(2.5);
+    expect(startDense.y[0]).toBe(2.5);
+    expect(startDense.x[1]).toBe(2.5);
+    expect(startDense.y[1]).toBe(2.5);
+
+    // Same-tick SpawnIntents for air + ground at (3.5, 2.5) both land at (3.5, 2.5).
+    sim.step();
+    const afterStep = denseUnits(sim, F1);
+    expect(afterStep.handles.length).toBe(4);
+    expect(afterStep.x[2]).toBe(3.5);
+    expect(afterStep.y[2]).toBe(2.5);
+    expect(afterStep.x[3]).toBe(3.5);
+    expect(afterStep.y[3]).toBe(2.5);
+
+    // A second ground spawn at (3.5, 2.5) IS displaced by the live ground unit there.
+    queue.push({ faction: 1, kind: groundUnit.id, x: 3.5, y: 2.5, source: 0 });
+    sim.step();
+    const afterSecond = denseUnits(sim, F1);
+    expect(afterSecond.handles.length).toBe(5);
+    expect(`${afterSecond.x[4]},${afterSecond.y[4]}`).not.toBe('3.5,2.5');
+  });
+
+  it('skips pending-despawn entities when building occupied cells for SpawnIntent', () => {
+    const rows = ['........', '........', '........', '........', '........'];
+    const db = loadContent();
+    const robot = db.units.byId('frontline_td:robot');
+    if (robot === undefined) {
+      throw new Error('robot missing');
+    }
+    const queue: Serializable[] = [{ faction: 1, kind: robot.id, x: 3.5, y: 2.5, source: 0 }];
+    const despawnAtTick0: SimModule = {
+      id: 'frontline_td:test.despawn_at_0',
+      install(builder) {
+        builder.system({
+          id: 'frontline_td:test.despawn_at_0.sys',
+          phase: 'cleanup',
+          run(ctx) {
+            if (ctx.tick !== 0) {
+              return;
+            }
+            for (const id of ctx.query([Mover, InWorld])) {
+              const h = ctx.handleOf(id as EntityId);
+              if (h !== null) {
+                ctx.despawn(h);
+              }
+            }
+          },
+        });
+      },
+    };
+    const { sim } = makeGridSim(
+      rows,
+      [{ faction: F1, units: [{ kind: robot.index, x: 3, y: 2, count: 1 }] }],
+      [emitter(queue), despawnAtTick0],
+      db,
+    );
+    sim.step();
+    const after = denseUnits(sim, F1);
+    // Original unit despawned on tick 0; new spawn reclaimed exact cell (3.5, 2.5).
+    expect(after.handles.length).toBe(1);
+    expect(after.x[0]).toBe(3.5);
+    expect(after.y[0]).toBe(2.5);
   });
 });

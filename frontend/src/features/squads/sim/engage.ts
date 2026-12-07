@@ -22,7 +22,7 @@ import type { Squad } from './state';
 import {
   ARRIVE_DIST,
   acquireClassProbes,
-  acquireProbeWithFallback,
+  acquireProbe,
   groupByMoveClass,
   pickPassableRef,
   releaseClassProbes,
@@ -207,7 +207,7 @@ export function tryEngageHostile(
           deps.terrain.height,
           m.x,
           m.y,
-          m.tier,
+          deps.terrain.separationLayer(m.cls),
         );
       }
     }
@@ -220,21 +220,14 @@ export function tryEngageHostile(
     const singleGroup = moveSingleCls ? moveGroups[0] : undefined;
     const singleRef =
       singleGroup !== undefined
-        ? pickPassableRef(
-            deps.terrain,
-            singleGroup.members,
-            singleGroup.cls,
-            singleGroup.tier,
-            singleGroup.c,
-          )
+        ? pickPassableRef(deps.terrain, singleGroup.members, singleGroup.cls, singleGroup.c)
         : c;
     const singleProbe =
       singleGroup !== undefined
-        ? acquireProbeWithFallback(
+        ? acquireProbe(
             deps.terrain,
             deps.pathing,
             singleGroup.cls,
-            singleGroup.tier,
             hx,
             hy,
             singleRef.x,
@@ -263,10 +256,8 @@ export function tryEngageHostile(
         reservedCells,
       );
       if (moveSingleCls) {
-        const projX =
-          singleProbe !== null ? clearanceAnchorCenter(singleProbe.gx, singleProbe.tier) : hx;
-        const projY =
-          singleProbe !== null ? clearanceAnchorCenter(singleProbe.gy, singleProbe.tier) : hy;
+        const projX = singleProbe !== null ? clearanceAnchorCenter(singleProbe.gx) : hx;
+        const projY = singleProbe !== null ? clearanceAnchorCenter(singleProbe.gy) : hy;
         ctx.emit(MoveIntent, {
           units: moveInfos.map((m) => m.handle),
           x: singleProbe !== null ? singleProbe.gx : hx,
@@ -276,8 +267,8 @@ export function tryEngageHostile(
       } else {
         for (const g of moveGroups) {
           const p = multiProbes?.get(g.cls) ?? null;
-          const projX = p !== null ? clearanceAnchorCenter(p.gx, p.tier) : hx;
-          const projY = p !== null ? clearanceAnchorCenter(p.gy, p.tier) : hy;
+          const projX = p !== null ? clearanceAnchorCenter(p.gx) : hx;
+          const projY = p !== null ? clearanceAnchorCenter(p.gy) : hy;
           ctx.emit(MoveIntent, {
             units: g.members.map((m) => m.handle),
             x: p !== null ? p.gx : hx,

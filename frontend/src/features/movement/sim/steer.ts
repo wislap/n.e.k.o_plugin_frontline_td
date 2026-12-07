@@ -1,16 +1,12 @@
 // Steer system: pick a desired direction per moving unit (direct slot,
-// route chain, bounded rejoin, flow field with tier-0 fallback), apply
-// effective speed (stat × terrain × guide cap × slowdown), stall
-// contagion, then blend the previous velocity toward it (inertia).
+// route chain, bounded rejoin, flow field), apply effective speed
+// (stat × terrain × guide cap × slowdown), stall contagion, then blend
+// the previous velocity toward it (inertia).
 import { MILLI, TICKS_PER_SECOND, type EntityId } from '../../../core/index';
 import type { ComponentWriter, SystemContext, WriteView } from '../../../kernel/index';
 import { MoveSpeed } from '../protocol';
 import type { PathingApi } from '../../pathing/sim/index';
-import {
-  clearanceAnchorCell,
-  clearanceTierForRadius,
-  type ClearanceTier,
-} from '../../terrain/rules/index';
+import { clearanceAnchorCell } from '../../terrain/rules/index';
 import type { TerrainApi } from '../../terrain/sim/index';
 import { FormationGuide, MoveTarget, Mover, Position, RouteFollow } from './components';
 import { clearFormationGuide, releaseHeldGoal, resolveAndApplyMoveGroups } from './intents';
@@ -121,7 +117,6 @@ interface SteerUnit {
   dy: number;
   dist: number;
   cls: number;
-  tier: ClearanceTier;
   speed: number;
   gCap: number;
   directLine: boolean;
@@ -186,10 +181,10 @@ export function effectiveMoveSpeed(
 // or unwalkable from the unit's position so squads can re-resolve it.
 function steerHolding(frame: SteerFrame, unit: SteerUnit): void {
   const { ctx, terrain, vel, maxScx, maxScy } = frame;
-  const { id, px, py, tx, ty, dx, dy, dist, cls, tier } = unit;
+  const { id, px, py, tx, ty, dx, dy, dist, cls } = unit;
   if (
     !terrain.inBounds(Math.floor(tx), Math.floor(ty)) ||
-    !terrain.passable(clearanceAnchorCell(tx, tier), clearanceAnchorCell(ty, tier), cls, tier)
+    !terrain.passable(clearanceAnchorCell(tx), clearanceAnchorCell(ty), cls)
   ) {
     stopUnit(frame, unit);
     return;
@@ -199,7 +194,7 @@ function steerHolding(frame: SteerFrame, unit: SteerUnit): void {
     vel.y[id] = 0;
     return;
   }
-  if (!lineWalkable(terrain, cls, px, py, tx, ty, tier)) {
+  if (!lineWalkable(terrain, cls, px, py, tx, ty)) {
     stopUnit(frame, unit);
     return;
   }
@@ -226,8 +221,8 @@ function steerHolding(frame: SteerFrame, unit: SteerUnit): void {
 // Returns false when the unit was stopped (unreachable target) and the
 // caller must `continue`.
 function pickDirection(frame: SteerFrame, unit: SteerUnit): boolean {
-  const { terrain, pathing, routes, tgtGoal, tgt, routeActive, rs } = frame;
-  const { id, px, py, tx, ty, dx, dy, dist, cls, tier, directLine } = unit;
+  const { terrain, pathing, routes, tgtGoal, routeActive, rs } = frame;
+  const { id, px, py, tx, ty, dx, dy, dist, cls, directLine } = unit;
   if (dist <= DIRECT_SLOT_DIST && directLine) {
     // Close enough and a legal straight line: release corridor chain and steer straight at slot.
     if ((routeActive[id] as number) === 1) {
@@ -240,9 +235,7 @@ function pickDirection(frame: SteerFrame, unit: SteerUnit): boolean {
     return true;
   }
   if ((routeActive[id] as number) === 1) {
-    const chain = routes.getChain(frame.routeOut.chain[id] as number);
-    const spineTier = chain !== undefined ? chain.tier : tier;
-    if (steerRouteFollow(routes, terrain, frame.routeOut, id, px, py, cls, spineTier, rs)) {
+    if (steerRouteFollow(routes, terrain, frame.routeOut, id, px, py, cls, rs)) {
       if (directLine && dist > 1e-6) {
         const rLen = Math.sqrt(rs.dx * rs.dx + rs.dy * rs.dy);
         const tFade = (DIRECT_DIST - dist) / (DIRECT_DIST - DIRECT_SLOT_DIST);
@@ -267,30 +260,14 @@ function pickDirection(frame: SteerFrame, unit: SteerUnit): boolean {
     unit.picked = true;
     return true;
   }
-  if (dist <= DIRECT_DIST && boundedLocalRejoin(routes, terrain, cls, tier, px, py, tx, ty, rs)) {
+  if (dist <= DIRECT_DIST && boundedLocalRejoin(routes, terrain, cls, px, py, tx, ty, rs)) {
     unit.dirX = rs.dx;
     unit.dirY = rs.dy;
     unit.approaching = false;
     unit.picked = true;
     return true;
   }
-  let flow = pathing.smoothDirectionAt(tgtGoal[id] as number, px, py);
-  if (flow === null && tier === 0) {
-    const gx = Math.floor(tx);
-    const gy = Math.floor(ty);
-    const scx = Math.floor(px);
-    const scy = Math.floor(py);
-    if (
-      terrain.inBounds(gx, gy) &&
-      terrain.passable(gx, gy, cls, 0) &&
-      pathing.reachable(scx, scy, gx, gy, cls, 0)
-    ) {
-      releaseHeldGoal(pathing, tgt, id);
-      const stdGoal = pathing.acquireGoal(gx, gy, cls, 0);
-      tgt.goal[id] = stdGoal;
-      flow = pathing.smoothDirectionAt(stdGoal, px, py);
-    }
-  }
+  const flow = pathing.smoothDirectionAt(tgtGoal[id] as number, px, py);
   if (flow === null) {
     // Unreachable: give up and stop in place.
     stopUnit(frame, unit);
@@ -299,8 +276,8 @@ function pickDirection(frame: SteerFrame, unit: SteerUnit): boolean {
   if (flow.dx === 0 && flow.dy === 0) {
     if (
       dist <= REJOIN_STALE_DIST &&
-      !lineWalkable(terrain, cls, px, py, tx, ty, tier) &&
-      boundedLocalRejoin(routes, terrain, cls, tier, px, py, tx, ty, rs)
+      !lineWalkable(terrain, cls, px, py, tx, ty) &&
+      boundedLocalRejoin(routes, terrain, cls, px, py, tx, ty, rs)
     ) {
       unit.dirX = rs.dx;
       unit.dirY = rs.dy;
@@ -432,7 +409,6 @@ export function makeSteer(
     dy: 0,
     dist: 0,
     cls: 0,
-    tier: 0,
     speed: 0,
     gCap: 0,
     directLine: false,
@@ -468,7 +444,6 @@ export function makeSteer(
     const tgtActive = target.active;
     const guideActive = guide.active;
     const guideMaxSpeed = guide.maxSpeed;
-    const moverRadius = mover.radius;
     const moverCls = mover.cls;
     const moverSpeed = mover.speed;
     const posX = pos.x;
@@ -498,7 +473,6 @@ export function makeSteer(
       unit.dist = Math.sqrt(dx * dx + dy * dy);
       if (active === 2) {
         unit.cls = moverCls[id] as number;
-        unit.tier = clearanceTierForRadius(moverRadius[id] as number);
         unit.speed = moverSpeed[id] as number;
         steerHolding(frame, unit);
         continue;
@@ -512,12 +486,11 @@ export function makeSteer(
           if (next !== undefined) {
             advancedWaypoint = true;
             advancedByTarget ??= new Map();
-            // Bucket by (cls, tier, cellKey) so one movement class/tier failing
-            // an unreachable leg never drops another class's valid waypoint handoff.
+            // Bucket by (cls, cellKey) so one movement class failing an
+            // unreachable leg never drops another class's valid waypoint handoff.
             const cls = moverCls[id] as number;
-            const tier = clearanceTierForRadius(moverRadius[id] as number);
             const cellKey = next.y * terrain.width + next.x;
-            const key = (cls * 2 + tier) * mapCells + cellKey;
+            const key = cls * mapCells + cellKey;
             let bucket = advancedByTarget.get(key);
             if (bucket === undefined) {
               bucket = { x: next.x, y: next.y, ids: [] };
@@ -534,14 +507,12 @@ export function makeSteer(
         holdUnit(frame, unit);
         continue;
       }
-      const radius = moverRadius[id] as number;
       unit.cls = moverCls[id] as number;
-      unit.tier = clearanceTierForRadius(radius);
       unit.speed = moverSpeed[id] as number;
       const gActive = (guideActive[id] as number) === 1;
       unit.directLine =
         unit.dist <= DIRECT_DIST &&
-        lineWalkable(terrain, unit.cls, unit.px, unit.py, unit.tx, unit.ty, unit.tier);
+        lineWalkable(terrain, unit.cls, unit.px, unit.py, unit.tx, unit.ty);
       unit.picked = false;
       if (!pickDirection(frame, unit)) {
         continue;
