@@ -9,6 +9,7 @@ import {
   networkGlobalsBlock,
   purityZoneBlock,
   renderCullingBlock,
+  renderStageOwnershipBlocks,
 } from './tooling/eslint-rules';
 
 export default defineConfig(
@@ -49,6 +50,7 @@ export default defineConfig(
   downloadBanBlock,
   networkGlobalsBlock,
   renderCullingBlock,
+  ...renderStageOwnershipBlocks,
   {
     files: ['tooling/**', 'eval/**', 'e2e/**', '*.config.ts'],
     languageOptions: {

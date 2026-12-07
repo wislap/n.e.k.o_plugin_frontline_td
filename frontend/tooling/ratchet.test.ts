@@ -17,6 +17,7 @@ beforeEach(() => {
     eslintDisable: 0,
     longFiles: 0,
     viMockReact: 0,
+    customNodeMaterials: 0,
   });
 });
 
@@ -125,6 +126,23 @@ describe('measure', () => {
     expect(() => measure(root, { 'src/exempt.ts': '   ' })).toThrow(/Why reason/);
   });
 
+  it('counts customNodeMaterials in production src files while skipping tests and tooling', () => {
+    writeFileSync(
+      path.join(root, 'src', 'a.ts'),
+      'const m1 = new MeshBasicNodeMaterial({});\nconst m2 = new FtdStandardNodeMaterial({});\n',
+    );
+    writeFileSync(
+      path.join(root, 'src', 'a.test.ts'),
+      'const testMat = new MeshBasicNodeMaterial({});\n',
+    );
+    writeFileSync(
+      path.join(root, 'tooling', 't.ts'),
+      'const toolMat = new MeshBasicNodeMaterial({});\n',
+    );
+    const metrics = measure(root);
+    expect(metrics.customNodeMaterials).toBe(2);
+  });
+
   it('scans eval and e2e helpers for all metrics including longFiles', () => {
     mkdirSync(path.join(root, 'eval'), { recursive: true });
     mkdirSync(path.join(root, 'e2e'), { recursive: true });
@@ -179,6 +197,7 @@ describe('run', () => {
       eslintDisable: 0,
       longFiles: 0,
       viMockReact: 0,
+      customNodeMaterials: 0,
     });
     const err = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     expect(run([], root)).toBe(1);

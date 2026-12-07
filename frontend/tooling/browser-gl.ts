@@ -12,7 +12,11 @@ export function chromiumGlArgs(): string[] {
     return [];
   }
   if (process.platform === 'win32' && process.env['CI'] === undefined) {
-    return ['--use-angle=d3d11', '--enable-gpu', '--ignore-gpu-blocklist'];
+    const args = ['--use-angle=d3d11', '--enable-gpu', '--ignore-gpu-blocklist'];
+    if (process.env['FTD_GPU'] === 'webgpu') {
+      args.push('--enable-unsafe-webgpu');
+    }
+    return args;
   }
   return [];
 }

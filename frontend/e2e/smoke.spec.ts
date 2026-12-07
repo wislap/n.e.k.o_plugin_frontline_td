@@ -6,7 +6,14 @@
 // The NEKO display SDK script (/plugin-ui-sdk/display.js) is expected
 // to 404 outside the plugin host — it is the only tolerated failure.
 import { expect, test, type Page } from '@playwright/test';
-import { collectFailures, deployFromHub, enterHubFromTitle } from './helpers';
+import {
+  collectFailures,
+  deployFromHub,
+  enterHubFromTitle,
+  installGpuPipelineProbe,
+  markGpuProbePhase,
+  readGpuPipelineSummary,
+} from './helpers';
 
 async function assertTicksAndPause(page: Page): Promise<void> {
   const tickEl = page.locator('[data-sim-tick]');
@@ -44,6 +51,7 @@ test('app boots into Title, enters Hub, deploys proto_01, sim ticks, canvas rend
   page,
 }) => {
   const failures = collectFailures(page);
+  await installGpuPipelineProbe(page);
 
   await page.goto('/');
 
@@ -59,10 +67,19 @@ test('app boots into Title, enters Hub, deploys proto_01, sim ticks, canvas rend
   await page.getByTestId('wt-planet-canyon_02').click();
   await expect(page.getByTestId('hub-deploy-btn')).toBeEnabled();
 
+  await markGpuProbePhase(page, 'deploy');
   await deployFromHub(page, 'proto_01');
   const canvas = page.locator('canvas:not([role="img"])').first();
 
   await assertTicksAndPause(page);
+
+  const gpu = await readGpuPipelineSummary(page);
+  expect(gpu.syncPipelines).toBeGreaterThanOrEqual(0);
+  expect(gpu.asyncPipelines).toBeGreaterThanOrEqual(0);
+  expect(gpu.webglLinks).toBeGreaterThanOrEqual(0);
+  if (process.env['FTD_STRICT_PIPELINE_BUDGET'] === '1' && gpu.webgpuActive) {
+    expect(gpu.deployHubRecompiles).toEqual([]);
+  }
 
   // The rendered scene is not a single flat colour: decode the canvas
   // screenshot in the browser and count distinct sampled RGB values.

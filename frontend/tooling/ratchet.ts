@@ -70,6 +70,7 @@ export interface Metrics {
   eslintDisable: number;
   longFiles: number;
   viMockReact: number;
+  customNodeMaterials: number;
 }
 
 const METRIC_NAMES = Object.keys({
@@ -79,6 +80,7 @@ const METRIC_NAMES = Object.keys({
   eslintDisable: 0,
   longFiles: 0,
   viMockReact: 0,
+  customNodeMaterials: 0,
 } satisfies Metrics) as (keyof Metrics)[];
 
 function* scannedFiles(root: string): Generator<ScannedFile> {
@@ -112,6 +114,7 @@ const PATTERNS = {
   tsExpectError: /@ts-(?:expect-error)\b/g,
   eslintDisable: /eslint-(?:disable)(?:-next-line|-line)?\b/g,
   viMockReact: /\bvi\.mock\(\s*['"]react['"]\s*[,)]/g,
+  customNodeMaterials: /\bnew\s+[A-Z]\w*NodeMaterial\s*\(/g,
 } as const;
 
 export function measure(
@@ -126,6 +129,7 @@ export function measure(
     eslintDisable: 0,
     longFiles: 0,
     viMockReact: 0,
+    customNodeMaterials: 0,
   };
   for (const dir of SCANNED_DIRS) {
     const dirPath = path.join(frontendRoot, dir);
@@ -140,6 +144,9 @@ export function measure(
         metrics.tsExpectError += countInText(text, PATTERNS.tsExpectError);
         metrics.eslintDisable += countInText(text, PATTERNS.eslintDisable);
         metrics.viMockReact += countInText(text, PATTERNS.viMockReact);
+        if (dir === 'src' && !isLongFileExempt(frontendRoot, file, exemptions)) {
+          metrics.customNodeMaterials += countInText(text, PATTERNS.customNodeMaterials);
+        }
       }
       if (
         !isLongFileExempt(frontendRoot, file, exemptions) &&

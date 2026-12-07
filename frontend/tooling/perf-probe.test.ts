@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   classifyProbePhase,
   defaultBackendsForPlatform,
+  evaluateProbeBudgets,
   formatProbeReport,
   parseProbeArgs,
   summarizeProbeRun,
@@ -22,29 +23,46 @@ describe('perf-probe CLI and aggregation helpers', () => {
     expect(defaults.json).toBe(false);
     expect(defaults.strict).toBe(false);
     expect(defaults.outPath).toBeNull();
+    expect(defaults.coldCache).toBe(false);
+    expect(defaults.headed).toBe(false);
+    expect(defaults.checkBudgets).toBe(false);
 
     const parsed = parseProbeArgs(
-      ['--backends=msedge,chromium,msedge,webgl', '--json', '--strict', '--out=report.json'],
+      [
+        '--backends=msedge,chromium,msedge,webgl',
+        '--json',
+        '--strict',
+        '--cold-cache',
+        '--headed',
+        '--check-budgets',
+        '--out=report.json',
+      ],
       'linux',
     );
     expect(parsed.backends).toEqual(['msedge', 'chromium', 'webgl']);
     expect(parsed.json).toBe(true);
     expect(parsed.strict).toBe(true);
+    expect(parsed.coldCache).toBe(true);
+    expect(parsed.headed).toBe(true);
+    expect(parsed.checkBudgets).toBe(true);
     expect(parsed.outPath).toBe('report.json');
 
     expect(() => parseProbeArgs(['--backends=unknown'])).toThrow(/unknown backend/);
     expect(() => parseProbeArgs(['--unknown'])).toThrow(/unknown argument/);
   });
 
-  it('classifies frame timestamps into boot, hub, deploy, and post-deploy phases', () => {
+  it('classifies frame timestamps into boot, title-idle, hub, deploy, and post-deploy phases', () => {
     const marks: ProbePhaseMarks = {
       bootDoneMs: 3600,
+      titleIdleDoneMs: 4900,
       deployClickMs: 7000,
       simAttachedMs: 10200,
     };
     const checks: Array<readonly [number, ProbePhase]> = [
       [1200, 'boot'],
       [3600, 'boot'],
+      [4100, 'title-idle'],
+      [4900, 'title-idle'],
       [5400, 'hub'],
       [7000, 'deploy'],
       [10200, 'deploy'],
@@ -53,6 +71,13 @@ describe('perf-probe CLI and aggregation helpers', () => {
     for (const [atMs, expected] of checks) {
       expect(classifyProbePhase(atMs, marks)).toBe(expected);
     }
+
+    const legacyMarks: ProbePhaseMarks = {
+      bootDoneMs: 3600,
+      deployClickMs: 7000,
+      simAttachedMs: 10200,
+    };
+    expect(classifyProbePhase(4200, legacyMarks)).toBe('hub');
   });
 
   it('aggregates per-phase stalls, linkProgram counts, top 5 long frames, and skipped runs', () => {
@@ -78,22 +103,23 @@ describe('perf-probe CLI and aggregation helpers', () => {
 
     const summary: PerfProbeSummary = summarizeProbeRun(raw);
     expect(summary.runtime).toBe('webgl-fallback');
-    expect(summary.phases.boot).toEqual({
+    expect(summary.phases.boot).toMatchObject({
       maxFrameMs: 2200,
       stallTotalMs: 2550,
       linkPrograms: 55,
     });
-    expect(summary.phases.hub).toEqual({
+    expect(summary.phases.hub).toMatchObject({
       maxFrameMs: 1900,
       stallTotalMs: 1900,
       linkPrograms: 12,
     });
-    expect(summary.phases.deploy).toEqual({
+    expect(summary.phases.deploy).toMatchObject({
       maxFrameMs: 1050,
       stallTotalMs: 2440,
       linkPrograms: 36,
     });
     expect(summary.topFrames.map((f) => f.dtMs)).toEqual([2200, 1900, 1050, 960, 430]);
+    expect(evaluateProbeBudgets(summary)).toEqual([]);
 
     const skipped = summarizeProbeRun({
       backend: 'msedge',
@@ -115,5 +141,110 @@ describe('perf-probe CLI and aggregation helpers', () => {
     expect(report).toContain('55/36');
     expect(report).toContain('msedge      skipped');
     expect(report).toContain('[chromium] Top long frames');
+  });
+
+  it('aggregates WebGPU pipeline/shader counts, ranks top sync labels, and evaluates budgets', () => {
+    const cleanWebGpu = summarizeProbeRun({
+      backend: 'msedge',
+      runtime: 'webgpu',
+      tTitleMs: 300,
+      tBootMs: 1800,
+      tHubDetachedMs: 40,
+      tDeployMs: 900,
+      marks: { bootDoneMs: 1800, titleIdleDoneMs: 3000, deployClickMs: 4000, simAttachedMs: 4900 },
+      frames: [],
+      shaderModules: [{ atMs: 900 }, { atMs: 1100 }, { atMs: 4200 }],
+      pipelines: [
+        { atMs: 900, kind: 'sync', label: 'renderPipeline_PMREM_ggx' },
+        { atMs: 1200, kind: 'async', label: 'renderPipeline_WarTable_HeroPBR' },
+        { atMs: 2100, kind: 'async', label: 'renderPipeline_MToon' },
+        { atMs: 4300, kind: 'async', label: 'renderPipeline_FtdStandardNodeMaterial' },
+      ],
+      warnings: [],
+    });
+    expect(cleanWebGpu.phases.boot.syncPipelines).toBe(1);
+    expect(cleanWebGpu.phases.boot.asyncPipelines).toBe(1);
+    expect(cleanWebGpu.phases.boot.shaderModules).toBe(2);
+    expect(cleanWebGpu.phases['title-idle'].syncPipelines).toBe(0);
+    expect(cleanWebGpu.phases['title-idle'].asyncPipelines).toBe(1);
+    expect(cleanWebGpu.phases.deploy.asyncPipelines).toBe(1);
+    expect(evaluateProbeBudgets(cleanWebGpu)).toEqual([]);
+
+    const regressed = summarizeProbeRun({
+      backend: 'msedge',
+      runtime: 'webgpu',
+      tTitleMs: 300,
+      tBootMs: 5700,
+      tHubDetachedMs: 40,
+      tDeployMs: 2700,
+      marks: { bootDoneMs: 5700, titleIdleDoneMs: 6900, deployClickMs: 8000, simAttachedMs: 10700 },
+      frames: [],
+      pipelines: [
+        ...Array.from({ length: 22 }, (_, i) => ({
+          atMs: 1200 + i,
+          kind: 'sync' as const,
+          label: 'renderPipeline_MeshBasicNodeMaterial',
+        })),
+        { atMs: 6200, kind: 'sync', label: 'renderPipeline_ShadowMaterial' },
+        { atMs: 8900, kind: 'sync', label: 'renderPipeline_WarTable_HeroPBR' },
+        { atMs: 8910, kind: 'sync', label: 'renderPipeline_Bloom_highPass' },
+      ],
+      warnings: [],
+    });
+    expect(regressed.phases.boot.topSyncLabels).toEqual([
+      { label: 'renderPipeline_MeshBasicNodeMaterial', count: 22 },
+    ]);
+    const codes = evaluateProbeBudgets(regressed).map((v) => v.code);
+    expect(codes).toEqual([
+      'title-idle-sync-pipelines',
+      'boot-sync-pipeline-storm',
+      'deploy-wartable-recompile',
+      'deploy-postprocess-recompile',
+    ]);
+
+    const report = formatProbeReport([regressed]);
+    expect(report).toContain('WebGPU(B/T/D)');
+    expect(report).toContain('22+0/1+0/2+0');
+    expect(report).toContain('Top sync WebGPU pipelines by phase:');
+    expect(report).toContain('Structural pipeline diagnostics:');
+    expect(report).toContain('deploy-wartable-recompile');
+  });
+
+  it('normalizes trailing numeric pipeline ids and detects WarTable recompiles beyond rank 5', () => {
+    const rankedLow = summarizeProbeRun({
+      backend: 'msedge',
+      runtime: 'webgpu',
+      tTitleMs: 300,
+      tBootMs: 1200,
+      tHubDetachedMs: 40,
+      tDeployMs: 1400,
+      marks: { bootDoneMs: 1200, titleIdleDoneMs: 2400, deployClickMs: 3000, simAttachedMs: 4400 },
+      frames: [],
+      pipelines: [
+        { atMs: 500, kind: 'sync', label: 'renderPipeline_MeshBasicNodeMaterial_48' },
+        { atMs: 510, kind: 'sync', label: 'renderPipeline_MeshBasicNodeMaterial_49' },
+        { atMs: 3500, kind: 'sync', label: 'renderPipeline_LabelA_1' },
+        { atMs: 3501, kind: 'sync', label: 'renderPipeline_LabelA_2' },
+        { atMs: 3502, kind: 'sync', label: 'renderPipeline_LabelB_1' },
+        { atMs: 3503, kind: 'sync', label: 'renderPipeline_LabelB_2' },
+        { atMs: 3504, kind: 'sync', label: 'renderPipeline_LabelC_1' },
+        { atMs: 3505, kind: 'sync', label: 'renderPipeline_LabelC_2' },
+        { atMs: 3506, kind: 'sync', label: 'renderPipeline_LabelD_1' },
+        { atMs: 3507, kind: 'sync', label: 'renderPipeline_LabelD_2' },
+        { atMs: 3508, kind: 'sync', label: 'renderPipeline_LabelE_1' },
+        { atMs: 3509, kind: 'sync', label: 'renderPipeline_LabelE_2' },
+        { atMs: 3510, kind: 'sync', label: 'renderPipeline_LabelF_1' },
+        { atMs: 3511, kind: 'sync', label: 'renderPipeline_LabelF_2' },
+        { atMs: 3520, kind: 'sync', label: 'renderPipeline_WarTable_HeroPBR_42' },
+      ],
+      warnings: [],
+    });
+
+    expect(rankedLow.phases.boot.topSyncLabels).toEqual([
+      { label: 'renderPipeline_MeshBasicNodeMaterial', count: 2 },
+    ]);
+    expect(rankedLow.phases.deploy.topSyncLabels).toHaveLength(5);
+    const codes = evaluateProbeBudgets(rankedLow).map((v) => v.code);
+    expect(codes).toContain('deploy-wartable-recompile');
   });
 });

@@ -24,6 +24,7 @@ import type { Intent } from '../input/intents';
 import { hubIntentForKey, installKeyboard } from '../input/keyboard';
 import { createPanTracker, installPanTracking } from '../input/pan';
 import { createDefaultProfile } from '../meta/index';
+import { installDevWebGpuPipelineWatch } from '../dev/webgpu-pipeline-watch';
 import { defaultSetup } from '../modes/assault/index';
 import { LoadingOverlay } from '../ui/loading/index';
 import { AppRoot, type InitialHubState } from './AppRoot';
@@ -152,6 +153,11 @@ function resolveMapOrThrow(db: ReturnType<typeof loadContent>, mapId: string): R
 }
 
 async function boot(): Promise<void> {
+  if (import.meta.env.DEV) {
+    installDevWebGpuPipelineWatch({
+      isSettled: () => usePreloadStore.getState().phase === 'idle',
+    });
+  }
   const capture = getCapture();
   const container = document.getElementById('root');
   if (container === null) {
