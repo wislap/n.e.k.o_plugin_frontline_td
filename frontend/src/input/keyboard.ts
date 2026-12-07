@@ -4,7 +4,15 @@
 // default browser actions. When a blocking modal overlay is active, only Esc
 // passes through so the overlay stack handles dismissal cleanly.
 import type { Intent, PrimaryMode } from './intents';
-import { chordForEvent, chordKey, resolveKeybindings, type ResolvedKeybindings } from './keymap';
+import {
+  HUB_INTERACT_CHORD,
+  chordEquals,
+  chordForEvent,
+  chordKey,
+  resolveKeybindings,
+  type ResolvedKeybindings,
+} from './keymap';
+import { isTextEntryTarget } from './pan';
 
 export interface KeyEventLike {
   code: string;
@@ -21,15 +29,12 @@ export type ResolveKeybindings = () => ResolvedKeybindings;
 
 const DEFAULT_RESOLVED: ResolvedKeybindings = resolveKeybindings();
 
-function isTextEntryTarget(target: EventTarget | null): boolean {
-  if (target === null || typeof target !== 'object') {
-    return false;
+export function hubIntentForKey(event: KeyEventLike): Intent | null {
+  if (event.repeat || isTextEntryTarget(event.target)) {
+    return null;
   }
-  const el = target as { isContentEditable?: boolean; tagName?: string };
-  if (el.isContentEditable === true) {
-    return true;
-  }
-  return el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT';
+  const chord = chordForEvent(event);
+  return chordEquals(chord, HUB_INTERACT_CHORD) ? { kind: 'hub.interact' } : null;
 }
 
 export function intentForKey(
@@ -80,6 +85,7 @@ export function installKeyboard(
   onShiftChange?: (held: boolean) => void,
   getResolved: ResolveKeybindings = () => DEFAULT_RESOLVED,
   isBlocked?: () => boolean,
+  resolveBlockedIntent?: (event: KeyboardEvent) => Intent | null,
 ): () => void {
   const handler = (event: Event): void => {
     const ke = event as KeyboardEvent;
@@ -99,6 +105,14 @@ export function installKeyboard(
       ) {
         ke.preventDefault();
         dispatch({ kind: 'escape' });
+        return;
+      }
+      if (!ke.defaultPrevented && !ke.isComposing && ke.key !== 'Process') {
+        const extraIntent = resolveBlockedIntent?.(ke) ?? null;
+        if (extraIntent !== null) {
+          ke.preventDefault();
+          dispatch(extraIntent);
+        }
       }
       return;
     }

@@ -4,7 +4,7 @@
 import { useEffect, useRef } from 'react';
 import { create } from 'zustand';
 import type { ContentId } from '../core/index';
-import { isOverlayTopMost, useOverlayStore, type HubOverlayId } from './overlay-store';
+import { useOverlayStore, type HubOverlayId } from './overlay-store';
 import { usePreloadStore } from './preload-store';
 import { useWarTableStore } from './war-table-store';
 
@@ -20,6 +20,7 @@ type StageTransition =
       readonly scenarioId: ContentId;
       readonly startedAtMs: number;
       readonly durationMs: number;
+      readonly matchKey?: number | undefined;
     }
   | { readonly kind: 'exit-rise'; readonly startedAtMs: number; readonly durationMs: number };
 
@@ -42,7 +43,7 @@ const IDLE_TRANSITION: StageTransition = { kind: 'idle' };
 
 const DEFAULT_AVATAR_PREF: VrmAvatarPref = {
   source: 'builtin',
-  builtinId: 'sensei',
+  builtinId: 'sister',
 };
 
 function nowMs(): number {
@@ -61,7 +62,7 @@ export interface HubStageState {
   enterHub(fast?: boolean): void;
   finishTitleToHub(): void;
   returnToTitle(): void;
-  beginDeployDive(scenarioId: ContentId, fast?: boolean): void;
+  beginDeployDive(scenarioId: ContentId, fast?: boolean, matchKey?: number): void;
   finishDeployDive(): void;
   beginExitRise(fast?: boolean): void;
   finishExitRise(): void;
@@ -110,13 +111,14 @@ export const useHubStageStore = create<HubStageState>()((set, get) => ({
       teleportTarget: null,
     });
   },
-  beginDeployDive: (scenarioId, fast = false) => {
+  beginDeployDive: (scenarioId, fast = false, matchKey) => {
     set({
       transition: {
         kind: 'deploy-dive',
         scenarioId,
         startedAtMs: nowMs(),
         durationMs: fast ? DEPLOY_DIVE_FAST_MS : DEPLOY_DIVE_DURATION_MS,
+        ...(matchKey !== undefined ? { matchKey } : {}),
       },
       activeStation: null,
       teleportTarget: null,
@@ -194,42 +196,25 @@ export const useHubStageStore = create<HubStageState>()((set, get) => ({
   },
 }));
 
-export const WARDROBE_OVERLAY_ID = 'hub-wardrobe';
+export const WARDROBE_OVERLAY_ID: HubOverlayId = 'hub-wardrobe';
 
-const STATION_OVERLAY_MAP: Readonly<
-  Partial<Record<HubStationId, HubOverlayId | typeof WARDROBE_OVERLAY_ID>>
-> = {
+const STATION_OVERLAY_MAP: Readonly<Partial<Record<HubStationId, HubOverlayId>>> = {
   contracts: 'hub-contracts',
   foundry: 'hub-foundry',
   academy: 'hub-academy',
   wardrobe: WARDROBE_OVERLAY_ID,
 };
 
-export function stationOverlayId(
-  station: HubStationId,
-): HubOverlayId | typeof WARDROBE_OVERLAY_ID | undefined {
+export function stationOverlayId(station: HubStationId): HubOverlayId | undefined {
   return STATION_OVERLAY_MAP[station];
 }
 
 export function openWardrobeOverlay(): void {
-  useOverlayStore.getState().pushOverlay({
-    id: WARDROBE_OVERLAY_ID,
-    blocksInput: true,
-    pausesSim: false,
-    dismissible: true,
-  });
+  useOverlayStore.getState().openHubOverlay(WARDROBE_OVERLAY_ID, { dismissible: true });
 }
 
 export function closeWardrobeOverlay(): void {
-  const store = useOverlayStore.getState();
-  if (isOverlayTopMost(store.stack, WARDROBE_OVERLAY_ID)) {
-    store.popDismissible();
-    return;
-  }
-  useOverlayStore.setState((s) => {
-    const next = s.stack.filter((e) => e.id !== WARDROBE_OVERLAY_ID);
-    return next.length === s.stack.length ? s : { stack: next };
-  });
+  useOverlayStore.getState().closeHubOverlay(WARDROBE_OVERLAY_ID);
 }
 
 export function useStationOverlaySync(
@@ -247,11 +232,9 @@ export function useStationOverlaySync(
     prevRef.current = { station: activeStation, modalOpen };
     if (activeStation !== prev.station && activeStation !== null) {
       const overlayId = stationOverlayId(activeStation);
-      if (overlayId === WARDROBE_OVERLAY_ID && !wardrobeOpen) {
-        openWardrobeOverlay();
-      } else if (
+      if (
         overlayId !== undefined &&
-        overlayId !== WARDROBE_OVERLAY_ID &&
+        !(overlayId === WARDROBE_OVERLAY_ID && wardrobeOpen) &&
         !useOverlayStore.getState().stack.some((e) => e.id === overlayId)
       ) {
         useOverlayStore.getState().openHubOverlay(overlayId, { dismissible: true });

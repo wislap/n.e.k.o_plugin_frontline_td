@@ -1,7 +1,6 @@
 {
   "app": {
-    "title": "Frontline TD",
-    "status": "In development"
+    "title": "Frontline TD"
   },
   "title": {
     "aria_label": "Title screen",
@@ -39,7 +38,7 @@
     "draw_calls": "Draw calls",
     "triangles": "Triangles",
     "render_cost": "Render cost",
-    "fx_n8ao": "N8AO",
+    "fx_n8ao": "GTAO",
     "fx_bloom": "Bloom",
     "fx_smaa": "SMAA",
     "fx_shadows": "Shadows",
@@ -62,8 +61,6 @@
     "textures": "Textures"
   },
   "hud": {
-    "paused": "Paused",
-    "speed": "Speed ×{{n}}",
     "clock_tick": "T{{tick}}",
     "mode_switcher": "Primary Mode",
     "logistics_layer": "Logistics",
@@ -76,7 +73,6 @@
     "camera": {
       "spectate": "Spectate",
       "tactical": "Tactical",
-      "toggle_hint": "Toggle camera view (Tab)",
       "locked": "Lock View: On",
       "unlocked": "Lock View: Off",
       "compass_n": "N",
@@ -103,8 +99,6 @@
     "demolish_confirm_btn": "Confirm Demolish",
     "demolish_cancel_btn": "Cancel",
     "selected": "{{count}} selected",
-    "hints": "F1-F3 modes | Tab camera | WASD pan | Q/E rotate | N north | Space pause | K keys",
-    "help_button_hint": "Keybindings (K)",
     "threat": "Enemy gathering · ~{{count}} units · attacks in {{time}}",
     "queued_paused": "Queued (paused — takes effect on resume)",
     "pause_undone": "Undid last paused action",
@@ -123,12 +117,10 @@
     },
     "crash_title": "Interface Render Error",
     "crash_hint": "The tactical HUD encountered an unexpected error. You can restart the match.",
-    "webgl_lost": "WebGL rendering context lost. Match has been paused.",
+    "webgl_lost": "Graphics device (WebGPU/WebGL2) context lost. Match has been paused.",
     "webgl_rebuild": "Rebuild Canvas"
   },
   "help": {
-    "title": "Keybindings",
-    "close": "Close",
     "group": {
       "global": "Global",
       "command": "Command Mode ({{key}})",
@@ -222,7 +214,7 @@
       "preset_medium": "Medium",
       "preset_high": "High",
       "preset_custom": "Custom",
-      "n8ao_label": "Ambient Occlusion · N8AO",
+      "n8ao_label": "Ambient Occlusion · GTAO",
       "bloom_label": "Bloom",
       "smaa_label": "Anti-Aliasing · SMAA",
       "shadows_label": "Real-time Shadows",
@@ -291,7 +283,6 @@
     "footprint": "{{w}}×{{h}}",
     "time_sec": "{{s}}s",
     "demolish_btn": "Demolish",
-    "demolish_button": "Demolish",
     "demolish_hint": "Demolish / Cancel ({{keys}}): toggles demolish tool if nothing is selected; operational buildings require confirmation",
     "rebuild_all": "Rebuild ({{count}})",
     "scroll_left": "Scroll build bar left",
@@ -316,8 +307,6 @@
   },
   "inspector": {
     "unpin": "Unpin (Esc)",
-    "activate_btn": "G Activate",
-    "demolish_btn": "C Demolish",
     "activate_action": "Activate",
     "deactivate_action": "Pause",
     "demolish_action": "Demolish",
@@ -345,7 +334,6 @@
     "energy": "Energy {{pct}}%",
     "salvage": "Salvage",
     "road_segment": "Road Segment",
-    "capture_progress": "Capture {{pct}}%",
     "node_summary": "Node connect {{connect}} · service {{service}} · vehicles {{vehicles}}",
     "warehouse_tag": "Warehouse",
     "bottleneck_at": "Bottleneck ({{x}}, {{y}})",
@@ -406,7 +394,7 @@
     "refinery": "Refines ore and energy into structural material to scale up production and defense.",
     "turret": "Automated kinetic defense mount consuming energy and ammo to engage ground hostiles.",
     "cryo_tower": "Cryogenic suppressor emitting slowing bursts against both ground and air targets.",
-    "aa_battery": "Anti-air missile launcher firing guaranteed homing interceptors against flying threats.",
+    "aa_battery": "Anti-air missile launcher firing guaranteed homing interceptors against flying threats with light armor pierce.",
     "robot_factory": "Fabricates combat robots from material and energy for field deployment.",
     "mortar_battery": "Long-range ballistic artillery with an inner blind spot and area splash against ground forces.",
     "drone_hangar": "Builds agile air interceptors that fly freely over cliffs, structures, and water.",
@@ -550,7 +538,6 @@
   },
   "stock": {
     "per_sec": "/s",
-    "rate": "{{value}}/s",
     "column_aria": "{{cargo}}: {{amount}}",
     "column_tooltip": "{{cargo}}: {{amount}} (In +{{prod}}{{perSec}}, Out -{{cons}}{{perSec}})",
     "priority_prefix": "Priority",
@@ -559,11 +546,9 @@
   "panel": {
     "selected": "{{count}} selected",
     "multi_hint": "In Build mode: {{activate}} activate blueprints | {{demolish}} demolish/cancel",
-    "loading": "Inspecting…",
-    "hp": "HP {{hp}}/{{max}}",
     "weapon_ready": "Weapon ready",
     "weapon_reloading": "Weapon ready in {{seconds}}s",
-    "ammo": "ammo {{count}}",
+    "ammo": "ammo/energy {{count}}",
     "production": "Production",
     "next_unit": "next {{name}}",
     "export": "export",
@@ -624,10 +609,8 @@
     "kpi_ratio": "{{actual}} / {{threshold}}"
   },
   "hub": {
-    "kicker": "Command Hub",
     "back_to_title": "Title",
     "back_to_title_aria": "Return to title screen",
-    "interact_prompt": "[E] Interact · {{station}}",
     "interact": {
       "key_glyph": "E",
       "code_war_table": "INTERACT // 01",
@@ -650,7 +633,6 @@
       "wardrobe": "Wardrobe"
     },
     "wardrobe": {
-      "button": "Wardrobe",
       "title": "Commander Wardrobe · VRM Avatar",
       "subtitle": "Switch between built-in command avatars or load a local .vrm model file.",
       "close": "Close Wardrobe",
@@ -668,7 +650,6 @@
       "custom_active": "Loaded: {{name}}",
       "error_invalid_ext": "Please choose a valid .vrm file.",
       "error_upload": "Failed to load custom .vrm file.",
-      "status_label": "Avatar Status",
       "status": {
         "idle": "Standby",
         "loading": "Loading…",
@@ -680,42 +661,26 @@
     "research_points": "{{count}} Research",
     "practice_points": "{{count}} Practice",
     "deploy_btn": "Deploy",
-    "deploy_code": "DEPLOY",
     "save_code": "SLOT",
     "difficulty": {
       "standard": "Standard",
       "elevated": "Elevated"
     },
-    "sectors": {
-      "aria_label": "Fiscal project and sector list",
-      "heading": "Theater Sectors"
-    },
     "briefing": {
-      "aria_label": "Sector briefing and loadout",
-      "heading": "War Table Briefing",
-      "code": "TACTICAL BRIEF",
-      "doctrines_label": "Active Doctrines",
-      "directives_label": "Directives"
+      "doctrines_label": "Active Doctrines"
     },
     "wartable": {
       "mode_aria": "War Table mode",
       "mode_galaxy": "Mission · System",
       "mode_tactical": "Map · Diorama",
-      "mode_galaxy_code": "01 TASK",
-      "mode_tactical_code": "02 MAP",
       "layers_label": "Holo Layers",
       "layer_composite": "Composite",
       "layer_elevation": "Elevation",
       "layer_threat": "Threat Lanes",
       "layer_resources": "Resources",
-      "planet_jump_heading": "System Navigation",
-      "planet_jump_code": "ORRERY NAV",
       "poi_jump_heading": "Tactical POI Jump",
       "poi_jump_code": "POI INDEX",
-      "enter_planet_map": "Inspect Map",
-      "switch_contract_btn": "Switch Contract",
       "open_contracts_btn": "Contracts Board",
-      "contract_kpis": "Contract KPIs",
       "no_kpis": "No bonus KPIs on active contract",
       "planet_available": "Ready",
       "planet_other_contract": "Other Contract",
@@ -724,7 +689,6 @@
       "air_alert": "Air Threat",
       "ground_only": "Ground Only",
       "hud_threat_title": "Threat & Topography",
-      "hud_kpi_title": "KPI Audits & Drop Stock",
       "topo_grid": "Grid {{w}}×{{h}}",
       "topo_elev": "Max Tier {{lvl}}",
       "topo_water": "Water {{pct}}%",
@@ -753,12 +717,7 @@
       "hud_logistics_title": "Drop Stock & KPI Audits",
       "left_wing_heading": "Command Loadout",
       "left_wing_code": "LOADOUT",
-      "contract_section": "Active Contract",
-      "border_bonuses_label": "Border Support",
-      "group_active_sectors": "Contract Sectors",
       "group_other_sectors": "Other Contracts",
-      "filter_all": "All",
-      "filter_active": "Active",
       "poi_group_ally": "Allied HQ",
       "poi_group_hostile": "Hostile Forces",
       "poi_group_ruin": "Neutral Ruins",
@@ -772,14 +731,25 @@
       "slot_change_action": "Swap",
       "slot_close_action": "Done",
       "slot_options_count": "{{count}} options",
-      "active_buffs_heading": "Active Modifiers"
+      "active_buffs_heading": "Active Modifiers",
+      "hud_kicker_astrometric": "ASTROMETRIC TELEMETRY",
+      "hud_kicker_sector": "SECTOR // {{code}}",
+      "hud_kicker_threat_matrix": "THREAT MATRIX",
+      "hud_kicker_threat_topology": "THREAT & TOPOLOGY // Z2",
+      "hud_kicker_contract_kpi": "CONTRACT // KPI AUDITS",
+      "hud_kicker_logistics_kpi": "LOGISTICS & KPI // Z2",
+      "hud_threat_biome": "THREAT INDEX :: {{difficulty}} // BIOME {{biome}}",
+      "difficulty_standard": "Standard",
+      "difficulty_elevated": "Elevated",
+      "biome_outpost": "Outpost",
+      "biome_canyon": "Canyon",
+      "biome_citadel": "Citadel",
+      "biome_archipelago": "Archipelago"
     },
     "sector": {
       "conquered": "Conquered",
       "locked": "Locked · Conquer adjacent sector",
       "record": "Attempts {{attempts}} · Wins {{wins}} · Best {{best}}",
-      "no_best_time": "—",
-      "none_selected": "Select a sector on the left to inspect its briefing.",
       "proto_01": {
         "title": "Outpost Ridge · 01",
         "desc": "Twin-ramp plateau overlooking three valley approaches. Establish logistics before pushing out."
@@ -790,7 +760,7 @@
       },
       "citadel_03": {
         "title": "Citadel Ridge · 03",
-        "desc": "Three-tier elevation citadel flanked by deep-water moats and two reclaimable neutral ruins."
+        "desc": "Two-tier elevation central citadel flanked by deep-water moats and two reclaimable neutral ruins; aerial swarms can bypass water barriers."
       },
       "archipelago_04": {
         "title": "Shattered Archipelago · 04",
@@ -798,14 +768,13 @@
       }
     },
     "contracts": {
-      "button": "Contracts Board",
       "title": "Interstellar Contracts Board",
       "subtitle": "Browse single-sector trials and multi-sector expeditions, including sector chains, rewards, and KPI audits.",
       "close": "Close Contracts Board",
       "active_badge": "Active",
       "sectors_label": "Sectors",
       "rewards_label": "Base Rewards",
-      "kpis_label": "Core KPI Audits (Bonus on Completion)",
+      "kpis_label": "Core KPI Audits (Bonus When Met)",
       "kpi_reward": "+{{credits}}C / +{{research}}R / +{{practice}}P",
       "accept_btn": "Accept Contract",
       "switch_btn": "Switch Contract",
@@ -837,7 +806,7 @@
       },
       "sector_skywall": {
         "title": "Skywall Air Defense Trial",
-        "desc": "Single-sector contract: hold Twin Canyon against aerial swarms and heavy assaults."
+        "desc": "Single-sector contract: hold Twin Canyon against aerial swarms and heavy assaults with zero power or supply failures."
       },
       "sector_citadel": {
         "title": "Citadel Ridge Reclamation",
@@ -909,7 +878,6 @@
       }
     },
     "foundry": {
-      "button": "Engineering Foundry",
       "title": "Engineering Foundry · Tech Tree",
       "subtitle": "Spend Research Points to permanently unlock advanced structures and unit lines.",
       "close": "Close Foundry",
@@ -935,24 +903,23 @@
         },
         "cryo_tower": {
           "title": "Cryo Suppressor Field",
-          "desc": "Unlocks the Cryo Tower to slow hostile air and ground targets."
+          "desc": "Unlocks the Cryo Pylon to slow hostile air and ground targets."
         },
         "mortar_battery": {
           "title": "Heavy Mortar Pit",
-          "desc": "Unlocks the Mortar Battery for indirect ballistic AoE bombardment."
+          "desc": "Unlocks the Mortar Pit for indirect ballistic AoE bombardment."
         },
         "tactical_radar": {
           "title": "Tactical Radar Network",
-          "desc": "Unlocks the Tactical Radar to expand vision and faction weapon range."
+          "desc": "Unlocks the Tactical Radar to expand vision and faction ground weapon range."
         },
         "heavy_bay": {
           "title": "Vanguard Mech Bay",
-          "desc": "Unlocks the Heavy Bay and armored Vanguard Mech production."
+          "desc": "Unlocks the Heavy Mech Bay and armored Vanguard Mech production."
         }
       }
     },
     "academy": {
-      "button": "Command Academy",
       "title": "Command Academy · Doctrines",
       "subtitle": "Spend Practice Points to unlock advanced doctrines; swap freely with zero sunk cost.",
       "close": "Close Academy",
@@ -963,13 +930,6 @@
       "unequip_btn": "Unequip",
       "unlock_btn": "Unlock Doctrine",
       "unlock_insufficient": "Insufficient Practice"
-    },
-    "directives": {
-      "title": "Active Board Directives",
-      "empty": "No active directives yet — conquer a non-final sector to draft one of three."
-    },
-    "doctrines": {
-      "title": "Permanent Doctrines (Zero-Cost Swap)"
     },
     "doctrine_group": {
       "logistics": "Logistics Corps",
@@ -1049,7 +1009,7 @@
       },
       "bonus_canyon_to_citadel": {
         "title": "Citadel Forward Supply Depot",
-        "desc": "Adjacent Twin Canyon · 02 conquered: pre-deploys a Supply Depot at the citadel plateau plus +80 Material and +1 structure vision."
+        "desc": "Adjacent Twin Canyon · 02 conquered: pre-deploys a Supply Depot on the southwest plateau plus +80 Material and +1 structure vision."
       },
       "bonus_citadel_to_archipelago": {
         "title": "Archipelago Range Calibration",
@@ -1151,10 +1111,7 @@
     "aria_label": "System initialization screen",
     "boot_kicker": "ORBITAL COMMAND // COLD START",
     "boot_title": "INITIALIZING ORBITAL BRIDGE",
-    "battle_kicker": "DROP TELEMETRY // SECTOR INSERTION",
-    "battle_title": "DEPLOYING TO COMBAT SECTOR",
     "badge_boot": "COLD BOOT",
-    "badge_battle": "DROP INSERT",
     "progress_pct": "{{pct}}%",
     "stage": {
       "storage": "Verifying campaign ledger and sector catalog...",
@@ -1162,19 +1119,14 @@
       "war_table_glb": "Loading tactical war-table geometry...",
       "holo_props_glb": "Calibrating holographic projection props...",
       "vrm_avatar": "Awakening commander VRM rig and animations...",
-      "hub_shaders": "Pre-compiling bridge WebGL shader pipeline...",
-      "worker_snapshot": "Spawning simulation worker and initial snapshot...",
-      "battle_layers": "Constructing sector terrain, scatter and structures...",
-      "battle_shaders": "Pre-compiling battle lighting and shadow shaders...",
+      "hub_shaders": "Pre-compiling bridge WebGPU/WebGL2 shader pipeline...",
       "steady_frame": "Stabilizing initial render frame..."
     },
     "chip": {
       "bridge": "BRIDGE",
       "assets": "3D ASSETS",
       "avatar": "AVATAR",
-      "shaders": "SHADERS",
-      "sim": "SIM CORE",
-      "terrain": "TERRAIN"
+      "shaders": "SHADERS"
     }
   }
 }

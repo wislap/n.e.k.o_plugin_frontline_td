@@ -33,6 +33,10 @@ export type KeybindingOverrides = Readonly<Record<string, readonly KeyChord[]>>;
 
 export const DEFAULT_OVERRIDES: KeybindingOverrides = {};
 
+// Hub free-roam / WarTable station interact key (single source of truth;
+// separated from battle KEY_ACTIONS so it does not collide with held camera.rotate_cw).
+export const HUB_INTERACT_CHORD: KeyChord = { code: 'KeyE' };
+
 export function chordsFor(
   action: KeybindingAction,
   overrides: KeybindingOverrides,

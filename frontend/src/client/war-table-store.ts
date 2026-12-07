@@ -159,6 +159,47 @@ const DEFAULT_TACTICAL_PITCH = 0.67;
 const DEFAULT_TACTICAL_RADIUS = 2.74;
 const DEFAULT_AZIMUTH = -0.78;
 
+// Non-reactive 60Hz orbit camera physics buffer (AGENTS.md: high-frequency
+// frame physics stays outside Zustand/React). Mutated in useFrame and reset on
+// mode/selection/lifecycle transitions.
+export interface WarTableOrbitState {
+  azimuth: number;
+  pitch: number;
+  radius: number;
+  targetAzimuth: number | null;
+  azimuthVelocity: number;
+}
+
+export const warTableOrbitState: WarTableOrbitState = {
+  azimuth: DEFAULT_AZIMUTH,
+  pitch: DEFAULT_GALAXY_PITCH,
+  radius: DEFAULT_GALAXY_RADIUS,
+  targetAzimuth: null,
+  azimuthVelocity: 0,
+};
+
+export function setWarTableOrbitPose(
+  azimuth: number,
+  pitch: number,
+  radius: number,
+  targetAzimuth: number | null,
+  azimuthVelocity: number,
+): void {
+  warTableOrbitState.azimuth = azimuth;
+  warTableOrbitState.pitch = pitch;
+  warTableOrbitState.radius = radius;
+  warTableOrbitState.targetAzimuth = targetAzimuth;
+  warTableOrbitState.azimuthVelocity = azimuthVelocity;
+}
+
+function resetWarTableOrbitState(): void {
+  warTableOrbitState.azimuth = DEFAULT_AZIMUTH;
+  warTableOrbitState.pitch = DEFAULT_GALAXY_PITCH;
+  warTableOrbitState.radius = DEFAULT_GALAXY_RADIUS;
+  warTableOrbitState.targetAzimuth = null;
+  warTableOrbitState.azimuthVelocity = 0;
+}
+
 interface WarTableState {
   readonly mode: WarTableMode;
   readonly layer: WarTableLayer;
@@ -168,11 +209,6 @@ interface WarTableState {
   readonly hoveredPoiId: string | null;
   readonly deployHovered: boolean;
   readonly deployPressedAtMs: number;
-  readonly orbitAzimuth: number;
-  readonly orbitPitch: number;
-  readonly orbitRadius: number;
-  readonly targetAzimuth: number | null;
-  readonly azimuthVelocity: number;
   readonly intel: WarTableIntel | null;
   readonly actions: WarTableActionBridge | null;
   enterFocus(selectedScenarioId: ContentId | null): void;
@@ -184,16 +220,9 @@ interface WarTableState {
   setHoveredPoi(poiId: string | null): void;
   setDeployHovered(hovered: boolean): void;
   triggerDeployPress(): void;
-  setOrbitPose(
-    azimuth: number,
-    pitch: number,
-    radius: number,
-    targetAzimuth: number | null,
-    azimuthVelocity: number,
-  ): void;
   setIntel(intel: WarTableIntel | null): void;
   registerActions(actions: WarTableActionBridge | null): void;
-  reset(): void;
+  reset(opts?: { readonly preserveBindings?: boolean }): void;
 }
 
 export const useWarTableStore = create<WarTableState>()((set, get) => ({
@@ -205,47 +234,62 @@ export const useWarTableStore = create<WarTableState>()((set, get) => ({
   hoveredPoiId: null,
   deployHovered: false,
   deployPressedAtMs: 0,
-  orbitAzimuth: DEFAULT_AZIMUTH,
-  orbitPitch: DEFAULT_GALAXY_PITCH,
-  orbitRadius: DEFAULT_GALAXY_RADIUS,
-  targetAzimuth: null,
-  azimuthVelocity: 0,
   intel: null,
   actions: null,
   enterFocus: (selectedScenarioId) => {
     const prev = get();
+    const existingPlanet =
+      prev.selectedPlanetId !== null
+        ? prev.intel?.planets.find((p) => p.scenarioId === prev.selectedPlanetId)
+        : undefined;
     const keepExistingPlanet =
       prev.selectedPlanetId !== null &&
       (prev.intel === null ||
-        prev.intel.planets.some((p) => p.scenarioId === prev.selectedPlanetId));
+        (existingPlanet !== undefined && existingPlanet.status !== 'other_contract'));
+    const nextPlanetId = keepExistingPlanet ? prev.selectedPlanetId : selectedScenarioId;
+    const nextMode: WarTableMode = keepExistingPlanet ? prev.mode : 'galaxy';
+    warTableOrbitState.targetAzimuth = null;
+    warTableOrbitState.azimuthVelocity = 0;
+    if (nextMode !== prev.mode) {
+      warTableOrbitState.pitch = DEFAULT_GALAXY_PITCH;
+      warTableOrbitState.radius = DEFAULT_GALAXY_RADIUS;
+    }
     set({
-      selectedPlanetId: keepExistingPlanet ? prev.selectedPlanetId : selectedScenarioId,
+      mode: nextMode,
+      selectedPlanetId: nextPlanetId,
+      selectedPoiId: keepExistingPlanet ? prev.selectedPoiId : null,
       hoveredPlanetId: null,
       hoveredPoiId: null,
       deployHovered: false,
-      targetAzimuth: null,
-      azimuthVelocity: 0,
     });
   },
   setMode: (mode) => {
     if (get().mode === mode) return;
+    warTableOrbitState.targetAzimuth = null;
+    warTableOrbitState.azimuthVelocity = 0;
+    warTableOrbitState.pitch = mode === 'galaxy' ? DEFAULT_GALAXY_PITCH : DEFAULT_TACTICAL_PITCH;
+    warTableOrbitState.radius = mode === 'galaxy' ? DEFAULT_GALAXY_RADIUS : DEFAULT_TACTICAL_RADIUS;
     set({
       mode,
       hoveredPlanetId: null,
       hoveredPoiId: null,
-      targetAzimuth: null,
-      azimuthVelocity: 0,
-      orbitPitch: mode === 'galaxy' ? DEFAULT_GALAXY_PITCH : DEFAULT_TACTICAL_PITCH,
-      orbitRadius: mode === 'galaxy' ? DEFAULT_GALAXY_RADIUS : DEFAULT_TACTICAL_RADIUS,
+      ...(mode === 'galaxy' ? { selectedPoiId: null } : {}),
     });
   },
   setLayer: (layer) => {
     set({ layer });
   },
   selectPlanet: (scenarioId, aimAzimuth) => {
+    const changed = get().selectedPlanetId !== scenarioId;
+    if (aimAzimuth !== undefined) {
+      warTableOrbitState.targetAzimuth = aimAzimuth;
+      warTableOrbitState.azimuthVelocity = 0;
+    }
+    if (!changed) return;
     set({
       selectedPlanetId: scenarioId,
-      ...(aimAzimuth !== undefined ? { targetAzimuth: aimAzimuth, azimuthVelocity: 0 } : {}),
+      selectedPoiId: null,
+      hoveredPoiId: null,
     });
   },
   setHoveredPlanet: (scenarioId) => {
@@ -254,10 +298,13 @@ export const useWarTableStore = create<WarTableState>()((set, get) => ({
     }
   },
   selectPoi: (poiId, aimAzimuth) => {
-    set({
-      selectedPoiId: poiId,
-      ...(aimAzimuth !== undefined ? { targetAzimuth: aimAzimuth, azimuthVelocity: 0 } : {}),
-    });
+    if (aimAzimuth !== undefined) {
+      warTableOrbitState.targetAzimuth = aimAzimuth;
+      warTableOrbitState.azimuthVelocity = 0;
+    }
+    if (get().selectedPoiId !== poiId) {
+      set({ selectedPoiId: poiId });
+    }
   },
   setHoveredPoi: (poiId) => {
     if (get().hoveredPoiId !== poiId) {
@@ -274,17 +321,19 @@ export const useWarTableStore = create<WarTableState>()((set, get) => ({
       deployPressedAtMs: typeof performance !== 'undefined' ? performance.now() : Date.now(),
     });
   },
-  setOrbitPose: (orbitAzimuth, orbitPitch, orbitRadius, targetAzimuth, azimuthVelocity) => {
-    set({ orbitAzimuth, orbitPitch, orbitRadius, targetAzimuth, azimuthVelocity });
-  },
   setIntel: (intel) => {
     set({ intel });
   },
   registerActions: (actions) => {
     set({ actions });
   },
-  reset: () => {
-    set({
+  reset: (opts) => {
+    resetWarTableOrbitState();
+    currentAnchors = DEFAULT_ANCHORS;
+    for (const listener of anchorListeners) {
+      listener(currentAnchors);
+    }
+    set((prev) => ({
       mode: 'galaxy',
       layer: 'composite',
       selectedPlanetId: null,
@@ -293,13 +342,8 @@ export const useWarTableStore = create<WarTableState>()((set, get) => ({
       hoveredPoiId: null,
       deployHovered: false,
       deployPressedAtMs: 0,
-      orbitAzimuth: DEFAULT_AZIMUTH,
-      orbitPitch: DEFAULT_GALAXY_PITCH,
-      orbitRadius: DEFAULT_GALAXY_RADIUS,
-      targetAzimuth: null,
-      azimuthVelocity: 0,
-      intel: null,
-      actions: null,
-    });
+      intel: opts?.preserveBindings === true ? prev.intel : null,
+      actions: opts?.preserveBindings === true ? prev.actions : null,
+    }));
   },
 }));

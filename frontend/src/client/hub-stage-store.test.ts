@@ -1,20 +1,27 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { contentId } from '../core/index';
-import { useHubStageStore } from './hub-stage-store';
+import {
+  WARDROBE_OVERLAY_ID,
+  closeWardrobeOverlay,
+  openWardrobeOverlay,
+  useHubStageStore,
+} from './hub-stage-store';
+import { useOverlayStore } from './overlay-store';
 
 describe('useHubStageStore', () => {
   beforeEach(() => {
     useHubStageStore.getState().reset();
+    useOverlayStore.getState().reset();
   });
 
-  it('starts on Level-1 title with idle transition and sensei avatar default', () => {
+  it('starts on Level-1 title with idle transition and sister avatar default (3A)', () => {
     const state = useHubStageStore.getState();
     expect(state.screen).toBe('title');
     expect(state.transition).toEqual({ kind: 'idle' });
     expect(state.activeStation).toBeNull();
     expect(state.nearbyStation).toBeNull();
     expect(state.teleportTarget).toBeNull();
-    expect(state.avatarPref).toEqual({ source: 'builtin', builtinId: 'sensei' });
+    expect(state.avatarPref).toEqual({ source: 'builtin', builtinId: 'sister' });
     expect(state.avatarStatus).toBe('idle');
     expect(state.avatarVersion).toBe(0);
   });
@@ -58,12 +65,13 @@ describe('useHubStageStore', () => {
     store.setNearbyStation('war-table');
     store.requestTeleport('foundry');
 
-    store.beginDeployDive(scenarioId);
+    store.beginDeployDive(scenarioId, false, 7);
     let state = useHubStageStore.getState();
     expect(state.transition.kind).toBe('deploy-dive');
     if (state.transition.kind === 'deploy-dive') {
       expect(state.transition.scenarioId).toBe(scenarioId);
       expect(state.transition.durationMs).toBeGreaterThan(0);
+      expect(state.transition.matchKey).toBe(7);
     }
     expect(state.activeStation).toBeNull();
     expect(state.teleportTarget).toBeNull();
@@ -129,8 +137,23 @@ describe('useHubStageStore', () => {
 
     store.reset();
     state = useHubStageStore.getState();
-    expect(state.avatarPref).toEqual({ source: 'builtin', builtinId: 'sensei' });
+    expect(state.avatarPref).toEqual({ source: 'builtin', builtinId: 'sister' });
     expect(state.avatarStatus).toBe('idle');
     expect(state.avatarVersion).toBe(0);
+  });
+
+  it('opens and closes hub-wardrobe cleanly through useOverlayStore HubOverlayId API', () => {
+    openWardrobeOverlay();
+    expect(useOverlayStore.getState().topOverlay()?.id).toBe(WARDROBE_OVERLAY_ID);
+    expect(useOverlayStore.getState().hasInputBlocker()).toBe(true);
+
+    // Also closes when buried beneath standalone settings without mutating stack directly.
+    useOverlayStore.getState().openSettings('general', { standalone: true });
+    expect(useOverlayStore.getState().stack.map((e) => e.id)).toEqual([
+      WARDROBE_OVERLAY_ID,
+      'settings',
+    ]);
+    closeWardrobeOverlay();
+    expect(useOverlayStore.getState().stack.map((e) => e.id)).toEqual(['settings']);
   });
 });

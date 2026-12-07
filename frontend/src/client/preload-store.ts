@@ -1,9 +1,9 @@
-// Weighted two-phase preload coordinator (Cold Boot & Battle Deploy):
-// tracks deterministic stage progress across storage, Hub 3D scene/GLB/VRM,
-// battle worker/layers, WebGL shader prewarm, and steady-frame stabilization.
+// Weighted Cold Boot preload coordinator: tracks deterministic stage progress
+// across storage, Hub 3D scene/GLB/VRM, shader prewarm, and steady-frame
+// stabilization.
 import { create } from 'zustand';
 
-export type PreloadMode = 'boot' | 'battle';
+type PreloadMode = 'boot';
 type PreloadPhase = 'idle' | 'loading' | 'exiting';
 export type PreloadTaskStatus = 'pending' | 'active' | 'done' | 'degraded';
 
@@ -16,9 +16,7 @@ type BootTaskId =
   | 'hub_shaders'
   | 'steady_frame';
 
-type BattleTaskId = 'worker_snapshot' | 'battle_layers' | 'battle_shaders' | 'steady_frame';
-
-export type PreloadTaskId = BootTaskId | BattleTaskId;
+export type PreloadTaskId = BootTaskId;
 
 type LoadingStageKey =
   | 'loading.stage.storage'
@@ -27,9 +25,6 @@ type LoadingStageKey =
   | 'loading.stage.holo_props_glb'
   | 'loading.stage.vrm_avatar'
   | 'loading.stage.hub_shaders'
-  | 'loading.stage.worker_snapshot'
-  | 'loading.stage.battle_layers'
-  | 'loading.stage.battle_shaders'
   | 'loading.stage.steady_frame';
 
 export interface PreloadTaskEntry {
@@ -56,25 +51,11 @@ const BOOT_TASK_SPECS: readonly TaskSpec[] = [
   { id: 'steady_frame', weight: 8, stageKey: 'loading.stage.steady_frame' },
 ];
 
-const BATTLE_TASK_SPECS: readonly TaskSpec[] = [
-  { id: 'worker_snapshot', weight: 25, stageKey: 'loading.stage.worker_snapshot' },
-  { id: 'battle_layers', weight: 30, stageKey: 'loading.stage.battle_layers' },
-  { id: 'battle_shaders', weight: 30, stageKey: 'loading.stage.battle_shaders' },
-  { id: 'steady_frame', weight: 15, stageKey: 'loading.stage.steady_frame' },
-];
-
 const BOOT_ASSET_IDS: readonly BootTaskId[] = [
   'storage',
   'bridge_scene',
   'war_table_glb',
   'holo_props_glb',
-  'vrm_avatar',
-];
-
-const BATTLE_ASSET_IDS: readonly BattleTaskId[] = [
-  'worker_snapshot',
-  'battle_layers',
-  'battle_shaders',
 ];
 
 function nowMs(): number {
@@ -173,16 +154,6 @@ export function areBootAssetsReady(tasks: Readonly<Record<string, PreloadTaskEnt
   return true;
 }
 
-export function areBattleAssetsReady(tasks: Readonly<Record<string, PreloadTaskEntry>>): boolean {
-  for (const id of BATTLE_ASSET_IDS) {
-    const entry = tasks[id];
-    if (entry === undefined || !isFinishedStatus(entry.status)) {
-      return false;
-    }
-  }
-  return true;
-}
-
 export interface PreloadState {
   readonly mode: PreloadMode | null;
   readonly phase: PreloadPhase;
@@ -196,8 +167,6 @@ export interface PreloadState {
   readonly progress: number;
   readonly forcedReason: string | null;
   beginBoot(fast?: boolean): number;
-  beginBattle(fast?: boolean, deferOverlay?: boolean): number;
-  revealOverlay(sessionId?: number): void;
   setFast(fast: boolean): void;
   setTaskProgress(taskId: PreloadTaskId, progress: number, sessionId?: number): void;
   completeTask(taskId: PreloadTaskId, degraded?: boolean, sessionId?: number): void;
@@ -238,33 +207,6 @@ export const usePreloadStore = create<PreloadState>()((set, get) => ({
       forcedReason: null,
     });
     return nextSession;
-  },
-
-  beginBattle: (fast, deferOverlay = false) => {
-    const state = get();
-    const nextSession = state.sessionId + 1;
-    const { order, tasks } = buildTaskMap(BATTLE_TASK_SPECS);
-    set({
-      mode: 'battle',
-      phase: 'loading',
-      overlayVisible: !deferOverlay,
-      sessionId: nextSession,
-      fast: fast ?? state.fast,
-      startedAtMs: nowMs(),
-      order,
-      tasks,
-      activeStageKey: pickActiveStageKey(order, tasks),
-      progress: 0,
-      forcedReason: null,
-    });
-    return nextSession;
-  },
-
-  revealOverlay: (sessionId) => {
-    const state = get();
-    if (state.phase !== 'loading' || state.overlayVisible) return;
-    if (sessionId !== undefined && state.sessionId !== sessionId) return;
-    set({ overlayVisible: true });
   },
 
   setFast: (fast) => {
@@ -313,6 +255,16 @@ export const usePreloadStore = create<PreloadState>()((set, get) => ({
         status: degraded ? 'degraded' : 'done',
       },
     };
+    const hasActive = state.order.some((id) => nextTasks[id]?.status === 'active');
+    if (!hasActive) {
+      for (const id of state.order) {
+        const entry = nextTasks[id];
+        if (entry !== undefined && entry.status === 'pending') {
+          nextTasks[id] = { ...entry, status: 'active' };
+          break;
+        }
+      }
+    }
     const allDone = areAllFinished(state.order, nextTasks);
     set({
       tasks: nextTasks,
@@ -361,6 +313,9 @@ export const usePreloadStore = create<PreloadState>()((set, get) => ({
       phase: 'idle',
       mode: null,
       overlayVisible: false,
+      order: [],
+      tasks: {},
+      activeStageKey: 'loading.stage.storage',
       progress: 0,
       forcedReason: null,
     });

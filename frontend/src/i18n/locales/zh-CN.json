@@ -1,7 +1,6 @@
 {
   "app": {
-    "title": "星际开荒塔防",
-    "status": "原型开发中"
+    "title": "星际开荒塔防"
   },
   "title": {
     "aria_label": "主标题界面",
@@ -39,7 +38,7 @@
     "draw_calls": "Draw calls",
     "triangles": "三角形数",
     "render_cost": "渲染开销",
-    "fx_n8ao": "N8AO",
+    "fx_n8ao": "GTAO",
     "fx_bloom": "Bloom",
     "fx_smaa": "SMAA",
     "fx_shadows": "阴影",
@@ -62,8 +61,6 @@
     "textures": "纹理"
   },
   "hud": {
-    "paused": "已暂停",
-    "speed": "速度 ×{{n}}",
     "clock_tick": "T{{tick}}",
     "mode_switcher": "交互模式",
     "logistics_layer": "物流层",
@@ -76,7 +73,6 @@
     "camera": {
       "spectate": "观战视角",
       "tactical": "战术视角",
-      "toggle_hint": "切换视角 (Tab)",
       "locked": "视角锁定：开",
       "unlocked": "视角锁定：关",
       "compass_n": "N",
@@ -103,8 +99,6 @@
     "demolish_confirm_btn": "确认拆除",
     "demolish_cancel_btn": "取消",
     "selected": "已选中 {{count}} 个",
-    "hints": "F1-F3 模式 | Tab 视角 | WASD 平移 | Q/E 旋转 | N 归北 | Space 暂停 | K 快捷键",
-    "help_button_hint": "快捷键说明 (K)",
     "threat": "敌军集结中 · 约 {{count}} 单位 · {{time}} 后进攻",
     "queued_paused": "已加入暂停规划（恢复后生效）",
     "pause_undone": "已撤销上一步暂停规划",
@@ -123,12 +117,10 @@
     },
     "crash_title": "界面渲染异常",
     "crash_hint": "战术界面遇到未捕获错误，您可以尝试重新开始本局。",
-    "webgl_lost": "WebGL 渲染上下文已丢失，对局已自动暂停。",
+    "webgl_lost": "图形渲染设备（WebGPU/WebGL2）上下文已丢失，对局已自动暂停。",
     "webgl_rebuild": "重建画面"
   },
   "help": {
-    "title": "快捷键说明",
-    "close": "关闭",
     "group": {
       "global": "全局",
       "command": "指挥模式 ({{key}})",
@@ -222,7 +214,7 @@
       "preset_medium": "均衡",
       "preset_high": "高画质",
       "preset_custom": "自定义",
-      "n8ao_label": "环境光遮蔽 · N8AO",
+      "n8ao_label": "环境光遮蔽 · GTAO",
       "bloom_label": "泛光 · Bloom",
       "smaa_label": "抗锯齿 · SMAA",
       "shadows_label": "实时阴影",
@@ -291,7 +283,6 @@
     "footprint": "{{w}}×{{h}}",
     "time_sec": "{{s}}秒",
     "demolish_btn": "拆除",
-    "demolish_button": "拆除",
     "demolish_hint": "拆除 / 取消 ({{keys}})：无选中时进入拆除工具，选中运转中建筑需二次确认",
     "rebuild_all": "重建受损 ({{count}})",
     "scroll_left": "向左滚动建造栏",
@@ -316,8 +307,6 @@
   },
   "inspector": {
     "unpin": "取消固定 (Esc)",
-    "activate_btn": "G 开工",
-    "demolish_btn": "C 拆除",
     "activate_action": "开工",
     "deactivate_action": "暂停",
     "demolish_action": "拆除",
@@ -345,7 +334,6 @@
     "energy": "能量 {{pct}}%",
     "salvage": "回收残骸",
     "road_segment": "道路施工段",
-    "capture_progress": "占领进度 {{pct}}%",
     "node_summary": "节点 连接 {{connect}} · 服务 {{service}} · 车辆 {{vehicles}}",
     "warehouse_tag": "仓库",
     "bottleneck_at": "瓶颈 ({{x}}, {{y}})",
@@ -550,7 +538,6 @@
   },
   "stock": {
     "per_sec": "/秒",
-    "rate": "{{value}}/秒",
     "column_aria": "{{cargo}}：{{amount}}",
     "column_tooltip": "{{cargo}}：{{amount}}（产出 +{{prod}}{{perSec}}，消耗 -{{cons}}{{perSec}}）",
     "priority_prefix": "优先",
@@ -559,11 +546,9 @@
   "panel": {
     "selected": "已选中 {{count}} 个",
     "multi_hint": "建造模式下：{{activate}} 开工蓝图 | {{demolish}} 拆除/取消",
-    "loading": "正在读取…",
-    "hp": "HP {{hp}}/{{max}}",
     "weapon_ready": "武器就绪",
     "weapon_reloading": "武器冷却 {{seconds}} 秒",
-    "ammo": "弹药 {{count}}",
+    "ammo": "弹药/能量 {{count}}",
     "production": "生产",
     "next_unit": "下一台 {{name}}",
     "export": "外运",
@@ -624,18 +609,16 @@
     "kpi_ratio": "{{actual}} / {{threshold}}"
   },
   "hub": {
-    "kicker": "前线指挥中心",
     "back_to_title": "标题",
     "back_to_title_aria": "返回主标题界面",
-    "interact_prompt": "[E] 交互 · {{station}}",
     "interact": {
       "key_glyph": "E",
       "code_war_table": "INTERACT // 01",
-      "action_war_table": "接入战略沙盘",
+      "action_war_table": "接入战术沙盘",
       "code_contracts": "INTERACT // 02",
       "action_contracts": "查看合同委托",
       "code_foundry": "INTERACT // 03",
-      "action_foundry": "进入工程研究所",
+      "action_foundry": "进入工程研发所",
       "code_academy": "INTERACT // 04",
       "action_academy": "进入指挥学院",
       "code_wardrobe": "INTERACT // 05",
@@ -650,7 +633,6 @@
       "wardrobe": "换装台"
     },
     "wardrobe": {
-      "button": "形象换装",
       "title": "指挥官换装间 · VRM 形象",
       "subtitle": "在内置指挥官形象之间切换，或导入本地 .vrm 模型文件。",
       "close": "关闭换装间",
@@ -668,7 +650,6 @@
       "custom_active": "已加载：{{name}}",
       "error_invalid_ext": "请选择有效的 .vrm 格式模型文件。",
       "error_upload": "加载自定义 .vrm 模型失败。",
-      "status_label": "渲染状态",
       "status": {
         "idle": "待机",
         "loading": "加载中…",
@@ -680,42 +661,26 @@
     "research_points": "科研 {{count}}",
     "practice_points": "实践 {{count}}",
     "deploy_btn": "部署出击",
-    "deploy_code": "DEPLOY",
     "save_code": "SLOT",
     "difficulty": {
       "standard": "标准",
       "elevated": "高危"
     },
-    "sectors": {
-      "aria_label": "工程与扇区列表",
-      "heading": "战区扇区"
-    },
     "briefing": {
-      "aria_label": "出击简报与配置",
-      "heading": "战术沙盘简报",
-      "code": "TACTICAL BRIEF",
-      "doctrines_label": "现役教条",
-      "directives_label": "临时指令"
+      "doctrines_label": "现役学说"
     },
     "wartable": {
-      "mode_aria": "作战台模式切换",
+      "mode_aria": "战术沙盘模式切换",
       "mode_galaxy": "任务 · 星系",
       "mode_tactical": "地图 · 沙盘",
-      "mode_galaxy_code": "01 TASK",
-      "mode_tactical_code": "02 MAP",
       "layers_label": "全息图层",
       "layer_composite": "综合态势",
       "layer_elevation": "高程咽喉",
       "layer_threat": "威胁航道",
       "layer_resources": "资源据点",
-      "planet_jump_heading": "星系星球导览",
-      "planet_jump_code": "ORRERY NAV",
       "poi_jump_heading": "战区点位跳转",
       "poi_jump_code": "POI INDEX",
-      "enter_planet_map": "查看沙盘",
-      "switch_contract_btn": "转签工程",
       "open_contracts_btn": "浏览全部合同",
-      "contract_kpis": "工程 KPI 考核",
       "no_kpis": "当前工程无额外 KPI",
       "planet_available": "可出击",
       "planet_other_contract": "所属其他合同",
@@ -724,7 +689,6 @@
       "air_alert": "含空军单位",
       "ground_only": "纯地面编队",
       "hud_threat_title": "敌情威胁与地貌分析",
-      "hud_kpi_title": "KPI 考核与空投配给",
       "topo_grid": "战场 {{w}}×{{h}}",
       "topo_elev": "最高 {{lvl}} 阶高地",
       "topo_water": "水域占比 {{pct}}%",
@@ -753,12 +717,7 @@
       "hud_logistics_title": "空投配给与工程考核",
       "left_wing_heading": "战略与整备",
       "left_wing_code": "LOADOUT",
-      "contract_section": "当前工程",
-      "border_bonuses_label": "边界支援",
-      "group_active_sectors": "当前工程扇区",
       "group_other_sectors": "其他合同扇区",
-      "filter_all": "全部",
-      "filter_active": "当前工程",
       "poi_group_ally": "友军枢纽",
       "poi_group_hostile": "敌军威胁",
       "poi_group_ruin": "中立遗迹",
@@ -772,14 +731,25 @@
       "slot_change_action": "更换",
       "slot_close_action": "收起",
       "slot_options_count": "{{count}} 项可选",
-      "active_buffs_heading": "战场增益"
+      "active_buffs_heading": "战场增益",
+      "hud_kicker_astrometric": "星图遥测",
+      "hud_kicker_sector": "扇区 // {{code}}",
+      "hud_kicker_threat_matrix": "威胁矩阵",
+      "hud_kicker_threat_topology": "敌情与地貌 // Z2",
+      "hud_kicker_contract_kpi": "合同 // KPI 考核",
+      "hud_kicker_logistics_kpi": "后勤与考核 // Z2",
+      "hud_threat_biome": "威胁等级：{{difficulty}} · 地貌：{{biome}}",
+      "difficulty_standard": "标准",
+      "difficulty_elevated": "高危",
+      "biome_outpost": "前哨高地",
+      "biome_canyon": "双峡谷",
+      "biome_citadel": "要塞群",
+      "biome_archipelago": "破碎群岛"
     },
     "sector": {
       "conquered": "已攻克",
       "locked": "未解锁 · 需攻克相邻扇区",
       "record": "出击 {{attempts}} 次 · 胜利 {{wins}} 次 · 最快 {{best}}",
-      "no_best_time": "暂无",
-      "none_selected": "请选择左侧战区扇区以查看简报。",
       "proto_01": {
         "title": "前哨高地 · 01",
         "desc": "双坡高地与三路谷口交汇的前沿试炼区，适合稳固补给线后推进。"
@@ -790,7 +760,7 @@
       },
       "citadel_03": {
         "title": "堡垒高脊 · 03",
-        "desc": "中央三阶高地要塞与深水护城壕交错，外围散布两处可夺回的中立遗迹，空中虫群可直越水障包抄。"
+        "desc": "中央二级高地要塞与深水护城壕交错，外围散布两处可夺回的中立遗迹，空中虫群可直越水障包抄。"
       },
       "archipelago_04": {
         "title": "碎屿群岛 · 04",
@@ -798,7 +768,6 @@
       }
     },
     "contracts": {
-      "button": "合同大厅",
       "title": "星际拓荒 · 合同委派板",
       "subtitle": "浏览单星区速攻试炼与跨星区长期工程，查看各扇区链路、奖励与核心 KPI 考核。",
       "close": "关闭合同大厅",
@@ -809,7 +778,7 @@
       "kpi_reward": "+{{credits}} 信用 / +{{research}} 科研 / +{{practice}} 实践",
       "accept_btn": "接取该合同",
       "switch_btn": "转签此合同",
-      "confirm_switch": "当前工程尚未竣工，转签合同将清空本轮临时指令进度（永久教条、科研与实践解锁保留）。",
+      "confirm_switch": "当前工程尚未竣工，转签合同将清空本轮临时指令进度（永久学说、科研与实践解锁保留）。",
       "confirm_switch_btn": "确认转签"
     },
     "project": {
@@ -818,7 +787,7 @@
       "completed": "工程已竣工",
       "abandon": "中止当前工程",
       "new_project": "开启新工程",
-      "abandon_confirm": "确定中止当前战役工程并清空临时指令进度吗？永久教条与战绩将保留。",
+      "abandon_confirm": "确定中止当前战役工程并清空临时指令进度吗？永久学说与战绩将保留。",
       "abandon_confirm_btn": "确认中止",
       "empty_title": "暂无进行中的工程",
       "empty": "请选择单星区或跨星区拓荒合同并启动部署。",
@@ -852,7 +821,7 @@
       "red_ridge": {
         "zero_blackout": {
           "title": "电网韧性考核",
-          "desc": "全战局累计断电停火实体时刻不超过 {{threshold}}。"
+          "desc": "全战局累计断电离线不超过 {{threshold}} 实体 Tick。"
         },
         "supply_integrity": {
           "title": "补给线畅通考核",
@@ -876,7 +845,7 @@
       "skywall": {
         "grid_stability": {
           "title": "高稳供电指标",
-          "desc": "断电停火累计不超过 {{threshold}} 实体 Tick。"
+          "desc": "断电离线累计不超过 {{threshold}} 实体 Tick。"
         },
         "convoy_guard": {
           "title": "护航守备指标",
@@ -890,7 +859,7 @@
         },
         "power_hold": {
           "title": "前哨持续供电",
-          "desc": "断电停火累计不超过 {{threshold}} 实体 Tick。"
+          "desc": "断电离线累计不超过 {{threshold}} 实体 Tick。"
         }
       },
       "star_belt": {
@@ -900,7 +869,7 @@
         },
         "grid_lock": {
           "title": "主网稳态考核",
-          "desc": "断电停火累计不超过 {{threshold}} 实体 Tick。"
+          "desc": "断电离线累计不超过 {{threshold}} 实体 Tick。"
         },
         "supply_shield": {
           "title": "堤桥防断链",
@@ -909,7 +878,6 @@
       }
     },
     "foundry": {
-      "button": "工程研发所",
       "title": "工程研发所 · 技术树",
       "subtitle": "消耗科研点永久解锁高阶建筑蓝图与战术单位线。",
       "close": "关闭研发所",
@@ -927,11 +895,11 @@
       "node": {
         "aa_battery": {
           "title": "防空导弹阵地",
-          "desc": "解锁防空阵地，高效截击蜂群无人机单位。"
+          "desc": "解锁防空阵地，发射必中追踪导弹远距拦截敌方空中威胁。"
         },
         "drone_hangar": {
           "title": "截击无人机机库",
-          "desc": "解锁无人机机库与空中截击无人机产线。"
+          "desc": "解锁无人机库与空中截击无人机产线。"
         },
         "cryo_tower": {
           "title": "低温抑制阵地",
@@ -939,20 +907,19 @@
         },
         "mortar_battery": {
           "title": "曲射迫击炮群",
-          "desc": "解锁迫击炮阵地，以抛射破片弹幕压制集群地面敌军。"
+          "desc": "解锁重迫击炮，以抛射破片弹幕压制集群地面敌军。"
         },
         "tactical_radar": {
           "title": "全频战术雷达网",
-          "desc": "解锁战术雷达站，扩张视野并强化阵营射程。"
+          "desc": "解锁战术雷达站，扩张视野并强化全阵营地面射程。"
         },
         "heavy_bay": {
           "title": "重型机甲整备坞",
-          "desc": "解锁重装整备坞与高护甲先锋机甲产线。"
+          "desc": "解锁重装机甲厂与高护甲先锋机甲产线。"
         }
       }
     },
     "academy": {
-      "button": "指挥学院",
       "title": "指挥学院 · 战术学说库",
       "subtitle": "消耗实践点解锁高阶学说；已解锁学说可按组别零沉没成本自由切换。",
       "close": "关闭指挥学院",
@@ -963,13 +930,6 @@
       "unequip_btn": "卸下学说",
       "unlock_btn": "研究解锁",
       "unlock_insufficient": "实践点不足"
-    },
-    "directives": {
-      "title": "现役董事会指令",
-      "empty": "暂无生效指令——攻克非终局扇区后可从三项指令中选择一项。"
-    },
-    "doctrines": {
-      "title": "永久教条配置（零沉没成本切换）"
     },
     "doctrine_group": {
       "logistics": "后勤体系",
@@ -1124,7 +1084,7 @@
         },
         "sector_failed": {
           "subject": "扇区战报：{{scenario}} 防线失守",
-          "body": "{{scenario}} 本轮推进未能守住指挥中枢。可随时调整教条配置后再次发起部署。",
+          "body": "{{scenario}} 本轮推进未能守住指挥中枢。可随时调整学说配置后再次发起部署。",
           "sender": "前线督察科"
         },
         "sector_draw": {
@@ -1151,10 +1111,7 @@
     "aria_label": "系统初始化界面",
     "boot_kicker": "高空轨道指挥部 // 冷启校准",
     "boot_title": "正在初始化轨道舰桥",
-    "battle_kicker": "空降遥测 // 战区部署插入",
-    "battle_title": "正在部署至作战扇区",
     "badge_boot": "冷启校准",
-    "badge_battle": "战区空投",
     "progress_pct": "{{pct}}%",
     "stage": {
       "storage": "正在校验拓荒档案与星区目录...",
@@ -1162,19 +1119,14 @@
       "war_table_glb": "正在载入全息战术沙盘模型...",
       "holo_props_glb": "正在校准战术全息投影组件...",
       "vrm_avatar": "正在唤醒指挥官模型与骨骼动作...",
-      "hub_shaders": "正在预编译舰桥 WebGL 着色器...",
-      "worker_snapshot": "正在启动模拟线程并生成战区初始快照...",
-      "battle_layers": "正在构建战区地形、植被与建筑网格...",
-      "battle_shaders": "正在预编译战场光影与阴影着色器...",
+      "hub_shaders": "正在预编译舰桥 WebGPU/WebGL2 着色器管线…",
       "steady_frame": "正在稳定首帧渲染管线..."
     },
     "chip": {
       "bridge": "舰桥管线",
       "assets": "三维资产",
       "avatar": "指挥官",
-      "shaders": "着色器",
-      "sim": "模拟核心",
-      "terrain": "战区网格"
+      "shaders": "着色器"
     }
   }
 }

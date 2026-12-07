@@ -28,6 +28,7 @@ export type Intent =
   | { kind: 'mode.select'; mode: PrimaryMode }
   | { kind: 'tool.exit' }
   | { kind: 'escape' }
+  | { kind: 'hub.interact' }
   | { kind: 'ui.toggle_keymap_help' }
   | { kind: 'ui.open_pause_menu' }
   | { kind: 'ui.open_settings'; tab?: SettingsTabId }

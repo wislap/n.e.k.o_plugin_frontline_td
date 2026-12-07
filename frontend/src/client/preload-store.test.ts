@@ -1,12 +1,12 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { areBattleAssetsReady, areBootAssetsReady, usePreloadStore } from './preload-store';
+import { areBootAssetsReady, usePreloadStore } from './preload-store';
 
 describe('usePreloadStore', () => {
   beforeEach(() => {
     usePreloadStore.getState().reset();
   });
 
-  it('tracks weighted monotonic progress during cold boot and enters exiting when all tasks finish', () => {
+  it('tracks weighted monotonic progress during cold boot, advances active task, and enters exiting when all finish', () => {
     const sid = usePreloadStore.getState().beginBoot(false);
     expect(sid).toBe(1);
     let state = usePreloadStore.getState();
@@ -26,13 +26,19 @@ describe('usePreloadStore', () => {
     usePreloadStore.getState().completeTask('storage', false, sid);
     usePreloadStore.getState().completeTask('bridge_scene', false, sid);
     usePreloadStore.getState().completeTask('war_table_glb', false, sid);
-    usePreloadStore.getState().completeTask('holo_props_glb', false, sid);
     expect(areBootAssetsReady(usePreloadStore.getState().tasks)).toBe(false);
+    expect(usePreloadStore.getState().tasks['holo_props_glb']?.status).toBe('active');
+
+    usePreloadStore.getState().completeTask('holo_props_glb', false, sid);
+    state = usePreloadStore.getState();
+    expect(areBootAssetsReady(state.tasks)).toBe(true);
+    expect(state.progress).toBeCloseTo(0.6, 5);
+    expect(state.tasks['vrm_avatar']?.status).toBe('active');
 
     usePreloadStore.getState().completeTask('vrm_avatar', true, sid);
     state = usePreloadStore.getState();
-    expect(areBootAssetsReady(state.tasks)).toBe(true);
     expect(state.tasks['vrm_avatar']?.status).toBe('degraded');
+    expect(state.tasks['hub_shaders']?.status).toBe('active');
     expect(state.progress).toBeCloseTo(0.8, 5);
     expect(state.activeStageKey).toBe('loading.stage.hub_shaders');
 
@@ -53,34 +59,33 @@ describe('usePreloadStore', () => {
     expect(usePreloadStore.getState().mode).toBeNull();
   });
 
-  it('tracks battle deployment tasks, ignores stale sessions, and supports forceComplete failsafe', () => {
-    const bootSid = usePreloadStore.getState().beginBoot(false);
-    const battleSid = usePreloadStore.getState().beginBattle(true);
-    expect(battleSid).toBeGreaterThan(bootSid);
+  it('ignores stale boot sessions and supports forceComplete failsafe', () => {
+    const firstSid = usePreloadStore.getState().beginBoot(false);
+    const secondSid = usePreloadStore.getState().beginBoot(true);
+    expect(secondSid).toBeGreaterThan(firstSid);
 
-    // Stale boot session updates must be ignored.
-    usePreloadStore.getState().completeTask('storage', false, bootSid);
-    usePreloadStore.getState().completeTask('worker_snapshot', false, bootSid);
+    // Stale first boot session updates must be ignored.
+    usePreloadStore.getState().completeTask('storage', false, firstSid);
     expect(usePreloadStore.getState().progress).toBe(0);
 
-    usePreloadStore.getState().completeTask('worker_snapshot', false, battleSid);
-    usePreloadStore.getState().setTaskProgress('battle_layers', 0.5, battleSid);
+    usePreloadStore.getState().completeTask('storage', false, secondSid);
+    usePreloadStore.getState().setTaskProgress('bridge_scene', 0.5, secondSid);
     let state = usePreloadStore.getState();
     expect(state.fast).toBe(true);
-    expect(state.progress).toBeCloseTo(0.4, 5);
-    expect(areBattleAssetsReady(state.tasks)).toBe(false);
+    expect(state.progress).toBeCloseTo(0.2, 5);
+    expect(areBootAssetsReady(state.tasks)).toBe(false);
 
-    usePreloadStore.getState().forceComplete('timeout', battleSid);
+    usePreloadStore.getState().forceComplete('timeout', secondSid);
     state = usePreloadStore.getState();
     expect(state.phase).toBe('exiting');
     expect(state.progress).toBe(1);
     expect(state.forcedReason).toBe('timeout');
-    expect(state.tasks['battle_layers']?.status).toBe('degraded');
-    expect(state.tasks['battle_shaders']?.status).toBe('degraded');
-    expect(state.tasks['worker_snapshot']?.status).toBe('done');
+    expect(state.tasks['storage']?.status).toBe('done');
+    expect(state.tasks['bridge_scene']?.status).toBe('degraded');
+    expect(state.tasks['hub_shaders']?.status).toBe('degraded');
   });
 
-  it('dismisses cleanly without entering exiting delay', () => {
+  it('dismisses cleanly without entering exiting delay and clears task records', () => {
     usePreloadStore.getState().beginBoot(false);
     usePreloadStore.getState().dismiss();
     const state = usePreloadStore.getState();
@@ -88,16 +93,7 @@ describe('usePreloadStore', () => {
     expect(state.mode).toBeNull();
     expect(state.overlayVisible).toBe(false);
     expect(state.progress).toBe(0);
-  });
-
-  it('defers overlay visibility during battle preload until explicitly revealed', () => {
-    const sid = usePreloadStore.getState().beginBattle(false, true);
-    expect(usePreloadStore.getState().overlayVisible).toBe(false);
-
-    usePreloadStore.getState().revealOverlay(sid);
-    expect(usePreloadStore.getState().overlayVisible).toBe(true);
-
-    usePreloadStore.getState().dismiss();
-    expect(usePreloadStore.getState().overlayVisible).toBe(false);
+    expect(state.order).toEqual([]);
+    expect(state.tasks).toEqual({});
   });
 });

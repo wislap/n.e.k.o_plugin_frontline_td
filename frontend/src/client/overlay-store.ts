@@ -4,14 +4,25 @@
 import { create } from 'zustand';
 import type { SettingsTabId } from '../input/intents';
 
-type SystemOverlayId = 'pause' | 'settings' | 'end-screen';
+const CONTEXT_LOST_OVERLAY_ID = 'context-lost' as const;
+
+type SystemOverlayId = 'pause' | 'settings' | 'end-screen' | typeof CONTEXT_LOST_OVERLAY_ID;
 export type HubOverlayId =
   | 'hub-save-manager'
   | 'hub-mail'
   | 'hub-directive-offer'
   | 'hub-foundry'
   | 'hub-academy'
-  | 'hub-contracts';
+  | 'hub-contracts'
+  | 'hub-wardrobe';
+
+const DISMISSIBLE_HUB_OVERLAY_IDS: readonly HubOverlayId[] = [
+  'hub-mail',
+  'hub-foundry',
+  'hub-academy',
+  'hub-contracts',
+  'hub-wardrobe',
+];
 
 const OVERLAY_BASE_Z_INDEX = 1000;
 const OVERLAY_Z_STEP = 10;
@@ -43,14 +54,19 @@ export interface OverlayState {
   openSettings(tab?: SettingsTabId, options?: { standalone?: boolean }): void;
   openEndScreen(): void;
   closeEndScreen(): void;
+  openContextLost(): void;
+  closeContextLost(): void;
   openHubOverlay(id: HubOverlayId, opts?: { readonly dismissible?: boolean }): void;
   closeHubOverlay(id: HubOverlayId): void;
+  closeHubOverlays(opts?: { readonly includeSaveManager?: boolean }): void;
+  closeOverlay(id: OverlayEntry['id']): void;
   setSettingsTab(tab: SettingsTabId): void;
   pushOverlay(entry: OverlayEntry): void;
   popDismissible(): boolean;
   closeAll(force?: boolean): void;
   setWillResumeOnClose(willResume: boolean): void;
   registerEscapeInterceptor(fn: EscapeInterceptor): () => void;
+  hasEscapeInterceptors(): boolean;
   consumeEscape(): boolean;
   topOverlay(): OverlayEntry | null;
   hasInputBlocker(): boolean;
@@ -69,6 +85,13 @@ const END_SCREEN_ENTRY: OverlayEntry = {
   id: 'end-screen',
   blocksInput: true,
   pausesSim: false,
+  dismissible: false,
+};
+
+const CONTEXT_LOST_ENTRY: OverlayEntry = {
+  id: CONTEXT_LOST_OVERLAY_ID,
+  blocksInput: true,
+  pausesSim: true,
   dismissible: false,
 };
 
@@ -134,6 +157,15 @@ export const useOverlayStore = create<OverlayState>()((set, get) => {
         return next.length === s.stack.length ? s : { stack: next };
       });
     },
+    openContextLost: () => {
+      set((s) => ({ stack: upsertTop(s.stack, CONTEXT_LOST_ENTRY) }));
+    },
+    closeContextLost: () => {
+      set((s) => {
+        const next = s.stack.filter((e) => e.id !== CONTEXT_LOST_OVERLAY_ID);
+        return next.length === s.stack.length ? s : { stack: next };
+      });
+    },
     openHubOverlay: (id, opts) => {
       set((s) => ({
         stack: upsertTop(s.stack, {
@@ -145,6 +177,22 @@ export const useOverlayStore = create<OverlayState>()((set, get) => {
       }));
     },
     closeHubOverlay: (id) => {
+      set((s) => {
+        const next = s.stack.filter((e) => e.id !== id);
+        return next.length === s.stack.length ? s : { stack: next };
+      });
+    },
+    closeHubOverlays: (opts) => {
+      const ids = new Set<OverlayEntry['id']>(DISMISSIBLE_HUB_OVERLAY_IDS);
+      if (opts?.includeSaveManager === true) {
+        ids.add('hub-save-manager');
+      }
+      set((s) => {
+        const next = s.stack.filter((e) => !ids.has(e.id));
+        return next.length === s.stack.length ? s : { stack: next };
+      });
+    },
+    closeOverlay: (id) => {
       set((s) => {
         const next = s.stack.filter((e) => e.id !== id);
         return next.length === s.stack.length ? s : { stack: next };
@@ -188,7 +236,14 @@ export const useOverlayStore = create<OverlayState>()((set, get) => {
         interceptors.delete(fn);
       };
     },
+    hasEscapeInterceptors: () => interceptors.size > 0,
     consumeEscape: () => {
+      const top = get().topOverlay();
+      if (top !== null && top.id === CONTEXT_LOST_OVERLAY_ID) {
+        // Non-dismissible GPU recovery overlay owns Esc at top of stack so
+        // lower modals' interceptors cannot run underneath (LIFO Esc).
+        return true;
+      }
       for (const fn of [...interceptors].reverse()) {
         if (fn()) {
           return true;

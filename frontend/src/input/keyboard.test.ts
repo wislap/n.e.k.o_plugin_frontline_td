@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Intent, PrimaryMode } from './intents';
-import { installKeyboard, intentForKey } from './keyboard';
+import { hubIntentForKey, installKeyboard, intentForKey } from './keyboard';
 import { KEYBINDING_GROUPS, resolveKeybindings } from './keymap';
 
 function event(
@@ -409,5 +409,51 @@ describe('installKeyboard', () => {
     for (const group of KEYBINDING_GROUPS) {
       expect(group.entries.length).toBeGreaterThan(0);
     }
+  });
+
+  it('routes hub KeyE through hubIntentForKey and installKeyboard resolveBlockedIntent', () => {
+    expect(hubIntentForKey(event({ code: 'KeyE' }))).toEqual({ kind: 'hub.interact' });
+    expect(hubIntentForKey(event({ code: 'KeyE', repeat: true }))).toBeNull();
+    expect(hubIntentForKey(event({ code: 'KeyE', ctrlKey: true }))).toBeNull();
+    expect(hubIntentForKey(event({ code: 'KeyE', shiftKey: true }))).toBeNull();
+    expect(
+      hubIntentForKey(
+        event({ code: 'KeyE', target: { tagName: 'INPUT' } as unknown as EventTarget }),
+      ),
+    ).toBeNull();
+
+    const listeners = new Map<string, EventListener>();
+    const target = {
+      addEventListener(type: string, listener: EventListener) {
+        listeners.set(type, listener);
+      },
+      removeEventListener(type: string) {
+        listeners.delete(type);
+      },
+    };
+    const intents: Intent[] = [];
+    const uninstall = installKeyboard(
+      target,
+      () => 'command',
+      (i) => intents.push(i),
+      undefined,
+      undefined,
+      () => true,
+      (ke) => hubIntentForKey(ke),
+    );
+
+    let prevented = false;
+    listeners.get('keydown')?.({
+      code: 'KeyE',
+      repeat: false,
+      isComposing: false,
+      target: null,
+      preventDefault() {
+        prevented = true;
+      },
+    } as unknown as Event);
+    expect(prevented).toBe(true);
+    expect(intents).toEqual([{ kind: 'hub.interact' }]);
+    uninstall();
   });
 });

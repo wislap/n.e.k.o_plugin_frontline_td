@@ -203,6 +203,87 @@ describe('overlayStore', () => {
     store.closeEndScreen();
     expect(useOverlayStore.getState().stack.map((e) => e.id)).toEqual(['settings']);
   });
+
+  it('treats hub-wardrobe as a HubOverlayId and closes it via closeHubOverlays', () => {
+    const store = useOverlayStore.getState();
+    store.openHubOverlay('hub-directive-offer', { dismissible: false });
+    store.openHubOverlay('hub-wardrobe');
+    store.openHubOverlay('hub-save-manager');
+    expect(useOverlayStore.getState().stack.map((e) => e.id)).toEqual([
+      'hub-directive-offer',
+      'hub-wardrobe',
+      'hub-save-manager',
+    ]);
+
+    store.closeHubOverlays();
+    expect(useOverlayStore.getState().stack.map((e) => e.id)).toEqual([
+      'hub-directive-offer',
+      'hub-save-manager',
+    ]);
+
+    store.openHubOverlay('hub-wardrobe');
+    store.closeHubOverlays({ includeSaveManager: true });
+    expect(useOverlayStore.getState().stack.map((e) => e.id)).toEqual(['hub-directive-offer']);
+  });
+
+  it('pushes context-lost on top without evicting end-screen/hub-directive-offer and preserves LIFO Esc', () => {
+    const store = useOverlayStore.getState();
+    store.openEndScreen();
+    store.openHubOverlay('hub-directive-offer', { dismissible: false });
+    const lowerInterceptor = vi.fn(() => true);
+    const unsub = store.registerEscapeInterceptor(lowerInterceptor);
+
+    store.openContextLost();
+    expect(useOverlayStore.getState().stack.map((e) => e.id)).toEqual([
+      'end-screen',
+      'hub-directive-offer',
+      'context-lost',
+    ]);
+    expect(useOverlayStore.getState().hasInputBlocker()).toBe(true);
+    expect(useOverlayStore.getState().hasSimPauseLock()).toBe(true);
+    expect(store.popDismissible()).toBe(false);
+
+    // Esc while context-lost is on top must NOT fire lower interceptors or pop anything.
+    expect(store.consumeEscape()).toBe(true);
+    expect(lowerInterceptor).not.toHaveBeenCalled();
+    expect(useOverlayStore.getState().stack.map((e) => e.id)).toEqual([
+      'end-screen',
+      'hub-directive-offer',
+      'context-lost',
+    ]);
+
+    // Restoring context pops ONLY context-lost, leaving underlying overlays intact.
+    store.closeContextLost();
+    expect(useOverlayStore.getState().stack.map((e) => e.id)).toEqual([
+      'end-screen',
+      'hub-directive-offer',
+    ]);
+    expect(store.consumeEscape()).toBe(true);
+    expect(lowerInterceptor).toHaveBeenCalledTimes(1);
+    unsub();
+  });
+
+  it('tracks active escape interceptors via hasEscapeInterceptors() across register, unsubscribe, and reset', () => {
+    const store = useOverlayStore.getState();
+    expect(store.hasEscapeInterceptors()).toBe(false);
+
+    const unsub1 = store.registerEscapeInterceptor(() => true);
+    expect(store.hasEscapeInterceptors()).toBe(true);
+
+    const unsub2 = store.registerEscapeInterceptor(() => false);
+    expect(store.hasEscapeInterceptors()).toBe(true);
+
+    unsub1();
+    expect(store.hasEscapeInterceptors()).toBe(true);
+
+    unsub2();
+    expect(store.hasEscapeInterceptors()).toBe(false);
+
+    store.registerEscapeInterceptor(() => true);
+    expect(store.hasEscapeInterceptors()).toBe(true);
+    store.reset();
+    expect(store.hasEscapeInterceptors()).toBe(false);
+  });
 });
 
 describe('installOverlayPauseBridge', () => {

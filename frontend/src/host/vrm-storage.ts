@@ -30,10 +30,34 @@ const VRM_STORE_NAME = 'custom_vrm';
 const ACTIVE_CUSTOM_VRM_ID = 'active';
 const VRM_AVATAR_PREF_KEY = 'frontline_td.v2.vrm_avatar_pref';
 
+// glTF 2.0 binary container (GLB) header: 12-byte header ('glTF', version=2,
+// total byte length) + at least an 8-byte first chunk header.
+const GLB_MAGIC_LE = 0x46546c67; // ASCII 'glTF'
+const GLB_VERSION_2 = 2;
+const MIN_GLB_BYTES = 20;
+export const MAX_CUSTOM_VRM_BYTES = 100 * 1024 * 1024;
+
 const DEFAULT_AVATAR_PREF: StoredVrmAvatarPref = {
   source: 'builtin',
-  builtinId: 'sensei',
+  builtinId: 'sister',
 };
+
+export function isValidGlbVrmBytes(bytes: ArrayBuffer | Uint8Array): boolean {
+  if (bytes.byteLength < MIN_GLB_BYTES || bytes.byteLength > MAX_CUSTOM_VRM_BYTES) {
+    return false;
+  }
+  const view =
+    bytes instanceof ArrayBuffer
+      ? new DataView(bytes)
+      : new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const magic = view.getUint32(0, true);
+  const version = view.getUint32(4, true);
+  const declaredLength = view.getUint32(8, true);
+  if (magic !== GLB_MAGIC_LE || version !== GLB_VERSION_2) {
+    return false;
+  }
+  return declaredLength >= MIN_GLB_BYTES && declaredLength <= view.byteLength;
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -61,6 +85,23 @@ function openVrmDatabase(): Promise<IDBDatabase | null> {
     return Promise.resolve(null);
   }
   return new Promise((resolve) => {
+    let settled = false;
+    const finish = (db: IDBDatabase | null): void => {
+      if (settled) {
+        // If onblocked settled null first and onsuccess arrives later, close the
+        // late IDBDatabase immediately instead of leaking an open connection.
+        if (db !== null) {
+          try {
+            db.close();
+          } catch {
+            /* Ignore close errors on late-resolving blocked opens. */
+          }
+        }
+        return;
+      }
+      settled = true;
+      resolve(db);
+    };
     try {
       const request = idb.open(VRM_DB_NAME, VRM_DB_VERSION);
       request.onupgradeneeded = () => {
@@ -70,16 +111,16 @@ function openVrmDatabase(): Promise<IDBDatabase | null> {
         }
       };
       request.onsuccess = () => {
-        resolve(request.result);
+        finish(request.result);
       };
       request.onerror = () => {
-        resolve(null);
+        finish(null);
       };
       request.onblocked = () => {
-        resolve(null);
+        finish(null);
       };
     } catch {
-      resolve(null);
+      finish(null);
     }
   });
 }
@@ -110,6 +151,9 @@ export async function saveCustomVrm(
   name: string,
   bytes: ArrayBuffer | Uint8Array,
 ): Promise<boolean> {
+  if (!isValidGlbVrmBytes(bytes)) {
+    return false;
+  }
   const db = await openVrmDatabase();
   if (db === null) {
     return false;
@@ -184,7 +228,7 @@ export async function loadCustomVrm(): Promise<StoredCustomVrm | null> {
           return;
         }
         const bytes = extractRecordBytes(raw['bytes']);
-        if (bytes === null || bytes.byteLength === 0) {
+        if (bytes === null || !isValidGlbVrmBytes(bytes)) {
           finish(null);
           return;
         }
@@ -199,6 +243,9 @@ export async function loadCustomVrm(): Promise<StoredCustomVrm | null> {
         });
       };
       req.onerror = () => {
+        finish(null);
+      };
+      tx.onerror = () => {
         finish(null);
       };
       tx.onabort = () => {
@@ -253,7 +300,7 @@ function sanitizeVrmAvatarPref(raw: unknown): StoredVrmAvatarPref {
     return DEFAULT_AVATAR_PREF;
   }
   const source: VrmAvatarSource = raw['source'] === 'custom' ? 'custom' : 'builtin';
-  const builtinId: BuiltinVrmId = raw['builtinId'] === 'sister' ? 'sister' : 'sensei';
+  const builtinId: BuiltinVrmId = raw['builtinId'] === 'sensei' ? 'sensei' : 'sister';
   const customName =
     typeof raw['customName'] === 'string' && raw['customName'].trim() !== ''
       ? raw['customName'].trim()
