@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { collectFailures, deployFromHub } from './helpers';
+import { collectFailures, deployFromHub, MAIN_STAGE_CANVAS_SELECTOR } from './helpers';
 
 test.use({ locale: 'zh-CN' });
 
@@ -227,7 +227,7 @@ test('secondary tools, Esc and right-click exit hierarchy, K/? key guide rail, a
   const middleRight = page.locator('[data-hud-slot="middleRight"]');
   const topCenter = page.locator('[data-hud-slot="topCenter"]');
   const bottomCenter = page.locator('[data-hud-slot="bottomCenter"]');
-  const canvas = page.locator('canvas').first();
+  const canvas = page.locator(MAIN_STAGE_CANVAS_SELECTOR).first();
 
   // F2 + click Turret card -> place banner -> Esc exits tool, keeps F2 & KeyGuideRail
   await page.keyboard.press('F2');
@@ -572,7 +572,7 @@ test('3D orbital rotation via Q/E and middle-drag updates compass and resets smo
   const rotatedDeg = Number((await compass.getAttribute('data-compass-deg')) ?? '0');
 
   // Middle-mouse drag on the canvas orbits smoothly without triggering click/box errors.
-  const canvas = page.locator('canvas').first();
+  const canvas = page.locator(MAIN_STAGE_CANVAS_SELECTOR).first();
   const box = await canvas.boundingBox();
   expect(box).not.toBeNull();
   if (box !== null) {

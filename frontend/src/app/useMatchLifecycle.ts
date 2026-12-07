@@ -7,7 +7,6 @@ import { makeIsHostile } from '../client/hostility';
 import { useHubStageStore } from '../client/hub-stage-store';
 import { clearTransientInput, type OverlayPauseBridge } from '../client/overlay-pause';
 import { useOverlayStore } from '../client/overlay-store';
-import { useRuntimeStore } from '../client/runtime-store';
 import { resetClientState } from '../client/session';
 import type { SimClient } from '../client/sim-client';
 import { useWarTableStore } from '../client/war-table-store';
@@ -58,6 +57,145 @@ export interface UseMatchLifecycleArgs {
   readonly hubRef: RefObject<HubSlotState>;
   readonly applyHubUpdate: (fn: (prev: HubSlotState) => HubSlotState) => void;
   readonly saveController: ReturnType<typeof createHubSaveController>;
+}
+
+export interface MatchEndEvaluationContext {
+  readonly client: Pick<SimClient, 'snapshots'>;
+  readonly metaCatalog: MetaCatalog;
+  readonly panTracker: PanTracker;
+  readonly pauseBridge: Pick<OverlayPauseBridge, 'cancelAutoResume'>;
+  readonly captureMode: boolean;
+  readonly getMatchKey: () => number;
+  readonly getScenarioId: () => ContentId | null;
+  readonly getHubState: () => HubSlotState;
+  readonly getWasEnded: () => boolean;
+  readonly setWasEnded: (ended: boolean) => void;
+  readonly getSettledMatchKey: () => number;
+  readonly setSettledMatchKey: (key: number) => void;
+  readonly cancelDiveAutoResume: () => void;
+  readonly cancelPointer?: (() => void) | null | undefined;
+  readonly onSettled: (
+    settled: NonNullable<ReturnType<typeof applyMatchSettlement>>,
+    prevProfile: HubSlotState['profile'],
+  ) => void;
+}
+
+export function applyMatchContextLost({
+  bridge,
+  client,
+  panTracker,
+  pauseBridge,
+  cancelPointer,
+  cancelDiveAutoResume,
+}: {
+  readonly bridge: Pick<MatchInputBridge, 'setWebglContextLost'>;
+  readonly client: Pick<SimClient, 'isRunning' | 'setSpeedIndex'>;
+  readonly panTracker: PanTracker;
+  readonly pauseBridge: Pick<OverlayPauseBridge, 'cancelAutoResume'>;
+  readonly cancelPointer?: (() => void) | null | undefined;
+  readonly cancelDiveAutoResume: () => void;
+}): void {
+  bridge.setWebglContextLost(true);
+  cancelDiveAutoResume();
+  clearTransientInput(panTracker);
+  cancelPointer?.();
+  // Push a non-dismissible top overlay instead of closeAll(true) so
+  // end-screen / hub-directive-offer survive recovery and Esc stays LIFO.
+  useOverlayStore.getState().openContextLost();
+  pauseBridge.cancelAutoResume();
+  // Unconditionally freeze an active match worker regardless of stale
+  // stats?.paused so async postMessage windows cannot leave the sim running.
+  if (client.isRunning()) {
+    client.setSpeedIndex(0);
+  }
+}
+
+export function completeMatchDeployDive({
+  bridge,
+  client,
+  shouldResume,
+  isDocumentHidden = typeof document !== 'undefined' && document.hidden,
+}: {
+  readonly bridge: Pick<MatchInputBridge, 'isWebglContextLost'>;
+  readonly client: Pick<SimClient, 'isRunning' | 'setSpeedIndex' | 'snapshots'>;
+  readonly shouldResume: boolean;
+  readonly isDocumentHidden?: boolean | undefined;
+}): boolean {
+  useHubStageStore.getState().finishDeployDive();
+  if (
+    shouldResume &&
+    client.isRunning() &&
+    !isDocumentHidden &&
+    !bridge.isWebglContextLost() &&
+    !useOverlayStore.getState().hasSimPauseLock() &&
+    !isMatchEndedSnapshot(client.snapshots().latest)
+  ) {
+    client.setSpeedIndex(1);
+    return true;
+  }
+  return false;
+}
+
+export function isMatchEndTrackingActive(): boolean {
+  // Include in-flight 'deploy-dive' so tick-0 / dive-period match ends are
+  // never dropped while transition.kind !== 'idle' (excluding 'exit-rise').
+  if (isMatchScreenActive()) {
+    return true;
+  }
+  return useHubStageStore.getState().transition.kind === 'deploy-dive';
+}
+
+export function openMatchEndOverlayPreservingContextLost(): void {
+  const overlay = useOverlayStore.getState();
+  const hadContextLost = overlay.stack.some((entry) => entry.id === 'context-lost');
+  // Preserve non-dismissible overlays (such as 'context-lost') on match end
+  // and keep 'context-lost' top-most if GPU recovery is currently active.
+  overlay.closeAll(false);
+  overlay.openEndScreen();
+  if (hadContextLost) {
+    overlay.openContextLost();
+  }
+}
+
+export function evaluateMatchEndSnapshot(ctx: MatchEndEvaluationContext): boolean {
+  if (!isMatchEndTrackingActive()) return false;
+  const latest = ctx.client.snapshots().latest;
+  if (!isMatchEndedSnapshot(latest)) {
+    ctx.setWasEnded(false);
+    return false;
+  }
+  if (!ctx.getWasEnded()) {
+    ctx.setWasEnded(true);
+    ctx.cancelDiveAutoResume();
+    ctx.pauseBridge.cancelAutoResume();
+    clearTransientInput(ctx.panTracker);
+    ctx.cancelPointer?.();
+    openMatchEndOverlayPreservingContextLost();
+  }
+  const currentKey = ctx.getMatchKey();
+  const scenarioId = ctx.getScenarioId();
+  const hubState = ctx.getHubState();
+  if (
+    ctx.captureMode ||
+    scenarioId === null ||
+    ctx.getSettledMatchKey() === currentKey ||
+    hubState.readOnlyReason !== null
+  ) {
+    return false;
+  }
+  const prevProfile = hubState.profile;
+  const settled = applyMatchSettlement(
+    prevProfile,
+    ctx.metaCatalog,
+    scenarioId,
+    latest,
+    new Date().toISOString(),
+    (Date.now() ^ currentKey) >>> 0,
+  );
+  if (settled === null) return false;
+  ctx.setSettledMatchKey(currentKey);
+  ctx.onSettled(settled, prevProfile);
+  return true;
 }
 
 export function useMatchLifecycle({
@@ -123,17 +261,16 @@ export function useMatchLifecycle({
   }, [bridge]);
 
   const handleContextLost = useCallback((): void => {
-    bridge.setWebglContextLost(true);
-    pendingDiveAutoResumeRef.current = false;
-    clearTransientInput(panTracker);
-    cancelCanvasPointerRef.current?.();
-    // Push a non-dismissible top overlay instead of closeAll(true) so
-    // end-screen / hub-directive-offer survive recovery and Esc stays LIFO.
-    useOverlayStore.getState().openContextLost();
-    pauseBridge.cancelAutoResume();
-    if (client.isRunning() && useRuntimeStore.getState().stats?.paused !== true) {
-      client.setSpeedIndex(0);
-    }
+    applyMatchContextLost({
+      bridge,
+      client,
+      panTracker,
+      pauseBridge,
+      cancelPointer: cancelCanvasPointerRef.current,
+      cancelDiveAutoResume: () => {
+        pendingDiveAutoResumeRef.current = false;
+      },
+    });
   }, [bridge, client, panTracker, pauseBridge]);
 
   const handleContextRestored = useCallback((): void => {
@@ -214,19 +351,9 @@ export function useMatchLifecycle({
   );
 
   const handleDeployDiveComplete = useCallback((): void => {
-    useHubStageStore.getState().finishDeployDive();
     const shouldResume = pendingDiveAutoResumeRef.current;
     pendingDiveAutoResumeRef.current = false;
-    const isHidden = typeof document !== 'undefined' && document.hidden;
-    if (
-      shouldResume &&
-      client.isRunning() &&
-      !isHidden &&
-      !bridge.isWebglContextLost() &&
-      !useOverlayStore.getState().hasSimPauseLock()
-    ) {
-      client.setSpeedIndex(1);
-    }
+    completeMatchDeployDive({ bridge, client, shouldResume });
   }, [bridge, client]);
 
   const restartMatch = useCallback((): void => {
@@ -275,68 +402,63 @@ export function useMatchLifecycle({
   }, []);
 
   useEffect(() => {
-    return client.subscribe(() => {
-      if (!isMatchScreenActive()) return;
-      const latest = client.snapshots().latest;
-      if (!isMatchEndedSnapshot(latest)) {
-        wasEndedRef.current = false;
-        return;
-      }
-      if (!wasEndedRef.current) {
-        wasEndedRef.current = true;
-        pauseBridge.cancelAutoResume();
-        clearTransientInput(panTracker);
-        cancelCanvasPointerRef.current?.();
-        const overlay = useOverlayStore.getState();
-        overlay.closeAll(true);
-        overlay.openEndScreen();
-      }
-      const currentKey = matchKeyRef.current;
-      const scenarioId = activeScenarioIdRef.current;
-      if (
-        captureMode ||
-        scenarioId === null ||
-        settledMatchKeyRef.current === currentKey ||
-        hubRef.current.readOnlyReason !== null
-      ) {
-        return;
-      }
-      const prevProfile = hubRef.current.profile;
-      const settled = applyMatchSettlement(
-        prevProfile,
+    const checkMatchEnd = (): void => {
+      evaluateMatchEndSnapshot({
+        client,
         metaCatalog,
-        scenarioId,
-        latest,
-        new Date().toISOString(),
-        (Date.now() ^ currentKey) >>> 0,
-      );
-      if (settled === null) return;
-      settledMatchKeyRef.current = currentKey;
-      applyHubUpdate((prev) =>
-        prev.readOnlyReason !== null
-          ? prev
-          : { ...prev, profile: settled.profile, storageError: null },
-      );
-      setSettlementSummary({
-        rewardCredits: settled.rewardCredits,
-        rewardResearch: settled.rewardResearch,
-        rewardPractice: settled.rewardPractice,
-        kpiResults: settled.kpiResults.map((kpi) => ({
-          kpiId: kpi.kpiId,
-          titleKey: kpi.titleKey,
-          descKey: kpi.descKey,
-          threshold: kpi.threshold,
-          actual: kpi.actual,
-          met: kpi.met,
-        })),
-        offerGenerated: settled.offerGenerated,
-        campaignCompleted: settled.campaignCompleted,
+        panTracker,
+        pauseBridge,
+        captureMode,
+        getMatchKey: () => matchKeyRef.current,
+        getScenarioId: () => activeScenarioIdRef.current,
+        getHubState: () => hubRef.current,
+        getWasEnded: () => wasEndedRef.current,
+        setWasEnded: (ended) => {
+          wasEndedRef.current = ended;
+        },
+        getSettledMatchKey: () => settledMatchKeyRef.current,
+        setSettledMatchKey: (key) => {
+          settledMatchKeyRef.current = key;
+        },
+        cancelDiveAutoResume: () => {
+          pendingDiveAutoResumeRef.current = false;
+        },
+        cancelPointer: cancelCanvasPointerRef.current,
+        onSettled: (settled, prevProfile) => {
+          applyHubUpdate((prev) =>
+            prev.readOnlyReason !== null
+              ? prev
+              : { ...prev, profile: settled.profile, storageError: null },
+          );
+          setSettlementSummary({
+            rewardCredits: settled.rewardCredits,
+            rewardResearch: settled.rewardResearch,
+            rewardPractice: settled.rewardPractice,
+            kpiResults: settled.kpiResults.map((kpi) => ({
+              kpiId: kpi.kpiId,
+              titleKey: kpi.titleKey,
+              descKey: kpi.descKey,
+              threshold: kpi.threshold,
+              actual: kpi.actual,
+              met: kpi.met,
+            })),
+            offerGenerated: settled.offerGenerated,
+            campaignCompleted: settled.campaignCompleted,
+          });
+          void saveController.persistProfile(settled.profile, {
+            backupReason: settled.campaignCompleted ? 'campaign_end' : 'match_end',
+            rollbackProfile: prevProfile,
+          });
+        },
       });
-      void saveController.persistProfile(settled.profile, {
-        backupReason: settled.campaignCompleted ? 'campaign_end' : 'match_end',
-        rollbackProfile: prevProfile,
-      });
-    });
+    };
+    checkMatchEnd();
+    const unsubClient = client.subscribe(checkMatchEnd);
+    const unsubStage = useHubStageStore.subscribe(checkMatchEnd);
+    return () => {
+      unsubClient();
+      unsubStage();
+    };
   }, [
     applyHubUpdate,
     captureMode,

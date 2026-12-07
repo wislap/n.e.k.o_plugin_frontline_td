@@ -13,12 +13,15 @@ export default defineConfig({
   // CI keeps 1 worker: concurrent SwiftShader + SimWorker browsers starve
   // main-thread timers and input events on 4-vCPU runners.
   workers: isCI ? 1 : 4,
+  retries: isCI ? 1 : 0,
   // Software rendering on shared 4-vCPU CI VMs is ~2.5-3x slower than desktop CPUs.
   timeout: isCI ? 90_000 : 60_000,
   reporter: isCI ? [['list'], ['html', { open: 'never' }]] : 'list',
   use: {
     baseURL: 'http://127.0.0.1:4173',
-    trace: 'retain-on-failure',
+    // Avoid recording CDP traces on every passing CI test (+~24% overhead);
+    // capture traces only when a failing test retries on CI, or on failure locally.
+    trace: isCI ? 'on-first-retry' : 'retain-on-failure',
     // Real-GPU rendering locally (no-op under CI / non-Windows).
     launchOptions: { args: chromiumGlArgs() },
   },

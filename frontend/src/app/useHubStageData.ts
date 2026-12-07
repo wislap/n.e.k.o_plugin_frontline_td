@@ -13,7 +13,12 @@ import {
   disposeSilhouetteGeometries,
 } from '../features/construction/render/index';
 import type { BackupReason, SaveSlotInfo, SaveStorage, StorageBackendKind } from '../host/storage';
-import { clearCustomVrm, saveCustomVrm, saveVrmAvatarPref } from '../host/vrm-storage';
+import {
+  clearCustomVrm,
+  saveCustomVrm,
+  saveVrmAvatarPref,
+  type BuiltinVrmId,
+} from '../host/vrm-storage';
 import {
   abandonCampaign,
   chooseDirective,
@@ -322,7 +327,7 @@ export function useHubStageData({
   }, []);
 
   const handleSelectBuiltinVrm = useCallback(
-    (builtinId: 'sensei' | 'sister'): void => {
+    (builtinId: BuiltinVrmId): void => {
       applyAvatarPref({ source: 'builtin', builtinId });
     },
     [applyAvatarPref],

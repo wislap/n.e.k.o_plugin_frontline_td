@@ -639,8 +639,6 @@
       "builtin_heading": "内置形象",
       "sensei_name": "老师 (标准涂装)",
       "sensei_file": "sensei.vrm",
-      "sister_name": "修女 (外勤联络官)",
-      "sister_file": "sister1.0.vrm",
       "active_badge": "当前穿戴",
       "select_btn": "切换形象",
       "custom_heading": "本地自定义 .vrm",

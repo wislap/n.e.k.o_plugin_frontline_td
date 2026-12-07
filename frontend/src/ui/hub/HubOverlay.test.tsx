@@ -378,7 +378,7 @@ describe('Active Hub UI (TitleOverlay, HubOverlay, WardrobeModal & Hub modals)',
   it('renders WardrobeModal for built-in and custom VRM avatars and via HubOverlay stack', () => {
     const builtinHtml = renderToStaticMarkup(
       <WardrobeModal
-        avatarPref={{ source: 'builtin', builtinId: 'sister' }}
+        avatarPref={{ source: 'builtin', builtinId: 'sensei' }}
         avatarStatus="loaded"
         onSelectBuiltin={vi.fn()}
         onUploadCustomVrm={vi.fn()}
@@ -388,13 +388,13 @@ describe('Active Hub UI (TitleOverlay, HubOverlay, WardrobeModal & Hub modals)',
     );
     expect(builtinHtml).toContain('data-testid="hub-wardrobe-modal"');
     expect(builtinHtml).toContain('data-testid="wardrobe-close-btn"');
-    expect(builtinHtml).toMatch(/data-testid="wardrobe-builtin-sister"[^>]*aria-pressed="true"/);
-    expect(builtinHtml).toMatch(/data-testid="wardrobe-builtin-sensei"[^>]*aria-pressed="false"/);
+    expect(builtinHtml).toMatch(/data-testid="wardrobe-builtin-sensei"[^>]*aria-pressed="true"/);
+    expect(builtinHtml).not.toContain('data-testid="wardrobe-builtin-sister"');
     expect(builtinHtml).not.toContain('data-testid="wardrobe-clear-btn"');
 
     const customHtml = renderToStaticMarkup(
       <WardrobeModal
-        avatarPref={{ source: 'custom', builtinId: 'sister', customName: 'commander.vrm' }}
+        avatarPref={{ source: 'custom', builtinId: 'sensei', customName: 'commander.vrm' }}
         avatarStatus="fallback"
         onSelectBuiltin={vi.fn()}
         onUploadCustomVrm={vi.fn()}
@@ -402,6 +402,7 @@ describe('Active Hub UI (TitleOverlay, HubOverlay, WardrobeModal & Hub modals)',
         onClose={vi.fn()}
       />,
     );
+    expect(customHtml).toMatch(/data-testid="wardrobe-builtin-sensei"[^>]*aria-pressed="false"/);
     expect(customHtml).toContain('data-testid="wardrobe-custom-name"');
     expect(customHtml).toContain('commander.vrm');
     expect(customHtml).toContain('data-testid="wardrobe-clear-btn"');

@@ -26,13 +26,12 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { fetchVrmAssetBytes, type BuiltinVrmId } from '../../host/vrm-storage';
 
 export const BUILTIN_VRM_URLS: Readonly<Record<BuiltinVrmId, string>> = {
-  sensei: '/static/vrm/sensei.vrm',
-  sister: '/static/vrm/sister1.0.vrm',
+  sensei: './assets/vrm/sensei.vrm',
 };
 
 const VRMA_CLIP_URLS = {
-  idle: '/static/vrm/animation/wait01.vrma.gz',
-  walk: '/static/vrm/animation/world-walk.vrma.gz',
+  idle: './assets/vrm/animation/wait01.vrma.gz',
+  walk: './assets/vrm/animation/world-walk.vrma.gz',
 } as const;
 
 const VRM_UPDATE_MAX_DELTA_SEC = 0.05;
@@ -157,7 +156,7 @@ async function loadVrmModel(source: string | ArrayBuffer, signal?: AbortSignal):
         }),
       }),
   );
-  const resourcePath = typeof source === 'string' ? '/static/vrm/' : '';
+  const resourcePath = typeof source === 'string' ? './assets/vrm/' : '';
   const gltf = await loader.parseAsync(bytes, resourcePath);
 
   const vrm = extractVrmFromUserData(gltf.userData);
@@ -250,7 +249,7 @@ async function loadVrmaClip(
 
   const loader = new GLTFLoader();
   loader.register((parser) => new VRMAnimationLoaderPlugin(parser));
-  const gltf = await loader.parseAsync(unpacked, '/static/vrm/animation/');
+  const gltf = await loader.parseAsync(unpacked, './assets/vrm/animation/');
   throwIfAborted(signal);
 
   const anims = extractVrmAnimationsFromUserData(gltf.userData);

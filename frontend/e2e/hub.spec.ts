@@ -561,7 +561,7 @@ test('future schemaVersion (99) save shows future_version warning banner and loc
   expect(failures).toEqual([]);
 });
 
-test('WardrobeModal switches built-in avatar preference and persists across reload', async ({
+test('WardrobeModal shows built-in sensei avatar preference and persists across reload', async ({
   page,
 }) => {
   const failures = collectFailures(page);
@@ -571,10 +571,12 @@ test('WardrobeModal switches built-in avatar preference and persists across relo
   await page.getByTestId('hub-wardrobe-btn').click();
   const wardrobe = page.getByTestId('hub-wardrobe-modal');
   await expect(wardrobe).toBeVisible();
-  await expect(wardrobe.getByTestId('wardrobe-builtin-sister')).toHaveAttribute(
+  await expect(wardrobe.getByTestId('wardrobe-builtin-sister')).toHaveCount(0);
+  await expect(wardrobe.getByTestId('wardrobe-builtin-sensei')).toHaveAttribute(
     'aria-pressed',
     'true',
   );
+  await expect(wardrobe.getByTestId('wardrobe-pick-btn')).toBeVisible();
   await wardrobe.getByTestId('wardrobe-builtin-sensei').click();
   await expect(wardrobe.getByTestId('wardrobe-builtin-sensei')).toHaveAttribute(
     'aria-pressed',

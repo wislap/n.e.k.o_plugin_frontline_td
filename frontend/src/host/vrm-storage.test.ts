@@ -1,7 +1,8 @@
 // Pure-Node unit tests for host/vrm-storage.ts:
-// verifies GLB binary magic/version/length validation, Decision 3A default
-// ('sister'), localStorage preference sanitization, IndexedDB round-trip, and
-// late-resolving onblocked IDBDatabase connection cleanup.
+// verifies GLB binary magic/version/length validation, bundled 'sensei'
+// default, localStorage preference sanitization (including legacy 'sister'
+// normalization), IndexedDB round-trip, and late-resolving onblocked
+// IDBDatabase connection cleanup.
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   MAX_CUSTOM_VRM_BYTES,
@@ -180,24 +181,42 @@ describe('host/vrm-storage', () => {
     expect(isValidGlbVrmBytes(fakeOversize)).toBe(false);
   });
 
-  it('defaults avatar preference to built-in sister (ADR Decision 3A) and preserves explicit sensei', () => {
+  it('defaults avatar preference to built-in sensei and normalizes legacy sister or unknown ids to sensei', () => {
     const storage = createFakeLocalStorage();
     vi.stubGlobal('localStorage', storage);
 
-    expect(loadVrmAvatarPref()).toEqual({ source: 'builtin', builtinId: 'sister' });
+    expect(loadVrmAvatarPref()).toEqual({ source: 'builtin', builtinId: 'sensei' });
 
     expect(saveVrmAvatarPref({ source: 'builtin', builtinId: 'sensei' })).toBe(true);
     expect(loadVrmAvatarPref()).toEqual({ source: 'builtin', builtinId: 'sensei' });
 
-    // Unknown or corrupted preference safely falls back to sister
+    // Legacy 'sister' preference safely normalizes to 'sensei'
+    storage.setItem(
+      'frontline_td.v2.vrm_avatar_pref',
+      JSON.stringify({ source: 'builtin', builtinId: 'sister' }),
+    );
+    expect(loadVrmAvatarPref()).toEqual({ source: 'builtin', builtinId: 'sensei' });
+
+    // Legacy 'sister' paired with custom avatar keeps custom source while normalizing builtinId
+    storage.setItem(
+      'frontline_td.v2.vrm_avatar_pref',
+      JSON.stringify({ source: 'custom', builtinId: 'sister', customName: 'my.vrm' }),
+    );
+    expect(loadVrmAvatarPref()).toEqual({
+      source: 'custom',
+      builtinId: 'sensei',
+      customName: 'my.vrm',
+    });
+
+    // Unknown or corrupted preference safely falls back to sensei
     storage.setItem(
       'frontline_td.v2.vrm_avatar_pref',
       JSON.stringify({ source: 'builtin', builtinId: 'unknown' }),
     );
-    expect(loadVrmAvatarPref()).toEqual({ source: 'builtin', builtinId: 'sister' });
+    expect(loadVrmAvatarPref()).toEqual({ source: 'builtin', builtinId: 'sensei' });
 
     storage.setItem('frontline_td.v2.vrm_avatar_pref', '{invalid-json');
-    expect(loadVrmAvatarPref()).toEqual({ source: 'builtin', builtinId: 'sister' });
+    expect(loadVrmAvatarPref()).toEqual({ source: 'builtin', builtinId: 'sensei' });
   });
 
   it('rejects corrupt/empty payloads before opening IndexedDB and round-trips valid GLB bytes', async () => {

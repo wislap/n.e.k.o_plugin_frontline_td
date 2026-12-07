@@ -15,6 +15,7 @@ import {
 import { useOverlayStore, type HubOverlayId } from '../../client/overlay-store';
 import { usePreloadStore } from '../../client/preload-store';
 import { useWarTableStore } from '../../client/war-table-store';
+import type { BuiltinVrmId } from '../../host/vrm-storage';
 import { cx } from '../kit/index';
 import { AcademyModal } from './AcademyModal';
 import { ContractsModal } from './ContractsModal';
@@ -35,7 +36,7 @@ import type { HubScreenProps } from './types';
 
 export interface HubOverlayProps extends HubScreenProps {
   readonly onBackToTitle?: (() => void) | undefined;
-  readonly onSelectBuiltinVrm?: ((builtinId: 'sensei' | 'sister') => void) | undefined;
+  readonly onSelectBuiltinVrm?: ((builtinId: BuiltinVrmId) => void) | undefined;
   readonly onUploadCustomVrm?: ((file: File) => void | Promise<void>) | undefined;
   readonly onClearCustomVrm?: (() => void | Promise<void>) | undefined;
 }
@@ -150,7 +151,7 @@ export function HubOverlay(props: HubOverlayProps) {
 
   const proj = props.activeProject;
   const promptStation = !shellInert && activeStation === null ? nearbyStation : null;
-  const onSelectBuiltin = (builtinId: 'sensei' | 'sister'): void => {
+  const onSelectBuiltin = (builtinId: BuiltinVrmId): void => {
     if (props.onSelectBuiltinVrm !== undefined) {
       props.onSelectBuiltinVrm(builtinId);
       return;

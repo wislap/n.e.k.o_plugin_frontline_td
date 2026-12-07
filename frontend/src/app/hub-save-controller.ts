@@ -139,13 +139,13 @@ export function createHubSaveController(
   const isStaleEntry = (entry: PendingPersist): boolean =>
     entry.canceled || entry.slotEpoch !== slotEpoch;
 
-  const cancelPendingPersist = (targetSaveId?: string): void => {
+  const cancelPendingPersist = (targetSaveId?: string, err: string | null = null): void => {
     if (pendingPersist === null) return;
     if (targetSaveId !== undefined && pendingPersist.targetSaveId !== targetSaveId) return;
     const canceled = pendingPersist;
     canceled.canceled = true;
     pendingPersist = null;
-    resolvePendingEntry(canceled, null);
+    resolvePendingEntry(canceled, err);
   };
 
   const run = <T>(task: (b: HubSaveBindings) => Promise<T>): Promise<T> => {
@@ -248,6 +248,9 @@ export function createHubSaveController(
       readonly keepNeedsPreMigrateBackup?: boolean | undefined;
     },
   ): Promise<void> => {
+    if (isStaleEntry(entry)) {
+      return;
+    }
     if (opts?.conflictCurrentRevision !== undefined) {
       revisionsBySaveId.set(entry.targetSaveId, opts.conflictCurrentRevision);
     }
@@ -255,7 +258,7 @@ export function createHubSaveController(
       storage.readSave(entry.targetSaveId),
       storage.listSaves(),
     ]);
-    if (entry.canceled || entry.slotEpoch !== slotEpoch) {
+    if (isStaleEntry(entry)) {
       return;
     }
     if (read.exists && read.error === undefined) {
@@ -287,10 +290,12 @@ export function createHubSaveController(
           storageError: errKey,
         };
       });
+      slotEpoch += 1;
+      cancelPendingPersist(entry.targetSaveId, errKey);
       return;
     }
     const fallbackProfile =
-      entry.rollbackProfile ?? lastCommittedProfileBySaveId.get(entry.targetSaveId);
+      lastCommittedProfileBySaveId.get(entry.targetSaveId) ?? entry.rollbackProfile;
     b.updateHub((prev) =>
       prev.activeSaveId !== entry.targetSaveId
         ? prev
@@ -302,6 +307,8 @@ export function createHubSaveController(
             storageError: errKey,
           },
     );
+    slotEpoch += 1;
+    cancelPendingPersist(entry.targetSaveId, errKey);
   };
 
   const flushPersist = async (
@@ -373,13 +380,24 @@ export function createHubSaveController(
     if (isStaleEntry(entry)) {
       return null;
     }
+    const backupFailed = res.backupFailed === true;
     await syncSlot(
       b,
       entry.targetSaveId,
       createdBackup || entry.backupReason !== undefined,
       undefined,
-      true,
+      !backupFailed,
     );
+    if (backupFailed) {
+      if (isStaleEntry(entry)) {
+        return null;
+      }
+      const errKey = saveWriteErrorKey('quota');
+      b.updateHub((prev) =>
+        prev.activeSaveId === entry.targetSaveId ? { ...prev, storageError: errKey } : prev,
+      );
+      return errKey;
+    }
     return null;
   };
 
@@ -424,7 +442,7 @@ export function createHubSaveController(
           canceled: false,
           profile: nextProfile,
           rollbackProfile:
-            opts?.rollbackProfile ?? lastCommittedProfileBySaveId.get(targetSaveId) ?? hub.profile,
+            lastCommittedProfileBySaveId.get(targetSaveId) ?? opts?.rollbackProfile ?? hub.profile,
           ...(opts?.backupReason !== undefined ? { backupReason: opts.backupReason } : {}),
           ...(opts?.preWriteBackupReason !== undefined
             ? { preWriteBackupReason: opts.preWriteBackupReason }
@@ -434,14 +452,22 @@ export function createHubSaveController(
         pendingPersist = entry;
         void run(async (b) => {
           if (pendingPersist === entry) pendingPersist = null;
-          if (entry.canceled || entry.slotEpoch !== slotEpoch) {
+          if (isStaleEntry(entry)) {
             resolvePendingEntry(entry, null);
             return;
           }
           resolvePendingEntry(entry, await flushPersist(b, entry));
         }).catch((err: unknown) => {
+          if (isStaleEntry(entry)) {
+            resolvePendingEntry(entry, null);
+            return;
+          }
           const msg = err instanceof Error ? err.message : String(err);
-          getB().updateHub((prev) => ({ ...prev, storageError: msg }));
+          getB().updateHub((prev) =>
+            prev.activeSaveId === entry.targetSaveId ? { ...prev, storageError: msg } : prev,
+          );
+          slotEpoch += 1;
+          cancelPendingPersist(entry.targetSaveId, msg);
           resolvePendingEntry(entry, msg);
         });
       });
@@ -548,6 +574,7 @@ export function createHubSaveController(
         const remainingCorruptedIds = saves.filter((s) => s.corrupted).map((s) => s.meta.saveId);
         b.updateHub((prev) => ({
           ...prev,
+          ...(wasActive ? { activeSaveId: null } : {}),
           saves,
           corruptedSaveIds: remainingCorruptedIds,
           backupsBySaveId: Object.fromEntries(
@@ -587,7 +614,23 @@ export function createHubSaveController(
         } else if (wasActive) {
           const nextTarget = saves.find((s) => !s.corrupted) ?? saves[0];
           if (nextTarget !== undefined) {
-            return loadAndApply(b, nextTarget.meta.saveId, saves);
+            const err = await loadAndApply(b, nextTarget.meta.saveId, saves);
+            if (err !== null) {
+              slotEpoch += 1;
+              cancelPendingPersist();
+              const fallbackProfile = createFreshSlotProfile(metaCatalog, now());
+              b.updateHub((prev) => ({
+                ...prev,
+                activeSaveId: null,
+                profile: fallbackProfile,
+                readOnlyReason: null,
+                incompatibleSaveWarning: undefined,
+                needsPreMigrateBackup: false,
+                storageError: err,
+              }));
+              return err;
+            }
+            return null;
           }
         }
         return null;

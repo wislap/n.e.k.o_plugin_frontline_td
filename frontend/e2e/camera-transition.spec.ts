@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { collectFailures, deployFromHub } from './helpers';
+import { collectFailures, deployFromHub, MAIN_STAGE_CANVAS_SELECTOR } from './helpers';
 
 const TRANSITION_SETTLE_MS = 550;
 const TRANSITION_SAMPLE_WINDOW_MS = 450;
@@ -20,7 +20,7 @@ async function bootAndWaitForScene(page: Page): Promise<Locator> {
   await page.goto('/');
   await deployFromHub(page);
 
-  const canvas = page.locator('canvas').first();
+  const canvas = page.locator(MAIN_STAGE_CANVAS_SELECTOR).first();
   const tickEl = page.locator('[data-sim-tick]');
   await expect
     .poll(async () => Number((await tickEl.getAttribute('data-sim-tick')) ?? '-1'), {

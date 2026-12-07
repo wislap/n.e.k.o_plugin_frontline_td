@@ -10,6 +10,7 @@ import {
   appendBackup,
   backupsKey,
   discoverSaveIds,
+  hasFutureStorageFormat,
   isValidSaveId,
   metaKey,
   parseMeta,
@@ -42,7 +43,7 @@ export interface SaveMetaWriteInput {
 }
 
 type SaveWriteResult =
-  | { readonly ok: true; readonly meta: SaveMetaRecord }
+  | { readonly ok: true; readonly meta: SaveMetaRecord; readonly backupFailed?: boolean }
   | {
       readonly ok: false;
       readonly reason: 'conflict' | 'quota' | 'downgrade' | 'unavailable';
@@ -142,10 +143,11 @@ function emptyBootstrap(backend: StorageBackendKind): StorageBootstrap {
 
 function readSaveSync(store: Storage | null, saveId: string): SaveReadResult {
   if (store === null) return EMPTY_READ;
+  const backupsRaw = safeGet(store, backupsKey(saveId));
   const backups = readStoredBackups(store, saveId).map((e) => e.record);
   const metaRaw = safeGet(store, metaKey(saveId));
   const profileRaw = safeGet(store, profileKey(saveId));
-  if (metaRaw === null && profileRaw === null) return { ...EMPTY_READ, backups };
+  if (metaRaw === null && profileRaw === null && backupsRaw === null) return EMPTY_READ;
   const metaParsed = safeParse(metaRaw);
   const meta = metaParsed.ok ? parseMeta(metaParsed.value, saveId) : null;
   const profileParsed = safeParse(profileRaw);
@@ -292,8 +294,20 @@ export function createLocalSaveStorage(opts?: {
       withValidSaveId(saveId, () => {
         const store = getStore();
         if (store === null) return { ok: false, reason: 'unavailable' };
-        const existingParsed = safeParse(safeGet(store, metaKey(saveId)));
+        const metaRaw = safeGet(store, metaKey(saveId));
+        const profileRaw = safeGet(store, profileKey(saveId));
+        const backupsRaw = safeGet(store, backupsKey(saveId));
+        const existingParsed = safeParse(metaRaw);
         const existingMeta = existingParsed.ok ? parseMeta(existingParsed.value, saveId) : null;
+        if (metaRaw !== null && existingMeta === null) {
+          if (existingParsed.ok && hasFutureStorageFormat(existingParsed.value)) {
+            return { ok: false, reason: 'downgrade' };
+          }
+          return { ok: false, reason: 'conflict' };
+        }
+        if (existingMeta === null && (profileRaw !== null || backupsRaw !== null)) {
+          return { ok: false, reason: 'conflict' };
+        }
         if (existingMeta !== null && existingMeta.schemaVersion > metaInput.schemaVersion) {
           return { ok: false, reason: 'downgrade', currentRevision: existingMeta.revision };
         }
@@ -315,7 +329,17 @@ export function createLocalSaveStorage(opts?: {
         if (!writeSlotFiles(store, saveId, nextMeta, profile))
           return { ok: false, reason: 'quota' };
         if (writeOpts?.backupReason !== undefined) {
-          appendBackup(store, saveId, writeOpts.backupReason, updatedAt, nextMeta, profile);
+          const backup = appendBackup(
+            store,
+            saveId,
+            writeOpts.backupReason,
+            updatedAt,
+            nextMeta,
+            profile,
+          );
+          if (backup === null) {
+            return { ok: true, meta: nextMeta, backupFailed: true };
+          }
         }
         return { ok: true, meta: nextMeta };
       }),
@@ -326,9 +350,6 @@ export function createLocalSaveStorage(opts?: {
         const cur = readSaveSync(store, saveId);
         if (!cur.exists || cur.corrupted || cur.meta === null) {
           return { ok: false, reason: 'unavailable' };
-        }
-        if (cur.meta.schemaVersion > 1) {
-          return { ok: false, reason: 'downgrade', currentRevision: cur.meta.revision };
         }
         if (expectedRevision !== undefined && expectedRevision !== cur.meta.revision) {
           return { ok: false, reason: 'conflict', currentRevision: cur.meta.revision };
@@ -389,6 +410,9 @@ export function createLocalSaveStorage(opts?: {
         const target = storedBackups.find((e) => e.record.backupId === backupId);
         if (target === undefined) {
           throw new Error(`Backup '${backupId}' not found for save '${saveId}'`);
+        }
+        if (safeStringify(target.profile) === null) {
+          throw new Error(`Backup '${backupId}' for save '${saveId}' has an invalid profile`);
         }
         // Why not reject restoreBackup on a future_version read-only slot: per ADR 0071 §4,
         // restoring an older compatible backup onto a future_version slot is an explicit player

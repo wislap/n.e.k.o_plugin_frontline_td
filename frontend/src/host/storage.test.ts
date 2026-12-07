@@ -196,7 +196,7 @@ describe('createLocalSaveStorage', () => {
     expect((await saveStorage.readSave('slot_1')).profile).toEqual({ v: 1 });
   });
 
-  it('renames displayName without bumping updatedAt or rewriting profile, and guards corrupted/future slots', async () => {
+  it('renames displayName without bumping updatedAt or rewriting profile, preserves schemaVersion > 1, and guards corrupted slots', async () => {
     const { storage, map } = makeFakeStorage();
     const saveStorage = createLocalSaveStorage({ storage, now: makeClock() });
 
@@ -223,13 +223,15 @@ describe('createLocalSaveStorage', () => {
       currentRevision: renamed.meta.revision,
     });
 
-    // Future schemaVersion > 1 refused.
+    // Higher schemaVersion slots (storageFormat 1) can still be renamed without downgrading or touching profile.
     await saveStorage.writeSave('slot_2', { future: true }, makeMetaInput('Future', 2));
-    expect(await saveStorage.renameSave('slot_2', 'Blocked')).toEqual({
-      ok: false,
-      reason: 'downgrade',
-      currentRevision: 1,
+    const futureProfileBefore = map.get('frontline_td.v2.save.slot_2.profile');
+    const renamedFuture = await saveStorage.renameSave('slot_2', 'Future Renamed', 1);
+    expect(renamedFuture).toMatchObject({
+      ok: true,
+      meta: { displayName: 'Future Renamed', schemaVersion: 2, revision: 2 },
     });
+    expect(map.get('frontline_td.v2.save.slot_2.profile')).toBe(futureProfileBefore);
 
     // Corrupted slot refused.
     map.set('frontline_td.v2.save.slot_1.profile', '{bad-json');
@@ -455,6 +457,156 @@ describe('createLocalSaveStorage', () => {
       reason: 'unavailable',
     });
     await expect(blocked.createBackup('slot_1', 'manual')).resolves.toBeNull();
+  });
+
+  it('refuses to overwrite corrupted or future-storageFormat slots even with expectedRevision 0 or omitted', async () => {
+    const { storage, map } = makeFakeStorage();
+    const saveStorage = createLocalSaveStorage({ storage, now: makeClock() });
+
+    // Corrupted .meta JSON must never fold to prevRev = 0.
+    map.set('frontline_td.v2.save.slot_corrupt.meta', '{broken-meta');
+    map.set('frontline_td.v2.save.slot_corrupt.profile', '{"gold":500}');
+    expect(
+      await saveStorage.writeSave('slot_corrupt', { gold: 1 }, makeMetaInput('Overwrite'), {
+        expectedRevision: 0,
+      }),
+    ).toEqual({ ok: false, reason: 'conflict' });
+    expect(
+      await saveStorage.writeSave('slot_corrupt', { gold: 1 }, makeMetaInput('Overwrite')),
+    ).toEqual({ ok: false, reason: 'conflict' });
+    expect(map.get('frontline_td.v2.save.slot_corrupt.meta')).toBe('{broken-meta');
+    expect(map.get('frontline_td.v2.save.slot_corrupt.profile')).toBe('{"gold":500}');
+
+    // Future storageFormat !== 1 must be refused as downgrade and preserved intact.
+    const futureMeta = JSON.stringify({
+      storageFormat: 2,
+      saveId: 'slot_v2',
+      displayName: 'Future Format',
+      revision: 7,
+      createdAt: '2026-12-03T10:00:00Z',
+      updatedAt: '2026-12-03T10:00:00Z',
+      schemaVersion: 2,
+      summary: { activeProjectId: null, conqueredCount: 0, matchesWon: 0, totalTicksPlayed: 0 },
+    });
+    map.set('frontline_td.v2.save.slot_v2.meta', futureMeta);
+    map.set('frontline_td.v2.save.slot_v2.profile', '{"future":true}');
+    expect(
+      await saveStorage.writeSave('slot_v2', { gold: 1 }, makeMetaInput('Clobber'), {
+        expectedRevision: 0,
+      }),
+    ).toEqual({ ok: false, reason: 'downgrade' });
+    expect(await saveStorage.writeSave('slot_v2', { gold: 1 }, makeMetaInput('Clobber'))).toEqual({
+      ok: false,
+      reason: 'downgrade',
+    });
+    expect(map.get('frontline_td.v2.save.slot_v2.meta')).toBe(futureMeta);
+    expect(map.get('frontline_td.v2.save.slot_v2.profile')).toBe('{"future":true}');
+
+    // Orphaned .profile without .meta must also refuse silent overwrite.
+    map.set('frontline_td.v2.save.slot_orphan_p.profile', '{"gold":777}');
+    expect(
+      await saveStorage.writeSave('slot_orphan_p', { gold: 1 }, makeMetaInput('Clobber'), {
+        expectedRevision: 0,
+      }),
+    ).toEqual({ ok: false, reason: 'conflict' });
+    expect(map.get('frontline_td.v2.save.slot_orphan_p.profile')).toBe('{"gold":777}');
+  });
+
+  it('surfaces backupFailed: true when writeSave succeeds but appendBackup hits quota', async () => {
+    const { storage, map } = makeFakeStorage();
+    let blockBackups = false;
+    const quotaStorage: Storage = {
+      get length() {
+        return storage.length;
+      },
+      clear: () => {
+        storage.clear();
+      },
+      getItem: (k) => storage.getItem(k),
+      key: (i) => storage.key(i),
+      removeItem: (k) => {
+        storage.removeItem(k);
+      },
+      setItem: (k, v) => {
+        if (blockBackups && k.endsWith('.backups')) {
+          throw new DOMException('Quota exceeded', 'QuotaExceededError');
+        }
+        storage.setItem(k, v);
+      },
+    };
+    const saveStorage = createLocalSaveStorage({ storage: quotaStorage, now: makeClock() });
+
+    blockBackups = true;
+    const res = await saveStorage.writeSave('slot_1', { gold: 420 }, makeMetaInput('Slot 1'), {
+      expectedRevision: 0,
+      backupReason: 'match_end',
+    });
+    expect(res).toMatchObject({
+      ok: true,
+      meta: { revision: 1, displayName: 'Slot 1' },
+      backupFailed: true,
+    });
+    // Live save is still committed on disk while backup was not written.
+    expect((await saveStorage.readSave('slot_1')).profile).toEqual({ gold: 420 });
+    expect(map.get('frontline_td.v2.save.slot_1.backups')).toBeUndefined();
+  });
+
+  it('discovers orphaned .backups-only slots for recovery or cleanup and rejects backups missing profile', async () => {
+    const { storage, map } = makeFakeStorage();
+    const saveStorage = createLocalSaveStorage({ storage, now: makeClock() });
+
+    await saveStorage.writeSave('slot_orphan', { gold: 321 }, makeMetaInput('Orphan'), {
+      backupReason: 'manual',
+    });
+    const backupId = (await saveStorage.listBackups('slot_orphan'))[0]?.backupId ?? '';
+    expect(backupId).not.toBe('');
+
+    // Delete .meta, .profile, and saves index, leaving only an orphaned .backups key.
+    map.delete('frontline_td.v2.save.slot_orphan.meta');
+    map.delete('frontline_td.v2.save.slot_orphan.profile');
+    map.delete('frontline_td.v2.saves');
+
+    const listed = await saveStorage.listSaves();
+    expect(listed).toHaveLength(1);
+    expect(listed[0]).toMatchObject({
+      corrupted: true,
+      backupCount: 1,
+      meta: { saveId: 'slot_orphan' },
+    });
+    const boot = await saveStorage.bootstrap();
+    expect(boot.corruptedSaveIds).toEqual(['slot_orphan']);
+    expect(boot.saves[0]?.backupCount).toBe(1);
+
+    // Can recover directly from the orphaned backup or delete to reclaim storage.
+    const restored = await saveStorage.restoreBackup('slot_orphan', backupId);
+    expect(restored.corrupted).toBe(false);
+    expect(restored.profile).toEqual({ gold: 321 });
+
+    // Inject a malformed backup missing `profile`: must be filtered out and rejected on restoreBackup.
+    const goodRaw = map.get('frontline_td.v2.save.slot_orphan.backups');
+    const existingArr = JSON.parse(goodRaw ?? '[]') as unknown[];
+    const badBackupId = 'slot_orphan-missing-profile';
+    existingArr.unshift({
+      record: {
+        backupId: badBackupId,
+        saveId: 'slot_orphan',
+        createdAt: '2026-12-03T15:00:00Z',
+        reason: 'manual',
+        revision: 99,
+      },
+      meta: restored.meta,
+    });
+    map.set('frontline_td.v2.save.slot_orphan.backups', JSON.stringify(existingArr));
+
+    const visibleBackups = await saveStorage.listBackups('slot_orphan');
+    expect(visibleBackups.some((b) => b.backupId === badBackupId)).toBe(false);
+    await expect(saveStorage.restoreBackup('slot_orphan', badBackupId)).rejects.toThrow();
+    // Live save remains intact and uncorrupted.
+    expect((await saveStorage.readSave('slot_orphan')).profile).toEqual({ gold: 321 });
+
+    await saveStorage.deleteSave('slot_orphan');
+    expect(map.get('frontline_td.v2.save.slot_orphan.backups')).toBeUndefined();
+    expect(await saveStorage.listSaves()).toEqual([]);
   });
 });
 

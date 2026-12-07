@@ -6,14 +6,15 @@ import { collectFailures, deployFromHub } from './helpers';
 test.use({ locale: 'zh-CN' });
 
 async function saveShot(page: Page, testInfo: TestInfo, fileName: string): Promise<void> {
+  const shotsDir = process.env['CAPTURE_COMMAND_SHOTS_DIR'];
+  if (shotsDir === undefined || shotsDir.length === 0) {
+    return;
+  }
   const png = await page.screenshot({ animations: 'allow' });
   await testInfo.attach(fileName, { body: png, contentType: 'image/png' });
   writeFileSync(testInfo.outputPath(fileName), png);
-  const shotsDir = process.env['CAPTURE_COMMAND_SHOTS_DIR'];
-  if (shotsDir !== undefined && shotsDir.length > 0) {
-    mkdirSync(shotsDir, { recursive: true });
-    writeFileSync(path.join(shotsDir, fileName), png);
-  }
+  mkdirSync(shotsDir, { recursive: true });
+  writeFileSync(path.join(shotsDir, fileName), png);
 }
 
 test('command waypoints, help entries, pause planning, chronological Ctrl+Z undo, and 3D/2D trajectory previews', async ({

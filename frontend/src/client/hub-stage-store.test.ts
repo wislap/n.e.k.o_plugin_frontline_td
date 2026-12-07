@@ -14,14 +14,14 @@ describe('useHubStageStore', () => {
     useOverlayStore.getState().reset();
   });
 
-  it('starts on Level-1 title with idle transition and sister avatar default (3A)', () => {
+  it('starts on Level-1 title with idle transition and sensei avatar default', () => {
     const state = useHubStageStore.getState();
     expect(state.screen).toBe('title');
     expect(state.transition).toEqual({ kind: 'idle' });
     expect(state.activeStation).toBeNull();
     expect(state.nearbyStation).toBeNull();
     expect(state.teleportTarget).toBeNull();
-    expect(state.avatarPref).toEqual({ source: 'builtin', builtinId: 'sister' });
+    expect(state.avatarPref).toEqual({ source: 'builtin', builtinId: 'sensei' });
     expect(state.avatarStatus).toBe('idle');
     expect(state.avatarVersion).toBe(0);
   });
@@ -121,7 +121,7 @@ describe('useHubStageStore', () => {
 
   it('updates VRM avatar preferences, status, version, and resets cleanly', () => {
     const store = useHubStageStore.getState();
-    store.setAvatarPref({ source: 'custom', builtinId: 'sister', customName: 'my-model.vrm' });
+    store.setAvatarPref({ source: 'custom', builtinId: 'sensei', customName: 'my-model.vrm' });
     store.setAvatarStatus('loaded');
     store.bumpAvatarVersion();
     store.bumpAvatarVersion();
@@ -129,7 +129,7 @@ describe('useHubStageStore', () => {
     let state = useHubStageStore.getState();
     expect(state.avatarPref).toEqual({
       source: 'custom',
-      builtinId: 'sister',
+      builtinId: 'sensei',
       customName: 'my-model.vrm',
     });
     expect(state.avatarStatus).toBe('loaded');
@@ -137,7 +137,7 @@ describe('useHubStageStore', () => {
 
     store.reset();
     state = useHubStageStore.getState();
-    expect(state.avatarPref).toEqual({ source: 'builtin', builtinId: 'sister' });
+    expect(state.avatarPref).toEqual({ source: 'builtin', builtinId: 'sensei' });
     expect(state.avatarStatus).toBe('idle');
     expect(state.avatarVersion).toBe(0);
   });

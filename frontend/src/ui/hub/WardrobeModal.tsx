@@ -6,6 +6,7 @@ import {
   type VrmAvatarPref,
   type VrmAvatarStatus,
 } from '../../client/hub-stage-store';
+import type { BuiltinVrmId } from '../../host/vrm-storage';
 import { ActionButton, cx } from '../kit/index';
 import { HubModalShell, hubModalShellStyles } from './HubModalShell';
 import styles from './WardrobeModal.module.css';
@@ -13,7 +14,7 @@ import styles from './WardrobeModal.module.css';
 export interface WardrobeModalProps {
   readonly avatarPref: VrmAvatarPref;
   readonly avatarStatus: VrmAvatarStatus;
-  readonly onSelectBuiltin: (builtinId: 'sensei' | 'sister') => void;
+  readonly onSelectBuiltin: (builtinId: BuiltinVrmId) => void;
   readonly onUploadCustomVrm: (file: File) => void | Promise<void>;
   readonly onClearCustomVrm: () => void | Promise<void>;
   readonly onClose: () => void;
@@ -23,11 +24,6 @@ export interface WardrobeModalProps {
 }
 
 const BUILTIN_AVATARS = [
-  {
-    id: 'sister',
-    nameKey: 'hub.wardrobe.sister_name',
-    fileKey: 'hub.wardrobe.sister_file',
-  },
   {
     id: 'sensei',
     nameKey: 'hub.wardrobe.sensei_name',
@@ -158,7 +154,7 @@ export function WardrobeModal({
           <h3 className={styles['sectionHeading']}>{t('hub.wardrobe.builtin_heading')}</h3>
           <div className={styles['builtinGrid']}>
             {BUILTIN_AVATARS.map((item) => {
-              const isActive = avatarPref.source === 'builtin' && avatarPref.builtinId === item.id;
+              const isActive = avatarPref.source === 'builtin';
               return (
                 <button
                   key={item.id}

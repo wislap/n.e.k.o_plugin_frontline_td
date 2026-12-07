@@ -639,8 +639,6 @@
       "builtin_heading": "Built-in Avatars",
       "sensei_name": "Sensei (Standard Issue)",
       "sensei_file": "sensei.vrm",
-      "sister_name": "Sister (Field Liaison)",
-      "sister_file": "sister1.0.vrm",
       "active_badge": "Active",
       "select_btn": "Equip",
       "custom_heading": "Custom Local .vrm",
