@@ -17,7 +17,7 @@ export interface SceneCameras {
 
 export type StageQualityTier = 'high' | 'medium' | 'low' | 'potato';
 
-export type StageAntialiasMode = 'traa' | 'smaa' | 'none';
+export type StageAntialiasMode = 'smaa' | 'none';
 
 export interface StagePassControls {
   readonly bloomEnabled?: boolean;

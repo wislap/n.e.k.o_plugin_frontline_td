@@ -10,7 +10,6 @@ import {
   type CorridorSample,
   type KnownFormationMember,
 } from '../../pathing/rules/index';
-import { CLEARANCE_HEAVY, CLEARANCE_STANDARD, type ClearanceTier } from '../../terrain/rules/index';
 import { SquadsChannel } from '../protocol';
 import {
   computeFormationHeading,
@@ -57,6 +56,7 @@ import {
   predictCached,
   pushCircleRibbon,
   pushRibbon,
+  selectRepresentativePreviewClass,
   type CollectCommandOverlayInput,
   type CommandHoloFillMesh,
   type CommandOverlayOutput,
@@ -265,16 +265,11 @@ export function collectCommandOverlay(input: CollectCommandOverlayInput): Comman
 
     let cx = 0;
     let cy = 0;
-    let cls = 0;
-    let squadTier: ClearanceTier = CLEARANCE_STANDARD;
+    const { cls, tier: squadTier } = selectRepresentativePreviewClass(grid, activeInfos);
     const memberInfos: (KnownFormationMember & { readonly x: number; readonly y: number })[] = [];
     for (const info of activeInfos) {
       cx += info.x;
       cy += info.y;
-      cls = info.cls;
-      if (info.tier === CLEARANCE_HEAVY) {
-        squadTier = CLEARANCE_HEAVY;
-      }
       memberInfos.push({
         handle: info.handle,
         x: info.x,

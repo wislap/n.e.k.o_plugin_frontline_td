@@ -16,10 +16,20 @@ import type { RenderVisual } from './visual';
 interface CachedBattleEnv {
   readonly key: string;
   readonly rt: StagePmremRenderTarget;
+  readonly unsubLoss: () => void;
 }
 
 const envCacheByRenderer = new WeakMap<StageRenderer, CachedBattleEnv>();
-const contextLossBound = new WeakSet<StageRenderer>();
+
+export function disposeBattleSkyEnvTexture(gl: StageRenderer): void {
+  const cached = envCacheByRenderer.get(gl);
+  if (cached === undefined) {
+    return;
+  }
+  envCacheByRenderer.delete(gl);
+  cached.unsubLoss();
+  cached.rt.dispose();
+}
 
 function themeEnvKey(theme: RenderVisual): string {
   return `${theme.background.top}|${theme.background.horizon}|${theme.background.bottom}`;
@@ -72,30 +82,25 @@ export function getBattleSkyEnvTexture(
     if (existing.key === key) {
       return existing.rt.texture;
     }
-    existing.rt.dispose();
-    envCacheByRenderer.delete(gl);
+    disposeBattleSkyEnvTexture(gl);
   }
 
   const sky = buildBattleSkyEnvScene(theme);
-  const rt = generatePmremFromScene(gl, sky.scene, 0.06);
-  sky.dispose();
+  let rt: StagePmremRenderTarget | null;
+  try {
+    rt = generatePmremFromScene(gl, sky.scene, 0.06);
+  } finally {
+    sky.dispose();
+  }
   if (rt === null) {
     return null;
   }
-  envCacheByRenderer.set(gl, { key, rt });
-
-  if (!contextLossBound.has(gl)) {
-    contextLossBound.add(gl);
-    subscribeRendererLoss(gl, {
-      onLost: () => {
-        const cached = envCacheByRenderer.get(gl);
-        if (cached !== undefined) {
-          cached.rt.dispose();
-          envCacheByRenderer.delete(gl);
-        }
-      },
-    });
-  }
+  const unsubLoss = subscribeRendererLoss(gl, {
+    onLost: () => {
+      disposeBattleSkyEnvTexture(gl);
+    },
+  });
+  envCacheByRenderer.set(gl, { key, rt, unsubLoss });
 
   return rt.texture;
 }

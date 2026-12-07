@@ -55,7 +55,7 @@ function detRand(seed: number): () => number {
 }
 
 export function createDeckTextures(accentHex: string, hazardHex: string): ProceduralPbrTextures {
-  const size = 1024;
+  const size = 512;
   const [albedoCanvas, aCtx] = makeCanvas(size, size);
   const [roughCanvas, rCtx] = makeCanvas(size, size);
   const [bumpCanvas, bCtx] = makeCanvas(size, size);
@@ -68,10 +68,10 @@ export function createDeckTextures(accentHex: string, hazardHex: string): Proced
   bCtx.fillStyle = 'rgb(138,138,138)';
   bCtx.fillRect(0, 0, size, size);
 
-  for (let i = 0; i < 850; i += 1) {
+  for (let i = 0; i < 450; i += 1) {
     const x = rand() * size;
     const y = rand() * size;
-    const h = 28 + rand() * 110;
+    const h = 14 + rand() * 55;
     const alpha = 0.018 + rand() * 0.035;
     aCtx.fillStyle = rand() > 0.5 ? `rgba(195,218,245,${alpha})` : `rgba(4,6,10,${alpha})`;
     aCtx.fillRect(x, y, 1.5, h);

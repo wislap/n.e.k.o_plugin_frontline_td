@@ -12,7 +12,7 @@ import { useInteractionStore } from '../../../client/interaction-store';
 import { HEIGHT_STEP } from '../../../client/world';
 import type { ContentDb } from '../../../content/index';
 import { cameraTransitionState } from '../../../render/camera-transition';
-import { stageMaterializeState } from '../../../render/PersistentStage';
+import { stageMaterializeState } from '../../../render/stage-transition-state';
 import { VISUAL } from '../../../render/theme/index';
 import { TERRAIN_HEIGHT_LAYER_ID, TERRAIN_SURFACE_LAYER_ID } from '../protocol';
 import { readLayer } from '../../../core/index';

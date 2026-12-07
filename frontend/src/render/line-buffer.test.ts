@@ -16,6 +16,10 @@ describe('line-buffer', () => {
     expect(buf.lineDistances).toBeNull();
     expect(buf.geometry.getAttribute('lineDistance')).toBeUndefined();
     expect(buf.geometry.drawRange).toEqual({ start: 0, count: 0 });
+    const posAttr = buf.geometry.getAttribute('position') as THREE.BufferAttribute;
+    const colAttr = buf.geometry.getAttribute('color') as THREE.BufferAttribute;
+    expect(posAttr.usage).toBe(THREE.StaticDrawUsage);
+    expect(colAttr.usage).toBe(THREE.StaticDrawUsage);
     buf.geometry.dispose();
   });
 

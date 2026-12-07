@@ -50,6 +50,9 @@ export interface DataTextureSlot {
 export function createDataTextureSlot(placeholder: THREE.DataTexture): DataTextureSlot {
   let current: THREE.DataTexture | null = null;
   const node = texture(placeholder);
+  // World-space DataTextures are sampled with explicit UVs and identity transforms;
+  // disabling automatic UV matrix updates skips redundant mat3x3 multiplies per tap.
+  node.updateMatrix = false;
   return {
     get value(): THREE.DataTexture | null {
       return current;
@@ -62,12 +65,16 @@ export function createDataTextureSlot(placeholder: THREE.DataTexture): DataTextu
   };
 }
 
-/** Deterministic 2D hash → [0, 1). */
+/** Deterministic 2D hash → [0, 1). Named WGSL function via setLayout to avoid inlining bloat. */
 const ftdHash = Fn(([p]: [Node<'vec2'>]): Node<'float'> => {
   return fract(sin(dot(p, vec2(127.1, 311.7))).mul(43758.5453));
+}).setLayout({
+  name: 'ftdHash',
+  type: 'float',
+  inputs: [{ name: 'p', type: 'vec2' }],
 });
 
-/** Bilinear 2D value noise built on `ftdHash`. */
+/** Bilinear 2D value noise built on `ftdHash`. Named WGSL function via setLayout. */
 export const ftdValueNoise = Fn(([p]: [Node<'vec2'>]): Node<'float'> => {
   const i = floor(p);
   const fRaw = fract(p);
@@ -75,6 +82,10 @@ export const ftdValueNoise = Fn(([p]: [Node<'vec2'>]): Node<'float'> => {
   const a = mix(ftdHash(i), ftdHash(i.add(vec2(1, 0))), f.x);
   const b = mix(ftdHash(i.add(vec2(0, 1))), ftdHash(i.add(vec2(1, 1))), f.x);
   return mix(a, b, f.y);
+}).setLayout({
+  name: 'ftdValueNoise',
+  type: 'float',
+  inputs: [{ name: 'p', type: 'vec2' }],
 });
 
 /**
@@ -210,24 +221,21 @@ function ftdFogApply(
   return fn(color, worldXZ, vDist);
 }
 
-const appliedOutputNodes = new WeakMap<NodeMaterial, Node<'vec4'>>();
-
 /**
  * Applies fog-of-war to any `NodeMaterial` after `setupFog` via `outputNode`,
- * chaining any prior `outputNode` passed in or previously attached via
- * `applyFtdFog`. Camera distance is evaluated per vertex (`toVarying`) so
- * haze falloff matches the legacy vertex-interpolated fog behavior.
+ * chaining any prior `outputNode` passed in or already assigned on the material.
+ * Camera distance is evaluated per vertex (`toVarying`) so haze falloff matches
+ * the legacy vertex-interpolated fog behavior.
  */
 export function applyFtdFog(
   material: NodeMaterial,
   fog: FogUniforms,
   baseOutput?: Node<'vec4'>,
 ): void {
-  const prevOut = baseOutput ?? appliedOutputNodes.get(material) ?? output;
+  const existingOutput = material.outputNode as Node<'vec4'> | null;
+  const prevOut = baseOutput ?? existingOutput ?? output;
   const fogDist = positionWorld.distance(cameraPosition).toVarying('vFtdFogDist');
-  const nextOut = vec4(ftdFogApply(prevOut.rgb, positionWorld.xz, fogDist, fog), prevOut.a);
-  appliedOutputNodes.set(material, nextOut);
-  material.outputNode = nextOut;
+  material.outputNode = vec4(ftdFogApply(prevOut.rgb, positionWorld.xz, fogDist, fog), prevOut.a);
 }
 
 export interface FtdStandardNodeMaterialParameters extends MeshStandardNodeMaterialParameters {
@@ -237,6 +245,12 @@ export interface FtdStandardNodeMaterialParameters extends MeshStandardNodeMater
    * `scene.fog` and `outputNode` runs `ftdFogApply`.
    */
   preFogOutput?: ((litOutput: Node<'vec4'>) => Node<'vec4'>) | null;
+  /**
+   * Stable discriminator included in `customProgramCacheKey()` when distinct
+   * `preFogOutput` closures are attached so WebGPU's `nodeBuilderCache` never
+   * collides across variants.
+   */
+  cacheKeyTag?: string;
   /**
    * When true, skips `NodeMaterial.setupDiffuseColor`'s automatic
    * `diffuseColor *= instanceColor` multiply so slot-based materials can tint
@@ -254,7 +268,12 @@ export interface FtdStandardNodeMaterialParameters extends MeshStandardNodeMater
  * and slot-selective `instanceColor` without multiplying body/trim albedo.
  */
 export class FtdStandardNodeMaterial extends MeshStandardNodeMaterial {
+  static override get type(): string {
+    return 'FtdStandardNodeMaterial';
+  }
+
   preFogOutput: ((litOutput: Node<'vec4'>) => Node<'vec4'>) | null;
+  readonly cacheKeyTag: string;
   skipAutoInstanceColor: boolean;
   slotColorNode: Node<'vec3'> | Node<'vec4'> | Node<'color'> | null;
   slotOpacityNode: Node<'float'> | null;
@@ -262,16 +281,26 @@ export class FtdStandardNodeMaterial extends MeshStandardNodeMaterial {
   constructor(parameters?: FtdStandardNodeMaterialParameters) {
     const {
       preFogOutput = null,
+      cacheKeyTag = '',
       skipAutoInstanceColor = false,
       slotColorNode = null,
       slotOpacityNode = null,
       ...rest
     } = parameters ?? {};
     super(rest);
+    this.type = (this.constructor as typeof FtdStandardNodeMaterial).type;
     this.preFogOutput = preFogOutput;
+    this.cacheKeyTag = cacheKeyTag;
     this.skipAutoInstanceColor = skipAutoInstanceColor;
     this.slotColorNode = slotColorNode;
     this.slotOpacityNode = slotOpacityNode;
+  }
+
+  override customProgramCacheKey(): string {
+    const slotColorKey = this.slotColorNode !== null ? this.slotColorNode.getCacheKey(true) : 0;
+    const slotOpacityKey =
+      this.slotOpacityNode !== null ? this.slotOpacityNode.getCacheKey(true) : 0;
+    return `${super.customProgramCacheKey()}|preFog:${this.preFogOutput !== null ? 1 : 0}|skipIC:${this.skipAutoInstanceColor ? 1 : 0}|tag:${this.cacheKeyTag}|sc:${slotColorKey}|so:${slotOpacityKey}`;
   }
 
   override setupDiffuseColor(builder: NodeBuilder): void {

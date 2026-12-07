@@ -6,7 +6,7 @@
 // the shared HpBars collector mounted in GameCanvas.
 import { useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
-import type * as THREE from 'three';
+import * as THREE from 'three';
 import { MeshBasicNodeMaterial, MeshLambertNodeMaterial } from 'three/webgpu';
 import type { SnapshotPair } from '../../../client/sim-client';
 import type { HpBarSink } from '../../../render/hp-bars';
@@ -24,6 +24,7 @@ const PLANNED_OPACITY = 0.22;
 const MARKER_COLOR = '#c9a35f';
 const LIFT = 0.05;
 const CAP = 2048;
+const ATTACH_GEOMETRY = 'geometry';
 const ATTACH_MATERIAL = 'material';
 
 function updateRoadWorksMeshes(
@@ -33,6 +34,7 @@ function updateRoadWorksMeshes(
   width: number,
   height: number,
   heights: ArrayLike<number>,
+  ramps: ArrayLike<number> | undefined,
   writer: InstanceWriter,
 ): void {
   if (works === undefined) {
@@ -53,7 +55,7 @@ function updateRoadWorksMeshes(
       const cell = works.projects.cells[c] ?? 0;
       const x = (cell % width) + 0.5;
       const y = Math.floor(cell / width) + 0.5;
-      writer.set(cells, n, x, terrainY(heights, width, height, x, y) + LIFT, y, 0.8, 1, 0.8);
+      writer.set(cells, n, x, terrainY(heights, width, height, x, y, ramps) + LIFT, y, 0.8, 1, 0.8);
       n += 1;
     }
   }
@@ -71,7 +73,16 @@ function updateRoadWorksMeshes(
     const x = works.segments.x[i] ?? 0;
     const y = works.segments.y[i] ?? 0;
     const h = 0.15 + ((works.segments.progressBp[i] ?? 0) / 10000) * 0.5;
-    writer.set(segs, m, x, terrainY(heights, width, height, x, y) + LIFT + h / 2, y, 0.6, h, 0.6);
+    writer.set(
+      segs,
+      m,
+      x,
+      terrainY(heights, width, height, x, y, ramps) + LIFT + h / 2,
+      y,
+      0.6,
+      h,
+      0.6,
+    );
     m += 1;
   }
   segs.count = m;
@@ -93,11 +104,18 @@ export function RoadWorksLayer({ ctx }: SceneLayerProps) {
   const lastWorksRef = useRef<RoadWorks | undefined>(undefined);
   const lastHeightsRef = useRef<ArrayLike<number> | null>(null);
   const hasBuiltRef = useRef(false);
+  const cellGeo = useMemo(() => {
+    const geo = new THREE.PlaneGeometry(1, 1);
+    geo.rotateX(-Math.PI / 2);
+    return geo;
+  }, []);
+  useGpuResource(cellGeo);
   const cellsMat = useMemo(() => {
     const mat = new MeshBasicNodeMaterial({
       color: PLANNED_COLOR,
       transparent: true,
       opacity: PLANNED_OPACITY,
+      depthWrite: false,
     });
     applyFtdFog(mat, fog);
     return mat;
@@ -127,8 +145,8 @@ export function RoadWorksLayer({ ctx }: SceneLayerProps) {
     hasBuiltRef.current = true;
     lastWorksRef.current = works;
     lastHeightsRef.current = heights;
-    const { width, height } = map.grid;
-    updateRoadWorksMeshes(cells, segs, works, width, height, heights, writerRef.current);
+    const { width, height, ramps } = map.grid;
+    updateRoadWorksMeshes(cells, segs, works, width, height, heights, ramps, writerRef.current);
   });
 
   return (
@@ -139,7 +157,7 @@ export function RoadWorksLayer({ ctx }: SceneLayerProps) {
         visible={false}
         frustumCulled={false}
       >
-        <planeGeometry args={[1, 1]} rotateX={-Math.PI / 2} />
+        <primitive object={cellGeo} attach={ATTACH_GEOMETRY} />
         <primitive object={cellsMat} attach={ATTACH_MATERIAL} />
       </instancedMesh>
       <instancedMesh
@@ -177,6 +195,7 @@ export function RoadWorksHpBars({ ctx }: SceneLayerProps) {
     <HpBars
       client={ctx.client}
       heights={ctx.heights}
+      ramps={ctx.map.grid.ramps}
       mapWidth={ctx.map.grid.width}
       mapHeight={ctx.map.grid.height}
       collect={roadWorksHpItems}

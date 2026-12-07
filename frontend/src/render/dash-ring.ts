@@ -68,38 +68,37 @@ export function createDashRingMaterial(color: string, options?: DashRingOptions)
   const vDash = useInstancedDash ? attribute('aDash', 'float').toVarying('vDashRingDash') : null;
 
   const opacityNode = Fn(() => {
-    // Hoist all derivative (dFdx/dFdy/fwidth) calls into uniform control flow before any discard.
-    // Derive uniform world-cell ring scale from the screen-space Jacobian ratio of positionWorld
-    // to local geometry XY so both Mesh and InstancedMesh work identically without extra vertex
-    // buffer bindings.
-    const dxW = dFdx(positionWorld);
-    const dyW = dFdy(positionWorld);
-    const dxP = dFdx(vPos);
-    const dyP = dFdy(vPos);
+    // Materialize every derivative (dFdx/dFdy/fwidth) via `.toVar()` in uniform
+    // control flow BEFORE any `discard()` or `select()` branch so WGSL never
+    // sinks derivatives into non-uniform blocks across 2x2 quad boundaries.
+    const dxW = dFdx(positionWorld).toVar();
+    const dyW = dFdy(positionWorld).toVar();
+    const dxP = dFdx(vPos).toVar();
+    const dyP = dFdy(vPos).toVar();
     const worldSq = dot(dxW, dxW).add(dot(dyW, dyW));
     const localSq = max(dot(dxP, dxP).add(dot(dyP, dyP)), 1e-10);
-    const vScale = sqrt(max(worldSq.div(localSq), 1e-6));
+    const vScale = sqrt(max(worldSq.div(localSq), 1e-6)).toVar();
 
-    const edgeDist = float(1.0).sub(length(vPos)).mul(vScale);
-    const aa = max(fwidth(edgeDist).mul(1.2), 0.01);
+    const edgeDist = float(1.0).sub(length(vPos)).mul(vScale).toVar();
+    const aa = max(fwidth(edgeDist).mul(1.2), 0.01).toVar();
 
     const ang = atan(vPos.y, vPos.x).div(TAU).add(0.5);
-    const phase = fract(ang.mul(20.0).sub(uTime));
-    const daa = max(fwidth(phase), 0.02);
+    const phase = fract(ang.mul(20.0).sub(uTime)).toVar();
+    const daa = max(fwidth(phase), 0.02).toVar();
 
     let arcMaskNode: Node<'float'> = float(1.0);
     let absSweepNode: Node<'float'> | null = null;
     if (vArc !== null) {
-      const absSweep = abs(vArc.y);
+      const absSweep = abs(vArc.y).toVar();
       absSweepNode = absSweep;
       // Map XY ring plane laid flat via rotation.x = -PI/2 to XZ clockwise angle.
       const p = vec2(vPos.x, vPos.y.negate());
       const mid = vArc.x.add(vArc.y.mul(0.5));
       const c = cos(mid);
       const s = sin(mid);
-      const q = vec2(c.mul(p.x).add(s.mul(p.y)), s.negate().mul(p.x).add(c.mul(p.y)));
-      const qFwX = fwidth(q.x);
-      const qFwY = fwidth(q.y);
+      const q = vec2(c.mul(p.x).add(s.mul(p.y)), s.negate().mul(p.x).add(c.mul(p.y))).toVar();
+      const qFwX = fwidth(q.x).toVar();
+      const qFwY = fwidth(q.y).toVar();
       const theta = abs(atan(q.y, q.x));
       const arcDist = absSweep.mul(0.5).sub(theta).mul(vScale);
       const tanGrad = abs(q.y)
@@ -108,8 +107,8 @@ export function createDashRingMaterial(color: string, options?: DashRingOptions)
         .div(max(dot(q, q), 1e-4))
         .mul(vScale);
       const arcAa = max(tanGrad.mul(1.2), 0.01);
-      const partialArcMask = smoothstep(arcAa.negate(), arcAa.mul(0.5), arcDist);
-      arcMaskNode = select(absSweep.lessThan(TAU - 1e-4), partialArcMask, float(1.0));
+      const partialArcMask = smoothstep(arcAa.negate(), arcAa.mul(0.5), arcDist).toVar();
+      arcMaskNode = select(absSweep.lessThan(TAU - 1e-4), partialArcMask, float(1.0)).toVar();
     }
 
     const band = float(1.0).sub(smoothstep(uWidth.mul(0.6), uWidth.add(aa), edgeDist));

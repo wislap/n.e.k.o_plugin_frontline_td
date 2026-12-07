@@ -10,9 +10,8 @@ import {
 } from './render-watchdog';
 import {
   isRendererContextLost,
-  isWebGPURenderer,
   readRendererErrorCode,
-  readWebGPUDevice,
+  subscribeRendererError,
   subscribeRendererLoss,
   type StageRenderer,
 } from './stage-renderer';
@@ -35,7 +34,6 @@ export function RenderWatchdogBridge({
     const watchdog = createRenderWatchdog({ nowMs: now });
     const renderer: StageRenderer = store.getState().gl;
     let backendLost = false;
-    let disposed = false;
 
     const unsubLoss = subscribeRendererLoss(renderer, {
       onLost: (event) => {
@@ -50,51 +48,12 @@ export function RenderWatchdogBridge({
       },
     });
 
-    const gpuDevice = readWebGPUDevice(renderer);
-    if (gpuDevice?.lost !== undefined) {
-      void gpuDevice.lost.then((info) => {
-        if (disposed) return;
-        const reason =
-          typeof info === 'object' && info !== null && 'reason' in info
-            ? (info as { readonly reason?: unknown }).reason
-            : undefined;
-        if (reason === 'destroyed') return;
-        backendLost = true;
-        const message =
-          typeof info === 'object' &&
-          info !== null &&
-          'message' in info &&
-          typeof (info as { readonly message?: unknown }).message === 'string'
-            ? (info as { readonly message: string }).message
-            : 'WebGPU device lost';
-        watchdog.onWindowError({
-          message,
-          atMs: performance.now(),
-        });
+    const unsubRendererError = subscribeRendererError(renderer, (event) => {
+      watchdog.onWindowError({
+        message: event.formatted,
+        atMs: performance.now(),
       });
-    }
-
-    let restoreRendererError: (() => void) | null = null;
-    if (isWebGPURenderer(renderer)) {
-      const prevOnError = renderer.onError;
-      const wrappedOnError: typeof renderer.onError = (errorMessage) => {
-        if (!disposed) {
-          watchdog.onWindowError({
-            message: typeof errorMessage === 'string' ? errorMessage : String(errorMessage),
-            atMs: performance.now(),
-          });
-        }
-        if (typeof prevOnError === 'function' && prevOnError !== wrappedOnError) {
-          prevOnError.call(renderer, errorMessage);
-        }
-      };
-      renderer.onError = wrappedOnError;
-      restoreRendererError = () => {
-        if (renderer.onError === wrappedOnError) {
-          renderer.onError = prevOnError;
-        }
-      };
-    }
+    });
 
     const readContext = (): RenderWatchdogContext => {
       const state = store.getState();
@@ -120,7 +79,8 @@ export function RenderWatchdogBridge({
       watchdog.onFrameStart(performance.now());
     });
     const unsubEnd = addAfterEffect(() => {
-      const recovered = watchdog.onFrameEnd(performance.now(), readContext());
+      // Pass readContext lazily so normal (non-stalled) frames do zero allocations.
+      const recovered = watchdog.onFrameEnd(performance.now(), readContext);
       if (recovered !== null) {
         console.warn('[FrontlineTD RenderWatchdog] recovered', recovered);
       }
@@ -151,9 +111,8 @@ export function RenderWatchdogBridge({
     globalTarget.__ftdRenderWatchdog = readSnapshot;
 
     return () => {
-      disposed = true;
       unsubLoss();
-      restoreRendererError?.();
+      unsubRendererError();
       unsubStart();
       unsubEnd();
       window.removeEventListener('error', onError);

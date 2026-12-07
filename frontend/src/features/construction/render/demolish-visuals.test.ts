@@ -80,4 +80,51 @@ describe('demolish visuals', () => {
     const expired = tracker.sync(makeChannel([]), heights, 16, 16, db, 250 + DEMOLISH_BURST_MS + 1);
     expect(expired).toHaveLength(0);
   });
+
+  it('suppresses false bursts on match reset (undefined channel), hostile fog exit, and combat deaths', () => {
+    const db = loadContent();
+    const turret = db.structures.byId('frontline_td:turret');
+    if (turret === undefined) throw new Error('turret missing');
+    const heights = new Float32Array(16 * 16).fill(0);
+    const tracker = new DemolishBurstTracker();
+
+    // 1. Match reset (undefined channel) clears tracked demolitions without emitting bursts.
+    tracker.sync(
+      makeChannel([{ handle: 10, kind: turret.index, x: 4, y: 4, state: STATE_DEMOLISHING }]),
+      heights,
+      16,
+      16,
+      db,
+      100,
+      { observer: 1 },
+    );
+    expect(tracker.sync(undefined, heights, 16, 16, db, 150, { observer: 1 })).toHaveLength(0);
+
+    // 2. Hostile demolishing structure leaving fog (faction !== observer) never triggers a burst.
+    const hostileChan = makeChannel([
+      { handle: 11, kind: turret.index, x: 5, y: 5, state: STATE_DEMOLISHING },
+    ]);
+    hostileChan.faction[0] = 2;
+    tracker.sync(hostileChan, heights, 16, 16, db, 200, { observer: 1 });
+    expect(tracker.sync(makeChannel([]), heights, 16, 16, db, 250, { observer: 1 })).toHaveLength(
+      0,
+    );
+
+    // 3. Own demolishing structure destroyed in combat (in diedHandles) never triggers a burst.
+    tracker.sync(
+      makeChannel([{ handle: 12, kind: turret.index, x: 6, y: 6, state: STATE_DEMOLISHING }]),
+      heights,
+      16,
+      16,
+      db,
+      300,
+      { observer: 1 },
+    );
+    expect(
+      tracker.sync(makeChannel([]), heights, 16, 16, db, 350, {
+        observer: 1,
+        diedHandles: new Set([12]),
+      }),
+    ).toHaveLength(0);
+  });
 });

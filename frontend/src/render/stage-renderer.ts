@@ -1,13 +1,23 @@
+// StageRenderer capability inspection, shadow/PMREM utilities, timestamp
+// tracking, and re-exports of lifecycle/event helpers for WebGPURenderer.
 import * as THREE from 'three';
-import { context } from 'three/tsl';
 import {
   PMREMGenerator as WebGPUPMREMGenerator,
   type CubeRenderTarget,
-  type PassNode,
   type WebGPURenderer,
 } from 'three/webgpu';
+import { isWebGPURenderer, type StageRenderer } from './stage-renderer-lifecycle';
 
-export type StageRenderer = WebGPURenderer | THREE.WebGLRenderer;
+export {
+  compileWithPassNodeAsync,
+  formatRendererError,
+  isRendererContextLost,
+  isWebGPURenderer,
+  readRendererErrorCode,
+  subscribeRendererError,
+  subscribeRendererLoss,
+  type StageRenderer,
+} from './stage-renderer-lifecycle';
 
 type RendererBackendKind = 'webgpu' | 'webgl-fallback' | 'webgl' | 'unknown';
 
@@ -20,6 +30,14 @@ export interface WebGPUAdapterSummary {
   readonly description?: string;
   readonly isFallbackAdapter?: boolean;
 }
+
+export type SoftwareRendererTarget =
+  | StageRenderer
+  | WebGLRenderingContext
+  | WebGL2RenderingContext
+  | WebGPUAdapterSummary
+  | null
+  | undefined;
 
 interface WebGLContextLike {
   getExtension(name: string): unknown;
@@ -44,17 +62,6 @@ export interface RendererPerfSnapshot {
   readonly drawingBufferHeight: number;
 }
 
-interface RendererDeviceLostEvent {
-  readonly api: 'WebGPU' | 'WebGL';
-  readonly message: string;
-  readonly reason: string | null;
-}
-
-export interface RendererLossHandlers {
-  readonly onLost: (event: RendererDeviceLostEvent) => void;
-  readonly onRestored?: () => void;
-}
-
 interface StageShadowMapSnapshot {
   readonly enabled: boolean;
   readonly type: THREE.ShadowMapType;
@@ -73,6 +80,7 @@ interface DebugRendererInfoExt {
 const SOFTWARE_RENDERER_RE = /swiftshader|llvmpipe|softpipe|software/i;
 const GL_RENDERER_FALLBACK = 0x1f01;
 const adapterInfoByRenderer = new WeakMap<object, WebGPUAdapterSummary>();
+const lastRendererFrameByRenderer = new WeakMap<WebGPURenderer, number>();
 const scratchSize = new THREE.Vector2();
 
 function isObjectRecord(value: unknown): value is Record<string, unknown> {
@@ -91,7 +99,7 @@ function readBooleanField(obj: unknown, key: string): boolean | undefined {
   return typeof val === 'boolean' ? val : undefined;
 }
 
-function extractAdapterSummary(raw: unknown): WebGPUAdapterSummary | undefined {
+export function extractAdapterSummary(raw: unknown): WebGPUAdapterSummary | undefined {
   if (!isObjectRecord(raw)) return undefined;
   const vendor = readStringField(raw, 'vendor');
   const architecture = readStringField(raw, 'architecture');
@@ -114,13 +122,6 @@ function extractAdapterSummary(raw: unknown): WebGPUAdapterSummary | undefined {
     ...(description !== undefined ? { description } : {}),
     ...(isFallbackAdapter !== undefined ? { isFallbackAdapter } : {}),
   };
-}
-
-export function isWebGPURenderer(renderer: unknown): renderer is WebGPURenderer {
-  return (
-    isObjectRecord(renderer) &&
-    (renderer['isWebGPURenderer'] === true || renderer['isRenderer'] === true)
-  );
 }
 
 function isWebGLRendererInstance(renderer: unknown): renderer is THREE.WebGLRenderer {
@@ -168,6 +169,55 @@ export function hasTimestampQuerySupport(renderer: StageRenderer): boolean {
     return false;
   }
   return renderer.hasFeature('timestamp-query');
+}
+
+/**
+ * Opt-in toggle for WebGPURenderer timestamp tracking (used while DebugPanel is
+ * open). WebGPUBackend requests `timestamp-query` at device init and evaluates
+ * `backend.trackTimestamp` lazily on each pass, so toggling on demand avoids
+ * query-pool overhead during normal gameplay.
+ */
+export function setRendererTimestampTracking(
+  renderer: StageRenderer,
+  enabled: boolean,
+): () => void {
+  if (!isWebGPURenderer(renderer) || !renderer.hasInitialized()) {
+    return () => {};
+  }
+  const backend: unknown = renderer.backend;
+  if (!isObjectRecord(backend)) {
+    return () => {};
+  }
+  const prev = backend['trackTimestamp'];
+  const supported = renderer.hasFeature('timestamp-query');
+  backend['trackTimestamp'] = enabled && supported;
+  return () => {
+    backend['trackTimestamp'] = prev;
+  };
+}
+
+/**
+ * Advances `renderer.info.frame` monotonically when R3F owns `requestAnimationFrame`
+ * instead of `renderer.setAnimationLoop()`, preventing `:f0` UID collisions in
+ * Three.js's `TimestampQueryPool`.
+ */
+export function advanceRendererFrame(renderer: StageRenderer): void {
+  if (!isWebGPURenderer(renderer)) {
+    return;
+  }
+  const info: unknown = renderer.info;
+  if (!isObjectRecord(info) || typeof info['frame'] !== 'number') {
+    return;
+  }
+  const current = info['frame'];
+  const last = lastRendererFrameByRenderer.get(renderer);
+  if (last === undefined || current <= last) {
+    const next = (last ?? current) + 1;
+    info['frame'] = next;
+    lastRendererFrameByRenderer.set(renderer, next);
+  } else {
+    lastRendererFrameByRenderer.set(renderer, current);
+  }
 }
 
 export function registerWebGPUAdapterInfo(renderer: object, info: WebGPUAdapterSummary): void {
@@ -247,7 +297,7 @@ export function getRendererDeviceLabel(renderer: StageRenderer | null | undefine
   return kind === 'webgl-fallback' ? 'WebGL2 (fallback)' : 'WebGL';
 }
 
-export function isSoftwareRendererBackend(target: unknown): boolean {
+export function isSoftwareRendererBackend(target: SoftwareRendererTarget): boolean {
   if (isWebGPURenderer(target)) {
     const kind = getRendererBackendKind(target);
     if (kind === 'webgpu') {
@@ -417,69 +467,17 @@ export function generatePmremFromScene(
   if (isWebGPURenderer(renderer)) {
     if (!renderer.hasInitialized()) return null;
     const pmrem = new WebGPUPMREMGenerator(renderer);
-    const rt = pmrem.fromScene(scene, sigma, near, far);
-    pmrem.dispose();
-    return rt;
+    try {
+      return pmrem.fromScene(scene, sigma, near, far);
+    } finally {
+      pmrem.dispose();
+    }
   }
   const pmrem = new THREE.PMREMGenerator(renderer);
-  pmrem.compileEquirectangularShader();
-  const rt = pmrem.fromScene(scene, sigma, near, far);
-  pmrem.dispose();
-  return rt;
-}
-
-export async function compileWithPassNodeAsync(
-  renderer: WebGPURenderer,
-  scene: THREE.Object3D,
-  camera: THREE.Camera,
-  targetScene: THREE.Scene | null,
-  passNode: PassNode | null,
-): Promise<void> {
-  if (passNode === null) {
-    await renderer.compileAsync(scene, camera, targetScene);
-    return;
-  }
-
-  const prevRt = renderer.getRenderTarget();
-  const prevMrt = typeof renderer.getMRT === 'function' ? renderer.getMRT() : null;
-  const prevContextNode = renderer.contextNode;
-
-  const options: unknown = passNode.options;
-  const requestedSamples =
-    isObjectRecord(options) && typeof options['samples'] === 'number'
-      ? options['samples']
-      : renderer.samples;
-  passNode.renderTarget.samples = requestedSamples;
-
-  if (typeof passNode.setSize === 'function') {
-    renderer.getDrawingBufferSize(scratchSize);
-    passNode.setSize(scratchSize.x, scratchSize.y);
-  }
-
-  renderer.setRenderTarget(passNode.renderTarget);
-  if (typeof renderer.setMRT === 'function') {
-    const passMrt = typeof passNode.getMRT === 'function' ? passNode.getMRT() : null;
-    renderer.setMRT(passMrt);
-  }
-  if (passNode.contextNode != null) {
-    const baseData =
-      isObjectRecord(prevContextNode) && isObjectRecord(prevContextNode['value'])
-        ? prevContextNode['value']
-        : {};
-    const passCtx: unknown = passNode.contextNode;
-    const passData =
-      isObjectRecord(passCtx) && isObjectRecord(passCtx['value']) ? passCtx['value'] : {};
-    renderer.contextNode = context({ ...baseData, ...passData });
-  }
-
   try {
-    await renderer.compileAsync(scene, camera, targetScene);
+    return pmrem.fromScene(scene, sigma, near, far);
   } finally {
-    renderer.setRenderTarget(prevRt);
-    if (typeof renderer.setMRT === 'function') {
-      renderer.setMRT(prevMrt);
-    }
-    renderer.contextNode = prevContextNode;
+    pmrem.dispose();
   }
 }
 
@@ -517,107 +515,5 @@ export function readRendererPerfSnapshot(renderer: StageRenderer): RendererPerfS
     totalMemoryBytes: 0,
     drawingBufferWidth: scratchSize.x,
     drawingBufferHeight: scratchSize.y,
-  };
-}
-
-export function isRendererContextLost(renderer: StageRenderer): boolean {
-  const ctx = safeGetContext(renderer);
-  if (isWebGLContextLike(ctx) && typeof ctx.isContextLost === 'function') {
-    return ctx.isContextLost();
-  }
-  return false;
-}
-
-export function readRendererErrorCode(renderer: StageRenderer): number | null {
-  const ctx = safeGetContext(renderer);
-  if (isWebGLContextLike(ctx) && typeof ctx.getError === 'function') {
-    try {
-      return ctx.getError();
-    } catch {
-      return null;
-    }
-  }
-  return null;
-}
-
-interface EventTargetLike {
-  addEventListener(type: string, listener: EventListenerOrEventListenerObject): void;
-  removeEventListener(type: string, listener: EventListenerOrEventListenerObject): void;
-}
-
-function isEventTargetLike(value: object): value is EventTargetLike {
-  return (
-    'addEventListener' in value &&
-    typeof value.addEventListener === 'function' &&
-    'removeEventListener' in value &&
-    typeof value.removeEventListener === 'function'
-  );
-}
-
-function readRendererEventTarget(renderer: StageRenderer): EventTargetLike | null {
-  const domElement: unknown = renderer.domElement;
-  if (!isObjectRecord(domElement)) return null;
-  return isEventTargetLike(domElement) ? domElement : null;
-}
-
-export function subscribeRendererLoss(
-  renderer: StageRenderer,
-  handlers: RendererLossHandlers,
-): () => void {
-  let disposed = false;
-  const domElement = readRendererEventTarget(renderer);
-
-  const onCanvasLost = (event: Event): void => {
-    if (disposed) return;
-    if ('preventDefault' in event && typeof event.preventDefault === 'function') {
-      event.preventDefault();
-    }
-    handlers.onLost({
-      api: getRendererBackendKind(renderer) === 'webgpu' ? 'WebGPU' : 'WebGL',
-      message: 'webglcontextlost',
-      reason: null,
-    });
-  };
-
-  const onCanvasRestored = (): void => {
-    if (disposed) return;
-    handlers.onRestored?.();
-  };
-
-  if (domElement !== null) {
-    domElement.addEventListener('webglcontextlost', onCanvasLost);
-    domElement.addEventListener('webglcontextrestored', onCanvasRestored);
-  }
-
-  let restoreDeviceLost: (() => void) | null = null;
-  if (isWebGPURenderer(renderer)) {
-    const prevOnDeviceLost = renderer.onDeviceLost;
-    const wrappedOnDeviceLost: typeof renderer.onDeviceLost = (info) => {
-      if (!disposed) {
-        handlers.onLost({
-          api: info.api,
-          message: info.message,
-          reason: info.reason,
-        });
-      }
-      if (typeof prevOnDeviceLost === 'function' && prevOnDeviceLost !== wrappedOnDeviceLost) {
-        prevOnDeviceLost.call(renderer, info);
-      }
-    };
-    renderer.onDeviceLost = wrappedOnDeviceLost;
-    restoreDeviceLost = () => {
-      if (renderer.onDeviceLost === wrappedOnDeviceLost) {
-        renderer.onDeviceLost = prevOnDeviceLost;
-      }
-    };
-  }
-
-  return () => {
-    disposed = true;
-    restoreDeviceLost?.();
-    if (domElement !== null) {
-      domElement.removeEventListener('webglcontextlost', onCanvasLost);
-      domElement.removeEventListener('webglcontextrestored', onCanvasRestored);
-    }
   };
 }

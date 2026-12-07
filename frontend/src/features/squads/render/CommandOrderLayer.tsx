@@ -6,7 +6,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import * as THREE from 'three';
 import { useBoxStore } from '../../../client/box-store';
-import { renderNowMs } from '../../../client/capture-mode';
+import { isCaptureMode, renderNowMs } from '../../../client/capture-mode';
 import { cursorState } from '../../../client/cursor';
 import { useInspectorStore } from '../../../client/inspector-store';
 import { useInteractionStore } from '../../../client/interaction-store';
@@ -14,6 +14,7 @@ import { ChannelPositionInterpolator, interpAlpha } from '../../../client/interp
 import { useRuntimeStore } from '../../../client/runtime-store';
 import { useSelectionStore } from '../../../client/selection-store';
 import { terrainY } from '../../../client/world';
+import { SPEED_STEPS } from '../../../protocol/index';
 import { InstanceWriter } from '../../../render/instance-writer';
 import { OVERLAY_Y } from '../../../render/overlay-elevation';
 import type { SceneLayerProps } from '../../../render/scene';
@@ -121,7 +122,9 @@ export function CommandOrderLayer({ ctx }: SceneLayerProps) {
   const pipGeo = useMemo(() => {
     const geo = new THREE.PlaneGeometry(1, 1);
     const styleAttr = new THREE.InstancedBufferAttribute(new Float32Array(pipCap * 2), 2);
-    styleAttr.setUsage(THREE.DynamicDrawUsage);
+    // StaticDrawUsage so WebGPURenderer r187 only uploads on needsUpdate (version bump),
+    // not every steady frame (Attributes.update unconditionally re-uploads DynamicDrawUsage).
+    styleAttr.setUsage(THREE.StaticDrawUsage);
     geo.setAttribute('aStyle', styleAttr);
     return geo;
   }, [pipCap]);
@@ -180,7 +183,8 @@ export function CommandOrderLayer({ ctx }: SceneLayerProps) {
     holoMatRef.current.uniforms.uTime.value = nowMs / 1000;
     // Sim-time march clock for file-lane rank dots: frozen while paused, scaled by game speed.
     const simStats = useRuntimeStore.getState().stats;
-    const speedMul = simStats === null ? 1 : simStats.paused ? 0 : Math.max(1, simStats.speedIndex);
+    const speedMul =
+      simStats === null ? 1 : simStats.paused ? 0 : (SPEED_STEPS[simStats.speedIndex] ?? 1);
     const frameDt = Math.max(0, Math.min(0.25, (nowMs - lastFrameMsRef.current) / 1000));
     lastFrameMsRef.current = nowMs;
     marchSecRef.current += frameDt * speedMul;
@@ -206,7 +210,8 @@ export function CommandOrderLayer({ ctx }: SceneLayerProps) {
     const hovered = useInspectorStore.getState().hovered;
     const isBoxing = useBoxStore.getState().box !== null;
     const cmdPlans = usePauseCommandStore.getState();
-    const buildPlacements = usePausePlanStore.getState().placements;
+    const buildPlan = usePausePlanStore.getState();
+    const buildPlacements = buildPlan.placements;
     const shiftHeld = cursorState.shift();
     const g = cursorState.ground();
     const facingDrag = cursorState.facingDrag();
@@ -225,7 +230,26 @@ export function CommandOrderLayer({ ctx }: SceneLayerProps) {
     const cursorCellY = g.valid ? Math.floor(g.y) : -1;
     const hoveredId = hovered !== null && 'handle' in hovered ? hovered.handle : 0;
 
+    const captureMode = isCaptureMode();
     const alpha = interpAlpha(nowMs, pair.receivedAt, pair.intervalMs);
+    const lockElapsed = nowMs - lockStartMsRef.current;
+    const lockStep =
+      !captureMode && lockElapsed >= 0 && lockElapsed < LOCK_DURATION_MS + 16
+        ? Math.floor(lockElapsed / 16)
+        : -1;
+    const dragKey = facingDrag.active
+      ? `${facingDrag.anchorX.toFixed(1)},${facingDrag.anchorY.toFixed(1)},${facingDrag.hx.toFixed(2)},${facingDrag.hy.toFixed(2)},${facingDrag.guard ? 1 : 0},${facingDrag.append ? 1 : 0}`
+      : '0';
+    const dirtyKey =
+      `${latest.tick}:${alpha.toFixed(2)}:${selectionKey(selected)}:${hovered?.kind ?? 'none'}:${hoveredId}:` +
+      `${cmdPlans.revision}:${buildPlan.revision}:${shiftHeld ? 1 : 0}:${hoverPreviewAllowed ? 1 : 0}:` +
+      `${cursorCellX},${cursorCellY}:${dragKey}:${i18n.language}:${pipCap}:${lockStep}`;
+
+    // Hoist dirty-gate before rebuilding unitPosMap so steady/paused frames do zero map churn.
+    if (cacheKeyRef.current === dirtyKey) {
+      return;
+    }
+
     const dense = unitInterpRef.current.update(pair);
     const unitPosMap = unitPosMapRef.current;
     unitPosMap.clear();
@@ -240,25 +264,11 @@ export function CommandOrderLayer({ ctx }: SceneLayerProps) {
       }
     }
 
-    const lockElapsed = nowMs - lockStartMsRef.current;
-    const lockStep =
-      lockElapsed >= 0 && lockElapsed < LOCK_DURATION_MS + 16 ? Math.floor(lockElapsed / 16) : -1;
-    const dragKey = facingDrag.active
-      ? `${facingDrag.anchorX.toFixed(1)},${facingDrag.anchorY.toFixed(1)},${facingDrag.hx.toFixed(2)},${facingDrag.hy.toFixed(2)},${facingDrag.guard ? 1 : 0},${facingDrag.append ? 1 : 0}`
-      : '0';
-    const dirtyKey =
-      `${latest.tick}:${alpha.toFixed(2)}:${selectionKey(selected)}:${hovered?.kind ?? 'none'}:${hoveredId}:` +
-      `${cmdPlans.squadPlans.length}:${cmdPlans.unitPlans.length}:${cmdPlans.history.length}:` +
-      `${buildPlacements.length}:${shiftHeld ? 1 : 0}:${hoverPreviewAllowed ? 1 : 0}:` +
-      `${cursorCellX},${cursorCellY}:${dragKey}:${i18n.language}:${pipCap}:${lockStep}`;
-
-    if (cacheKeyRef.current === dirtyKey) {
-      return;
-    }
-
     const lockProgress =
-      lockElapsed >= 0 && lockElapsed < LOCK_DURATION_MS ? lockElapsed / LOCK_DURATION_MS : 1;
-    const out = collectCommandOverlay({
+      !captureMode && lockElapsed >= 0 && lockElapsed < LOCK_DURATION_MS
+        ? lockElapsed / LOCK_DURATION_MS
+        : 1;
+    const collectInput = {
       db,
       map: ctx.map,
       snapshot: latest,
@@ -276,12 +286,18 @@ export function CommandOrderLayer({ ctx }: SceneLayerProps) {
       cache: routeCacheRef.current,
       lockProgress01: lockProgress,
       hoverPreviewAllowed,
-    });
+    };
+    let out = collectCommandOverlay(collectInput);
 
     if (out.orderSig !== orderSigRef.current) {
       orderSigRef.current = out.orderSig;
-      if (out.orderSig.length > 0) {
+      if (!captureMode && out.orderSig.length > 0) {
         lockStartMsRef.current = nowMs;
+        if (lockProgress >= 1) {
+          // Re-collect at lockProgress01=0 so the first frame of a new order
+          // starts the lock-in smoothly instead of popping from 1 -> 0.
+          out = collectCommandOverlay({ ...collectInput, lockProgress01: 0 });
+        }
       }
     }
 

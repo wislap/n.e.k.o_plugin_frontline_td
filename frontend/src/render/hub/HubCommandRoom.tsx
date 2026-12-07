@@ -25,6 +25,10 @@ import {
   buildWarTableFallbackChassis,
   buildWardrobeDais,
 } from './orbital-bridge-furniture';
+import {
+  createBridgeFurnitureMaterials,
+  createStationAccentMaterials,
+} from './orbital-bridge-materials';
 import { createProceduralBridgeShell } from './orbital-bridge-shell';
 import { createOrbitalSpaceVista } from './orbital-space-vista';
 import { loadHoloPropsGlb, type HoloPropsLibrary } from './holo-props-glb';
@@ -92,76 +96,6 @@ const BRIDGE_LIGHTS: readonly (readonly [
   [[6.8, 3.2, 6.5], 0.95, 12, 1.5, C.aftWarm],
 ];
 
-const makePillarMat = (color: string, active: boolean): THREE.MeshStandardMaterial =>
-  new THREE.MeshStandardMaterial({
-    color,
-    emissive: color,
-    emissiveIntensity: active ? 1.35 : 0.26,
-    transparent: true,
-    opacity: active ? 0.92 : 0.42,
-    roughness: 0.22,
-  });
-
-const makeStdMat = (
-  color: string,
-  roughness: number,
-  metalness: number,
-  emissive?: string,
-  emissiveIntensity = 0,
-): THREE.MeshStandardMaterial =>
-  new THREE.MeshStandardMaterial(
-    emissive !== undefined
-      ? { color, roughness, metalness, emissive, emissiveIntensity }
-      : { color, roughness, metalness },
-  );
-
-const makeBasicMat = (color: string, opacity: number, wireframe = false): THREE.MeshBasicMaterial =>
-  new THREE.MeshBasicMaterial({
-    color,
-    transparent: true,
-    opacity,
-    depthWrite: false,
-    wireframe,
-    blending: wireframe ? THREE.NormalBlending : THREE.AdditiveBlending,
-  });
-
-function createStationAccentMaterials() {
-  const mats = {
-    pedestalMetal: makeStdMat('#202a38', 0.42, 0.72),
-    brushedBrass: makeStdMat('#c99b52', 0.36, 0.68),
-    foundryUnlocked: makeStdMat('#d4dce6', 0.42, 0.35),
-    foundryLocked: makeBasicMat('#5ce1ff', 0.65, true),
-    beaconUnread: makeStdMat('#ffb347', 0.22, 0, '#ffb347', 1.65),
-    beaconIdle: makeStdMat('#5ce1ff', 0.25, 0, '#38b6de', 0.75),
-    ringActive: makeBasicMat('#ffb347', 0.88),
-    ringIdle: makeBasicMat('#5ce1ff', 0.34),
-    pillarActive: [
-      makePillarMat('#5ce1ff', true),
-      makePillarMat('#ffb347', true),
-      makePillarMat('#5ef0b4', true),
-    ] as const,
-    pillarDim: [
-      makePillarMat('#5ce1ff', false),
-      makePillarMat('#ffb347', false),
-      makePillarMat('#5ef0b4', false),
-    ] as const,
-  };
-  return {
-    ...mats,
-    dispose(): void {
-      for (const m of Object.values(mats)) {
-        if (Array.isArray(m)) {
-          for (const item of m as readonly THREE.Material[]) {
-            item.dispose();
-          }
-        } else {
-          (m as THREE.Material).dispose();
-        }
-      }
-    },
-  };
-}
-
 export function HubCommandRoom({
   active = true,
   terrainData,
@@ -172,7 +106,7 @@ export function HubCommandRoom({
   activeStation = null,
   nearbyStation = null,
 }: HubCommandRoomProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const translate = t as unknown as (
     key: string,
     params?: Readonly<Record<string, string | number>>,
@@ -193,14 +127,32 @@ export function HubCommandRoom({
       ),
     [software],
   );
+  const furnitureMats = useMemo(
+    () =>
+      createBridgeFurnitureMaterials({
+        hullHex: C.hull,
+        accentHex: C.accent,
+        hazardHex: C.hazard,
+      }),
+    [],
+  );
   const warTableFallback = useMemo(
-    () => buildWarTableFallbackChassis(bridgeShell.darkMetalMat, bridgeShell.hullMat, software),
-    [bridgeShell, software],
+    () => buildWarTableFallbackChassis(furnitureMats.darkMetalMat, furnitureMats.hullMat, software),
+    [furnitureMats, software],
   );
   const warTableHolo = useMemo(() => createWarTableHologramSystem(software), [software]);
   const warTableGalaxy = useMemo(() => createWarTableGalaxySystem(software), [software]);
   const warTableSpatialHud = useMemo(() => createWarTableSpatialHudSystem(), []);
   const warTableDeployPad = useMemo(() => createWarTableDeployPad(), []);
+  const warTableSystems = useMemo(
+    () => ({
+      galaxy: warTableGalaxy,
+      holo: warTableHolo,
+      deployPad: warTableDeployPad,
+      spatialHud: warTableSpatialHud,
+    }),
+    [warTableDeployPad, warTableGalaxy, warTableHolo, warTableSpatialHud],
+  );
   const [warTableGlb, setWarTableGlb] = useState<LoadedWarTableModel | null>(null);
 
   useEffect(() => {
@@ -291,12 +243,12 @@ export function HubCommandRoom({
         C.accent,
         C.hazard,
         C.holo,
-        bridgeShell.darkMetalMat,
-        bridgeShell.hullMat,
-        bridgeShell.coolAccentMat,
+        furnitureMats.darkMetalMat,
+        furnitureMats.hullMat,
+        furnitureMats.coolAccentMat,
         software,
       ),
-    [bridgeShell, software],
+    [furnitureMats, software],
   );
   const starboardConsole = useMemo(
     () =>
@@ -307,12 +259,12 @@ export function HubCommandRoom({
         C.accent,
         C.hazard,
         C.holo,
-        bridgeShell.darkMetalMat,
-        bridgeShell.hullMat,
-        bridgeShell.coolAccentMat,
+        furnitureMats.darkMetalMat,
+        furnitureMats.hullMat,
+        furnitureMats.coolAccentMat,
         software,
       ),
-    [bridgeShell, software],
+    [furnitureMats, software],
   );
   const contractsConsole = useMemo(
     () =>
@@ -323,12 +275,12 @@ export function HubCommandRoom({
         C.accent,
         C.hazard,
         C.holo,
-        bridgeShell.darkMetalMat,
-        bridgeShell.hullMat,
-        bridgeShell.warmAccentMat,
+        furnitureMats.darkMetalMat,
+        furnitureMats.hullMat,
+        furnitureMats.warmAccentMat,
         software,
       ),
-    [bridgeShell, software],
+    [furnitureMats, software],
   );
   const navConsole = useMemo(
     () =>
@@ -339,23 +291,23 @@ export function HubCommandRoom({
         C.accent,
         C.hazard,
         C.holo,
-        bridgeShell.darkMetalMat,
-        bridgeShell.hullMat,
-        bridgeShell.coolAccentMat,
+        furnitureMats.darkMetalMat,
+        furnitureMats.hullMat,
+        furnitureMats.coolAccentMat,
         software,
       ),
-    [bridgeShell, software],
+    [furnitureMats, software],
   );
   const wardrobeDais = useMemo(
     () =>
       buildWardrobeDais(
         C.accent,
-        bridgeShell.darkMetalMat,
-        bridgeShell.hullMat,
-        bridgeShell.coolAccentMat,
+        furnitureMats.darkMetalMat,
+        furnitureMats.hullMat,
+        furnitureMats.coolAccentMat,
         software,
       ),
-    [bridgeShell, software],
+    [furnitureMats, software],
   );
   const stationMats = useMemo(() => createStationAccentMaterials(), []);
   const aeroCount = equippedCorpsCounts?.aero ?? (doctrinesEquippedCount > 0 ? 1 : 0);
@@ -368,8 +320,8 @@ export function HubCommandRoom({
         visibleShowcase,
         [aeroCount, combatCount, logisticsCount],
         {
-          darkMetalMat: bridgeShell.darkMetalMat,
-          warmAccentMat: bridgeShell.warmAccentMat,
+          darkMetalMat: furnitureMats.darkMetalMat,
+          warmAccentMat: furnitureMats.warmAccentMat,
           pedestalMetal: stationMats.pedestalMetal,
           brushedBrass: stationMats.brushedBrass,
           foundryUnlocked: stationMats.foundryUnlocked,
@@ -378,21 +330,19 @@ export function HubCommandRoom({
         },
         software,
       ),
-    [visibleShowcase, aeroCount, combatCount, logisticsCount, bridgeShell, stationMats, software],
+    [visibleShowcase, aeroCount, combatCount, logisticsCount, furnitureMats, stationMats, software],
   );
   const stationRings = useMemo(
-    () =>
-      buildStationRingsAssembly(
-        stationMats.ringActive,
-        stationMats.ringIdle,
-        activeStation,
-        nearbyStation,
-      ),
-    [stationMats, activeStation, nearbyStation],
+    () => buildStationRingsAssembly(stationMats.ringActive, stationMats.ringIdle),
+    [stationMats],
   );
+  useEffect(() => {
+    stationRings.setHighlight(activeStation, nearbyStation);
+  }, [stationRings, activeStation, nearbyStation]);
 
   useGpuResource(vista);
   useGpuResource(bridgeShell);
+  useGpuResource(furnitureMats);
   useGpuResource(warTableFallback);
   useGpuResource(warTableHolo);
   useGpuResource(warTableGalaxy);
@@ -400,12 +350,6 @@ export function HubCommandRoom({
   useGpuResource(warTableDeployPad);
 
   useEffect(() => {
-    const systems = {
-      galaxy: warTableGalaxy,
-      holo: warTableHolo,
-      deployPad: warTableDeployPad,
-      spatialHud: warTableSpatialHud,
-    };
     const isFocusActive = (): boolean => {
       const s = useHubStageStore.getState();
       return (
@@ -416,8 +360,8 @@ export function HubCommandRoom({
         !useOverlayStore.getState().hasInputBlocker()
       );
     };
-    return bindWarTablePointerHandlers(gl.domElement, cameraRef, systems, isFocusActive);
-  }, [active, gl.domElement, warTableDeployPad, warTableGalaxy, warTableHolo, warTableSpatialHud]);
+    return bindWarTablePointerHandlers(gl.domElement, cameraRef, warTableSystems, isFocusActive);
+  }, [active, gl.domElement, warTableSystems]);
   useGpuResource(portConsole);
   useGpuResource(starboardConsole);
   useGpuResource(contractsConsole);
@@ -461,18 +405,14 @@ export function HubCommandRoom({
 
     vista.update(timeSec);
     stepWarTableFrame(
-      {
-        galaxy: warTableGalaxy,
-        holo: warTableHolo,
-        deployPad: warTableDeployPad,
-        spatialHud: warTableSpatialHud,
-      },
+      warTableSystems,
       state.camera,
       size.width,
       size.height,
       timeSec,
       dt,
       translate,
+      i18n.language,
     );
 
     for (let i = 0; i < lockedRefs.current.length; i += 1) {
@@ -495,7 +435,7 @@ export function HubCommandRoom({
       <primitive object={vista.group} />
 
       {/* Swappable static architectural shell slot (Route A procedural now; Route B .glb later) */}
-      <primitive object={bridgeShell.shell.group} />
+      <primitive object={bridgeShell.group} />
 
       {/* V1 Golden-Blue Terminator lighting rig (calibrated for NoToneMapping) */}
       <hemisphereLight args={HEMI_ARGS} />

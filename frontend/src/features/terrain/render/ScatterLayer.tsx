@@ -5,7 +5,7 @@
 // occupancy mask rebuilt whenever those channel identities change.
 // Placement, geometries, materials and the matrix writer live in
 // scatter-assets.ts.
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { isSoftwareRenderer, VISUAL } from '../../../render/theme/index';
@@ -25,6 +25,7 @@ import {
   createGrassMaterial,
   createPropMaterials,
   createScatterTransitionUniforms,
+  ensureScatterInstanceColors,
   propPalette,
   SCATTER_MESH_PREFIX,
   type MeadowTint,
@@ -65,7 +66,7 @@ export function ScatterLayer({ ctx }: SceneLayerProps) {
   const { client, db, map, heights, fog } = ctx;
   const theme = VISUAL;
   const gl = useThree((s) => s.gl);
-  const software = useMemo(() => !isCaptureMode() && isSoftwareRenderer(gl.getContext()), [gl]);
+  const software = useMemo(() => !isCaptureMode() && isSoftwareRenderer(gl), [gl]);
   // Debug-panel render-cost toggle for the meadow grass mesh.
   const showGrass = useUiStore((s) => s.renderCost.scatter);
   const effectiveShowGrass = showGrass && !software;
@@ -118,6 +119,12 @@ export function ScatterLayer({ ctx }: SceneLayerProps) {
     () => computeProps(theme.scatter.density, grid, db),
     [theme.scatter.density, grid, db],
   );
+
+  // Pre-allocate instanceColor buffers before WebGPURenderer's first render or
+  // prewarm so fog-hidden meshes never lock a color-less pipeline variant.
+  useLayoutEffect(() => {
+    ensureScatterInstanceColors(groupRef.current);
+  }, [props]);
 
   useFrame(() => {
     const latest = client.snapshots().latest;
@@ -252,7 +259,7 @@ export function ScatterLayer({ ctx }: SceneLayerProps) {
             raycast={NO_RAYCAST}
             args={[undefined, undefined, cap('grass')]}
             frustumCulled={false}
-            visible={effectiveShowGrass}
+            visible={false}
             geometry={grassGeo}
           >
             <primitive object={grassMat} attach={ATTACH_MATERIAL} />
@@ -262,6 +269,7 @@ export function ScatterLayer({ ctx }: SceneLayerProps) {
             raycast={NO_RAYCAST}
             args={[undefined, undefined, cap('stone')]}
             frustumCulled={false}
+            visible={false}
             receiveShadow
             geometry={stoneGeo}
             material={propMats.stone}
@@ -271,6 +279,7 @@ export function ScatterLayer({ ctx }: SceneLayerProps) {
             raycast={NO_RAYCAST}
             args={[undefined, undefined, cap('flower')]}
             frustumCulled={false}
+            visible={false}
             material={propMats.flower}
           >
             <octahedronGeometry args={[0.07, 0]} />
@@ -280,6 +289,7 @@ export function ScatterLayer({ ctx }: SceneLayerProps) {
             raycast={NO_RAYCAST}
             args={[undefined, undefined, cap('ore')]}
             frustumCulled={false}
+            visible={false}
             castShadow
             receiveShadow
             geometry={oreGeo}
@@ -290,6 +300,7 @@ export function ScatterLayer({ ctx }: SceneLayerProps) {
             raycast={NO_RAYCAST}
             args={[undefined, undefined, cap('shrub')]}
             frustumCulled={false}
+            visible={false}
             receiveShadow
             geometry={shrubGeo}
             material={propMats.shrub}

@@ -6,7 +6,6 @@ import { TICKS_PER_SECOND } from '../../../core/index';
 import type { UnitMoveOrderView } from '../../movement/protocol';
 import type { CorridorSample, KnownFormationMember, KnownGrid } from '../../pathing/rules/index';
 import { collectKnownSpiralSlots } from '../../pathing/rules/index';
-import { CLEARANCE_HEAVY, CLEARANCE_STANDARD, type ClearanceTier } from '../../terrain/rules/index';
 import {
   computeFormationHeading,
   computeFormationLayout,
@@ -45,6 +44,7 @@ import {
   formatSeconds,
   isStrictUnreachable,
   pushCircleRibbon,
+  selectRepresentativePreviewClass,
   type CommandHoloFillMesh,
   type CommandPipMarker,
   type CommandRibbonPolyline,
@@ -312,8 +312,6 @@ export function collectLooseUnitOrderOverlays(input: CollectLooseUnitOrderInput)
       let cy = 0;
       let speedSum = 0;
       let maxRadius = 0.35;
-      let cls = 0;
-      let tier: ClearanceTier = CLEARANCE_STANDARD;
 
       for (const h of effectiveHandles) {
         const info = unitInfoByHandle.get(h);
@@ -330,10 +328,9 @@ export function collectLooseUnitOrderOverlays(input: CollectLooseUnitOrderInput)
         cy += info.y;
         speedSum += info.speed;
         if (info.radius > maxRadius) maxRadius = info.radius;
-        if (info.tier === CLEARANCE_HEAVY) tier = CLEARANCE_HEAVY;
-        cls = info.cls;
       }
       if (clusterInfos.length === 0) continue;
+      const { cls, tier } = selectRepresentativePreviewClass(grid, clusterInfos);
       cx /= clusterInfos.length;
       cy /= clusterInfos.length;
 

@@ -71,6 +71,9 @@ describe('command-order-buffers', () => {
 
     const posAttr = bufGeo.getAttribute('position') as THREE.BufferAttribute;
     expect(posAttr.updateRanges).toEqual([{ start: 0, count: 18 }]);
+    // StaticDrawUsage avoids WebGPURenderer r187 unconditional per-frame re-uploads.
+    expect(posAttr.usage).toBe(THREE.StaticDrawUsage);
+    expect((bufGeo.getIndex() as THREE.BufferAttribute).usage).toBe(THREE.StaticDrawUsage);
 
     const count2 = writeRibbonMeshBuffer(buf, [makeRibbon(4)], heights, ramps, 16, 16, color);
     bindRibbonMeshBuffer(mesh, buf);

@@ -54,17 +54,20 @@ export function createCommandRibbonMaterial(): CommandRibbonShaderMaterial {
   const vColor = attribute('aColor', 'vec3').toVarying('vCmdRibbonColor');
   const vStyle = attribute('aStyle', 'vec3').toVarying('vCmdRibbonStyle');
 
-  const fragmentNode = Fn(() => {
+  const outputNode = Fn(() => {
     const baseAlpha = vStyle.x;
     const flowSpeed = vStyle.y;
     const dashMode = vStyle.z;
 
-    const lat = abs(vUv.y);
-    // Hoist all fwidth() calls into uniform control flow before any If / Discard.
-    const edgeAa = max(fwidth(lat).mul(1.4), 0.04);
-    const dotAa = max(fwidth(vUv.x).mul(1.2), 0.02);
-    const dPhase1 = fract(vUv.x.sub(uTime.mul(flowSpeed).mul(0.52)).mul(0.44));
-    const daa = max(fwidth(dPhase1).mul(1.5), 0.03);
+    const lat = abs(vUv.y).toVar('cmdLat');
+    // Force materialization in uniform control flow via .toVar() so WGSL never
+    // sinks fwidth() past discard() or inside If() / select() branches.
+    const edgeAa = max(fwidth(lat).mul(1.4), 0.04).toVar('cmdEdgeAa');
+    const dotAa = max(fwidth(vUv.x).mul(1.2), 0.02).toVar('cmdDotAa');
+    const dPhase1 = fract(vUv.x.sub(uTime.mul(flowSpeed).mul(0.52)).mul(0.44)).toVar(
+      'cmdDashPhase',
+    );
+    const daa = max(fwidth(dPhase1).mul(1.5), 0.03).toVar('cmdDashAa');
 
     const outerMask = float(1.0).sub(smoothstep(float(1.0).sub(edgeAa), 1.0, lat));
     outerMask.lessThan(0.02).discard();
@@ -145,8 +148,10 @@ export function createCommandRibbonMaterial(): CommandRibbonShaderMaterial {
     depthWrite: false,
     side: THREE.DoubleSide,
     fog: false,
-    fragmentNode,
   });
+  // Use outputNode (not fragmentNode) so DirectRenderPipeline.getOutput and
+  // renderer.getMRT() stay active across WebGPU, WebGL2, and direct fallback.
+  mat.outputNode = outputNode;
 
   return Object.assign(mat, { uniforms: { uTime, uMarchTime } });
 }
@@ -160,7 +165,7 @@ export function createCommandHoloFillMaterial(): CommandTimeShaderMaterial {
   const vOpacity = attribute('aOpacity', 'float').toVarying('vCmdHoloOpacity');
   const vMode = attribute('aMode', 'float').toVarying('vCmdHoloMode');
 
-  const fragmentNode = Fn(() => {
+  const outputNode = Fn(() => {
     const outCol = vec3(0.0).toVar();
     const outAlpha = float(0.0).toVar();
 
@@ -201,8 +206,8 @@ export function createCommandHoloFillMaterial(): CommandTimeShaderMaterial {
     depthWrite: false,
     side: THREE.DoubleSide,
     fog: false,
-    fragmentNode,
   });
+  mat.outputNode = outputNode;
 
   return Object.assign(mat, { uniforms: { uTime } });
 }
@@ -211,7 +216,7 @@ export function createCommandPipMaterial(): MeshBasicNodeMaterial {
   const vUv = uv().sub(0.5).mul(2.0).toVarying('vCmdPipUv');
   const vStyle = attribute('aStyle', 'vec2').toVarying('vCmdPipStyle');
 
-  const fragmentNode = Fn((builder) => {
+  const outputNode = Fn((builder) => {
     const obj = builder.object as { instanceColor?: unknown } | null;
     const vCol =
       obj?.instanceColor !== null && obj?.instanceColor !== undefined ? instanceColor : vec3(1.0);
@@ -222,8 +227,8 @@ export function createCommandPipMaterial(): MeshBasicNodeMaterial {
     const dSq = max(abs(vUv.x), abs(vUv.y)).mul(0.82).add(dDiam.mul(0.18));
     const tDiam = clamp(shapeMix, 0.0, 1.0);
     const tSq = clamp(shapeMix.sub(1.0), 0.0, 1.0);
-    const d = mix(mix(dCirc, dDiam, tDiam), dSq, tSq);
-    const aa = max(fwidth(d).mul(1.4), 0.05);
+    const d = mix(mix(dCirc, dDiam, tDiam), dSq, tSq).toVar('cmdPipDist');
+    const aa = max(fwidth(d).mul(1.4), 0.05).toVar('cmdPipAa');
     const outerMask = float(1.0).sub(smoothstep(float(1.0).sub(aa), 1.0, d));
     outerMask.lessThan(0.02).discard();
 
@@ -236,11 +241,12 @@ export function createCommandPipMaterial(): MeshBasicNodeMaterial {
     return vec4(outCol, a);
   })();
 
-  return new MeshBasicNodeMaterial({
+  const mat = new MeshBasicNodeMaterial({
     transparent: true,
     depthWrite: false,
     side: THREE.DoubleSide,
     fog: false,
-    fragmentNode,
   });
+  mat.outputNode = outputNode;
+  return mat;
 }

@@ -298,7 +298,9 @@ export function ensureDimAttrs(
         mesh.geometry.dispose();
       }
       attr = new THREE.InstancedBufferAttribute(new Float32Array(capacity).fill(1), 1);
-      attr.setUsage(THREE.DynamicDrawUsage);
+      // StaticDrawUsage so WebGPURenderer r187 only uploads on needsUpdate (version bump),
+      // avoiding unconditional full-capacity re-upload every steady frame.
+      attr.setUsage(THREE.StaticDrawUsage);
       mesh.geometry.setAttribute('aDim', attr);
       dimAttrs[s] = attr;
     } else if (mesh.geometry.getAttribute('aDim') !== attr) {

@@ -21,6 +21,7 @@ import { ROAD_LAYER_ID } from '../protocol';
 
 const LIFT = 0.03;
 const CAP = 65536;
+const ATTACH_GEOMETRY = 'geometry';
 const ATTACH_MATERIAL = 'material';
 
 function createRoadGlowMaterial(
@@ -53,6 +54,12 @@ export function RoadLayer({ ctx }: SceneLayerProps) {
   const builtFor = useRef<ArrayLike<number> | null>(null);
   const writer = useMemo(() => new InstanceWriter(), []);
 
+  const planeGeo = useMemo(() => {
+    const geo = new THREE.PlaneGeometry(1, 1);
+    geo.rotateX(-Math.PI / 2);
+    return geo;
+  }, []);
+  useGpuResource(planeGeo);
   const glowMat = useMemo(
     () => createRoadGlowMaterial(theme.markers.link, fog, cover),
     [theme, fog, cover],
@@ -103,7 +110,7 @@ export function RoadLayer({ ctx }: SceneLayerProps) {
       visible={false}
       frustumCulled={false}
     >
-      <planeGeometry args={[1, 1]} rotateX={-Math.PI / 2} />
+      <primitive object={planeGeo} attach={ATTACH_GEOMETRY} />
       <primitive object={glowMat} attach={ATTACH_MATERIAL} />
     </instancedMesh>
   );

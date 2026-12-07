@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { WebGPURenderer, WGSLNodeBuilder } from 'three/webgpu';
 import { describe, expect, it } from 'vitest';
 import { loadContent } from '../../../content/index';
 import { InstanceWriter } from '../../../render/instance-writer';
@@ -10,6 +11,7 @@ import {
   createGrassMaterial,
   createPropMaterials,
   createScatterTransitionUniforms,
+  ensureScatterInstanceColors,
   propPalette,
   SCATTER_MESH_PREFIX,
   type PropKind,
@@ -151,8 +153,11 @@ describe('computeProps & applyScatter across surfaces', () => {
       0,
     );
     expect(oreMesh.count).toBe(0);
+    expect(oreMesh.visible).toBe(false);
+    // instanceColor must stay pre-allocated even when count === 0 so WebGPU never locks a color-less pipeline.
+    expect(oreMesh.instanceColor).not.toBeNull();
 
-    // Explored gray-fog cells retain full CPU instance tint (fog dimming runs in GLSL)
+    // Explored gray-fog cells retain full CPU instance tint (fog dimming runs in TSL)
     vision[1] = 2;
     applyScatter(
       group,
@@ -368,8 +373,58 @@ describe('createGrassMaterial & TSL terrain/prop materials', () => {
     expect(material.roughnessNode).not.toBeNull();
     expect(material.preFogOutput).not.toBeNull();
     expect(material.outputNode).not.toBeNull();
+
+    // Verify WGSL compilation: named ftdHash/ftdValueNoise functions via setLayout(),
+    // fwidth() hoisted before conditional branches, and textureSampleLevel (.level(0)) early-out.
+    const renderer = new WebGPURenderer({
+      canvas: { width: 1, height: 1, style: {} } as unknown as HTMLCanvasElement,
+    });
+    Reflect.set(renderer, '_bindings', { getSharedBindGroup: (g: unknown) => g });
+    renderer.hasFeature = () => false;
+    const geo = new THREE.PlaneGeometry(2, 2);
+    const mesh = new THREE.Mesh(geo, material);
+    const builder = new WGSLNodeBuilder(mesh, renderer) as unknown as {
+      camera: THREE.Camera;
+      scene: THREE.Scene;
+      build(): void;
+      readonly fragmentShader: string;
+    };
+    builder.camera = new THREE.PerspectiveCamera();
+    builder.scene = new THREE.Scene();
+    builder.build();
+    expect(builder.fragmentShader).toMatch(/\bfn ftdHash\s*\(/);
+    expect(builder.fragmentShader).toMatch(/\bfn ftdValueNoise\s*\(/);
+    expect(builder.fragmentShader).toContain('textureSampleLevel(');
+
+    geo.dispose();
     material.dispose();
     surfaceMap.dispose();
     depositMap.dispose();
+  });
+
+  it('exposes distinct type/customProgramCacheKey, ore castShadowPositionNode, and pre-allocated instanceColor', () => {
+    const transition = createScatterTransitionUniforms();
+    const mats = createPropMaterials(propPalette(VISUAL), createFogUniforms(), transition);
+
+    expect(FtdStandardNodeMaterial.type).toBe('FtdStandardNodeMaterial');
+    expect(mats.ore.type).toBe('ScatterStandardNodeMaterial');
+    expect(mats.ore.customProgramCacheKey()).not.toBe(mats.stone.customProgramCacheKey());
+    expect(mats.ore.castShadowPositionNode).not.toBeNull();
+    expect(mats.stone.castShadowPositionNode).toBeNull();
+
+    const group = new THREE.Group();
+    const geo = new THREE.BoxGeometry(0.1, 0.1, 0.1);
+    const oreMesh = new THREE.InstancedMesh(geo, mats.ore, 4);
+    oreMesh.name = `${SCATTER_MESH_PREFIX}ore`;
+    group.add(oreMesh);
+    expect(oreMesh.instanceColor).toBeNull();
+    ensureScatterInstanceColors(group);
+    expect(oreMesh.instanceColor).not.toBeNull();
+    expect(oreMesh.instanceColor?.count).toBe(4);
+
+    geo.dispose();
+    for (const mat of Object.values(mats)) {
+      mat.dispose();
+    }
   });
 });

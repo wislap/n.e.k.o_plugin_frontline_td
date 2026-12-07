@@ -34,6 +34,7 @@ export interface HubStationDef {
 export interface HubBridgeShellHandle {
   readonly group: THREE.Group;
   readonly reflectiveFloor: THREE.Mesh;
+  setReflectionActive(enabled: boolean): void;
   dispose(): void;
 }
 

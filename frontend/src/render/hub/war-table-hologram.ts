@@ -11,6 +11,7 @@ import {
   buildInstancedClusterMesh,
   buildSectorLandmarks,
   rebuildPoiAnchorsMesh,
+  resolveSectorMarkers,
   type MovingArcActor,
   type PoiAnchorEntry,
   type SpinNode,
@@ -24,17 +25,14 @@ import {
   createScannerSheetMaterial,
   createShockwaveRingMaterial,
 } from './war-table-hologram-fx-shaders';
-import {
-  buildHoloDioramaGeometries,
-  type HubTacticalMarker,
-  type HubTerrainData,
-} from './war-table-hologram-geo';
+import { buildHoloDioramaGeometries, type HubTerrainData } from './war-table-hologram-geo';
 import {
   HOLO_AMBER,
   HOLO_CYAN,
   HOLO_DANGER,
   HOLO_GOLD,
   HOLO_MINT,
+  HOLO_RENDER_ORDER,
   createMicroEmitterBeamMaterial,
   createOpticalGlassReticleMaterial,
   createProjectionBeamMaterial,
@@ -71,7 +69,7 @@ export function createWarTableHologramSystem(software: boolean): WarTableHologra
   const glassMesh = new THREE.Mesh(glassGeo, glassMat);
   glassMesh.rotation.x = -Math.PI / 2;
   glassMesh.position.y = 0.792;
-  glassMesh.renderOrder = 2;
+  glassMesh.renderOrder = HOLO_RENDER_ORDER.GLASS;
   staticDisposables.push(glassGeo, glassMat);
   group.add(glassMesh);
 
@@ -79,7 +77,7 @@ export function createWarTableHologramSystem(software: boolean): WarTableHologra
   const coneMat = createProjectionBeamMaterial();
   const coneMesh = new THREE.Mesh(coneGeo, coneMat);
   coneMesh.position.y = 0.855;
-  coneMesh.renderOrder = 3;
+  coneMesh.renderOrder = HOLO_RENDER_ORDER.BEAM;
   staticDisposables.push(coneGeo, coneMat);
   group.add(coneMesh);
 
@@ -96,12 +94,12 @@ export function createWarTableHologramSystem(software: boolean): WarTableHologra
     const beam = new THREE.Mesh(microBeamGeo, microBeamMat);
     beam.position.copy(origin);
     beam.quaternion.setFromUnitVectors(upVec, dir);
-    beam.renderOrder = 3;
+    beam.renderOrder = HOLO_RENDER_ORDER.BEAM;
     group.add(beam);
   }
 
   const motes = createRisingMotesSystem(software);
-  staticDisposables.push(motes.geometry, motes.material);
+  staticDisposables.push(motes.points, motes.geometry, motes.material);
   group.add(motes.points);
 
   const orbitRingGeo = new THREE.TorusGeometry(0.955, 0.0032, 6, software ? 64 : 112);
@@ -109,6 +107,7 @@ export function createWarTableHologramSystem(software: boolean): WarTableHologra
   const orbitRing = new THREE.Mesh(orbitRingGeo, orbitRingMat);
   orbitRing.position.y = 1.045;
   orbitRing.rotation.set(Math.PI * 0.475, 0.14, 0);
+  orbitRing.renderOrder = HOLO_RENDER_ORDER.PROPS;
   staticDisposables.push(orbitRingGeo, orbitRingMat);
   group.add(orbitRing);
 
@@ -210,6 +209,7 @@ export function createWarTableHologramSystem(software: boolean): WarTableHologra
   const focusRingMesh = new THREE.Mesh(focusRingGeo, focusRingMat);
   focusRingMesh.rotation.x = -Math.PI / 2;
   focusRingMesh.visible = false;
+  focusRingMesh.renderOrder = HOLO_RENDER_ORDER.OVERLAY;
   sectorGroup.add(focusRingMesh);
   staticDisposables.push(poiStemGeo, poiHitGeo, poiHitMat, focusRingGeo, focusRingMat);
 
@@ -277,13 +277,13 @@ export function createWarTableHologramSystem(software: boolean): WarTableHologra
     sectorDisposables.push(diorama.terrainGeo, diorama.surfaceTex);
 
     const terrainMesh = new THREE.Mesh(diorama.terrainGeo, terrainMat);
-    terrainMesh.renderOrder = 4;
+    terrainMesh.renderOrder = HOLO_RENDER_ORDER.TERRAIN;
     sectorGroup.add(terrainMesh);
 
     if (diorama.waterGeo !== null) {
       sectorDisposables.push(diorama.waterGeo);
       const waterMesh = new THREE.Mesh(diorama.waterGeo, waterMat);
-      waterMesh.renderOrder = 5;
+      waterMesh.renderOrder = HOLO_RENDER_ORDER.WATER;
       sectorGroup.add(waterMesh);
     }
 
@@ -300,7 +300,7 @@ export function createWarTableHologramSystem(software: boolean): WarTableHologra
     } else if (diorama.oreSpireGeo !== null) {
       sectorDisposables.push(diorama.oreSpireGeo);
       const oreMesh = new THREE.Mesh(diorama.oreSpireGeo, oreCrystalMat);
-      oreMesh.renderOrder = 6;
+      oreMesh.renderOrder = HOLO_RENDER_ORDER.PROPS;
       sectorGroup.add(oreMesh);
     }
 
@@ -317,7 +317,7 @@ export function createWarTableHologramSystem(software: boolean): WarTableHologra
     } else if (diorama.forestSpireGeo !== null) {
       sectorDisposables.push(diorama.forestSpireGeo);
       const forestMesh = new THREE.Mesh(diorama.forestSpireGeo, forestSpireMat);
-      forestMesh.renderOrder = 6;
+      forestMesh.renderOrder = HOLO_RENDER_ORDER.PROPS;
       sectorGroup.add(forestMesh);
     }
 
@@ -336,30 +336,15 @@ export function createWarTableHologramSystem(software: boolean): WarTableHologra
     scannerGeo.translate(0, 0.04, 0);
     sectorDisposables.push(scannerGeo);
     const scannerMesh = new THREE.Mesh(scannerGeo, scannerMat);
-    scannerMesh.renderOrder = 9;
+    scannerMesh.renderOrder = HOLO_RENDER_ORDER.SCANNER;
     sectorGroup.add(scannerMesh);
     scannerSheetMesh = scannerMesh;
 
-    const markers: readonly HubTacticalMarker[] =
-      currentTerrainData?.markers !== undefined && currentTerrainData.markers.length > 0
-        ? currentTerrainData.markers
-        : [
-            {
-              x: (currentTerrainData?.width ?? 48) * 0.14,
-              y: (currentTerrainData?.height ?? 32) * 0.78,
-              kind: 'hq',
-            },
-            {
-              x: (currentTerrainData?.width ?? 48) * 0.34,
-              y: (currentTerrainData?.height ?? 32) * 0.1,
-              kind: 'enemy',
-            },
-            {
-              x: (currentTerrainData?.width ?? 48) * 0.88,
-              y: (currentTerrainData?.height ?? 32) * 0.5,
-              kind: 'enemy',
-            },
-          ];
+    const markers = resolveSectorMarkers(
+      currentTerrainData?.markers,
+      currentTerrainData?.width ?? 48,
+      currentTerrainData?.height ?? 32,
+    );
 
     const hqMarker = markers.find((m) => m.kind === 'hq');
     const hqLocal =
@@ -406,6 +391,7 @@ export function createWarTableHologramSystem(software: boolean): WarTableHologra
     dropThrusterMesh = built.dropThrusterMesh;
     shockwaveMesh = built.shockwaveMesh;
     activeDropCurve = built.dropCurve;
+    lastFocusedPoiId = undefined;
     rebuildPoiAnchors();
   };
 
@@ -417,6 +403,12 @@ export function createWarTableHologramSystem(software: boolean): WarTableHologra
   const setPropsLibrary = (lib: HoloPropsLibrary | null): void => {
     if (propsLib === lib) return;
     propsLib = lib;
+    if (lib === null) {
+      // Detach meshes referencing propsLib geometries without synchronously
+      // rebuilding a throwaway fallback diorama during unmount cleanup.
+      clearSector();
+      return;
+    }
     rebuildSector(false);
   };
 
@@ -473,7 +465,6 @@ export function createWarTableHologramSystem(software: boolean): WarTableHologra
   const craftPosScratch = new THREE.Vector3();
   const craftTanScratch = new THREE.Vector3();
   const craftNextTanScratch = new THREE.Vector3();
-  const forwardZ = new THREE.Vector3(0, 0, 1);
 
   const updateActorsInstanced = (
     inst: THREE.InstancedMesh | null,
@@ -486,10 +477,17 @@ export function createWarTableHologramSystem(software: boolean): WarTableHologra
       if (a === undefined) continue;
       const u = (timeSec * a.speed + a.offset) % 1;
       a.curve.getPointAt(u, craftPosScratch);
-      a.curve.getTangentAt(u, craftTanScratch);
+      a.curve.getTangentAt(u, craftTanScratch).normalize();
       a.curve.getTangentAt((u + 0.02) % 1, craftNextTanScratch);
       craftDummy.position.copy(craftPosScratch);
-      craftDummy.quaternion.setFromUnitVectors(forwardZ, craftTanScratch.normalize());
+      // Orient +Z nose along flight tangent with world +Y up (avoids 180-deg roll
+      // inversion from setFromUnitVectors when heading due north along -Z).
+      craftDummy.up.set(0, 1, 0);
+      craftDummy.lookAt(
+        craftPosScratch.x + craftTanScratch.x,
+        craftPosScratch.y + craftTanScratch.y,
+        craftPosScratch.z + craftTanScratch.z,
+      );
       const bank =
         (craftTanScratch.x * craftNextTanScratch.z - craftTanScratch.z * craftNextTanScratch.x) *
         4.5;

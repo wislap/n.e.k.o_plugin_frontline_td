@@ -6,6 +6,7 @@ import { MoveOrdersChannel } from '../../movement/protocol';
 import { DenseUnitsChannel } from '../../units/protocol';
 import { SquadsChannel } from '../protocol';
 import { collectCommandOverlay, createCommandRouteCache } from './command-order-geometry';
+import { selectRepresentativePreviewClass } from './command-order-route';
 
 const db = loadContent();
 const map = db.maps.list[0];
@@ -489,5 +490,53 @@ describe('collectCommandOverlay', () => {
     expect(out.ribbons.some((r) => r.dashMode === 1 && r.points.length > 4)).toBe(true);
     expect(out.pips).toHaveLength(2);
     expect(out.labels.some((l) => l.tone === 'eta_delta')).toBe(true);
+  });
+
+  it('selects non-flying movement class for mixed air+ground previews regardless of member order', () => {
+    const grid = {
+      width: 8,
+      height: 8,
+      heights: new Uint8Array(64),
+      surfaces: new Uint16Array(64),
+      ramps: new Uint8Array(64),
+      surfaceList: [],
+      movementClasses: [
+        { ignoresBlockers: true, ignoresHeight: true, ignoresSurfaceSlow: true }, // 0: air
+        { ignoresBlockers: false, ignoresHeight: false, ignoresSurfaceSlow: false }, // 1: ground
+      ],
+      blocked: new Uint8Array(64),
+      fogLayer: null,
+    };
+    const mk = (handle: number, cls: number, tier: 0 | 1) => ({
+      handle,
+      x: 2,
+      y: 2,
+      radius: tier === 1 ? 0.6 : 0.35,
+      range: 4,
+      speed: 0.12,
+      cls,
+      tier,
+      energyBp: 10000,
+      hpBp: 10000,
+      moving: 0,
+      drainBpPerTick: 0,
+    });
+    // Mixed squad with air last (was overwriting cls = 0) -> must pick ground (cls 1).
+    expect(selectRepresentativePreviewClass(grid, [mk(1, 1, 1), mk(2, 0, 0)])).toEqual({
+      cls: 1,
+      tier: 1,
+    });
+    // Mixed squad with air first -> still picks ground (cls 1).
+    expect(selectRepresentativePreviewClass(grid, [mk(2, 0, 0), mk(1, 1, 0)])).toEqual({
+      cls: 1,
+      tier: 0,
+    });
+    // Pure air squad -> picks air (cls 0).
+    expect(selectRepresentativePreviewClass(grid, [mk(2, 0, 0), mk(3, 0, 0)])).toEqual({
+      cls: 0,
+      tier: 0,
+    });
+    // Empty infos fallback -> picks ground (cls 1), not air (0).
+    expect(selectRepresentativePreviewClass(grid, [])).toEqual({ cls: 1, tier: 0 });
   });
 });

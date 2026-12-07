@@ -204,8 +204,8 @@ export function createPlanetTextureSuite(
   pal: PlanetTexturePalette,
   software = false,
 ): PlanetTextureSuite {
-  const w = software ? 256 : 512;
-  const h = software ? 128 : 256;
+  const w = software ? 256 : 384;
+  const h = software ? 128 : 192;
   const [albedoCanvas, aCtx] = makeCanvas(w, h);
   const [nightCanvas, nCtx] = makeCanvas(w, h);
   const [cloudCanvas, cCtx] = makeCanvas(w, h);

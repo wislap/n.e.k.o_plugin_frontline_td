@@ -8,6 +8,7 @@ import { useOverlayStore } from '../../client/overlay-store';
 import {
   publishWarTableScreenAnchors,
   useWarTableStore,
+  warTableOrbitState,
   type ProjectedAnchor,
 } from '../../client/war-table-store';
 import type { ContentId } from '../../core/index';
@@ -41,10 +42,12 @@ interface WarTableFrameCache {
   anchorsCleared: boolean;
 }
 
-const frameCacheBySystems = new WeakMap<WarTableInteractionSystems, WarTableFrameCache>();
+// Key cache by the stable WarTableHologramSystem instance (rather than the outer
+// parameter bag) so even accidental ad-hoc callers never defeat the WeakMap cache.
+const frameCacheByHolo = new WeakMap<WarTableHologramSystem, WarTableFrameCache>();
 
 function getFrameCache(systems: WarTableInteractionSystems): WarTableFrameCache {
-  let cache = frameCacheBySystems.get(systems);
+  let cache = frameCacheByHolo.get(systems.holo);
   if (cache === undefined) {
     cache = {
       lastIntel: undefined,
@@ -52,7 +55,7 @@ function getFrameCache(systems: WarTableInteractionSystems): WarTableFrameCache 
       lastHoveredPlanet: null,
       anchorsCleared: false,
     };
-    frameCacheBySystems.set(systems, cache);
+    frameCacheByHolo.set(systems.holo, cache);
   }
   return cache;
 }
@@ -65,6 +68,7 @@ export function stepWarTableFrame(
   timeSec: number,
   dt: number,
   t: SpatialHudTranslateFn,
+  language = '',
 ): void {
   const stageState = useHubStageStore.getState();
   const inFocus =
@@ -108,9 +112,10 @@ export function stepWarTableFrame(
       wt.intel.selectedSector,
       wt.selectedPlanetId,
       t,
+      language,
     );
   }
-  systems.spatialHud.update(timeSec, dt, wt.orbitAzimuth, inFocus, wt.mode);
+  systems.spatialHud.update(timeSec, dt, warTableOrbitState.azimuth, inFocus, wt.mode);
 
   const activeScenarioId = wt.selectedPlanetId ?? wt.intel?.tactical?.scenarioId ?? null;
   const activePlanet = wt.intel?.planets.find((p) => p.scenarioId === activeScenarioId);
@@ -118,7 +123,7 @@ export function stepWarTableFrame(
   systems.deployPad.update(
     timeSec,
     dt,
-    wt.orbitAzimuth,
+    warTableOrbitState.azimuth,
     inFocus && isTactical,
     canDeploy,
     wt.deployHovered,
@@ -138,6 +143,24 @@ export function bindWarTablePointerHandlers(
   const ndc = new THREE.Vector2();
   let downX = 0;
   let downY = 0;
+  let pointerDownOnDom = false;
+  let cursorApplied = false;
+  let canvasHoverOwned = false;
+
+  const clearHoverAndCursor = (force: boolean): void => {
+    if (cursorApplied) {
+      dom.style.cursor = '';
+      cursorApplied = false;
+    }
+    if (!force && !canvasHoverOwned) {
+      return;
+    }
+    canvasHoverOwned = false;
+    const wt = useWarTableStore.getState();
+    if (wt.deployHovered) wt.setDeployHovered(false);
+    if (wt.hoveredPlanetId !== null) wt.setHoveredPlanet(null);
+    if (wt.hoveredPoiId !== null) wt.setHoveredPoi(null);
+  };
 
   const pickHit = (clientX: number, clientY: number): HitPayload | null => {
     const cam = cameraRef.current;
@@ -152,7 +175,10 @@ export function bindWarTablePointerHandlers(
     const targets: THREE.Object3D[] =
       wt.mode === 'galaxy'
         ? [...systems.galaxy.getRaycastTargets()]
-        : [systems.deployPad.getHitMesh(), ...systems.holo.getRaycastTargets()];
+        : [
+            ...(systems.deployPad.group.visible ? [systems.deployPad.getHitMesh()] : []),
+            ...systems.holo.getRaycastTargets(),
+          ];
 
     const hits = raycaster.intersectObjects(targets, false);
     const first = hits[0];
@@ -160,22 +186,43 @@ export function bindWarTablePointerHandlers(
   };
 
   const onPointerDown = (ev: PointerEvent): void => {
+    if (ev.button !== 0 || ev.target !== dom || !isFocusActive()) {
+      pointerDownOnDom = false;
+      return;
+    }
+    pointerDownOnDom = true;
     downX = ev.clientX;
     downY = ev.clientY;
   };
 
   const onPointerMove = (ev: PointerEvent): void => {
-    if (!isFocusActive()) return;
+    if (!isFocusActive()) {
+      clearHoverAndCursor(true);
+      return;
+    }
+    if (ev.target !== dom) {
+      // Only clear hover state that the 3D canvas itself set; preserve hover
+      // state owned by 2D WarTableFocusHud buttons during pointer moves over HUD.
+      clearHoverAndCursor(false);
+      return;
+    }
     const hit = pickHit(ev.clientX, ev.clientY);
     const wt = useWarTableStore.getState();
     wt.setDeployHovered(hit?.kind === 'deploy');
     wt.setHoveredPlanet(hit?.kind === 'planet' ? hit.id : null);
     wt.setHoveredPoi(hit?.kind === 'poi' ? hit.id : null);
-    dom.style.cursor = hit !== null ? 'pointer' : '';
+    canvasHoverOwned = hit !== null;
+    const wantPointer = hit !== null;
+    if (wantPointer !== cursorApplied) {
+      dom.style.cursor = wantPointer ? 'pointer' : '';
+      cursorApplied = wantPointer;
+    }
   };
 
   const onPointerUp = (ev: PointerEvent): void => {
-    if (ev.button !== 0 || !isFocusActive()) return;
+    const wasDownOnDom = pointerDownOnDom;
+    pointerDownOnDom = false;
+    if (!wasDownOnDom || ev.button !== 0 || ev.target !== dom || !isFocusActive()) return;
     const distSq = (ev.clientX - downX) ** 2 + (ev.clientY - downY) ** 2;
     if (distSq > 25) return;
 
@@ -224,14 +271,41 @@ export function bindWarTablePointerHandlers(
     wt.selectPoi(wt.selectedPoiId === hit.id ? null : hit.id, aim);
   };
 
+  const onPointerCancel = (): void => {
+    pointerDownOnDom = false;
+    clearHoverAndCursor(true);
+  };
+
+  const onPointerLeave = (): void => {
+    clearHoverAndCursor(false);
+  };
+
+  const onFocusGateChange = (): void => {
+    if (!isFocusActive()) {
+      pointerDownOnDom = false;
+      clearHoverAndCursor(true);
+    }
+  };
+
+  const unsubStage = useHubStageStore.subscribe(onFocusGateChange);
+  const unsubOverlay = useOverlayStore.subscribe(onFocusGateChange);
+
   dom.addEventListener('pointerdown', onPointerDown);
+  dom.addEventListener('pointerleave', onPointerLeave);
   window.addEventListener('pointermove', onPointerMove);
   window.addEventListener('pointerup', onPointerUp);
+  window.addEventListener('pointercancel', onPointerCancel);
   return () => {
+    pointerDownOnDom = false;
+    clearHoverAndCursor(true);
     dom.style.cursor = '';
+    unsubStage();
+    unsubOverlay();
     dom.removeEventListener('pointerdown', onPointerDown);
+    dom.removeEventListener('pointerleave', onPointerLeave);
     window.removeEventListener('pointermove', onPointerMove);
     window.removeEventListener('pointerup', onPointerUp);
+    window.removeEventListener('pointercancel', onPointerCancel);
   };
 }
 

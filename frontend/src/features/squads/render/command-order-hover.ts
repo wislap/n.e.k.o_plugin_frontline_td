@@ -8,7 +8,7 @@ import {
   type KnownFormationMember,
   type KnownGrid,
 } from '../../pathing/rules/index';
-import { CLEARANCE_HEAVY, CLEARANCE_STANDARD, type ClearanceTier } from '../../terrain/rules/index';
+import { type ClearanceTier } from '../../terrain/rules/index';
 import {
   computeFormationHeading,
   computeFormationLayout,
@@ -32,6 +32,7 @@ import {
   predictCached,
   pushCircleRibbon,
   pushRibbon,
+  selectRepresentativePreviewClass,
   type CommandHoloFillMesh,
   type CommandPipMarker,
   type CommandRibbonPolyline,
@@ -365,8 +366,6 @@ export function emitIdleLooseHoverClusters(opts: {
     let cy = 0;
     let speedSum = 0;
     let maxRadius = 0.35;
-    let cls = 0;
-    let tier: ClearanceTier = CLEARANCE_STANDARD;
     for (const h of cluster) {
       const info = unitInfoByHandle.get(h);
       if (info === undefined) continue;
@@ -382,10 +381,9 @@ export function emitIdleLooseHoverClusters(opts: {
       cy += info.y;
       speedSum += info.speed;
       if (info.radius > maxRadius) maxRadius = info.radius;
-      if (info.tier === CLEARANCE_HEAVY) tier = CLEARANCE_HEAVY;
-      cls = info.cls;
     }
     if (infos.length === 0) continue;
+    const { cls, tier } = selectRepresentativePreviewClass(grid, infos);
     cx /= infos.length;
     cy /= infos.length;
     const orderedMembers = sortFormationMembers(memberInfos);

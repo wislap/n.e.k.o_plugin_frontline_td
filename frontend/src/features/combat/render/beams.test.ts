@@ -3,7 +3,14 @@
 import { describe, expect, it } from 'vitest';
 import { VISUAL } from '../../../render/theme/index';
 import { CombatShot, DELIVERY_BALLISTIC, DELIVERY_HOMING, DELIVERY_INSTANT } from '../protocol';
-import { BEAM_LIFE_MS, IMPACT_RING_MS, collectBeams, impactRingState, totalLifeMs } from './beams';
+import {
+  BEAM_LIFE_MS,
+  IMPACT_RING_MS,
+  advanceSimClockMs,
+  collectBeams,
+  impactRingState,
+  totalLifeMs,
+} from './beams';
 
 const shot = {
   type: CombatShot.type,
@@ -111,5 +118,32 @@ describe('collectBeams', () => {
       expect(totalLifeMs(noAoe)).toBe(300);
       expect(impactRingState(noAoe, 300)).toBeNull();
     }
+  });
+
+  it('freezes sim clock on Active Pause, scales with 2x/3x speed, and preserves homing target handle', () => {
+    expect(advanceSimClockMs(1000, 16, { paused: true, speedIndex: 1 })).toBe(1000);
+    expect(advanceSimClockMs(1000, 16, { paused: false, speedIndex: 0 })).toBe(1000);
+    expect(advanceSimClockMs(1000, 16, { paused: false, speedIndex: 1 })).toBe(1016);
+    expect(advanceSimClockMs(1000, 16, { paused: false, speedIndex: 2 })).toBe(1032);
+    expect(advanceSimClockMs(1000, 16, { paused: false, speedIndex: 3 })).toBe(1048);
+    // Clamps single-frame spikes (e.g., tab switch) at 250ms before speed scaling.
+    expect(advanceSimClockMs(1000, 5000, { paused: false, speedIndex: 2 })).toBe(1500);
+
+    const homing = {
+      type: CombatShot.type,
+      payload: {
+        from: 1,
+        to: 99,
+        x0: 0,
+        y0: 0,
+        x1: 10,
+        y1: 0,
+        delivery: DELIVERY_HOMING,
+        flightTicks: 8,
+        dstAir: true,
+      },
+    };
+    const beams = collectBeams([homing], 500);
+    expect(beams[0]?.to).toBe(99);
   });
 });

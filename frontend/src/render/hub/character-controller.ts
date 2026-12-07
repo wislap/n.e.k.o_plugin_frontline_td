@@ -364,11 +364,9 @@ export function computeThirdPersonCameraPose(
     }
   }
 
-  const minT = Math.min(1, MIN_SPRING_ARM_DIST / Math.max(1e-4, state.camDist));
-  if (t < minT) {
-    t = minT;
-  }
-
+  // Obstacle ray hits are a hard upper bound on the spring arm: never clamp t back
+  // up to minT (which pushed the camera >52cm inside furniture AABBs). Instead let
+  // the crane/lateral clearance pass below maintain MIN_SPRING_ARM_DIST in free space.
   let px = clamp(targetX + offsetX * t, innerMinX, innerMaxX);
   let py = clamp(targetY + offsetY * t, innerMinY, innerMaxY);
   let pz = clamp(targetZ + offsetZ * t, innerMinZ, innerMaxZ);

@@ -9,6 +9,8 @@ import {
   diffuseColor,
   dot,
   float,
+  Fn,
+  instancedMesh,
   materialEmissive,
   max,
   mix,
@@ -72,6 +74,39 @@ export interface MeadowTint {
   hMax: number;
 }
 
+function isInstancedMeshNode(obj: unknown): obj is THREE.InstancedMesh {
+  return obj instanceof THREE.InstancedMesh;
+}
+
+/**
+ * Pre-allocates `instanceColor` before WebGPURenderer compiles the mesh's
+ * RenderObject pipeline; lazily calling `setColorAt()` on a later frame after
+ * compiling with `instanceColor === null` reuses a color-less pipeline in r187.
+ */
+function ensureScatterInstanceColor(
+  mesh: Pick<THREE.InstancedMesh, 'instanceColor' | 'instanceMatrix'>,
+  capacity?: number,
+): void {
+  if (mesh.instanceColor !== null) {
+    return;
+  }
+  const count = Math.max(1, capacity ?? mesh.instanceMatrix.count);
+  const colors = new Float32Array(count * 3);
+  colors.fill(1);
+  mesh.instanceColor = new THREE.InstancedBufferAttribute(colors, 3);
+}
+
+export function ensureScatterInstanceColors(group: THREE.Group | null): void {
+  if (group === null) {
+    return;
+  }
+  for (const child of group.children) {
+    if (isInstancedMeshNode(child) && child.name.startsWith(SCATTER_MESH_PREFIX)) {
+      ensureScatterInstanceColor(child);
+    }
+  }
+}
+
 export function applyScatter(
   group: THREE.Group,
   props: Readonly<Record<PropKind, PropInstance[]>>,
@@ -90,9 +125,10 @@ export function applyScatter(
   const hSpan = meadowTint === null ? 1 : Math.max(meadowTint.hMax - meadowTint.hMin, 1e-3);
   for (const kind of Object.keys(props) as PropKind[]) {
     const mesh = group.getObjectByName(`${SCATTER_MESH_PREFIX}${kind}`);
-    if (mesh === undefined || !(mesh instanceof THREE.InstancedMesh)) {
+    if (mesh === undefined || !isInstancedMeshNode(mesh)) {
       continue;
     }
+    ensureScatterInstanceColor(mesh);
     let count = 0;
     for (const p of props[kind]) {
       if (occupied[p.cell] !== 0) {
@@ -145,9 +181,16 @@ export function applyScatter(
       count += 1;
     }
     mesh.count = count;
-    mesh.instanceMatrix.needsUpdate = true;
-    if (mesh.instanceColor !== null) {
-      mesh.instanceColor.needsUpdate = true;
+    mesh.visible = count > 0;
+    if (count > 0) {
+      mesh.instanceMatrix.clearUpdateRanges();
+      mesh.instanceMatrix.addUpdateRange(0, count * 16);
+      mesh.instanceMatrix.needsUpdate = true;
+      if (mesh.instanceColor !== null) {
+        mesh.instanceColor.clearUpdateRanges();
+        mesh.instanceColor.addUpdateRange(0, count * 3);
+        mesh.instanceColor.needsUpdate = true;
+      }
     }
   }
 }
@@ -425,7 +468,7 @@ export interface GrassMaterialResult {
 }
 
 interface ScatterMaterialParams extends FtdStandardNodeMaterialParameters {
-  preInstancePositionNode?: ((pos: Node<'vec3'>) => Node<'vec3'>) | null;
+  preInstancePositionNode?: (() => Node<'vec3'>) | null;
 }
 
 /**
@@ -434,7 +477,11 @@ interface ScatterMaterialParams extends FtdStandardNodeMaterialParameters {
  * collapses toward its own base pivot rather than world origin.
  */
 class ScatterStandardNodeMaterial extends FtdStandardNodeMaterial {
-  preInstancePositionNode: ((pos: Node<'vec3'>) => Node<'vec3'>) | null;
+  static override get type(): string {
+    return 'ScatterStandardNodeMaterial';
+  }
+
+  preInstancePositionNode: (() => Node<'vec3'>) | null;
 
   constructor(parameters?: ScatterMaterialParams) {
     const { preInstancePositionNode = null, ...rest } = parameters ?? {};
@@ -442,9 +489,13 @@ class ScatterStandardNodeMaterial extends FtdStandardNodeMaterial {
     this.preInstancePositionNode = preInstancePositionNode;
   }
 
+  override customProgramCacheKey(): string {
+    return `${super.customProgramCacheKey()}|preInst:${this.preInstancePositionNode !== null ? 1 : 0}`;
+  }
+
   override setupPosition(builder: NodeBuilder): Node {
     if (this.preInstancePositionNode !== null) {
-      positionLocal.assign(this.preInstancePositionNode(positionLocal));
+      positionLocal.assign(this.preInstancePositionNode());
     }
     return super.setupPosition(builder);
   }
@@ -452,13 +503,33 @@ class ScatterStandardNodeMaterial extends FtdStandardNodeMaterial {
 
 function makeShrinkSinkPrePosition(
   presence: UniformNode<'float', number>,
-  sink: number,
-): (pos: Node<'vec3'>) => Node<'vec3'> {
+  sink: UniformNode<'float', number>,
+): () => Node<'vec3'> {
   return () => {
     const p = positionGeometry.mul(presence).toVar();
     p.y.subAssign(float(1).sub(presence).mul(sink));
     return p;
   };
+}
+
+/**
+ * Mirrors `preInstancePositionNode` for WebGPU shadow passes (`ShadowNode` reads
+ * `castShadowPositionNode` after `instancedMesh()` and bypasses `setupPosition()`).
+ */
+function makeShrinkSinkShadowPosition(
+  presence: UniformNode<'float', number>,
+  sink: UniformNode<'float', number>,
+): Node<'vec3'> {
+  return Fn((_: [], builder: NodeBuilder): Node<'vec3'> => {
+    const p = positionGeometry.mul(presence).toVar();
+    p.y.subAssign(float(1).sub(presence).mul(sink));
+    positionLocal.assign(p);
+    const obj = builder.object;
+    if (isInstancedMeshNode(obj)) {
+      instancedMesh(obj);
+    }
+    return positionLocal;
+  })();
 }
 
 function applyScatterInfo2d(col: Node<'vec3'>, info2d: UniformNode<'float', number>): Node<'vec3'> {
@@ -475,6 +546,7 @@ export function createGrassMaterial(
   transition: ScatterTransitionUniforms = createScatterTransitionUniforms(),
 ): GrassMaterialResult {
   const uTime = uniform(renderNowMs() / 1000);
+  const uSink = uniform(0.03);
   const swayPh = positionLocal.x.mul(2.31).add(positionLocal.z.mul(1.73));
   const swayW = smoothstep(0.05, 0.25, positionGeometry.y)
     .mul(transition.presence)
@@ -495,10 +567,11 @@ export function createGrassMaterial(
     // from reading as black spikes against the bright terrain.
     emissive: tint,
     emissiveIntensity: GRASS_EMISSIVE_INTENSITY,
-    preInstancePositionNode: makeShrinkSinkPrePosition(transition.presence, 0.03),
+    preInstancePositionNode: makeShrinkSinkPrePosition(transition.presence, uSink),
     positionNode: positionLocal.add(vec3(swayX, 0, swayZ)),
     emissiveNode: materialEmissive.mul(transition.presence),
     preFogOutput: (lit) => vec4(applyScatterInfo2d(lit.rgb, transition.info2d), lit.a),
+    cacheKeyTag: 'scatter-grass',
   });
   applyFtdFog(mat, fog);
   return { material: mat, uTime };
@@ -513,6 +586,7 @@ interface PropMatSpec {
   emissiveIntensity?: number;
   sink: number;
   crystalShader?: boolean;
+  castShadow?: boolean;
 }
 
 // Solid prop materials (stone/flower/ore/shrub) as owned objects; callers
@@ -558,11 +632,14 @@ export function createPropMaterials(
       return vec4(applyScatterInfo2d(shaded, transition.info2d), lit.a);
     };
 
+    const uSink = uniform(spec.sink);
     const mat = new ScatterStandardNodeMaterial({
       roughness: spec.roughness,
       metalness: spec.metalness ?? 0,
       vertexColors: spec.vertexColors === true,
-      preInstancePositionNode: makeShrinkSinkPrePosition(transition.presence, spec.sink),
+      preInstancePositionNode: makeShrinkSinkPrePosition(transition.presence, uSink),
+      castShadowPositionNode:
+        spec.castShadow === true ? makeShrinkSinkShadowPosition(transition.presence, uSink) : null,
       roughnessNode: ftdCrystal !== null ? mix(0.9, 0.15, ftdCrystal) : null,
       metalnessNode: ftdCrystal !== null ? mix(0.02, 0.14, ftdCrystal) : null,
       emissiveNode:
@@ -575,6 +652,7 @@ export function createPropMaterials(
             ? materialEmissive.mul(transition.presence)
             : null,
       preFogOutput,
+      cacheKeyTag: isCrystal ? 'scatter-ore-crystal' : 'scatter-basic',
     });
     if (spec.color !== undefined) {
       mat.color.set(spec.color);
@@ -598,6 +676,7 @@ export function createPropMaterials(
       emissiveIntensity: 0.2,
       sink: 0.14,
       crystalShader: true,
+      castShadow: true,
     }),
     shrub: mk({ color: palette.shrub, roughness: 0.92, sink: 0.14 }),
   };

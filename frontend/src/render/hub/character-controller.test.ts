@@ -151,6 +151,49 @@ describe('character-controller', () => {
     expect(pose.effectiveDist).toBeGreaterThanOrEqual(MIN_CAMERA_AVATAR_CLEARANCE);
   });
 
+  it('never clips inside furniture AABBs when avatar stands flush against any bridge obstacle', () => {
+    const obstacleHeights: Record<string, number> = {
+      'war-table': 1.15,
+      foundry: 2.9,
+      academy: 2.8,
+      contracts: 1.65,
+      'nav-console': 1.65,
+      wardrobe: 2.75,
+    };
+    const flushSpots: readonly (readonly [number, number])[] = [
+      // Flush against Foundry (+X face)
+      [-6.2 + AVATAR_RADIUS, -1.1],
+      // Flush against Academy (-X face)
+      [6.2 - AVATAR_RADIUS, -1.1],
+      // Flush against Wardrobe (+X face)
+      [-5.4 + AVATAR_RADIUS, 4.8],
+      // Flush against Contracts (+Z face)
+      [4.5, -4.6 + AVATAR_RADIUS],
+      // Flush against Nav Console (+Z face)
+      [-4.5, -4.6 + AVATAR_RADIUS],
+    ];
+    const base = createInitialCharacterState();
+    for (const [ax, az] of flushSpots) {
+      for (let i = 0; i < 24; i += 1) {
+        const state = orbitThirdPersonCamera(
+          { ...base, x: ax, z: az, camPitch: 0.14 },
+          (i * Math.PI) / 12,
+          0,
+        );
+        const pose = computeThirdPersonCameraPose(state);
+        const [px, py, pz] = pose.position;
+        expect(pose.effectiveDist).toBeGreaterThanOrEqual(MIN_CAMERA_AVATAR_CLEARANCE - 1e-4);
+        for (const obs of ROOM_OBSTACLES) {
+          const obsH = obstacleHeights[obs.id] ?? 2.5;
+          const insideX = px > obs.minX + 1e-4 && px < obs.maxX - 1e-4;
+          const insideZ = pz > obs.minZ + 1e-4 && pz < obs.maxZ - 1e-4;
+          const insideY = py < obsH - 1e-4;
+          expect(insideX && insideZ && insideY).toBe(false);
+        }
+      }
+    }
+  });
+
   it('maintains minimum camera-to-head clearance in every wall corner and close zoom', () => {
     const close = zoomThirdPersonCamera(createInitialCharacterState(), -10);
     const wallTargets: readonly (readonly [number, number])[] = [

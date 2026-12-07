@@ -13,12 +13,15 @@ import {
   type LineBuffer,
 } from '../../../render/line-buffer';
 import { AIR_HOVER_Y, airHoverOffset, terrainY } from '../../../client/world';
+import { ChannelPositionInterpolator, interpAlpha } from '../../../client/interpolate';
+import { useRuntimeStore } from '../../../client/runtime-store';
 import { VISUAL } from '../../../render/theme/index';
 import { cameraTransitionState } from '../../../render/camera-transition';
+import { DenseUnitsChannel } from '../../units/protocol';
 import { VISION_STATE_LAYER_ID } from '../../vision/protocol';
 import { isCellVisible } from '../../vision/rules/index';
 import { DELIVERY_BALLISTIC, DELIVERY_HOMING } from '../protocol';
-import { collectBeams, impactRingState, totalLifeMs, type Beam } from './beams';
+import { advanceSimClockMs, collectBeams, impactRingState, totalLifeMs, type Beam } from './beams';
 import { renderNowMs } from '../../../client/capture-mode';
 import { readLayer } from '../../../core/index';
 
@@ -72,9 +75,15 @@ export function BeamsLayer({ ctx }: SceneLayerProps) {
   }, []);
   const active = useRef<Beam[]>([]);
   const eventCursor = useRef<number | null>(null);
+  const simNowMsRef = useRef(0);
+  const lastWallMsRef = useRef<number | null>(null);
+  const unitInterpRef = useRef(new ChannelPositionInterpolator(DenseUnitsChannel));
+  const targetPosRef = useRef(new Map<number, { x: number; y: number }>());
   useEffect(() => {
     eventCursor.current = client.eventsSince(Number.MAX_SAFE_INTEGER).cursor;
     active.current.length = 0;
+    simNowMsRef.current = 0;
+    lastWallMsRef.current = null;
   }, [client]);
   const wasEmptyRef = useRef(true);
   const segsRef = useRef<THREE.LineSegments>(null);
@@ -88,11 +97,21 @@ export function BeamsLayer({ ctx }: SceneLayerProps) {
     bufRef.current ??= createLineBuffer(MAX_BEAMS * 4, true);
     const buf = bufRef.current;
     bindLineBuffer(segs, buf);
-    const now = renderNowMs();
+    const wallNow = renderNowMs();
+    const frameDtMs =
+      lastWallMsRef.current === null ? 0 : Math.max(0, wallNow - lastWallMsRef.current);
+    lastWallMsRef.current = wallNow;
+    simNowMsRef.current = advanceSimClockMs(
+      simNowMsRef.current,
+      frameDtMs,
+      useRuntimeStore.getState().stats,
+    );
+    const now = simNowMsRef.current;
     eventCursor.current ??= client.eventsSince(Number.MAX_SAFE_INTEGER).cursor;
     const delivered = client.eventsSince(eventCursor.current);
     eventCursor.current = delivered.cursor;
-    const latest = client.snapshots().latest;
+    const pair = client.snapshots();
+    const latest = pair.latest;
     if (delivered.events.length > 0) {
       const fog = readLayer(latest, `${VISION_STATE_LAYER_ID}#${latest?.observer}`);
       for (const beam of collectBeams(delivered.events, now)) {
@@ -111,11 +130,15 @@ export function BeamsLayer({ ctx }: SceneLayerProps) {
 
     const beams = active.current;
     let write = 0;
+    let hasHoming = false;
     for (let i = 0; i < beams.length; i++) {
       const b = beams[i];
       if (b !== undefined && now - b.born < totalLifeMs(b)) {
         beams[write] = b;
         write += 1;
+        if (b.delivery === DELIVERY_HOMING && b.to !== undefined) {
+          hasHoming = true;
+        }
       }
     }
     beams.length = write;
@@ -130,6 +153,19 @@ export function BeamsLayer({ ctx }: SceneLayerProps) {
     }
     wasEmptyRef.current = false;
 
+    const targetPos = targetPosRef.current;
+    targetPos.clear();
+    if (hasHoming) {
+      const dense = unitInterpRef.current.update(pair);
+      if (dense !== null) {
+        const alpha = interpAlpha(wallNow, pair.receivedAt, pair.intervalMs);
+        for (let i = 0; i < dense.handles.length; i++) {
+          const h = dense.handles[i] ?? 0;
+          targetPos.set(h, unitInterpRef.current.interpolated(dense, i, alpha));
+        }
+      }
+    }
+
     const airHoverY = airHoverOffset(cameraTransitionState.info2d);
     const airLiftScale = airHoverY / AIR_HOVER_Y;
     let segCount = 0;
@@ -137,11 +173,24 @@ export function BeamsLayer({ ctx }: SceneLayerProps) {
 
     for (const beam of beams) {
       const elapsed = Math.max(0, now - beam.born);
+      let tx = beam.x1;
+      let ty = beam.y1;
+      if (
+        beam.delivery === DELIVERY_HOMING &&
+        beam.to !== undefined &&
+        elapsed <= beam.durationMs
+      ) {
+        const liveTarget = targetPos.get(beam.to);
+        if (liveTarget !== undefined) {
+          tx = liveTarget.x;
+          ty = liveTarget.y;
+        }
+      }
       const y0Base =
         terrainY(heights, mapWidth, mapHeight, beam.x0, beam.y0, ramps) +
         BEAM_LIFT +
         (beam.srcAir ? airHoverY : 0);
-      const y1Ground = terrainY(heights, mapWidth, mapHeight, beam.x1, beam.y1, ramps);
+      const y1Ground = terrainY(heights, mapWidth, mapHeight, tx, ty, ramps);
       const y1Base = y1Ground + BEAM_LIFT + (beam.dstAir ? airHoverY : 0);
 
       if (beam.delivery === DELIVERY_HOMING) {
@@ -149,12 +198,12 @@ export function BeamsLayer({ ctx }: SceneLayerProps) {
           const t = Math.min(1, elapsed / beam.durationMs);
           const t0 = Math.max(0, t - 0.25);
           color.copy(HOMING_COLOR);
-          const sx0 = beam.x0 + (beam.x1 - beam.x0) * t0;
+          const sx0 = beam.x0 + (tx - beam.x0) * t0;
           const sy0 = y0Base + (y1Base - y0Base) * t0 + 0.4 * Math.sin(Math.PI * t0);
-          const sz0 = beam.y0 + (beam.y1 - beam.y0) * t0;
-          const sx1 = beam.x0 + (beam.x1 - beam.x0) * t;
+          const sz0 = beam.y0 + (ty - beam.y0) * t0;
+          const sx1 = beam.x0 + (tx - beam.x0) * t;
           const sy1 = y0Base + (y1Base - y0Base) * t + 0.4 * Math.sin(Math.PI * t);
-          const sz1 = beam.y0 + (beam.y1 - beam.y0) * t;
+          const sz1 = beam.y0 + (ty - beam.y0) * t;
           segCount = pushSeg(buf, segCount, sx0, sy0, sz0, sx1, sy1, sz1, color);
         }
       } else if (beam.delivery === DELIVERY_BALLISTIC) {
@@ -225,7 +274,7 @@ export function BeamsLayer({ ctx }: SceneLayerProps) {
 
   return (
     <lineSegments ref={segsRef} visible={false} frustumCulled={false}>
-      <lineBasicMaterial vertexColors transparent opacity={0.9} />
+      <lineBasicMaterial vertexColors transparent opacity={0.9} depthWrite={false} />
     </lineSegments>
   );
 }

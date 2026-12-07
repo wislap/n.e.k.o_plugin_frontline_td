@@ -159,26 +159,26 @@ export const VISUAL: RenderVisual = {
   fogColor: '#3d453a',
   // Distance haze starts inside the playfield at overview distance —
   // the far fog merges into the horizon (b8bd104 near/far).
-  hazeNear: 0.45,
-  hazeFar: 1.3,
+  hazeNear: 0.68,
+  hazeFar: 1.75,
   info2d: true,
   lighting: {
     // Hemisphere is dimmed — most ambient comes from the PMREM sky.
     hemiSky: '#bcd8ee',
     hemiGround: '#5f7f4d',
-    hemiIntensity: 0.4,
+    hemiIntensity: 0.34,
     sunColor: '#fff0d0',
-    sunIntensity: 2.1,
+    sunIntensity: 2.3,
     sunDir: [-0.55, 0.6, -0.42],
     rimColor: '#cfe4f0',
-    rimIntensity: 0.25,
+    rimIntensity: 0.22,
     rimDir: [0.55, 0.32, 0.6],
     shadow: true,
   },
   terrain: {
     // Meadow ramp: sunlit spring valley green → warm plateau grass, dirt on cliffs.
-    rampLow: '#6b9652',
-    rampHigh: '#9ec076',
+    rampLow: '#5e8c45',
+    rampHigh: '#95bc6a',
     cliffColor: '#a99e88',
     cliffStart: 0.55,
     cliffEnd: 0.82,
@@ -192,14 +192,14 @@ export const VISUAL: RenderVisual = {
     skirtCells: 30,
   },
   post: {
-    aoIntensity: 1.35,
-    aoRadius: 0.55,
-    bloomIntensity: 0.28,
-    bloomThreshold: 1.05,
+    aoIntensity: 1.65,
+    aoRadius: 0.65,
+    bloomIntensity: 0.3,
+    bloomThreshold: 1.02,
     bloomRadius: 0.35,
-    exposure: 1.12,
-    contrast: 1.06,
-    saturation: 1.08,
+    exposure: 1.02,
+    contrast: 1.1,
+    saturation: 1.16,
   },
   materials: {
     // Painted plates read as ~0.8 albedo off-white with NoToneMapping — below

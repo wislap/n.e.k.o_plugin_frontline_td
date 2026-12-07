@@ -112,13 +112,35 @@ describe('hub-prewarm', () => {
     inputRt.dispose();
   });
 
-  it('compiles matching PassNode directly when WebGPURenderer is initialized', async () => {
+  it('routes matching PassNode through compileWithPassNodeAsync with caller camera and reveals hidden tactical subtrees', async () => {
     const hubScene = new THREE.Scene();
+    const sectorDiorama = new THREE.Group();
+    sectorDiorama.name = 'WarTableSectorDiorama';
+    sectorDiorama.visible = false;
+    const focusRing = new THREE.Mesh();
+    focusRing.visible = false;
+    sectorDiorama.add(focusRing);
+    const spatialHud = new THREE.Group();
+    spatialHud.name = 'WarTableSpatialHoloHud';
+    spatialHud.visible = false;
+    const battleGroup = new THREE.Group();
+    battleGroup.name = 'BattleSceneGroup';
+    battleGroup.visible = false;
+    hubScene.add(sectorDiorama, spatialHud, battleGroup);
+
+    const passRt = new THREE.RenderTarget(16, 16);
+    const passMrt = mrt({ output, velocity });
     const passCompileAsync = vi.fn(() => Promise.resolve());
+    const passCamera = new THREE.PerspectiveCamera();
+    const callerCamera = new THREE.PerspectiveCamera();
     const passNode = {
       scene: hubScene,
-      camera: new THREE.PerspectiveCamera(),
-      renderTarget: new THREE.RenderTarget(16, 16),
+      camera: passCamera,
+      renderTarget: passRt,
+      options: {},
+      contextNode: null,
+      getMRT: () => passMrt,
+      setSize: vi.fn(),
       compileAsync: passCompileAsync,
     } as unknown as PassNode;
     setRenderPipeline({
@@ -128,23 +150,116 @@ describe('hub-prewarm', () => {
       setCamera: vi.fn(),
     });
 
-    const rendererCompileAsync = vi.fn(() => Promise.resolve());
+    let activeRt: THREE.RenderTarget | null = null;
+    let activeMrt: MRTNode | null = null;
+    let observedCamera: THREE.Camera | null = null;
+    let observedDioramaVisible = false;
+    let observedFocusRingVisible = false;
+    let observedSpatialHudVisible = false;
+    let observedBattleVisible = true;
+    const rendererCompileAsync = vi.fn((_s: THREE.Object3D, cam: THREE.Camera) => {
+      observedCamera = cam;
+      observedDioramaVisible = sectorDiorama.visible;
+      observedFocusRingVisible = focusRing.visible;
+      observedSpatialHudVisible = spatialHud.visible;
+      observedBattleVisible = battleGroup.visible;
+      return Promise.resolve();
+    });
     const gpu = {
       isWebGPURenderer: true,
+      samples: 0,
+      contextNode: null,
       hasInitialized: () => true,
+      getDrawingBufferSize: (target: THREE.Vector2) => target.set(800, 600),
+      getRenderTarget: () => activeRt,
+      setRenderTarget: vi.fn((rt: THREE.RenderTarget | null) => {
+        activeRt = rt;
+      }),
+      getMRT: () => activeMrt,
+      setMRT: vi.fn((node: MRTNode | null) => {
+        activeMrt = node;
+      }),
       compileAsync: rendererCompileAsync,
-      getRenderTarget: () => null,
-      setRenderTarget: vi.fn(),
     } as unknown as WebGPURenderer;
 
-    await prewarmHubSceneAsync(gpu, hubScene, new THREE.PerspectiveCamera(), {
+    // Default prewarm leaves hidden War Table holograms hidden during cold boot.
+    await prewarmHubSceneAsync(gpu, hubScene, callerCamera, {
       software: false,
     });
+    expect(observedDioramaVisible).toBe(false);
+    expect(observedSpatialHudVisible).toBe(false);
 
-    expect(passCompileAsync).toHaveBeenCalledTimes(1);
-    expect(passCompileAsync).toHaveBeenCalledWith(gpu);
-    expect(rendererCompileAsync).not.toHaveBeenCalled();
-    passNode.renderTarget.dispose();
+    await prewarmHubSceneAsync(gpu, hubScene, callerCamera, {
+      software: false,
+      includeHiddenWarTable: true,
+    });
+
+    expect(passCompileAsync).not.toHaveBeenCalled();
+    expect(rendererCompileAsync).toHaveBeenCalledTimes(2);
+    expect(observedCamera).toBe(callerCamera);
+    expect(observedDioramaVisible).toBe(true);
+    expect(observedFocusRingVisible).toBe(true);
+    expect(observedSpatialHudVisible).toBe(true);
+    expect(observedBattleVisible).toBe(false);
+    // All hidden hub subtrees are restored after compileAsync finishes.
+    expect(sectorDiorama.visible).toBe(false);
+    expect(focusRing.visible).toBe(false);
+    expect(spatialHud.visible).toBe(false);
+    expect(gpu.getRenderTarget()).toBeNull();
+    expect(gpu.getMRT()).toBeNull();
+    passRt.dispose();
+  });
+
+  it('restores hidden tactical hologram visibility and renderer state in finally when compileAsync rejects', async () => {
+    const hubScene = new THREE.Scene();
+    const sectorDiorama = new THREE.Group();
+    sectorDiorama.name = 'WarTableSectorDiorama';
+    sectorDiorama.visible = false;
+    hubScene.add(sectorDiorama);
+
+    const passRt = new THREE.RenderTarget(16, 16);
+    const passNode = {
+      scene: hubScene,
+      camera: new THREE.PerspectiveCamera(),
+      renderTarget: passRt,
+      options: {},
+      contextNode: null,
+      getMRT: () => null,
+      setSize: vi.fn(),
+    } as unknown as PassNode;
+    setRenderPipeline({
+      pipeline: {} as unknown as RenderPipeline,
+      scenePass: passNode,
+      passCount: 4,
+      setCamera: vi.fn(),
+    });
+
+    let activeRt: THREE.RenderTarget | null = null;
+    const gpu = {
+      isWebGPURenderer: true,
+      samples: 0,
+      contextNode: null,
+      hasInitialized: () => true,
+      getDrawingBufferSize: (target: THREE.Vector2) => target.set(800, 600),
+      getRenderTarget: () => activeRt,
+      setRenderTarget: vi.fn((rt: THREE.RenderTarget | null) => {
+        activeRt = rt;
+      }),
+      getMRT: () => null,
+      setMRT: vi.fn(),
+      compileAsync: vi.fn(() => Promise.reject(new Error('shader error'))),
+    } as unknown as WebGPURenderer;
+
+    await expect(
+      prewarmHubSceneAsync(gpu, hubScene, new THREE.PerspectiveCamera(), {
+        software: false,
+        includeHiddenWarTable: true,
+      }),
+    ).rejects.toThrow('shader error');
+
+    expect(sectorDiorama.visible).toBe(false);
+    expect(gpu.getRenderTarget()).toBeNull();
+    passRt.dispose();
   });
 
   it('aligns MRT and contextNode on WebGPURenderer fallback when compiling an unmatched scene', async () => {

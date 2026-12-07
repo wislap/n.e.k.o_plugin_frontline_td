@@ -20,17 +20,20 @@ export interface LineBuffer {
 }
 
 function installAttributes(buf: LineBuffer): void {
+  // StaticDrawUsage so WebGPURenderer r187 only uploads when `needsUpdate` increments
+  // `attribute.version` (DynamicDrawUsage forces unconditional full-capacity uploads
+  // every frame in `Attributes.update`, defeating dirty-gated `addUpdateRange`).
   const position = new THREE.BufferAttribute(buf.positions, 3);
-  position.setUsage(THREE.DynamicDrawUsage);
+  position.setUsage(THREE.StaticDrawUsage);
   buf.geometry.setAttribute('position', position);
   if (buf.colors !== null) {
     const color = new THREE.BufferAttribute(buf.colors, 3);
-    color.setUsage(THREE.DynamicDrawUsage);
+    color.setUsage(THREE.StaticDrawUsage);
     buf.geometry.setAttribute('color', color);
   }
   if (buf.lineDistances !== null) {
     const lineDistance = new THREE.BufferAttribute(buf.lineDistances, 1);
-    lineDistance.setUsage(THREE.DynamicDrawUsage);
+    lineDistance.setUsage(THREE.StaticDrawUsage);
     buf.geometry.setAttribute('lineDistance', lineDistance);
   }
   buf.geometry.setDrawRange(0, 0);

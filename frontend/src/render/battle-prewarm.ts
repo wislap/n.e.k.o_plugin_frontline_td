@@ -50,7 +50,7 @@ export function buildBattlePrewarmTargetScene(
     scene.fog = new THREE.Fog(new THREE.Color(background.haze), 10, 100);
   }
   scene.environment = getBattleSkyEnvTexture(gl, theme);
-  scene.environmentIntensity = 1;
+  scene.environmentIntensity = 0.5;
 
   const hemi = new THREE.HemisphereLight(
     lighting.hemiSky,
@@ -73,74 +73,16 @@ export function buildBattlePrewarmTargetScene(
     contextLossBound.add(gl);
     subscribeRendererLoss(gl, {
       onLost: () => {
-        targetSceneByRenderer.delete(gl);
+        const cached = targetSceneByRenderer.get(gl);
+        if (cached !== undefined) {
+          cached.sun.dispose();
+          targetSceneByRenderer.delete(gl);
+        }
       },
     });
   }
 
   return scene;
-}
-
-function collectShadowWarmupGroup(battleGroup: THREE.Object3D): {
-  group: THREE.Group;
-  dispose: () => void;
-} {
-  const group = new THREE.Group();
-  const disposableGeos: THREE.BufferGeometry[] = [];
-  const disposableMats: THREE.Material[] = [];
-
-  const unitGeo = new THREE.BoxGeometry(1, 1, 1);
-  disposableGeos.push(unitGeo);
-  const baseDepthMat = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
-  disposableMats.push(baseDepthMat);
-
-  group.add(new THREE.Mesh(unitGeo, baseDepthMat));
-  group.add(new THREE.InstancedMesh(unitGeo, baseDepthMat, 1));
-
-  const seenCustomDepth = new Set<THREE.Material>();
-  battleGroup.traverse((obj) => {
-    const customMat = obj.customDepthMaterial;
-    if (customMat !== undefined && !seenCustomDepth.has(customMat)) {
-      seenCustomDepth.add(customMat);
-      if (obj instanceof THREE.InstancedMesh) {
-        group.add(new THREE.InstancedMesh(unitGeo, customMat, 1));
-      } else {
-        group.add(new THREE.Mesh(unitGeo, customMat));
-      }
-    }
-  });
-
-  return {
-    group,
-    dispose: () => {
-      for (const geo of disposableGeos) geo.dispose();
-      for (const mat of disposableMats) mat.dispose();
-    },
-  };
-}
-
-type LegacyCompileRenderer = THREE.WebGLRenderer & {
-  compileAsync?: (
-    scene: THREE.Object3D,
-    camera: THREE.Camera,
-    targetScene?: THREE.Scene,
-  ) => Promise<unknown>;
-  compile?: (scene: THREE.Object3D, camera: THREE.Camera, targetScene?: THREE.Scene) => void;
-};
-
-function startLegacyCompile(
-  gl: LegacyCompileRenderer,
-  scene: THREE.Object3D,
-  camera: THREE.Camera,
-  targetScene: THREE.Scene,
-): Promise<unknown> | null {
-  if (typeof gl.compileAsync === 'function') {
-    return gl.compileAsync(scene, camera, targetScene);
-  }
-  if (typeof gl.compile === 'function') {
-    gl.compile(scene, camera, targetScene);
-  }
-  return null;
 }
 
 export async function prewarmBattleGroupAsync(
@@ -153,56 +95,21 @@ export async function prewarmBattleGroupAsync(
     return;
   }
 
-  if (isWebGPURenderer(gl)) {
-    // WebGLBackend fallback compiles GLSL synchronously against a synthetic
-    // targetScene missing live scene lights/prePass, freezing Deploy Dive for >3s.
-    if (!isRendererInitialized(gl) || getRendererBackendKind(gl) === 'webgl-fallback') {
-      return;
-    }
-    const effectiveShadows = options.theme.lighting.shadow && options.shadows && !options.software;
-    const targetScene = buildBattlePrewarmTargetScene(gl, options.theme, effectiveShadows);
-    // WebGPURenderer uses ShadowNode (never MeshDepthMaterial) and requires matching
-    // PassNode MRT/contextNode alongside renderTarget during pipeline pre-compilation.
-    const scenePass = renderPipelineRef.current?.scenePass ?? null;
-    await compileWithPassNodeAsync(gl, battleGroup, camera, targetScene, scenePass);
+  if (!isWebGPURenderer(gl)) {
     return;
   }
 
-  const legacy: LegacyCompileRenderer = gl;
-  if (typeof legacy.compileAsync !== 'function' && typeof legacy.compile !== 'function') {
+  // WebGLBackend fallback compiles GLSL synchronously against a synthetic
+  // targetScene missing live scene lights/prePass, freezing Deploy Dive for >3s.
+  if (!isRendererInitialized(gl) || getRendererBackendKind(gl) === 'webgl-fallback') {
     return;
   }
-
   const effectiveShadows = options.theme.lighting.shadow && options.shadows && !options.software;
   const targetScene = buildBattlePrewarmTargetScene(gl, options.theme, effectiveShadows);
-  const shadowWarmup = effectiveShadows ? collectShadowWarmupGroup(battleGroup) : null;
-  const rawTarget = renderPipelineRef.current?.scenePass.renderTarget ?? null;
-  const legacyTarget = rawTarget instanceof THREE.WebGLRenderTarget ? rawTarget : null;
-  const prevRt = gl.getRenderTarget();
-  const promises: Promise<unknown>[] = [];
-
-  try {
-    if (legacyTarget !== null) {
-      gl.setRenderTarget(legacyTarget);
-    }
-    const mainPromise = startLegacyCompile(legacy, battleGroup, camera, targetScene);
-    if (mainPromise !== null) promises.push(mainPromise);
-
-    if (shadowWarmup !== null) {
-      // Shadow depth renders to a dedicated shadow target rather than the main scene target.
-      gl.setRenderTarget(prevRt);
-      const shadowPromise = startLegacyCompile(legacy, shadowWarmup.group, camera, targetScene);
-      if (shadowPromise !== null) promises.push(shadowPromise);
-    }
-  } finally {
-    gl.setRenderTarget(prevRt);
-  }
-
-  try {
-    if (promises.length > 0) {
-      await Promise.all(promises);
-    }
-  } finally {
-    shadowWarmup?.dispose();
-  }
+  // WebGPURenderer uses ShadowNode (never MeshDepthMaterial) and requires matching
+  // PassNode MRT/contextNode alongside renderTarget during pipeline pre-compilation.
+  // compileWithPassNodeAsync serializes per-renderer calls and temporarily reveals
+  // hidden subtrees synchronously during DrawingPipeline.project() without presenting.
+  const scenePass = renderPipelineRef.current?.scenePass ?? null;
+  await compileWithPassNodeAsync(gl, battleGroup, camera, targetScene, scenePass);
 }

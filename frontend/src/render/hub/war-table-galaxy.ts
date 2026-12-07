@@ -31,7 +31,13 @@ import { MeshBasicNodeMaterial, type Node } from 'three/webgpu';
 import type { WarTableIntel, WarTablePlanetIntel } from '../../client/war-table-store';
 import type { ContentId } from '../../core/index';
 import { createFlowingArcMaterial } from './war-table-hologram-fx-shaders';
-import { HOLO_AMBER, HOLO_CYAN, HOLO_MINT, setUniformFloat } from './war-table-hologram-shaders';
+import {
+  HOLO_AMBER,
+  HOLO_CYAN,
+  HOLO_MINT,
+  HOLO_RENDER_ORDER,
+  setUniformFloat,
+} from './war-table-hologram-shaders';
 import { WAR_TABLE_CENTER } from './room-layout';
 
 const GALAXY_BASE_Y = WAR_TABLE_CENTER[1] + 0.14;
@@ -251,6 +257,7 @@ export function createWarTableGalaxySystem(software: boolean): WarTableGalaxySys
   const starGeo = new THREE.SphereGeometry(0.088, software ? 18 : 32, software ? 12 : 24);
   const starHolo = createStarCoreMaterial();
   const starMesh = new THREE.Mesh(starGeo, starHolo.material);
+  starMesh.renderOrder = HOLO_RENDER_ORDER.PROPS;
   const coronaGeo = new THREE.RingGeometry(0.11, 0.155, software ? 32 : 56);
   const coronaMat = new THREE.MeshBasicMaterial({
     color: HOLO_AMBER,
@@ -262,6 +269,7 @@ export function createWarTableGalaxySystem(software: boolean): WarTableGalaxySys
   });
   const coronaMesh = new THREE.Mesh(coronaGeo, coronaMat);
   coronaMesh.rotation.x = -Math.PI / 2;
+  coronaMesh.renderOrder = HOLO_RENDER_ORDER.PROPS;
 
   const gimbalGeo = new THREE.TorusGeometry(0.135, 0.0028, 6, 48);
   const gimbalMat = new THREE.MeshBasicMaterial({
@@ -275,6 +283,8 @@ export function createWarTableGalaxySystem(software: boolean): WarTableGalaxySys
   const gimbalB = new THREE.Mesh(gimbalGeo, gimbalMat);
   gimbalA.rotation.set(0.55, 0.2, 0);
   gimbalB.rotation.set(-0.62, 0.4, 0.3);
+  gimbalA.renderOrder = HOLO_RENDER_ORDER.PROPS;
+  gimbalB.renderOrder = HOLO_RENDER_ORDER.PROPS;
 
   group.add(starMesh, coronaMesh, gimbalA, gimbalB);
   staticDisposables.push(starGeo, starHolo.material, coronaGeo, coronaMat, gimbalGeo, gimbalMat);
@@ -292,7 +302,9 @@ export function createWarTableGalaxySystem(software: boolean): WarTableGalaxySys
     transparent: true,
     opacity: 0.14,
   });
-  group.add(new THREE.LineSegments(spokeGeo, spokeMat));
+  const spokeLines = new THREE.LineSegments(spokeGeo, spokeMat);
+  spokeLines.renderOrder = HOLO_RENDER_ORDER.WATER;
+  group.add(spokeLines);
   staticDisposables.push(spokeGeo, spokeMat);
 
   // Outer astrolabe graduation ring
@@ -306,6 +318,7 @@ export function createWarTableGalaxySystem(software: boolean): WarTableGalaxySys
   });
   const outerRing = new THREE.Mesh(outerRingGeo, outerRingMat);
   outerRing.rotation.x = -Math.PI / 2;
+  outerRing.renderOrder = HOLO_RENDER_ORDER.WATER;
   group.add(outerRing);
   staticDisposables.push(outerRingGeo, outerRingMat);
 
@@ -402,6 +415,7 @@ export function createWarTableGalaxySystem(software: boolean): WarTableGalaxySys
         });
         const trackMesh = new THREE.Mesh(trackGeo, trackMat);
         trackMesh.rotation.x = -Math.PI / 2;
+        trackMesh.renderOrder = HOLO_RENDER_ORDER.WATER;
         dynamicGroup.add(trackMesh);
         dynamicDisposables.push(trackGeo, trackMat);
 
@@ -424,6 +438,7 @@ export function createWarTableGalaxySystem(software: boolean): WarTableGalaxySys
                 : 3;
         sphereHolo.setStatus(statusVal);
         const sphere = new THREE.Mesh(sphereGeo, sphereHolo.material);
+        sphere.renderOrder = HOLO_RENDER_ORDER.PROPS;
         dynamicDisposables.push(sphereHolo.material);
 
         const ringColor =
@@ -438,6 +453,7 @@ export function createWarTableGalaxySystem(software: boolean): WarTableGalaxySys
         });
         const ring = new THREE.Mesh(selectRingGeo, ringMat);
         ring.rotation.x = -Math.PI / 2;
+        ring.renderOrder = HOLO_RENDER_ORDER.OVERLAY;
         dynamicDisposables.push(ringMat);
 
         const haloMat = new THREE.MeshBasicMaterial({
@@ -449,6 +465,7 @@ export function createWarTableGalaxySystem(software: boolean): WarTableGalaxySys
         });
         const haloRing = new THREE.Mesh(haloRingGeo, haloMat);
         haloRing.rotation.x = -Math.PI / 2 + (p.biome === 'canyon' ? 0.35 : 0.15);
+        haloRing.renderOrder = HOLO_RENDER_ORDER.OVERLAY;
         dynamicDisposables.push(haloMat);
 
         const stemH = p.status === 'available' ? 0.19 : 0.145;
@@ -461,10 +478,12 @@ export function createWarTableGalaxySystem(software: boolean): WarTableGalaxySys
         const stem = new THREE.Mesh(stemGeo, stemMat);
         stem.scale.set(1, stemH, 1);
         stem.position.y = 0.06 + stemH * 0.5;
+        stem.renderOrder = HOLO_RENDER_ORDER.OVERLAY;
         dynamicDisposables.push(stemMat);
 
         const scoutDot = new THREE.Mesh(scoutGeo, scoutMat);
         scoutDot.visible = p.status === 'available';
+        scoutDot.renderOrder = HOLO_RENDER_ORDER.OVERLAY;
 
         const hitMesh = new THREE.Mesh(hitGeo, hitMat);
         hitMesh.userData = { warTableHit: { kind: 'planet', id: p.scenarioId } };
@@ -508,7 +527,9 @@ export function createWarTableGalaxySystem(software: boolean): WarTableGalaxySys
           const curve = new THREE.QuadraticBezierCurve3(fromPos, mid, toPos);
           const tubeGeo = new THREE.TubeGeometry(curve, 24, 0.0032, 6, false);
           const mat = p.status === 'conquered' ? bonusArcMat : arcMat;
-          dynamicGroup.add(new THREE.Mesh(tubeGeo, mat));
+          const arcMesh = new THREE.Mesh(tubeGeo, mat);
+          arcMesh.renderOrder = HOLO_RENDER_ORDER.OVERLAY;
+          dynamicGroup.add(arcMesh);
           dynamicDisposables.push(tubeGeo);
         }
       }

@@ -70,6 +70,18 @@ describe('stage-transition-state', () => {
     expect(postMidpointCapped.completed).toBe(true);
   });
 
+  it('catches up post-midpoint against wall-clock time when shader compile stalls dtSec', () => {
+    const partialCatchUp = stepDeployDiveProgress(0.51, 0.45, 1400, true, 1120, false);
+    expect(partialCatchUp.progress).toBeCloseTo(0.8, 5);
+    expect(partialCatchUp.reachedMidpoint).toBe(true);
+    expect(partialCatchUp.completed).toBe(false);
+
+    const fullCatchUp = stepDeployDiveProgress(0.51, 1.2, 1400, true, 1920, false);
+    expect(fullCatchUp.progress).toBe(1);
+    expect(fullCatchUp.reachedMidpoint).toBe(true);
+    expect(fullCatchUp.completed).toBe(true);
+  });
+
   it('uses direct wall-clock ratio in fast mode without holding', () => {
     const step = stepDeployDiveProgress(0, 0.016, 160, false, 96, true);
     expect(step.progress).toBeCloseTo(0.6, 5);

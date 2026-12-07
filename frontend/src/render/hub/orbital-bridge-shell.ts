@@ -13,9 +13,11 @@ import {
   pow,
   reflector,
   roughness,
+  uniform,
 } from 'three/tsl';
 import { MeshStandardNodeMaterial } from 'three/webgpu';
-import { mergeStaticGroupMeshes } from './orbital-bridge-furniture';
+import { freezeLightsShadowAutoUpdate } from '../stage-renderer';
+import { mergeStaticGroupMeshes } from './merge-static-group';
 import {
   createDeckTextures,
   createHullTrimTextures,
@@ -27,16 +29,6 @@ export interface BridgeShellPalette {
   readonly hullHex: string;
   readonly accentHex: string;
   readonly hazardHex: string;
-}
-
-export interface BridgeShellResources {
-  readonly shell: HubBridgeShellHandle;
-  readonly darkMetalMat: THREE.MeshStandardMaterial;
-  readonly hullMat: THREE.MeshStandardMaterial;
-  readonly coolAccentMat: THREE.MeshStandardMaterial;
-  readonly warmAccentMat: THREE.MeshStandardMaterial;
-  setReflectionActive(enabled: boolean): void;
-  dispose(): void;
 }
 
 function createArchRibGeometry(
@@ -76,6 +68,55 @@ function createArchRibGeometry(
   return geo;
 }
 
+export interface GuardedReflectorNode {
+  hasOutput: boolean;
+  updateBefore(frame: {
+    readonly renderer?: unknown;
+    readonly scene?: THREE.Object3D | null;
+  }): unknown;
+}
+
+export function guardBridgeReflectorNode(
+  baseReflector: GuardedReflectorNode,
+  uReflectionMix: { value: number },
+): (enabled: boolean) => void {
+  const reflectionGate = { active: true };
+  const origUpdateBefore = baseReflector.updateBefore.bind(baseReflector);
+  baseReflector.updateBefore = (frame) => {
+    // Never run a synchronous full-bridge reflection render inside renderer.compileAsync().
+    const renderer = frame.renderer as { _precompilationState?: unknown } | null | undefined;
+    if (renderer != null && renderer._precompilationState != null) {
+      return undefined;
+    }
+    if (!reflectionGate.active) {
+      uReflectionMix.value = 0;
+      return undefined;
+    }
+    // Freeze light shadow auto-updates during the virtual-camera reflector pass so
+    // the scene reuses the main camera's 2048px shadow map instead of rendering shadows twice.
+    const restoreShadows =
+      frame.scene != null ? freezeLightsShadowAutoUpdate(frame.scene) : () => undefined;
+    let result: ReturnType<typeof origUpdateBefore>;
+    try {
+      result = origUpdateBefore(frame);
+    } finally {
+      restoreShadows();
+    }
+    // Gate deck emissive reflection on ReflectorBaseNode.hasOutput rather than return !== false
+    // (back-facing early exits return undefined with hasOutput === false).
+    uReflectionMix.value = baseReflector.hasOutput ? 1 : 0;
+    return result;
+  };
+  return (enabled: boolean) => {
+    reflectionGate.active = enabled;
+    if (!enabled) {
+      uReflectionMix.value = 0;
+    } else if (baseReflector.hasOutput) {
+      uReflectionMix.value = 1;
+    }
+  };
+}
+
 function createReflectiveDeckMaterial(
   textures: ProceduralPbrTextures,
   software: boolean,
@@ -101,19 +142,8 @@ function createReflectiveDeckMaterial(
     generateMipmaps: true,
     bounces: false,
   });
-  const reflectionGate = { active: true, renderedOnce: false };
-  const baseReflector = reflection.reflector;
-  const origUpdateBefore = baseReflector.updateBefore.bind(baseReflector);
-  baseReflector.updateBefore = (frame) => {
-    if (!reflectionGate.active && reflectionGate.renderedOnce) {
-      return undefined;
-    }
-    const result = origUpdateBefore(frame);
-    if (result !== false) {
-      reflectionGate.renderedOnce = true;
-    }
-    return result;
-  };
+  const uReflectionMix = uniform(0);
+  const setReflectionActive = guardBridgeReflectorNode(reflection.reflector, uReflectionMix);
   const clampedRoughness = clamp(roughness, 0.0, 1.0);
   // Roughness-scaled mip bias replaces the legacy 9-tap blur on brushed titanium & rougher seams.
   const blurredReflection = reflection.blur(clampedRoughness.mul(0.45));
@@ -124,13 +154,11 @@ function createReflectiveDeckMaterial(
     .add(fresnel.mul(0.34))
     .mul(float(0.24).add(smoothFactor.mul(smoothFactor).mul(0.76)));
 
-  mat.emissiveNode = blurredReflection.rgb.mul(weight);
+  mat.emissiveNode = blurredReflection.rgb.mul(weight).mul(uReflectionMix);
   return {
     mat,
     reflection,
-    setReflectionActive(enabled) {
-      reflectionGate.active = enabled;
-    },
+    setReflectionActive,
   };
 }
 
@@ -161,7 +189,7 @@ function addTrackedMesh(
 export function createProceduralBridgeShell(
   palette: BridgeShellPalette,
   software: boolean,
-): BridgeShellResources {
+): HubBridgeShellHandle {
   const group = new THREE.Group();
   const disposables: { dispose(): void }[] = [];
 
@@ -505,11 +533,8 @@ export function createProceduralBridgeShell(
   };
 
   return {
-    shell: { group, reflectiveFloor, dispose },
-    darkMetalMat,
-    hullMat,
-    coolAccentMat,
-    warmAccentMat,
+    group,
+    reflectiveFloor,
     setReflectionActive,
     dispose,
   };

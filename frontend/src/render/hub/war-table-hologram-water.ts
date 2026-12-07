@@ -93,20 +93,29 @@ export function buildWaterSurfaceGeometry(
     }
     const u = ix / gxCount;
     const v = iy / gyCount;
-    const cx = Math.min(width - 1, Math.floor((ix / Math.max(1, subdiv)) * 0.9999));
-    const cy = Math.min(height - 1, Math.floor((iy / Math.max(1, subdiv)) * 0.9999));
-    let hMin = heights?.[cy * width + cx] ?? 0;
+    const step = Math.max(1, subdiv);
+    const fx = ix / step;
+    const fy = iy / step;
+    // Sample all map cells incident to vertex (ix, iy): vertices lying on a cell
+    // seam touch both adjacent cells; interior vertices touch only their owning cell.
+    // Avoids the prior * 0.9999 bias that skipped west/north water shoreline cells.
+    const xMax = Math.min(width - 1, Math.floor(fx));
+    const xMin = ix % step === 0 ? Math.max(0, Math.round(fx) - 1) : xMax;
+    const yMax = Math.min(height - 1, Math.floor(fy));
+    const yMin = iy % step === 0 ? Math.max(0, Math.round(fy) - 1) : yMax;
+    let hMin = Number.POSITIVE_INFINITY;
     let maxW = 0;
-    for (let dy = -1; dy <= 0; dy += 1) {
-      for (let dx = -1; dx <= 0; dx += 1) {
-        const sx = Math.max(0, Math.min(width - 1, cx + dx));
-        const sy = Math.max(0, Math.min(height - 1, cy + dy));
+    for (let sy = yMin; sy <= yMax; sy += 1) {
+      for (let sx = xMin; sx <= xMax; sx += 1) {
         const wv = cellIsWater(sx, sy);
         if (wv > 0) {
           maxW = Math.max(maxW, wv);
           hMin = Math.min(hMin, heights?.[sy * width + sx] ?? 0);
         }
       }
+    }
+    if (!Number.isFinite(hMin)) {
+      hMin = heights?.[yMax * width + xMax] ?? 0;
     }
     const newId = wPos.length / 3;
     vertIndexMap[gIdx] = newId;

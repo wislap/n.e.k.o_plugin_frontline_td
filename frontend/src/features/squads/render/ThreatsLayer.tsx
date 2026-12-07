@@ -6,6 +6,7 @@ import { useEffect, useRef } from 'react';
 import * as THREE from 'three';
 import { formatClock } from '../../../client/match-info';
 import { InstanceWriter } from '../../../render/instance-writer';
+import { OVERLAY_Y } from '../../../render/overlay-elevation';
 import type { SceneLayerProps } from '../../../render/scene';
 import { VISUAL } from '../../../render/theme/index';
 import { terrainY } from '../../../client/world';
@@ -33,7 +34,11 @@ function makeLabel(): LabelEntry {
   canvas.width = LABEL_W;
   canvas.height = LABEL_H;
   const texture = new THREE.CanvasTexture(canvas);
-  const material = new THREE.SpriteMaterial({ map: texture, transparent: true });
+  const material = new THREE.SpriteMaterial({
+    map: texture,
+    transparent: true,
+    depthWrite: false,
+  });
   const sprite = new THREE.Sprite(material);
   sprite.frustumCulled = false;
   sprite.scale.set(4, LABEL_H / (LABEL_W / 4), 1);
@@ -63,6 +68,7 @@ function getLineMaterial(ref: {
     color: THREAT_COLOR,
     transparent: true,
     opacity: 0.7,
+    depthWrite: false,
   });
   return ref.current;
 }
@@ -84,7 +90,7 @@ function sameNumberArray(a: readonly number[], b: readonly number[]): boolean {
 
 export function ThreatsLayer({ ctx }: SceneLayerProps) {
   const { client, heights } = ctx;
-  const { width: mapWidth, height: mapHeight } = ctx.map.grid;
+  const { width: mapWidth, height: mapHeight, ramps } = ctx.map.grid;
   const groupRef = useRef<THREE.Group>(null);
   const markerRef = useRef<THREE.InstancedMesh>(null);
   const arrowRef = useRef<THREE.InstancedMesh>(null);
@@ -161,9 +167,17 @@ export function ThreatsLayer({ ctx }: SceneLayerProps) {
         break;
       }
       seenLabels.add(squad.id);
-      const gy = terrainY(heights, mapWidth, mapHeight, squad.order.x, squad.order.y);
+      const gy = terrainY(heights, mapWidth, mapHeight, squad.order.x, squad.order.y, ramps);
 
-      writer.setFlat(markers, m, squad.order.x, gy + 0.06, squad.order.y, pulse, pulse);
+      writer.setFlat(
+        markers,
+        m,
+        squad.order.x,
+        gy + OVERLAY_Y.exclusionRing,
+        squad.order.y,
+        pulse,
+        pulse,
+      );
       m += 1;
 
       let entry = labels.current.get(squad.id);
@@ -217,10 +231,11 @@ export function ThreatsLayer({ ctx }: SceneLayerProps) {
         for (let i = 0; i + 3 < route.length; i += 2) {
           positions.push(
             route[i] ?? 0,
-            terrainY(heights, mapWidth, mapHeight, route[i] ?? 0, route[i + 1] ?? 0) + 0.15,
+            terrainY(heights, mapWidth, mapHeight, route[i] ?? 0, route[i + 1] ?? 0, ramps) + 0.15,
             route[i + 1] ?? 0,
             route[i + 2] ?? 0,
-            terrainY(heights, mapWidth, mapHeight, route[i + 2] ?? 0, route[i + 3] ?? 0) + 0.15,
+            terrainY(heights, mapWidth, mapHeight, route[i + 2] ?? 0, route[i + 3] ?? 0, ramps) +
+              0.15,
             route[i + 3] ?? 0,
           );
         }
@@ -262,7 +277,7 @@ export function ThreatsLayer({ ctx }: SceneLayerProps) {
           if (len < 0.001) {
             continue;
           }
-          const gy = terrainY(heights, mapWidth, mapHeight, spot.x, spot.y);
+          const gy = terrainY(heights, mapWidth, mapHeight, spot.x, spot.y, ramps);
           coneGeometryDir.set(spot.dx / len, 0, spot.dy / len);
           quat.setFromUnitVectors(up, coneGeometryDir);
           writer.setQuat(arrows, a, spot.x, gy + 0.4, spot.y, quat);
@@ -292,6 +307,7 @@ export function ThreatsLayer({ ctx }: SceneLayerProps) {
           color={THREAT_COLOR}
           transparent
           opacity={0.85}
+          depthWrite={false}
           side={THREE.DoubleSide}
         />
       </instancedMesh>
@@ -302,7 +318,7 @@ export function ThreatsLayer({ ctx }: SceneLayerProps) {
         frustumCulled={false}
       >
         <coneGeometry args={[0.3, 0.8, 6]} />
-        <meshBasicMaterial color={THREAT_COLOR} transparent opacity={0.85} />
+        <meshBasicMaterial color={THREAT_COLOR} transparent opacity={0.85} depthWrite={false} />
       </instancedMesh>
     </group>
   );

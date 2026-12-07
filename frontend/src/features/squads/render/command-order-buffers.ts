@@ -1,7 +1,8 @@
 // Dynamic indexed mesh buffers for CommandOrderLayer (render perf): keeps a
-// single GPU BufferGeometry + DynamicDrawUsage attributes per layer mesh and
-// writes vertices/indices in place with exact updateRanges and setDrawRange,
-// doubling capacity only when a frame exceeds current capacity.
+// single GPU BufferGeometry + StaticDrawUsage attributes per layer mesh (in
+// WebGPURenderer r187 DynamicDrawUsage unconditionally re-uploads every frame,
+// bypassing dirty-gates) and writes vertices/indices in place with exact
+// updateRanges and setDrawRange, doubling capacity only when exceeded.
 import * as THREE from 'three';
 import { terrainY } from '../../../client/world';
 import { OVERLAY_Y } from '../../../render/overlay-elevation';
@@ -28,14 +29,14 @@ function swapMeshGeometry(mesh: THREE.Mesh, next: THREE.BufferGeometry): void {
   }
 }
 
-function setDynamicAttr(
+function setManagedAttr(
   geo: THREE.BufferGeometry,
   name: string,
   array: Float32Array,
   itemSize: number,
 ): void {
   const attr = new THREE.BufferAttribute(array, itemSize);
-  attr.setUsage(THREE.DynamicDrawUsage);
+  attr.setUsage(THREE.StaticDrawUsage);
   geo.setAttribute(name, attr);
 }
 
@@ -68,12 +69,12 @@ export interface RibbonMeshBuffer {
 }
 
 function installRibbonAttributes(buf: RibbonMeshBuffer): void {
-  setDynamicAttr(buf.geometry, 'position', buf.pos, 3);
-  setDynamicAttr(buf.geometry, 'aUv', buf.uv, 2);
-  setDynamicAttr(buf.geometry, 'aColor', buf.col, 3);
-  setDynamicAttr(buf.geometry, 'aStyle', buf.style, 3);
+  setManagedAttr(buf.geometry, 'position', buf.pos, 3);
+  setManagedAttr(buf.geometry, 'aUv', buf.uv, 2);
+  setManagedAttr(buf.geometry, 'aColor', buf.col, 3);
+  setManagedAttr(buf.geometry, 'aStyle', buf.style, 3);
   const idxAttr = new THREE.BufferAttribute(buf.idx, 1);
-  idxAttr.setUsage(THREE.DynamicDrawUsage);
+  idxAttr.setUsage(THREE.StaticDrawUsage);
   buf.geometry.setIndex(idxAttr);
   initStaticBounds(buf.geometry);
 }
@@ -239,14 +240,14 @@ export interface HoloMeshBuffer {
 }
 
 function installHoloAttributes(buf: HoloMeshBuffer): void {
-  setDynamicAttr(buf.geometry, 'position', buf.pos, 3);
-  setDynamicAttr(buf.geometry, 'aLocal', buf.local, 2);
-  setDynamicAttr(buf.geometry, 'aEdge', buf.edge, 1);
-  setDynamicAttr(buf.geometry, 'aColor', buf.col, 3);
-  setDynamicAttr(buf.geometry, 'aOpacity', buf.op, 1);
-  setDynamicAttr(buf.geometry, 'aMode', buf.mode, 1);
+  setManagedAttr(buf.geometry, 'position', buf.pos, 3);
+  setManagedAttr(buf.geometry, 'aLocal', buf.local, 2);
+  setManagedAttr(buf.geometry, 'aEdge', buf.edge, 1);
+  setManagedAttr(buf.geometry, 'aColor', buf.col, 3);
+  setManagedAttr(buf.geometry, 'aOpacity', buf.op, 1);
+  setManagedAttr(buf.geometry, 'aMode', buf.mode, 1);
   const idxAttr = new THREE.BufferAttribute(buf.idx, 1);
-  idxAttr.setUsage(THREE.DynamicDrawUsage);
+  idxAttr.setUsage(THREE.StaticDrawUsage);
   buf.geometry.setIndex(idxAttr);
   initStaticBounds(buf.geometry);
 }

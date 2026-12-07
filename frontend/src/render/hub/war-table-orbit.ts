@@ -2,7 +2,12 @@
 // War Table focus experience (Galaxy Orrery <-> Sculpted Tactical Diorama).
 import { shortestAngleDelta } from './character-controller';
 import { WAR_TABLE_CENTER } from './room-layout';
-import { useWarTableStore, type WarTableMode } from '../../client/war-table-store';
+import {
+  setWarTableOrbitPose,
+  useWarTableStore,
+  warTableOrbitState,
+  type WarTableMode,
+} from '../../client/war-table-store';
 
 export const WT_MIN_PITCH = 0.32;
 export const WT_MAX_PITCH = 1.38;
@@ -115,22 +120,22 @@ export function advanceWarTableOrbitStore(dt: number, isDragging: boolean): void
   const stepped = stepWarTableOrbit(
     {
       mode: wt.mode,
-      azimuth: wt.orbitAzimuth,
-      pitch: wt.orbitPitch,
-      radius: wt.orbitRadius,
-      targetAzimuth: wt.targetAzimuth,
-      azimuthVelocity: wt.azimuthVelocity,
+      azimuth: warTableOrbitState.azimuth,
+      pitch: warTableOrbitState.pitch,
+      radius: warTableOrbitState.radius,
+      targetAzimuth: warTableOrbitState.targetAzimuth,
+      azimuthVelocity: warTableOrbitState.azimuthVelocity,
       isDragging,
       hasHover: wt.hoveredPlanetId !== null || wt.hoveredPoiId !== null,
     },
     safeDt,
   );
   if (
-    stepped.azimuth !== wt.orbitAzimuth ||
-    stepped.targetAzimuth !== wt.targetAzimuth ||
-    stepped.azimuthVelocity !== wt.azimuthVelocity
+    stepped.azimuth !== warTableOrbitState.azimuth ||
+    stepped.targetAzimuth !== warTableOrbitState.targetAzimuth ||
+    stepped.azimuthVelocity !== warTableOrbitState.azimuthVelocity
   ) {
-    wt.setOrbitPose(
+    setWarTableOrbitPose(
       stepped.azimuth,
       stepped.pitch,
       stepped.radius,
@@ -141,22 +146,26 @@ export function advanceWarTableOrbitStore(dt: number, isDragging: boolean): void
 }
 
 export function applyWarTableOrbitDrag(dx: number, dy: number): void {
-  const wt = useWarTableStore.getState();
   const dAz = clampDelta(-dx * 0.0062, WT_MAX_DRAG_STEP_RAD);
   const dPi = clampDelta(dy * 0.0046, WT_MAX_DRAG_STEP_RAD);
-  const az = wt.orbitAzimuth + dAz;
-  const pi = clampWarTablePitch(wt.orbitPitch + dPi);
-  wt.setOrbitPose(az, pi, wt.orbitRadius, null, Math.max(-3.5, Math.min(3.5, -dx * 0.12)));
+  const az = warTableOrbitState.azimuth + dAz;
+  const pi = clampWarTablePitch(warTableOrbitState.pitch + dPi);
+  setWarTableOrbitPose(
+    az,
+    pi,
+    warTableOrbitState.radius,
+    null,
+    Math.max(-3.5, Math.min(3.5, -dx * 0.12)),
+  );
 }
 
 export function applyWarTableOrbitWheel(deltaY: number): void {
-  const wt = useWarTableStore.getState();
   const dR = clampDelta(deltaY * 0.0018, WT_MAX_WHEEL_STEP);
-  wt.setOrbitPose(
-    wt.orbitAzimuth,
-    wt.orbitPitch,
-    clampWarTableRadius(wt.orbitRadius + dR),
-    wt.targetAzimuth,
-    wt.azimuthVelocity,
+  setWarTableOrbitPose(
+    warTableOrbitState.azimuth,
+    warTableOrbitState.pitch,
+    clampWarTableRadius(warTableOrbitState.radius + dR),
+    warTableOrbitState.targetAzimuth,
+    warTableOrbitState.azimuthVelocity,
   );
 }

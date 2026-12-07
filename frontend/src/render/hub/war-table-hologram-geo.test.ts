@@ -1,4 +1,6 @@
+import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
+import { normalizeAssaultCraftOrientation } from './holo-props-glb';
 import { buildHoloDioramaGeometries, type HubTerrainData } from './war-table-hologram-geo';
 
 function makeSampleTerrain(): HubTerrainData {
@@ -152,5 +154,89 @@ describe('war-table-hologram-geo', () => {
     expect(bare.forestSpireGeo).toBeNull();
     bare.terrainGeo.dispose();
     bare.surfaceTex.dispose();
+  });
+
+  it('interpolates 2x-subdivided ramp heights monotonically with zero sawtooth inversion', () => {
+    const sample = makeSampleTerrain();
+    const diorama = buildHoloDioramaGeometries(sample, false);
+    const pos = diorama.terrainGeo.getAttribute('position');
+    const gxCount = sample.width * 2;
+    const iy = 13 * 2 + 1; // Center of ramp band y=12..14
+    // Plateau x=5 (ix=10,11) -> descending ramp x=6 (ix=12,13) -> lowland x=7 (ix=14,15)
+    const ys: number[] = [];
+    for (let ix = 10; ix <= 15; ix += 1) {
+      ys.push(pos.getY(iy * (gxCount + 1) + ix));
+    }
+    for (let i = 1; i < ys.length; i += 1) {
+      const cur = ys[i];
+      const prev = ys[i - 1];
+      if (cur === undefined || prev === undefined) {
+        throw new Error('Expected ramp vertex sample');
+      }
+      expect(cur).toBeLessThanOrEqual(prev + 1e-5);
+    }
+    const firstY = ys[0] ?? 0;
+    const lastY = ys[ys.length - 1] ?? 0;
+    expect(firstY - lastY).toBeGreaterThan(0.05);
+
+    diorama.terrainGeo.dispose();
+    diorama.waterGeo?.dispose();
+    diorama.surfaceTex.dispose();
+    diorama.oreSpireGeo?.dispose();
+    diorama.forestSpireGeo?.dispose();
+  });
+
+  it('keeps west and north water shoreline vertices flat and wet next to elevated cliffs', () => {
+    const width = 12;
+    const height = 12;
+    const heights = new Uint8Array(width * height);
+    const surfaces = new Uint8Array(width * height);
+    // Elevate west (x < 5) and north (y < 5) cells to plateau tier 1; put deep water at [5..8, 5..8].
+    for (let y = 0; y < height; y += 1) {
+      for (let x = 0; x < width; x += 1) {
+        const idx = y * width + x;
+        if (x < 5 || y < 5) {
+          heights[idx] = 1;
+        } else if (x <= 8 && y <= 8) {
+          surfaces[idx] = 1;
+        }
+      }
+    }
+    const diorama = buildHoloDioramaGeometries({ width, height, heights, surfaces }, false);
+    const waterGeo = diorama.waterGeo;
+    expect(waterGeo).not.toBeNull();
+    if (waterGeo === null) return;
+    const wPos = waterGeo.getAttribute('position');
+    const wDepth = waterGeo.getAttribute('aWaterDepth');
+    for (let i = 0; i < wPos.count; i += 1) {
+      // Every water vertex (including west/north shoreline seams) must stay at sea level (-0.012)
+      // and carry positive water depth instead of climbing +0.062m onto the adjacent plateau.
+      expect(wPos.getY(i)).toBeCloseTo(-0.012, 4);
+      expect(wDepth.getX(i)).toBeGreaterThan(0.5);
+    }
+
+    diorama.terrainGeo.dispose();
+    diorama.waterGeo?.dispose();
+    diorama.surfaceTex.dispose();
+    diorama.oreSpireGeo?.dispose();
+    diorama.forestSpireGeo?.dispose();
+  });
+
+  it('normalizes legacy -Z Holo_AssaultCraft geometry to +Z nose-forward idempotently', () => {
+    const geo = new THREE.BufferGeometry();
+    // Legacy orientation: nose at z = -1.02, tail at z = +0.60
+    geo.setAttribute(
+      'position',
+      new THREE.Float32BufferAttribute([0, 0, -1.02, -0.8, 0, 0.6, 0.8, 0, 0.6], 3),
+    );
+    normalizeAssaultCraftOrientation(geo);
+    expect(geo.boundingBox?.max.z).toBeCloseTo(1.02, 4);
+    expect(geo.boundingBox?.min.z).toBeCloseTo(-0.6, 4);
+
+    // Calling again on already-normalized +Z craft is a strict no-op.
+    normalizeAssaultCraftOrientation(geo);
+    expect(geo.boundingBox?.max.z).toBeCloseTo(1.02, 4);
+    expect(geo.boundingBox?.min.z).toBeCloseTo(-0.6, 4);
+    geo.dispose();
   });
 });

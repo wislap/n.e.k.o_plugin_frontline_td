@@ -82,7 +82,10 @@ export function createWarTableDeployPad(): WarTableDeployPad {
     update: (timeSec, dt, camAzimuth, visible, enabled, hovered, pressedAtMs) => {
       visibleBlend += ((visible ? 1 : 0) - visibleBlend) * (1 - Math.exp(-dt * 12));
       group.visible = visibleBlend > 0.02;
-      if (!group.visible) return;
+      if (!group.visible) {
+        padAzimuth = camAzimuth;
+        return;
+      }
 
       padAzimuth += shortestAngleDelta(padAzimuth, camAzimuth) * (1 - Math.exp(-dt * 9.5));
       group.rotation.y = padAzimuth;

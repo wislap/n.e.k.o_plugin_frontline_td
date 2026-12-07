@@ -1,22 +1,16 @@
 // Persistent single-<Canvas> stage (3-Tier Architecture):
 // mounts one WebGPU/WebGL2-fallback <Canvas> across Level-1 Title, Level-2
-// Morning Command Hub, and Level-3 Battle, coordinating cold-boot & deploy
+// Orbital Command Hub, and Level-3 Battle, coordinating cold-boot & deploy
 // shader pre-compilation behind LoadingOverlay and smooth Exit Rise.
-import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { addAfterEffect, Canvas, useFrame, useThree } from '@react-three/fiber';
 import { useTranslation } from 'react-i18next';
 import * as THREE from 'three';
 import { WebGPURenderer } from 'three/webgpu';
-import {
-  clampSpectateDist,
-  effectiveSpectatePitchDeg,
-  matchZoomForMode,
-} from '../client/camera-math';
-import { useCameraStore } from '../client/camera-store';
 import { isCaptureMode } from '../client/capture-mode';
 import type { CanvasIntentHandlerDef } from '../client/canvas-input';
 import { useHubStageStore } from '../client/hub-stage-store';
-import { areBattleAssetsReady, areBootAssetsReady, usePreloadStore } from '../client/preload-store';
+import { areBootAssetsReady, usePreloadStore } from '../client/preload-store';
 import type { SimClient } from '../client/sim-client';
 import { useUiStore } from '../client/ui-store';
 import type { ContentDb, ResolvedMap } from '../content/index';
@@ -24,7 +18,12 @@ import type { Snapshot } from '../core/index';
 import type { Intent } from '../input/intents';
 import { isTextEntryTarget, type PanTracker } from '../input/pan';
 import { writeCameraTransitionState } from './camera-transition';
-import { getSceneCameras, hasActivePostPipeline } from './composer-ref';
+import {
+  activeSceneCameraRef,
+  getSceneCameras,
+  hasActivePostPipeline,
+  setRenderPipeline,
+} from './composer-ref';
 import { BattleSceneContent, CaptureProbe, ContextLossBridge, PerfProbe } from './GameCanvas';
 import styles from './GameCanvas.module.css';
 import { prewarmHubSceneAsync } from './hub/hub-prewarm';
@@ -39,36 +38,28 @@ import { RenderWatchdogBridge } from './RenderWatchdogBridge';
 import type { SceneLayerDef } from './scene';
 import {
   applyStageShadowMap,
+  extractAdapterSummary,
   generatePmremFromScene,
+  getRendererBackendKind,
+  isWebGPURenderer,
   readWebGPUDevice,
   registerWebGPUAdapterInfo,
   type StagePmremRenderTarget,
   type StageRenderer,
-  type WebGPUAdapterSummary,
 } from './stage-renderer';
 import {
-  DIVE_MIDPOINT_RATIO,
-  HANDOFF_DIST_SCALE,
-  computeDeployArrivalOffsets,
-  resetStageDiveState,
+  invalidateStageBattleCompiled,
   resetStagePortalState,
   setStageDiveMatchTarget,
-  stageDiveState,
   stageMaterializeState,
-  stagePortalState,
-  stepDeployDiveProgress,
 } from './stage-transition-state';
+import { setFlashElementOpacity, StageTransitionDirector } from './StageTransitionDirector';
+import { disposeBattleSkyEnvTexture, getBattleSkyEnvTexture } from './theme/battle-env';
 import { isSoftwareRenderer, PostEffects, VISUAL } from './theme/index';
-
-export { stageMaterializeState } from './stage-transition-state';
 
 const HUB_SPACE_BG_HEX = '#04070d';
 const HUB_SPACE_FOG_HEX = '#070c16';
 const HUB_SPACE_FOG_DENSITY = 0.011;
-const DIVE_MAT_INITIAL = 0.34;
-const EXIT_CURTAIN_IN_END = 0.36;
-const EXIT_RISE_MIDPOINT = 0.45;
-const EXIT_CURTAIN_OUT_START = 0.56;
 
 interface PersistentStageMatchProps {
   readonly matchKey: number;
@@ -98,64 +89,21 @@ export interface PersistentStageProps {
   readonly onExitRiseComplete: () => void;
 }
 
-function clamp01(v: number): number {
-  return v < 0 ? 0 : v > 1 ? 1 : v;
-}
-
-function easeOutCubic(t: number): number {
-  const u = 1 - clamp01(t);
-  return 1 - u * u * u;
-}
-
-function smoothstep01(t: number): number {
-  const u = clamp01(t);
-  return u * u * (3 - 2 * u);
-}
-
-function setFlashElementOpacity(el: HTMLDivElement | null, opacity: number): void {
-  if (el !== null) {
-    el.style.opacity = opacity <= 0.001 ? '0' : opacity.toFixed(3);
-  }
-}
-
 function shouldForceWebGL(): boolean {
   if (typeof window === 'undefined') return false;
   return new URLSearchParams(window.location.search).get('renderer') === 'webgl';
 }
 
-function readAdapterSummary(raw: unknown): WebGPUAdapterSummary | undefined {
-  if (typeof raw !== 'object' || raw === null) return undefined;
-  const rec = raw as Record<string, unknown>;
-  const vendor = typeof rec['vendor'] === 'string' ? rec['vendor'] : undefined;
-  const architecture = typeof rec['architecture'] === 'string' ? rec['architecture'] : undefined;
-  const device = typeof rec['device'] === 'string' ? rec['device'] : undefined;
-  const description = typeof rec['description'] === 'string' ? rec['description'] : undefined;
-  const isFallbackAdapter =
-    typeof rec['isFallbackAdapter'] === 'boolean' ? rec['isFallbackAdapter'] : undefined;
-  if (
-    vendor === undefined &&
-    architecture === undefined &&
-    device === undefined &&
-    description === undefined &&
-    isFallbackAdapter === undefined
-  ) {
-    return undefined;
-  }
-  return {
-    ...(vendor !== undefined ? { vendor } : {}),
-    ...(architecture !== undefined ? { architecture } : {}),
-    ...(device !== undefined ? { device } : {}),
-    ...(description !== undefined ? { description } : {}),
-    ...(isFallbackAdapter !== undefined ? { isFallbackAdapter } : {}),
-  };
-}
+const HUB_TONE_EXPOSURE = 1.12;
 
-function applyStageToneMapping(gl: StageRenderer): void {
-  if (gl.toneMapping !== THREE.AgXToneMapping) {
-    gl.toneMapping = THREE.AgXToneMapping;
+function applyStageToneMapping(gl: StageRenderer, hubActive = true): void {
+  const targetToneMapping = hubActive ? THREE.AgXToneMapping : THREE.NeutralToneMapping;
+  const targetExposure = hubActive ? HUB_TONE_EXPOSURE : VISUAL.post.exposure;
+  if (gl.toneMapping !== targetToneMapping) {
+    gl.toneMapping = targetToneMapping;
   }
-  if (Math.abs(gl.toneMappingExposure - VISUAL.post.exposure) > 1e-4) {
-    gl.toneMappingExposure = VISUAL.post.exposure;
+  if (Math.abs(gl.toneMappingExposure - targetExposure) > 1e-4) {
+    gl.toneMappingExposure = targetExposure;
   }
 }
 
@@ -170,21 +118,33 @@ async function createStageRenderer(
     forceWebGL: shouldForceWebGL(),
   });
   await renderer.init();
-  const summary = readAdapterSummary(readWebGPUDevice(renderer)?.adapterInfo);
+  const summary = extractAdapterSummary(readWebGPUDevice(renderer)?.adapterInfo);
   if (summary !== undefined) {
     registerWebGPUAdapterInfo(renderer, summary);
   }
-  applyStageToneMapping(renderer);
+  applyStageToneMapping(renderer, true);
   return renderer;
 }
 
-function StageToneMappingSync() {
+function StageToneMappingSync({ hubActive }: { readonly hubActive: boolean }) {
   const gl = useThree((s) => s.gl);
+  const hubActiveRef = useRef(hubActive);
+  useLayoutEffect(() => {
+    hubActiveRef.current = hubActive;
+  }, [hubActive]);
   useEffect(() => {
-    applyStageToneMapping(gl);
+    applyStageToneMapping(gl, hubActiveRef.current);
+    return () => {
+      disposeBattleSkyEnvTexture(gl);
+    };
   }, [gl]);
+  // Only apply default stage tone mapping when PostEffects is inactive (e.g.
+  // software rasterizer direct rendering) so we never fight PostEffects' own
+  // priority-1 exposure/tone-mapping controls.
   useFrame(() => {
-    applyStageToneMapping(gl);
+    if (!hasActivePostPipeline()) {
+      applyStageToneMapping(gl, hubActiveRef.current);
+    }
   });
   return null;
 }
@@ -257,16 +217,18 @@ function buildHubBridgeEnvRt(gl: StageRenderer): StagePmremRenderTarget | null {
   aftMesh.position.set(0, 3.5, 14);
   envScene.add(aftMesh);
 
-  const rt = generatePmremFromScene(gl, envScene, 0.04);
-  horizonGeo.dispose();
-  horizonMat.dispose();
-  stripGeo.dispose();
-  stripMat.dispose();
-  holoGeo.dispose();
-  holoMat.dispose();
-  aftGeo.dispose();
-  aftMat.dispose();
-  return rt;
+  try {
+    return generatePmremFromScene(gl, envScene, 0.04);
+  } finally {
+    horizonGeo.dispose();
+    horizonMat.dispose();
+    stripGeo.dispose();
+    stripMat.dispose();
+    holoGeo.dispose();
+    holoMat.dispose();
+    aftGeo.dispose();
+    aftMat.dispose();
+  }
 }
 
 function applyHubEnvironment(scene: THREE.Scene, envTexture: THREE.Texture | null): () => void {
@@ -303,7 +265,7 @@ function HubSceneSetup({ active }: { readonly active: boolean }) {
     };
   }, [envRt]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!active) {
       return;
     }
@@ -331,14 +293,12 @@ function StagePreloadCoordinator({ contextLost }: { readonly contextLost: boolea
   const mode = usePreloadStore((s) => s.mode);
   const phase = usePreloadStore((s) => s.phase);
   const sessionId = usePreloadStore((s) => s.sessionId);
-  const fast = usePreloadStore((s) => s.fast);
   const tasks = usePreloadStore((s) => s.tasks);
   const prewarmSessionRef = useRef(-1);
 
   const bootAssetsReady = mode === 'boot' && areBootAssetsReady(tasks);
   const hubShadersStatus = tasks['hub_shaders']?.status;
   const hubShadersDone = hubShadersStatus === 'done' || hubShadersStatus === 'degraded';
-  const battleAssetsReady = mode === 'battle' && areBattleAssetsReady(tasks);
 
   useEffect(() => {
     if (
@@ -380,15 +340,10 @@ function StagePreloadCoordinator({ contextLost }: { readonly contextLost: boolea
   }, [bootAssetsReady, contextLost, gl, hubShadersDone, mode, phase, scene, sessionId, software]);
 
   useEffect(() => {
-    if (contextLost || phase !== 'loading') {
+    if (contextLost || phase !== 'loading' || mode !== 'boot' || !hubShadersDone) {
       return;
     }
-    const canCountBoot = mode === 'boot' && hubShadersDone;
-    const canCountBattle = mode === 'battle' && battleAssetsReady;
-    if (!canCountBoot && !canCountBattle) {
-      return;
-    }
-    const targetFrames = fast || software ? 1 : 2;
+    const targetFrames = 1;
     let rendered = 0;
     let done = false;
     const unsub = addAfterEffect(() => {
@@ -407,173 +362,34 @@ function StagePreloadCoordinator({ contextLost }: { readonly contextLost: boolea
       done = true;
       unsub();
     };
-  }, [battleAssetsReady, contextLost, fast, hubShadersDone, mode, phase, sessionId, software]);
+  }, [contextLost, hubShadersDone, mode, phase, sessionId]);
 
-  return null;
-}
-
-function StageTransitionDirector({
-  activeMatchKey,
-  activeMapGrid,
-  battleVisible,
-  curtainRef,
-  onDiveMidpoint,
-  onExitMidpoint,
-  onDeployDiveComplete,
-  onExitRiseComplete,
-}: {
-  readonly activeMatchKey: number;
-  readonly activeMapGrid: ResolvedMap['grid'] | null;
-  readonly battleVisible: boolean;
-  readonly curtainRef: RefObject<HTMLDivElement | null>;
-  readonly onDiveMidpoint: (startedAtMs: number) => void;
-  readonly onExitMidpoint: (startedAtMs: number) => void;
-  readonly onDeployDiveComplete: () => void;
-  readonly onExitRiseComplete: () => void;
-}) {
-  const midpointFiredRef = useRef(false);
-  const exitMidpointFiredRef = useRef(false);
-  const completionFiredRef = useRef(false);
-  const lastKeyRef = useRef('');
-  const progressRef = useRef(0);
-  const diveStartMsRef = useRef<number | null>(null);
-
-  useFrame((_, delta) => {
-    const { transition } = useHubStageStore.getState();
-    const key =
-      transition.kind === 'idle' ? 'idle' : `${transition.kind}:${transition.startedAtMs}`;
-    if (key !== lastKeyRef.current) {
-      lastKeyRef.current = key;
-      midpointFiredRef.current = false;
-      exitMidpointFiredRef.current = false;
-      completionFiredRef.current = false;
-      progressRef.current = 0;
-      diveStartMsRef.current = null;
-      resetStagePortalState();
-      if (transition.kind === 'deploy-dive') {
-        resetStageDiveState(activeMatchKey);
-        if (activeMapGrid !== null) {
-          const cam = useCameraStore.getState();
-          const cx = Math.max(0, Math.min(activeMapGrid.width - 1, Math.round(cam.center.x)));
-          const cz = Math.max(0, Math.min(activeMapGrid.height - 1, Math.round(cam.center.y)));
-          const hqElevation = activeMapGrid.heights[cz * activeMapGrid.width + cx] ?? 0;
-          const battleTargetDist =
-            cam.mode === 'spectate'
-              ? clampSpectateDist(cam.zoom)
-              : clampSpectateDist(matchZoomForMode('spectate', cam.zoom, cam.pitchOffsetDeg));
-          const battleTargetPitchDeg = effectiveSpectatePitchDeg(
-            battleTargetDist,
-            cam.pitchOffsetDeg,
-          );
-          setStageDiveMatchTarget({
-            mapWidth: activeMapGrid.width,
-            mapHeight: activeMapGrid.height,
-            hqX: cam.center.x,
-            hqZ: cam.center.y,
-            hqElevation,
-            battleTargetDist,
-            battleTargetPitchDeg,
-          });
-        } else {
-          setStageDiveMatchTarget(null);
-        }
-      } else {
-        setStageDiveMatchTarget(null);
-      }
-    }
-
-    if (transition.kind === 'deploy-dive') {
-      const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
-      if (diveStartMsRef.current === null) {
-        diveStartMsRef.current = now;
-      }
-      const elapsedWallMs = now - diveStartMsRef.current;
-      const fastMode = isCaptureMode() || transition.durationMs <= 250;
-      const battleCompiled =
-        activeMatchKey >= 0 && stageDiveState.compiledMatchKey === activeMatchKey;
-      const portalEligible = !fastMode && hasActivePostPipeline();
-      const readyToCross = battleCompiled && (!portalEligible || stagePortalState.captured);
-      const step = stepDeployDiveProgress(
-        progressRef.current,
-        delta,
-        transition.durationMs,
-        readyToCross,
-        elapsedWallMs,
-        fastMode,
-      );
-      if (
-        portalEligible &&
-        battleCompiled &&
-        !stagePortalState.captured &&
-        step.progress >= DIVE_MIDPOINT_RATIO - 0.005
-      ) {
-        stagePortalState.captureRequested = true;
-      }
-      progressRef.current = step.progress;
-      stageDiveState.progress = step.progress;
-      const rawP = step.progress;
-      // Zero dark curtain during deploy dive: true scale-matched single-take shot.
-      setFlashElementOpacity(curtainRef.current, 0);
-      if (step.reachedMidpoint && !midpointFiredRef.current) {
-        midpointFiredRef.current = true;
-        onDiveMidpoint(transition.startedAtMs);
-      }
-      if (rawP < DIVE_MIDPOINT_RATIO) {
-        stageMaterializeState.value = DIVE_MAT_INITIAL;
-      } else if (portalEligible && stagePortalState.captured) {
-        // True GPU dual-buffer portal transition: full sunlit battlefield opens inside the
-        // expanding hexagonal holographic ring once React commits battleVisible = true.
-        stageMaterializeState.value = 1;
-        const portalU = battleVisible
-          ? clamp01((rawP - DIVE_MIDPOINT_RATIO) / (0.92 - DIVE_MIDPOINT_RATIO))
-          : 0;
-        stagePortalState.active = portalU < 1;
-        stagePortalState.progress = easeOutCubic(portalU);
-        const curDistScale = computeDeployArrivalOffsets(rawP).distScale;
-        stagePortalState.zoomRatio = HANDOFF_DIST_SCALE / Math.max(0.5, curDistScale);
-        stagePortalState.timeSec = now * 0.001;
-      } else {
-        stagePortalState.active = false;
-        const waveU = clamp01((rawP - DIVE_MIDPOINT_RATIO) / (1 - DIVE_MIDPOINT_RATIO));
-        stageMaterializeState.value =
-          DIVE_MAT_INITIAL + (1 - DIVE_MAT_INITIAL) * easeOutCubic(waveU);
-      }
-      if (step.completed && !completionFiredRef.current) {
-        completionFiredRef.current = true;
-        stageMaterializeState.value = 1;
-        resetStagePortalState();
-        setStageDiveMatchTarget(null);
-        onDeployDiveComplete();
-      }
+  useEffect(() => {
+    if (contextLost || software || phase !== 'idle' || isCaptureMode()) {
       return;
     }
-
-    if (transition.kind === 'exit-rise') {
-      const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
-      const rawP = clamp01((now - transition.startedAtMs) / Math.max(1, transition.durationMs));
-      const curtainOpacity =
-        rawP < EXIT_CURTAIN_IN_END
-          ? smoothstep01(rawP / EXIT_CURTAIN_IN_END)
-          : rawP <= EXIT_CURTAIN_OUT_START
-            ? 1
-            : 1 - smoothstep01((rawP - EXIT_CURTAIN_OUT_START) / (1 - EXIT_CURTAIN_OUT_START));
-      setFlashElementOpacity(curtainRef.current, curtainOpacity);
-      if (rawP >= EXIT_RISE_MIDPOINT && !exitMidpointFiredRef.current) {
-        exitMidpointFiredRef.current = true;
-        onExitMidpoint(transition.startedAtMs);
+    const abort = new AbortController();
+    const timer = window.setTimeout(() => {
+      if (abort.signal.aborted) {
+        return;
       }
-      stageMaterializeState.value = 1;
-      if (rawP >= 1 && !completionFiredRef.current) {
-        completionFiredRef.current = true;
-        setFlashElementOpacity(curtainRef.current, 0);
-        onExitRiseComplete();
+      getBattleSkyEnvTexture(gl, VISUAL);
+      if (isWebGPURenderer(gl) && getRendererBackendKind(gl) === 'webgpu') {
+        const { persp } = getSceneCameras(gl);
+        void prewarmHubSceneAsync(gl, scene, persp, {
+          software: false,
+          includeHiddenWarTable: true,
+          signal: abort.signal,
+        }).catch(() => {
+          // Background idle prewarm failure is non-fatal.
+        });
       }
-      return;
-    }
-
-    stageMaterializeState.value = 1;
-    setFlashElementOpacity(curtainRef.current, 0);
-  }, -495);
+    }, 150);
+    return () => {
+      abort.abort();
+      window.clearTimeout(timer);
+    };
+  }, [contextLost, gl, phase, scene, software]);
 
   return null;
 }
@@ -643,12 +459,35 @@ export function PersistentStage({
     contextLostRef.current = true;
     setContextLost(true);
     usePreloadStore.getState().dismiss();
+    // Settle any in-flight deploy-dive / exit-rise immediately so remounting
+    // <Canvas> never resumes mid-transition with HubAvatarRig & CameraRig
+    // fighting over the perspective camera or replaying a stale portal snapshot.
+    resetStagePortalState();
+    setStageDiveMatchTarget(null);
+    invalidateStageBattleCompiled();
+    stageMaterializeState.value = 1;
+    setFlashElementOpacity(curtainRef.current, 0);
+    setDiveMidpointStartedAtMs(null);
+    setExitMidpointStartedAtMs(null);
+    const activeTransition = useHubStageStore.getState().transition.kind;
+    if (activeTransition === 'deploy-dive') {
+      onDeployDiveComplete();
+    } else if (activeTransition === 'exit-rise') {
+      onExitRiseComplete();
+    }
     onContextLost?.();
-  }, [onContextLost]);
+  }, [onContextLost, onDeployDiveComplete, onExitRiseComplete]);
 
   const handleContextRestored = useCallback((): void => {
     contextLostRef.current = false;
     setContextLost(false);
+    // Clear stale camera/pipeline/compile refs from the lost renderer before
+    // remounting <Canvas>.
+    activeSceneCameraRef.current = null;
+    setRenderPipeline(null);
+    invalidateStageBattleCompiled();
+    resetStagePortalState();
+    setStageDiveMatchTarget(null);
     setCanvasKey((k) => k + 1);
     onContextRestored?.();
   }, [onContextRestored]);
@@ -684,8 +523,8 @@ export function PersistentStage({
 
   return (
     <div className={styles['root']}>
-      {/* Why Not `demand`: Active Pause, morning sea-of-clouds animation, VRM
-          SpringBone updates, and deploy-dive transitions require continuous
+      {/* Why Not `demand`: Active Pause, Orbital Bridge holographic animations,
+          VRM SpringBone updates, and deploy-dive transitions require continuous
           per-frame updates; frameloop pauses only when hidden or context-lost. */}
       <Canvas
         key={canvasKey}
@@ -702,7 +541,7 @@ export function PersistentStage({
         }}
         {...(effectiveDpr !== undefined ? { dpr: effectiveDpr } : {})}
       >
-        <StageToneMappingSync />
+        <StageToneMappingSync hubActive={hubVisible} />
         <ContextLossBridge
           client={client}
           onLost={handleContextLost}
@@ -753,7 +592,7 @@ export function PersistentStage({
             contextLost={contextLost}
           />
         )}
-        <PostEffects />
+        <PostEffects hubActive={hubVisible} />
         {isCaptureMode() && <CaptureProbe />}
       </Canvas>
       <div ref={curtainRef} className={styles['stageCurtain']} aria-hidden="true" />

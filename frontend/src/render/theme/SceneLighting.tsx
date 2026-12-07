@@ -1,7 +1,7 @@
 // Scene lighting + renderer setup: hemisphere fill, shadow-casting sun
 // fitted to the map bounds, rim light, PMREM sky
 // environment. GPU/state changes are applied in effects.
-import { useEffect, useMemo, useRef } from 'react';
+import { useLayoutEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { isCaptureMode } from '../../client/capture-mode';
@@ -23,6 +23,7 @@ import type { RenderVisual } from './visual';
 
 const SHADOW_MAP_SIZE = 2048;
 const SHADOW_MARGIN = 1.15;
+const MAX_PMREM_ENV_RETRIES = 60;
 
 // Renderer/scene mutations live in module-scope helpers: the react-compiler
 // lint treats hook-derived objects as immutable, so the writes happen inside
@@ -47,7 +48,7 @@ function applyPmremEnvironment(
   const prev = scene.environment;
   const prevIntensity = scene.environmentIntensity;
   scene.environment = envTex;
-  scene.environmentIntensity = 1;
+  scene.environmentIntensity = 0.5;
   return () => {
     scene.environment = prev;
     scene.environmentIntensity = prevIntensity;
@@ -182,14 +183,14 @@ export function SceneLighting({ ctx }: SceneLayerProps) {
   const effectiveShadows = lighting.shadow && shadows && !software;
   const sunRef = useRef<THREE.DirectionalLight>(null);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     return applyRendererSettings(gl, !software);
   }, [gl, software]);
 
   // PMREM environment from the procedural sky: MeshStandardMaterials pick
   // up ambient/reflection light from scene.environment. Skipped on
   // non-capture software rasterizers to avoid ~40 cubeUV taps per pixel.
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (software) {
       return;
     }
@@ -199,10 +200,12 @@ export function SceneLighting({ ctx }: SceneLayerProps) {
       return restoreEnv;
     }
     let raf = 0;
+    let attempts = 0;
     const retry = (): void => {
       if (cancelled) return;
       restoreEnv = applyPmremEnvironment(gl, scene, theme);
-      if (restoreEnv === null) {
+      if (restoreEnv === null && attempts < MAX_PMREM_ENV_RETRIES) {
+        attempts += 1;
         raf = requestAnimationFrame(retry);
       }
     };
@@ -216,7 +219,7 @@ export function SceneLighting({ ctx }: SceneLayerProps) {
 
   const diag = Math.hypot(mapWidth, mapHeight);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     return applySceneBackground(scene, theme.background.haze, theme.background.bottom, diag * 0.5);
   }, [scene, theme.background.haze, theme.background.bottom, diag]);
 
@@ -266,7 +269,7 @@ export function SceneLighting({ ctx }: SceneLayerProps) {
         target={target}
         shadow-mapSize={[SHADOW_MAP_SIZE, SHADOW_MAP_SIZE]}
         shadow-bias={-0.0004}
-        shadow-normalBias={0.02}
+        shadow-normalBias={0.012}
         shadow-camera-left={-extent}
         shadow-camera-right={extent}
         shadow-camera-top={extent}

@@ -1,7 +1,40 @@
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
-import { MeshBasicNodeMaterial } from 'three/webgpu';
+import { MeshBasicNodeMaterial, WebGPURenderer, WGSLNodeBuilder } from 'three/webgpu';
 import { createDashRingMaterial } from './dash-ring';
+
+interface BuiltWgslNodeBuilder {
+  camera: THREE.Camera;
+  scene: THREE.Scene;
+  build(): void;
+  readonly vertexShader: string;
+  readonly fragmentShader: string;
+}
+
+function compileDashRingWgsl(
+  material: THREE.Material,
+  instanced: boolean,
+): { vertex: string; fragment: string } {
+  const renderer = new WebGPURenderer({
+    canvas: { width: 1, height: 1, style: {} } as unknown as HTMLCanvasElement,
+  });
+  Reflect.set(renderer, '_bindings', { getSharedBindGroup: (g: unknown) => g });
+  const geo = new THREE.RingGeometry(0.8, 1.0, 16);
+  if (instanced) {
+    geo.setAttribute('aArc', new THREE.InstancedBufferAttribute(new Float32Array([0, Math.PI]), 2));
+    geo.setAttribute('aDash', new THREE.InstancedBufferAttribute(new Float32Array([1]), 1));
+  }
+  const mesh = instanced
+    ? new THREE.InstancedMesh(geo, material, 1)
+    : new THREE.Mesh(geo, material);
+  const builder = new WGSLNodeBuilder(mesh, renderer) as unknown as BuiltWgslNodeBuilder;
+  builder.camera = new THREE.PerspectiveCamera();
+  builder.scene = new THREE.Scene();
+  builder.build();
+  const result = { vertex: builder.vertexShader, fragment: builder.fragmentShader };
+  geo.dispose();
+  return result;
+}
 
 describe('createDashRingMaterial', () => {
   it('uses expected default TSL uniforms and base node setup', () => {
@@ -24,21 +57,46 @@ describe('createDashRingMaterial', () => {
     mat.dispose();
   });
 
-  it('applies custom dash, width, opacity, instancedArc, and instancedDash options', () => {
+  it('compiles distinct WGSL for instancedArc/instancedDash and hoists all derivatives before discard', () => {
     const baseMat = createDashRingMaterial('#ffffff', { dash: 0 });
-    const mat = createDashRingMaterial('#ffffff', {
+    const instMat = createDashRingMaterial('#ffffff', {
       dash: 0,
       width: 0.16,
       opacity: 0.9,
       instancedArc: true,
       instancedDash: true,
     });
-    expect(mat.uniforms.uDash.value).toBe(0);
-    expect(mat.uniforms.uWidth.value).toBe(0.16);
-    expect(mat.uniforms.uOpacity.value).toBe(0.9);
-    expect(mat.opacityNode).not.toBeNull();
-    expect(mat.customProgramCacheKey()).not.toBe(baseMat.customProgramCacheKey());
+    expect(instMat.uniforms.uDash.value).toBe(0);
+    expect(instMat.uniforms.uWidth.value).toBe(0.16);
+    expect(instMat.uniforms.uOpacity.value).toBe(0.9);
+
+    const baseWgsl = compileDashRingWgsl(baseMat, false);
+    const instWgsl = compileDashRingWgsl(instMat, true);
+
+    expect(baseWgsl.vertex).not.toContain('aArc');
+    expect(baseWgsl.vertex).not.toContain('aDash');
+    expect(instWgsl.vertex).toContain('aArc');
+    expect(instWgsl.vertex).toContain('aDash');
+
+    // Every screen-space derivative (fwidth/dpdx/dpdy) must execute in uniform
+    // control flow strictly BEFORE the first discard statement in fragment main().
+    for (const frag of [baseWgsl.fragment, instWgsl.fragment]) {
+      const mainIdx = frag.indexOf('@fragment');
+      expect(mainIdx).toBeGreaterThanOrEqual(0);
+      const body = frag.slice(mainIdx);
+      const firstDiscard = body.indexOf('discard;');
+      expect(firstDiscard).toBeGreaterThan(0);
+      const derivMatches = [...body.matchAll(/\b(?:fwidth|dpdx|dpdy)\s*\(/g)];
+      expect(derivMatches.length).toBeGreaterThan(0);
+      for (const m of derivMatches) {
+        expect(m.index).toBeLessThan(firstDiscard);
+      }
+      // Derivatives must not appear inside a conditional `if (` block either.
+      const beforeFirstDerivEnd = body.slice(0, Math.max(...derivMatches.map((m) => m.index)));
+      expect(beforeFirstDerivEnd).not.toMatch(/\bif\s*\(/);
+    }
+
     baseMat.dispose();
-    mat.dispose();
+    instMat.dispose();
   });
 });

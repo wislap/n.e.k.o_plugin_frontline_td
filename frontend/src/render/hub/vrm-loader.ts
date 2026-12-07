@@ -1,9 +1,8 @@
 // VRM / VRMA.gz asset loader & GPU lifecycle helpers (ADR 0023 / ADR 0062):
 // loads built-in or custom .vrm models, builds MToonNodeMaterial via
 // @pixiv/three-vrm/nodes for WebGPURenderer (WebGPU + WebGL2 backends),
-// normalizes VRM 0.x/1.0 orientation, protects anime faces from AO darkening,
-// fixes MToon outlines & SpringBone collider radii, decompresses .vrma.gz clips,
-// and strips root/hips XZ motion.
+// normalizes VRM 0.x/1.0 orientation, fixes MToon outlines & SpringBone
+// collider radii, decompresses .vrma.gz clips, and strips root/hips XZ motion.
 
 import {
   MToonMaterial,
@@ -78,7 +77,6 @@ function configureVrmMeshes(vrm: VRM): void {
     if (!(obj instanceof THREE.Mesh)) {
       return;
     }
-    obj.userData['cannotReceiveAO'] = true;
     obj.castShadow = true;
     if (obj instanceof THREE.SkinnedMesh) {
       obj.frustumCulled = false;
@@ -340,7 +338,6 @@ function makePartMesh(
   const mesh = new THREE.Mesh(geo, mat);
   mesh.position.set(pos[0], pos[1], pos[2]);
   mesh.castShadow = castShadow;
-  mesh.userData['cannotReceiveAO'] = true;
   return mesh;
 }
 

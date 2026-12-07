@@ -16,6 +16,41 @@ import {
 export interface PrewarmHubOptions {
   readonly software: boolean;
   readonly signal?: AbortSignal | undefined;
+  readonly includeHiddenWarTable?: boolean | undefined;
+}
+
+// Hidden Hub holographic subtrees (e.g. tactical diorama, spatial HUD, deploy pad)
+// are skipped by WebGPURenderer's DrawingPipeline.project() when visible === false.
+// Temporarily reveal only these known Hub subtrees during prewarm (never touching
+// sibling hidden battle groups) and always restore visibility in finally.
+const HUB_PREWARM_SUBTREE_NAMES = new Set<string>([
+  'WarTableSectorDiorama',
+  'WarTableGalaxyOrrery',
+  'WarTableSpatialHoloHud',
+  'WarTableDeployPad',
+]);
+
+function revealHiddenHubPrewarmTargets(scene: THREE.Scene): () => void {
+  const hiddenObjects: THREE.Object3D[] = [];
+  scene.traverse((obj) => {
+    if (!HUB_PREWARM_SUBTREE_NAMES.has(obj.name)) {
+      return;
+    }
+    obj.traverse((child) => {
+      if (!child.visible) {
+        hiddenObjects.push(child);
+        child.visible = true;
+      }
+    });
+  });
+  return () => {
+    for (let i = hiddenObjects.length - 1; i >= 0; i -= 1) {
+      const obj = hiddenObjects[i];
+      if (obj !== undefined) {
+        obj.visible = false;
+      }
+    }
+  };
 }
 
 export async function prewarmHubSceneAsync(
@@ -33,13 +68,20 @@ export async function prewarmHubSceneAsync(
       return;
     }
     const passNodes = getPrewarmPassNodes();
-    const matchingPass = passNodes.find((passNode) => passNode.scene === scene);
-    if (matchingPass !== undefined) {
-      await matchingPass.compileAsync(gl);
-      return;
+    const targetPass =
+      passNodes.find((passNode) => passNode.scene === scene) ??
+      renderPipelineRef.current?.scenePass ??
+      null;
+    const restoreHidden =
+      options.includeHiddenWarTable === true ? revealHiddenHubPrewarmTargets(scene) : () => {};
+    try {
+      // Always route through compileWithPassNodeAsync (never PassNode.compileAsync)
+      // so the caller camera is respected, renderer RT/MRT/contextNode are restored
+      // via try/finally, and concurrent prewarms serialize per renderer.
+      await compileWithPassNodeAsync(gl, scene, camera, null, targetPass);
+    } finally {
+      restoreHidden();
     }
-    const scenePass = renderPipelineRef.current?.scenePass ?? null;
-    await compileWithPassNodeAsync(gl, scene, camera, null, scenePass);
     return;
   }
 
@@ -55,6 +97,8 @@ export async function prewarmHubSceneAsync(
   const prevRt = gl.getRenderTarget();
   const rawTarget = renderPipelineRef.current?.scenePass.renderTarget ?? null;
   const activeTarget = rawTarget instanceof THREE.WebGLRenderTarget ? rawTarget : null;
+  const restoreHidden =
+    options.includeHiddenWarTable === true ? revealHiddenHubPrewarmTargets(scene) : () => {};
   let compilePromise: Promise<unknown> | null = null;
 
   try {
@@ -66,11 +110,11 @@ export async function prewarmHubSceneAsync(
     } else if (compileSyncFn !== null) {
       compileSyncFn(scene, camera);
     }
+    if (compilePromise !== null) {
+      await compilePromise;
+    }
   } finally {
     gl.setRenderTarget(prevRt);
-  }
-
-  if (compilePromise !== null) {
-    await compilePromise;
+    restoreHidden();
   }
 }

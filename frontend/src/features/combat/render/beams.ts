@@ -2,6 +2,7 @@
 // instant tracers, animated homing tracers, and ballistic arcs + AoE
 // splash rings from combat.shot events.
 import type { SnapshotEventEntry } from '../../../core/index';
+import { SPEED_STEPS, type RuntimeStats } from '../../../protocol/index';
 import { CombatShot, DELIVERY_INSTANT, type ShotPayload } from '../protocol';
 
 export interface Beam {
@@ -9,10 +10,12 @@ export interface Beam {
   y0: number;
   x1: number;
   y1: number;
-  // Wall-clock spawn time (performance.now()), for animation and fade-out.
+  // Target entity handle for homing missiles to track moving targets.
+  to?: number;
+  // Simulation-clock spawn time (ms), frozen on pause and scaled by speed.
   born: number;
   delivery: number;
-  // Active travel/fade duration in milliseconds.
+  // Active travel/fade duration in simulation milliseconds.
   durationMs: number;
   aoeRadius: number;
   srcAir: boolean;
@@ -22,6 +25,22 @@ export interface Beam {
 export const BEAM_LIFE_MS = 150;
 export const IMPACT_RING_MS = 220;
 const TICK_MS = 50;
+const MAX_FRAME_DT_MS = 250;
+
+// Advance simulation-time beam clock: freezes on Active Pause and scales with
+// SPEED_STEPS (1x/2x/3x) so projectiles stay synchronized with sim impacts.
+export function advanceSimClockMs(
+  simNowMs: number,
+  frameDtMs: number,
+  stats: Pick<RuntimeStats, 'paused' | 'speedIndex'> | null,
+): number {
+  const speedMul = stats === null ? 1 : stats.paused ? 0 : (SPEED_STEPS[stats.speedIndex] ?? 1);
+  if (speedMul <= 0) {
+    return simNowMs;
+  }
+  const dt = Math.max(0, Math.min(MAX_FRAME_DT_MS, frameDtMs));
+  return simNowMs + dt * speedMul;
+}
 
 export function totalLifeMs(b: Beam): number {
   return b.durationMs + (b.aoeRadius > 0 ? IMPACT_RING_MS : 0);
@@ -56,6 +75,7 @@ export function collectBeams(events: readonly SnapshotEventEntry[], now: number)
       y0: p.y0,
       x1: p.x1,
       y1: p.y1,
+      to: p.to,
       born: now,
       delivery,
       durationMs,

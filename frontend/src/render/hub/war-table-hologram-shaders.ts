@@ -25,6 +25,7 @@ import {
   min,
   mix,
   modelViewMatrix,
+  normalLocal,
   normalView,
   normalize,
   positionGeometry,
@@ -52,6 +53,22 @@ export const HOLO_MINT = '#4ef5be';
 export const HOLO_DANGER = '#ff6b42';
 export const HOLO_GOLD = '#ffd166';
 export const DIORAMA_BASE_Y = 0.995;
+
+// Ascending transparent render-order ladder across the War Table hologram stack
+// so depthWrite:false overlays always draw after the smoked glass reticle (2)
+// and sculpted terrain surface (4), never reversed behind them.
+export const HOLO_RENDER_ORDER = {
+  GLASS: 2,
+  BEAM: 3,
+  TERRAIN: 4,
+  WATER: 5,
+  PROPS: 6,
+  OVERLAY: 7,
+  SHOCKWAVE: 8,
+  SCANNER: 9,
+  HUD_HALO: 13,
+  HUD_PANEL: 14,
+} as const;
 
 interface MaterialUniformRegistry {
   readonly floats: Record<string, UniformNode<'float'>>;
@@ -90,34 +107,18 @@ export function registerTextureUniforms(
   Object.assign(getOrCreateRegistry(mat).textures, textures);
 }
 
-export function setUniformFloat(
-  mat: THREE.Material & { readonly uniforms?: Record<string, { value: unknown }> | undefined },
-  name: string,
-  value: number,
-): void {
+export function setUniformFloat(mat: THREE.Material, name: string, value: number): void {
   const uNode = uniformRegistry.get(mat)?.floats[name];
-  if (uNode !== undefined) {
-    uNode.value = value;
-    return;
-  }
-  const u = mat.uniforms?.[name];
-  if (u !== undefined) {
-    u.value = value;
-  }
+  if (uNode !== undefined) uNode.value = value;
 }
 
 export function setUniformVec2(mat: THREE.Material, name: string, x: number, y: number): void {
-  const uNode = uniformRegistry.get(mat)?.vec2s[name];
-  if (uNode !== undefined) {
-    uNode.value.set(x, y);
-  }
+  uniformRegistry.get(mat)?.vec2s[name]?.value.set(x, y);
 }
 
 export function setUniformTexture(mat: THREE.Material, name: string, tex: THREE.DataTexture): void {
   const tNode = uniformRegistry.get(mat)?.textures[name];
-  if (tNode !== undefined) {
-    tNode.value = tex;
-  }
+  if (tNode !== undefined) tNode.value = tex;
 }
 
 export function getUniformTexture(mat: THREE.Material, name: string): THREE.Texture | undefined {
@@ -357,6 +358,7 @@ export function createRisingMotesSystem(software: boolean): {
   }
   points.instanceMatrix.needsUpdate = true;
   points.frustumCulled = false;
+  points.renderOrder = HOLO_RENDER_ORDER.PROPS;
   return { points, material, geometry };
 }
 
@@ -468,7 +470,10 @@ export function createTerrainHoloShaderMaterial(): MeshBasicNodeMaterial {
 
       const reliefMask = smoothstep(0.008, 0.028, abs(vElev));
       const contour = rawContour.mul(float(0.12).add(reliefMask.mul(0.88)));
-      const slope = clamp(float(1.0).sub(abs(n.y)), 0.0, 1.0);
+      // Compute terrain slope in object/local space (not view space) so camera pitch
+      // never tilts flat plains into false cliff highlights.
+      const nLocal = normalize(normalLocal);
+      const slope = clamp(float(1.0).sub(abs(nLocal.y)), 0.0, 1.0);
 
       const tier1 = smoothstep(0.024, 0.06, vElev);
       const tier2 = smoothstep(0.088, 0.122, vElev);
@@ -528,7 +533,7 @@ export function createTerrainHoloShaderMaterial(): MeshBasicNodeMaterial {
           mix(
             litCol.mul(0.35),
             vec3(0.05, 0.28, 0.42).add(uCyan.mul(contour.mul(0.65).add(slope.mul(0.45)))),
-            elevNorm.add(slope.mul(0.7)),
+            clamp(elevNorm.add(slope.mul(0.7)), 0.0, 1.0),
           ),
         );
       })

@@ -84,7 +84,12 @@ export function createHoloWaterShaderMaterial(): MeshBasicNodeMaterial {
     const shoreMask = smoothstep(0.05, 0.45, w).mul(float(1.0).sub(smoothstep(0.55, 0.92, w)));
     const shoreRipple = float(0.5).add(float(0.5).mul(sin(w.mul(28.0).sub(uTime.mul(4.2)))));
 
-    const fresBase = clamp(float(1.0).sub(abs(normalize(positionViewDirection).y)), 0.0, 1.0);
+    const ndotv = clamp(
+      abs(dot(normalize(normalView), normalize(positionViewDirection))),
+      0.0,
+      1.0,
+    );
+    const fresBase = float(1.0).sub(ndotv);
     const fres = max(fresBase, 0.0001).pow(2.4);
 
     const deepCol = vec3(0.012, 0.068, 0.165);

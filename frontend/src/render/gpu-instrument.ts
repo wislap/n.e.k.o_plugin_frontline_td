@@ -5,10 +5,11 @@
 // Install/uninstall is driven by the PerfProbe mount while the panel is
 // open; everything is restored on uninstall.
 import * as THREE from 'three';
-import { type StagePipelineHandle } from './composer-ref';
 import { GpuProfiler } from './gpu-profiler';
 import {
+  advanceRendererFrame,
   readRendererPerfSnapshot,
+  setRendererTimestampTracking,
   type RendererPerfSnapshot,
   type StageRenderer,
 } from './stage-renderer';
@@ -21,8 +22,6 @@ export interface GpuInstrumentation {
   readPerfSnapshot(): RendererPerfSnapshot;
   uninstall(): void;
 }
-
-export type InstrumentationPipelineTarget = StagePipelineHandle | null | undefined;
 
 interface ShadowMapWithRender {
   render: (this: unknown, ...args: unknown[]) => unknown;
@@ -90,14 +89,16 @@ interface ObjectRestore {
 
 export function installGpuInstrumentation(
   renderer: StageRenderer,
-  _getPipeline: () => InstrumentationPipelineTarget,
   scene: THREE.Object3D,
   options?: { perObject?: boolean },
 ): GpuInstrumentation {
-  const profiler = GpuProfiler.fromRenderer(renderer);
   const restores: Array<() => void> = [];
+  // Enable timestamp tracking on demand while DebugPanel is open so normal
+  // gameplay pays zero timestamp query pool overhead.
+  restores.push(setRendererTimestampTracking(renderer, true));
+  const profiler = GpuProfiler.fromRenderer(renderer);
   let installed = true;
-  let perObjectEnabled = options?.perObject ?? false;
+  let perObjectEnabled = profiler.supportsPerObject && (options?.perObject ?? false);
 
   const info = renderer.info;
   const prevAutoReset = info.autoReset;
@@ -207,6 +208,7 @@ export function installGpuInstrumentation(
       if (!installed) {
         return;
       }
+      advanceRendererFrame(renderer);
       info.reset();
       profiler.beginFrame();
     },
@@ -214,13 +216,13 @@ export function installGpuInstrumentation(
       if (!installed) {
         return;
       }
-      if (perObjectEnabled) {
+      if (perObjectEnabled && profiler.supportsPerObject) {
         ensureObjectsWrapped();
       }
       profiler.endFrame();
     },
     setPerObject(enabled: boolean) {
-      if (!installed || enabled === perObjectEnabled) {
+      if (!installed || !profiler.supportsPerObject || enabled === perObjectEnabled) {
         return;
       }
       perObjectEnabled = enabled;

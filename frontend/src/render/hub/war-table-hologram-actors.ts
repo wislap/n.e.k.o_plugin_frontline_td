@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import type { WarTablePoiIntel } from '../../client/war-table-store';
 import type { HoloPropsLibrary } from './holo-props-glb';
 import type { HoloPropInstance, HubTacticalMarker } from './war-table-hologram-geo';
+import { HOLO_RENDER_ORDER } from './war-table-hologram-shaders';
 
 export interface MovingArcActor {
   readonly curve: THREE.CatmullRomCurve3;
@@ -54,6 +55,21 @@ export interface BuiltLandmarksResult {
   readonly dropCurve: THREE.CatmullRomCurve3;
 }
 
+export function resolveSectorMarkers(
+  markers: readonly HubTacticalMarker[] | undefined,
+  gridWidth: number,
+  gridHeight: number,
+): readonly HubTacticalMarker[] {
+  if (markers !== undefined && markers.length > 0) {
+    return markers;
+  }
+  return [
+    { x: gridWidth * 0.14, y: gridHeight * 0.78, kind: 'hq' },
+    { x: gridWidth * 0.34, y: gridHeight * 0.1, kind: 'enemy' },
+    { x: gridWidth * 0.88, y: gridHeight * 0.5, kind: 'enemy' },
+  ];
+}
+
 export function buildCornerBracketFrame(
   worldW: number,
   worldD: number,
@@ -77,10 +93,13 @@ export function buildCornerBracketFrame(
     for (const sz of [-1, 1] as const) {
       const bx = new THREE.Mesh(hBarXGeo, mat);
       bx.position.set(sx * (hw - armLen * 0.5), datumY, sz * hd);
+      bx.renderOrder = HOLO_RENDER_ORDER.OVERLAY;
       const bz = new THREE.Mesh(hBarZGeo, mat);
       bz.position.set(sx * hw, datumY, sz * (hd - armLen * 0.5));
+      bz.renderOrder = HOLO_RENDER_ORDER.OVERLAY;
       const vp = new THREE.Mesh(vPostGeo, mat);
       vp.position.set(sx * hw, datumY + vH * 0.5, sz * hd);
+      vp.renderOrder = HOLO_RENDER_ORDER.OVERLAY;
       frameGroup.add(bx, bz, vp);
     }
   }
@@ -106,6 +125,7 @@ export function buildInstancedClusterMesh(
   }
   mesh.instanceMatrix.needsUpdate = true;
   mesh.frustumCulled = false;
+  mesh.renderOrder = HOLO_RENDER_ORDER.PROPS;
   disposables.push(mesh);
   return mesh;
 }
@@ -148,21 +168,26 @@ export function buildSectorLandmarks(
   const hqRingMesh = new THREE.Mesh(hqRingGeo, mats.markerRingMat);
   hqRingMesh.rotation.x = -Math.PI / 2;
   hqRingMesh.position.set(hqLocal[0], hqLocal[1] + 0.008, hqLocal[2]);
+  hqRingMesh.renderOrder = HOLO_RENDER_ORDER.OVERLAY;
   const hqInnerRingMesh = new THREE.Mesh(hqInnerRingGeo, mats.markerRingMat);
   hqInnerRingMesh.rotation.x = -Math.PI / 2;
   hqInnerRingMesh.position.set(hqLocal[0], hqLocal[1] + 0.011, hqLocal[2]);
+  hqInnerRingMesh.renderOrder = HOLO_RENDER_ORDER.OVERLAY;
   sectorGroup.add(hqRingMesh, hqInnerRingMesh);
 
   if (propsLib !== null) {
     const citadel = new THREE.Mesh(propsLib.hqCitadel, mats.hqMat);
     citadel.position.set(hqLocal[0], hqLocal[1] - 0.002, hqLocal[2]);
     citadel.scale.setScalar(0.064);
+    citadel.renderOrder = HOLO_RENDER_ORDER.PROPS;
     const dish = new THREE.Mesh(propsLib.hqRadarDish, mats.hqMat);
     dish.position.set(hqLocal[0], hqLocal[1] + 0.041, hqLocal[2]);
     dish.scale.setScalar(0.036);
+    dish.renderOrder = HOLO_RENDER_ORDER.PROPS;
     const dome = new THREE.Mesh(propsLib.hqShieldDome, mats.hqShieldMat);
     dome.position.set(hqLocal[0], hqLocal[1] - 0.002, hqLocal[2]);
     dome.scale.setScalar(0.098);
+    dome.renderOrder = HOLO_RENDER_ORDER.OVERLAY;
     sectorGroup.add(citadel, dish, dome);
     spinNodes.push({
       obj: dish,
@@ -176,6 +201,7 @@ export function buildSectorLandmarks(
     const hqSpire = new THREE.Mesh(fallbackDiamondGeo, mats.hqMat);
     hqSpire.scale.set(1, 1.5, 1);
     hqSpire.position.set(hqLocal[0], hqLocal[1] + 0.06, hqLocal[2]);
+    hqSpire.renderOrder = HOLO_RENDER_ORDER.PROPS;
     sectorGroup.add(hqSpire);
     spinNodes.push({
       obj: hqSpire,
@@ -219,14 +245,18 @@ export function buildSectorLandmarks(
     mats.dropPodMat,
   );
   if (propsLib !== null) podMesh.scale.setScalar(0.038);
+  podMesh.renderOrder = HOLO_RENDER_ORDER.PROPS;
   const dropThrusterMesh = new THREE.Mesh(thrusterConeGeo, mats.thrusterMat);
+  dropThrusterMesh.renderOrder = HOLO_RENDER_ORDER.OVERLAY;
   dropPodGroup.add(podMesh, dropThrusterMesh);
 
+  const dropArcMesh = new THREE.Mesh(dropArcGeo, mats.dropArcMat);
+  dropArcMesh.renderOrder = HOLO_RENDER_ORDER.OVERLAY;
   const shockwaveMesh = new THREE.Mesh(shockwaveGeo, mats.shockwaveMat);
   shockwaveMesh.rotation.x = -Math.PI / 2;
   shockwaveMesh.position.set(hqLocal[0], hqLocal[1] + 0.009, hqLocal[2]);
-  shockwaveMesh.renderOrder = 8;
-  sectorGroup.add(new THREE.Mesh(dropArcGeo, mats.dropArcMat), dropPodGroup, shockwaveMesh);
+  shockwaveMesh.renderOrder = HOLO_RENDER_ORDER.SHOCKWAVE;
+  sectorGroup.add(dropArcMesh, dropPodGroup, shockwaveMesh);
 
   const rallyMarker = markers.find((m) => m.kind === 'rally');
   const rallyLocal = rallyMarker !== undefined ? cellToLocal(rallyMarker.x, rallyMarker.y) : null;
@@ -240,6 +270,7 @@ export function buildSectorLandmarks(
       const ring = new THREE.Mesh(enemyRingGeo, mats.enemyRingMat);
       ring.rotation.x = -Math.PI / 2;
       ring.position.set(pos[0], pos[1] + 0.008, pos[2]);
+      ring.renderOrder = HOLO_RENDER_ORDER.OVERLAY;
       sectorGroup.add(ring);
 
       if (propsLib !== null) {
@@ -247,9 +278,11 @@ export function buildSectorLandmarks(
         spire.position.set(pos[0], pos[1] - 0.002, pos[2]);
         spire.scale.setScalar(0.058);
         spire.rotation.y = markerIdx * 0.9;
+        spire.renderOrder = HOLO_RENDER_ORDER.PROPS;
         const core = new THREE.Mesh(propsLib.enemyBreachCore, mats.enemyMat);
         core.position.set(pos[0], pos[1] + 0.05, pos[2]);
         core.scale.setScalar(0.035);
+        core.renderOrder = HOLO_RENDER_ORDER.PROPS;
         sectorGroup.add(spire, core);
         spinNodes.push({
           obj: core,
@@ -262,6 +295,7 @@ export function buildSectorLandmarks(
       } else {
         const spire = new THREE.Mesh(fallbackDiamondGeo, mats.enemyMat);
         spire.position.set(pos[0], pos[1] + 0.055, pos[2]);
+        spire.renderOrder = HOLO_RENDER_ORDER.PROPS;
         sectorGroup.add(spire);
       }
 
@@ -277,7 +311,9 @@ export function buildSectorLandmarks(
       ]);
       const threatGeo = new THREE.TubeGeometry(threatCurve, 32, 0.0056, 6, false);
       disposables.push(threatGeo);
-      sectorGroup.add(new THREE.Mesh(threatGeo, mats.threatArcMat));
+      const threatMesh = new THREE.Mesh(threatGeo, mats.threatArcMat);
+      threatMesh.renderOrder = HOLO_RENDER_ORDER.OVERLAY;
+      sectorGroup.add(threatMesh);
 
       for (let k = 0; k < 2; k += 1) {
         enemyActors.push({
@@ -291,6 +327,7 @@ export function buildSectorLandmarks(
       const ring = new THREE.Mesh(ruinRingGeo, mats.ruinRingMat);
       ring.rotation.x = -Math.PI / 2;
       ring.position.set(pos[0], pos[1] + 0.008, pos[2]);
+      ring.renderOrder = HOLO_RENDER_ORDER.OVERLAY;
       sectorGroup.add(ring);
 
       if (propsLib !== null) {
@@ -298,9 +335,11 @@ export function buildSectorLandmarks(
         arch.position.set(pos[0], pos[1] - 0.002, pos[2]);
         arch.scale.setScalar(0.052);
         arch.rotation.y = markerIdx * 0.7;
+        arch.renderOrder = HOLO_RENDER_ORDER.PROPS;
         const relicGem = new THREE.Mesh(fallbackDiamondGeo, mats.ruinMat);
         relicGem.position.set(pos[0], pos[1] + 0.032, pos[2]);
         relicGem.scale.set(0.42, 0.65, 0.42);
+        relicGem.renderOrder = HOLO_RENDER_ORDER.PROPS;
         sectorGroup.add(arch, relicGem);
         spinNodes.push({
           obj: relicGem,
@@ -315,9 +354,11 @@ export function buildSectorLandmarks(
       const tower = new THREE.Mesh(propsLib.outpostTower, mats.outpostMat);
       tower.position.set(pos[0], pos[1] - 0.002, pos[2]);
       tower.scale.setScalar(0.05);
+      tower.renderOrder = HOLO_RENDER_ORDER.PROPS;
       const scanner = new THREE.Mesh(propsLib.outpostScanner, mats.outpostMat);
       scanner.position.set(pos[0], pos[1] + 0.052, pos[2]);
       scanner.scale.setScalar(0.038);
+      scanner.renderOrder = HOLO_RENDER_ORDER.PROPS;
       sectorGroup.add(tower, scanner);
       spinNodes.push({
         obj: scanner,
@@ -340,6 +381,7 @@ export function buildSectorLandmarks(
         allyActors.length,
       );
       allyCraftInst.frustumCulled = false;
+      allyCraftInst.renderOrder = HOLO_RENDER_ORDER.PROPS;
       disposables.push(allyCraftInst);
       sectorGroup.add(allyCraftInst);
     }
@@ -350,6 +392,7 @@ export function buildSectorLandmarks(
         enemyActors.length,
       );
       enemyCraftInst.frustumCulled = false;
+      enemyCraftInst.renderOrder = HOLO_RENDER_ORDER.PROPS;
       disposables.push(enemyCraftInst);
       sectorGroup.add(enemyCraftInst);
     }
@@ -423,6 +466,7 @@ export function rebuildPoiAnchorsMesh(
     const stem = new THREE.Mesh(stemGeo, stemMat);
     stem.scale.set(1, stemH, 1);
     stem.position.set(pt[0], pt[1] + 0.03 + stemH * 0.5, pt[2]);
+    stem.renderOrder = HOLO_RENDER_ORDER.OVERLAY;
 
     const hitMesh = new THREE.Mesh(hitGeo, hitMat);
     hitMesh.position.set(pt[0], pt[1] + 0.06, pt[2]);

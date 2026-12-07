@@ -6,13 +6,19 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { useBoxStore } from '../client/box-store';
+import {
+  SPECTATE_FOV_DEG,
+  SPECTATE_PITCH_DEG,
+  orbitalCameraPose,
+  orthoClipPlanes,
+  perspectiveClipPlanes,
+} from '../client/camera-math';
 import { isCaptureMode, renderNowMs } from '../client/capture-mode';
 import type { CanvasIntentHandlerDef } from '../client/canvas-input';
 import { useInteractionStore } from '../client/interaction-store';
 import { useHubStageStore } from '../client/hub-stage-store';
 import { useIntentRouter, type IntentRouter } from '../client/intent';
 import { useOverlayStore } from '../client/overlay-store';
-import { usePreloadStore } from '../client/preload-store';
 import { useRuntimeStore } from '../client/runtime-store';
 import type { SimClient, SnapshotPair } from '../client/sim-client';
 import { useSelectionStore } from '../client/selection-store';
@@ -155,7 +161,7 @@ export function PerfProbe() {
   const acc = useRef({ initialized: false, frames: 0, ms: 0 });
   const instr = useRef<GpuInstrumentation | null>(null);
   useEffect(() => {
-    const installed = installGpuInstrumentation(gl, () => renderPipelineRef.current, scene, {
+    const installed = installGpuInstrumentation(gl, scene, {
       perObject: useUiStore.getState().gpuPerObject,
     });
     instr.current = installed;
@@ -334,7 +340,7 @@ export function ContextLossBridge({
   useEffect(() => {
     const unsubLoss = subscribeRendererLoss(gl, {
       onLost: () => {
-        if (client.isRunning() && useRuntimeStore.getState().stats?.paused === false) {
+        if (client.isRunning() && useRuntimeStore.getState().stats?.paused !== true) {
           client.setSpeedIndex(0);
         }
         onLost();
@@ -385,7 +391,6 @@ export function BattleSceneContent({
 }: BattleSceneProps) {
   const gl = useThree((s) => s.gl);
   const shadowToggle = useUiStore((s) => s.renderCost.shadows);
-  const runtimeError = useRuntimeStore((s) => s.error);
   const software = useMemo(() => !isCaptureMode() && isSoftwareRenderer(gl), [gl]);
   const battleGroupRef = useRef<THREE.Group>(null);
   const router = useIntentRouter();
@@ -422,15 +427,6 @@ export function BattleSceneContent({
     );
   }, [isInputBlocked]);
 
-  useEffect(() => {
-    if (runtimeError !== null) {
-      const preload = usePreloadStore.getState();
-      if (preload.mode === 'battle' && preload.phase === 'loading') {
-        preload.forceComplete('worker_error');
-      }
-    }
-  }, [runtimeError]);
-
   // Wait for the first snapshot (terrain layers + observer) before
   // mounting the scene content.
   const [ready, setReady] = useState(() => {
@@ -438,15 +434,8 @@ export function BattleSceneContent({
     return latest !== null && readHeights(latest) !== null;
   });
   useEffect(() => {
-    const preload = usePreloadStore.getState();
     if (ready) {
-      if (preload.mode === 'battle' && preload.phase === 'loading') {
-        preload.completeTask('worker_snapshot', false);
-      }
       return;
-    }
-    if (preload.mode === 'battle' && preload.phase === 'loading') {
-      preload.setTaskProgress('worker_snapshot', 0.25);
     }
     let cancelled = false;
     let unsub: (() => void) | null = null;
@@ -458,7 +447,6 @@ export function BattleSceneContent({
       if (latest !== null && readHeights(latest) !== null) {
         unsub?.();
         unsub = null;
-        usePreloadStore.getState().completeTask('worker_snapshot', false);
         setReady(true);
       }
     };
@@ -514,112 +502,75 @@ export function BattleSceneContent({
   // Stagger hidden Battle layer mounts across frames during Deploy Dive so
   // initial React/geometry construction stays well under a 16ms frame budget.
   useEffect(() => {
-    if (!ready) {
-      return;
-    }
-    const preload = usePreloadStore.getState();
-    if (preload.mode === 'battle' && preload.phase === 'loading') {
-      preload.setTaskProgress(
-        'battle_layers',
-        layers.length > 0 ? activeLayerCount / layers.length : 1,
-      );
-    }
-    if (visible || isCaptureMode() || mountedLayerCount >= layers.length) {
+    if (!ready || visible || isCaptureMode() || mountedLayerCount >= layers.length) {
       return;
     }
     const rafId = requestAnimationFrame(() => {
       setMountedLayerCount((prev) => {
         if (prev >= layers.length) return prev;
-        // Mount TerrainMesh first so ANGLE begins compiling terrain shaders immediately,
-        // then batch the remaining layers together on the very next frame.
+        // Mount TerrainMesh first, then batch the remaining layers on the next frame.
         return prev === 0 ? 1 : layers.length;
       });
     });
     return () => {
       cancelAnimationFrame(rafId);
     };
-  }, [ready, visible, mountedLayerCount, activeLayerCount, layers.length]);
+  }, [ready, visible, mountedLayerCount, layers.length]);
 
-  // Kick off early async compile as soon as TerrainMesh (index 0) mounts so
-  // ANGLE's background shader compiler starts immediately while lighter layers mount.
-  useEffect(() => {
-    if (
-      !ready ||
-      visible ||
-      isCaptureMode() ||
-      activeLayerCount !== 1 ||
-      contextLost ||
-      software ||
-      isWebGPURenderer(gl)
-    ) {
-      return;
-    }
-    const group = battleGroupRef.current;
-    if (group === null) return;
-    const abort = new AbortController();
-    const { persp } = getSceneCameras(gl);
-    void prewarmBattleGroupAsync(gl, group, persp, {
-      theme: VISUAL,
-      shadows: shadowToggle,
-      software,
-      signal: abort.signal,
-    });
-    return () => {
-      abort.abort();
-    };
-  }, [ready, visible, activeLayerCount, contextLost, gl, shadowToggle, software]);
-
-  // Run final full-battle async prewarm two animation frames after all layers mount
-  // (giving initial useFrame passes like StructuresLayer asset binding time to settle),
+  // Run full-battle async prewarm after all hidden layers mount (giving initial
+  // useFrame passes like StructuresLayer asset binding time to settle), using a
+  // battle-posed perspective camera so frustum-culled meshes are not skipped,
   // then mark this match compiled so StageTransitionDirector clears midpoint cleanly.
   useEffect(() => {
     if (!ready || activeLayerCount < layers.length || contextLost) {
       return;
     }
     if (visible || isCaptureMode()) {
-      usePreloadStore.getState().completeTask('battle_layers', false);
-      usePreloadStore.getState().completeTask('battle_shaders', false);
       markStageBattleCompiled(matchKey);
       return;
     }
     const group = battleGroupRef.current;
     if (group === null) {
-      usePreloadStore.getState().completeTask('battle_layers', false);
-      usePreloadStore.getState().completeTask('battle_shaders', true);
       markStageBattleCompiled(matchKey);
       return;
     }
     const abort = new AbortController();
-    let raf1 = 0;
-    raf1 = requestAnimationFrame(() => {
+    const raf1 = requestAnimationFrame(() => {
       if (abort.signal.aborted) return;
-      const preload = usePreloadStore.getState();
-      preload.completeTask('battle_layers', false);
       if (software) {
-        preload.completeTask('battle_shaders', false);
         markStageBattleCompiled(matchKey);
         return;
       }
-      preload.setTaskProgress('battle_shaders', 0.2);
       const { persp } = getSceneCameras(gl);
-      void prewarmBattleGroupAsync(gl, group, persp, {
+      const mapDist = Math.max(40, Math.hypot(grid.width, grid.height) * 0.9);
+      const clip = perspectiveClipPlanes(mapDist, grid.width, grid.height);
+      const prewarmCam = new THREE.PerspectiveCamera(
+        SPECTATE_FOV_DEG,
+        persp.aspect > 0 ? persp.aspect : 16 / 9,
+        clip.near,
+        clip.far,
+      );
+      prewarmCam.rotation.order = 'YXZ';
+      const pose = orbitalCameraPose(
+        { x: grid.width * 0.5, y: grid.height * 0.5 },
+        0,
+        mapDist,
+        0,
+        SPECTATE_PITCH_DEG,
+      );
+      prewarmCam.position.set(pose.position.x, pose.position.y, pose.position.z);
+      prewarmCam.rotation.set(pose.eulerYXZ.x, pose.eulerYXZ.y, 0);
+      prewarmCam.updateProjectionMatrix();
+      prewarmCam.updateMatrixWorld();
+      void prewarmBattleGroupAsync(gl, group, prewarmCam, {
         theme: VISUAL,
         shadows: shadowToggle,
         software,
         signal: abort.signal,
       })
-        .then(
-          () => {
-            if (!abort.signal.aborted) {
-              usePreloadStore.getState().completeTask('battle_shaders', false);
-            }
-          },
-          () => {
-            if (!abort.signal.aborted) {
-              usePreloadStore.getState().completeTask('battle_shaders', true);
-            }
-          },
-        )
+        .catch(() => {
+          // Prewarm failure is non-fatal; pipelines still compile lazily on first draw.
+        })
         .finally(() => {
           if (!abort.signal.aborted) {
             markStageBattleCompiled(matchKey);
@@ -637,6 +588,8 @@ export function BattleSceneContent({
     visible,
     contextLost,
     gl,
+    grid.width,
+    grid.height,
     shadowToggle,
     software,
     matchKey,
@@ -664,14 +617,33 @@ export function BattleSceneContent({
     const abort = new AbortController();
     const timer = window.setTimeout(() => {
       if (abort.signal.aborted) return;
-      const { ortho } = getSceneCameras(gl);
+      const { persp, ortho } = getSceneCameras(gl);
+      // Ensure ortho has a valid top-down frustum covering the map if CameraRig
+      // has not entered 2D tactical mode yet.
+      if (ortho.position.y < 1) {
+        const aspect = persp.aspect > 0 ? persp.aspect : 16 / 9;
+        const h = Math.max(grid.height, grid.width / aspect);
+        const clip = orthoClipPlanes(200);
+        ortho.left = (-h * aspect) / 2;
+        ortho.right = (h * aspect) / 2;
+        ortho.top = h / 2;
+        ortho.bottom = -h / 2;
+        ortho.near = clip.near;
+        ortho.far = Math.max(clip.far, 400);
+        ortho.position.set(grid.width * 0.5, 200, grid.height * 0.5);
+        ortho.rotation.set(-Math.PI / 2, 0, 0);
+        ortho.updateProjectionMatrix();
+        ortho.updateMatrixWorld();
+      }
       void compileWithPassNodeAsync(
         gl,
         group,
         ortho,
         mountedScene,
         renderPipelineRef.current?.scenePass ?? null,
-      );
+      ).catch(() => {
+        // Background ortho prewarm failure is non-fatal (e.g. device loss or unmount).
+      });
     }, 450);
     return () => {
       abort.abort();
@@ -685,6 +657,8 @@ export function BattleSceneContent({
     activeLayerCount,
     layers.length,
     gl,
+    grid.width,
+    grid.height,
     mountedScene,
     matchKey,
   ]);

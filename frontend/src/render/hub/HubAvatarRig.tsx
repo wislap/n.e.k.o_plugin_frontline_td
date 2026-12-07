@@ -9,10 +9,9 @@ import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { isCaptureMode, renderNowMs } from '../../client/capture-mode';
 import { SPECTATE_FOV_DEG } from '../../client/camera-math';
-import { useHubStageStore, type HubStageState } from '../../client/hub-stage-store';
+import { useHubStageStore } from '../../client/hub-stage-store';
 import { useOverlayStore } from '../../client/overlay-store';
 import { usePreloadStore } from '../../client/preload-store';
-import { useWarTableStore } from '../../client/war-table-store';
 import { loadCustomVrm } from '../../host/vrm-storage';
 import { isTextEntryTarget } from '../../input/pan';
 import { getSceneCameras, syncActiveSceneCamera } from '../composer-ref';
@@ -28,23 +27,27 @@ import { useGpuResource } from '../use-gpu-resource';
 import {
   AVATAR_MAX_SPEED,
   MAX_HUB_ORBIT_STEP_RAD,
-  computeThirdPersonCameraPose,
   createInitialCharacterState,
   findNearbyStation,
   orbitThirdPersonCamera,
-  shortestAngleDelta,
   stepCharacterController,
   teleportCharacterToStation,
   zoomThirdPersonCamera,
   type CharacterControllerState,
 } from './character-controller';
+import {
+  HUB_CAM_FOV_DEG,
+  clamp01,
+  syncHubCameraProjection,
+  updateHubCameraVectors,
+  type HubCamRigState,
+} from './hub-camera-director';
 import { createContactShadowDisc } from './orbital-bridge-textures';
-import { HUB_STATIONS, WAR_TABLE_CENTER } from './room-layout';
+import { WAR_TABLE_CENTER } from './room-layout';
 import {
   advanceWarTableOrbitStore,
   applyWarTableOrbitDrag,
   applyWarTableOrbitWheel,
-  computeWarTableCameraPose,
 } from './war-table-orbit';
 import {
   BUILTIN_VRM_URLS,
@@ -56,74 +59,21 @@ import {
   type LoadedVrmBundle,
 } from './vrm-loader';
 
-const HUB_CAM_FOV_DEG = 46;
-const HUB_CAM_NEAR = 0.12;
-const HUB_CAM_FAR = 420;
 const CLIP_CROSSFADE_SEC = 0.18;
 const MOVE_ANIM_SPEED_THRESHOLD = 0.25;
 const POINTER_ORBIT_SENSITIVITY = 0.0055;
 const WHEEL_ZOOM_SENSITIVITY = 0.0025;
-const EXIT_RISE_START_RATIO = 0.45;
 const AVATAR_HIDE_CLEARANCE = 0.78;
-const [WT_X, WT_Y, WT_Z] = WAR_TABLE_CENTER;
-const DIVE_END_POS: readonly [number, number, number] = [WT_X, WT_Y + 0.34, WT_Z + 0.28];
-const DIVE_END_TARGET: readonly [number, number, number] = [WT_X, WT_Y - 0.02, WT_Z];
+// Matches war-table-interaction.ts 5px click-vs-drag threshold (5^2 = 25).
+const WAR_TABLE_DRAG_THRESHOLD_SQ = 25;
 
-interface CamSnapshot {
-  readonly pos: [number, number, number];
-  readonly target: [number, number, number];
-}
-
-interface HubCamRigState {
-  readonly pos: THREE.Vector3;
-  readonly target: THREE.Vector3;
-  readonly scratchPos: THREE.Vector3;
-  readonly scratchTarget: THREE.Vector3;
-  initialized: boolean;
-  startPose: CamSnapshot;
-  lastTransitionKind: string;
-}
-
-const clamp01 = (v: number): number => (v < 0 ? 0 : v > 1 ? 1 : v);
 const clampStep = (v: number, limit: number): number =>
   v < -limit ? -limit : v > limit ? limit : v;
-const easeOutCubic = (t: number): number => 1 - (1 - clamp01(t)) ** 3;
-const easeInOutCubic = (t: number): number => {
-  const u = clamp01(t);
-  return u < 0.5 ? 4 * u * u * u : 1 - (-2 * u + 2) ** 3 / 2;
-};
 
-function lerp3(
-  a: readonly [number, number, number],
-  b: readonly [number, number, number],
-  t: number,
-  out: THREE.Vector3,
-): void {
-  out.set(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t);
-}
-
-function syncHubCameraProjection(
-  persp: THREE.PerspectiveCamera,
-  aspect: number,
-  fovDeg: number = HUB_CAM_FOV_DEG,
-): void {
-  let dirty = false;
-  if (Math.abs(persp.fov - fovDeg) > 1e-4) {
-    persp.fov = fovDeg;
-    dirty = true;
-  }
-  if (Math.abs(persp.aspect - aspect) > 1e-4) {
-    persp.aspect = aspect;
-    dirty = true;
-  }
-  if (Math.abs(persp.near - HUB_CAM_NEAR) > 1e-4 || Math.abs(persp.far - HUB_CAM_FAR) > 1e-3) {
-    persp.near = HUB_CAM_NEAR;
-    persp.far = HUB_CAM_FAR;
-    dirty = true;
-  }
-  if (dirty) {
-    persp.updateProjectionMatrix();
-  }
+function normalizeWheelDeltaY(ev: WheelEvent): number {
+  if (ev.deltaMode === 1) return ev.deltaY * 16;
+  if (ev.deltaMode === 2) return ev.deltaY * 400;
+  return ev.deltaY;
 }
 
 function updateAvatarTransform(group: THREE.Group, ctrl: CharacterControllerState): void {
@@ -165,105 +115,6 @@ function readMoveInput(held: ReadonlySet<string>): { right: number; forward: num
   return { right, forward };
 }
 
-function updateHubCameraVectors(
-  stage: HubStageState,
-  ctrl: CharacterControllerState,
-  dt: number,
-  perfNowMs: number,
-  timeSec: number,
-  camRig: HubCamRigState,
-): boolean {
-  const { screen, transition, activeStation } = stage;
-  const { pos: camPos, target: camTarget, startPose, scratchPos, scratchTarget } = camRig;
-  if (transition.kind === 'deploy-dive') {
-    const rawP = stageDiveState.progress;
-    if (rawP >= DIVE_MIDPOINT_RATIO) {
-      return false;
-    }
-    const u1 = clamp01(rawP / DIVE_MIDPOINT_RATIO);
-    const alignU = u1 * u1 * (3 - 2 * u1);
-    const zoomU = u1 * u1 * (1.5 - 0.5 * u1);
-
-    const ox = startPose.pos[0] - startPose.target[0];
-    const oy = startPose.pos[1] - startPose.target[1];
-    const oz = startPose.pos[2] - startPose.target[2];
-    const startDist = Math.max(0.25, Math.hypot(ox, oy, oz));
-    const startAz = Math.atan2(ox, oz);
-    const startPitch = Math.atan2(oy, Math.max(1e-4, Math.hypot(ox, oz)));
-
-    const handoff =
-      stageDiveTarget !== null
-        ? computeHubDiveHandoffPose(stageDiveTarget, WAR_TABLE_CENTER)
-        : null;
-    const endTarget = handoff?.target ?? DIVE_END_TARGET;
-    const endDist = Math.max(0.18, handoff?.dist ?? 0.82);
-    const endPitchRad = ((handoff?.pitchDeg ?? 60) * Math.PI) / 180;
-
-    const az = startAz + shortestAngleDelta(startAz, 0) * alignU;
-    const pitch = startPitch + (endPitchRad - startPitch) * alignU;
-    const dist = startDist * (endDist / startDist) ** zoomU;
-
-    lerp3(startPose.target, endTarget, alignU, camTarget);
-    const cosPitch = Math.cos(pitch);
-    camPos.set(
-      camTarget.x + Math.sin(az) * cosPitch * dist,
-      camTarget.y + Math.sin(pitch) * dist,
-      camTarget.z + Math.cos(az) * cosPitch * dist,
-    );
-    return true;
-  }
-  if (transition.kind === 'exit-rise') {
-    const rawP = clamp01((perfNowMs - transition.startedAtMs) / Math.max(1, transition.durationMs));
-    if (rawP < EXIT_RISE_START_RATIO) return false;
-    const riseU = easeInOutCubic(
-      clamp01((rawP - EXIT_RISE_START_RATIO) / (1 - EXIT_RISE_START_RATIO)),
-    );
-    const glideT = 0.55 + 0.45 * riseU;
-    const hubPose = computeThirdPersonCameraPose(ctrl);
-    lerp3(DIVE_END_POS, hubPose.position, glideT, camPos);
-    lerp3(DIVE_END_TARGET, hubPose.target, glideT, camTarget);
-    return true;
-  }
-  if (screen === 'title') {
-    camPos.set(
-      -1.55 + Math.sin(timeSec * 0.2) * 0.42,
-      2.32 + Math.sin(timeSec * 0.28) * 0.07,
-      6.15 + Math.cos(timeSec * 0.17) * 0.22,
-    );
-    camTarget.set(0.35, 1.15, -2.6);
-    camRig.initialized = true;
-    return true;
-  }
-  if (transition.kind === 'title-to-hub') {
-    const rawP = clamp01((perfNowMs - transition.startedAtMs) / Math.max(1, transition.durationMs));
-    const u = easeOutCubic(rawP);
-    const hubPose = computeThirdPersonCameraPose(ctrl);
-    lerp3(startPose.pos, hubPose.position, u, camPos);
-    lerp3(startPose.target, hubPose.target, u, camTarget);
-    if (rawP >= 1) {
-      stage.finishTitleToHub();
-    }
-    return true;
-  }
-  const wt = useWarTableStore.getState();
-  const desired =
-    activeStation === 'war-table'
-      ? computeWarTableCameraPose(wt.mode, wt.orbitAzimuth, wt.orbitPitch, wt.orbitRadius)
-      : activeStation !== null
-        ? {
-            position: HUB_STATIONS[activeStation].focusCameraPos,
-            target: HUB_STATIONS[activeStation].focusCameraTarget,
-          }
-        : computeThirdPersonCameraPose(ctrl);
-  const alpha = camRig.initialized ? 1 - Math.exp(-dt / (activeStation !== null ? 0.14 : 0.06)) : 1;
-  camRig.initialized = true;
-  scratchPos.set(desired.position[0], desired.position[1], desired.position[2]);
-  scratchTarget.set(desired.target[0], desired.target[1], desired.target[2]);
-  camPos.lerp(scratchPos, alpha);
-  camTarget.lerp(scratchTarget, alpha);
-  return true;
-}
-
 export function HubAvatarRig() {
   const gl = useThree((s) => s.gl);
   const set = useThree((s) => s.set);
@@ -294,8 +145,9 @@ export function HubAvatarRig() {
   const ctrlRef = useRef<CharacterControllerState>(createInitialCharacterState());
   const keysHeldRef = useRef<Set<string>>(new Set());
   const dragPointerIdRef = useRef<number | null>(null);
+  const dragStartPosRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const dragLastPosRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
-  const dragDistSqRef = useRef(0);
+  const dragCommittedRef = useRef(false);
   const activeClipRef = useRef<'idle' | 'walk'>('idle');
   const walkPhaseRef = useRef(0);
   const portalProjScratchRef = useRef(new THREE.Vector3());
@@ -310,6 +162,7 @@ export function HubAvatarRig() {
   });
 
   const softwareRenderer = useMemo(() => !isCaptureMode() && isSoftwareRenderer(gl), [gl]);
+  const preloadIdle = usePreloadStore((s) => s.phase === 'idle');
 
   useEffect(() => {
     const store = useHubStageStore.getState();
@@ -328,11 +181,18 @@ export function HubAvatarRig() {
       return;
     }
 
+    // Complete the boot preload slot as soon as the procedural commander rig
+    // is mounted, and stream the 15.7 MB VRM + MToon shaders asynchronously
+    // after Cold Boot finishes so boot never stalls on VRM download/decode.
+    preload.completeTask('vrm_avatar', false, sid);
+    if (!preloadIdle) {
+      return;
+    }
+
     const abort = new AbortController();
     const isAborted = (): boolean => abort.signal.aborted;
     let mountedBundle: LoadedVrmBundle | null = null;
     store.setAvatarStatus('loading');
-    preload.setTaskProgress('vrm_avatar', 0.2, sid);
 
     const run = async (): Promise<void> => {
       try {
@@ -344,7 +204,6 @@ export function HubAvatarRig() {
             source = custom.bytes;
           }
         }
-        usePreloadStore.getState().setTaskProgress('vrm_avatar', 0.65, sid);
         const loaded = await loadVrmBundle(source, abort.signal);
         if (isAborted()) {
           disposeVrmAssets(loaded.vrm, loaded.mixer);
@@ -357,7 +216,6 @@ export function HubAvatarRig() {
         avatarModelSlot.add(loaded.vrm.scene);
         updateAvatarTransform(avatarRoot, ctrlRef.current);
         useHubStageStore.getState().setAvatarStatus('loaded');
-        usePreloadStore.getState().completeTask('vrm_avatar', false, sid);
       } catch (err) {
         if (isAborted() || (err instanceof DOMException && err.name === 'AbortError')) {
           return;
@@ -369,12 +227,16 @@ export function HubAvatarRig() {
         vrmBundleRef.current = null;
         attachFallback();
         useHubStageStore.getState().setAvatarStatus('fallback');
-        usePreloadStore.getState().completeTask('vrm_avatar', true, sid);
       }
     };
 
-    void run();
+    const timer = window.setTimeout(() => {
+      if (!isAborted()) {
+        void run();
+      }
+    }, 0);
     return () => {
+      window.clearTimeout(timer);
       abort.abort();
       vrmBundleRef.current = null;
       avatarModelSlot.clear();
@@ -383,7 +245,15 @@ export function HubAvatarRig() {
         mountedBundle = null;
       }
     };
-  }, [avatarModelSlot, avatarPref, avatarRoot, avatarVersion, proceduralRig, softwareRenderer]);
+  }, [
+    avatarModelSlot,
+    avatarPref,
+    avatarRoot,
+    avatarVersion,
+    preloadIdle,
+    proceduralRig,
+    softwareRenderer,
+  ]);
 
   useEffect(() => {
     const dom = gl.domElement;
@@ -404,10 +274,12 @@ export function HubAvatarRig() {
     const releaseDragCapture = (): void => {
       const activeId = dragPointerIdRef.current;
       dragPointerIdRef.current = null;
-      dragDistSqRef.current = 0;
+      dragCommittedRef.current = false;
       if (activeId !== null) {
         try {
-          if (dom.hasPointerCapture(activeId)) dom.releasePointerCapture(activeId);
+          if (typeof dom.hasPointerCapture === 'function' && dom.hasPointerCapture(activeId)) {
+            dom.releasePointerCapture(activeId);
+          }
         } catch {
           // Ignore synthetic or already-released captures.
         }
@@ -436,8 +308,18 @@ export function HubAvatarRig() {
       if (isOrbitAllowed() && (ev.button === 0 || ev.button === 2)) {
         if (ev.button === 2) ev.preventDefault();
         dragPointerIdRef.current = ev.pointerId;
+        dragStartPosRef.current = { x: ev.clientX, y: ev.clientY };
         dragLastPosRef.current = { x: ev.clientX, y: ev.clientY };
-        dragDistSqRef.current = 0;
+        dragCommittedRef.current = false;
+        // Capture pointer so releasing outside the N.E.K.O iframe always delivers
+        // pointerup/lostpointercapture instead of permanently locking orbit drag.
+        try {
+          if (typeof dom.setPointerCapture === 'function') {
+            dom.setPointerCapture(ev.pointerId);
+          }
+        } catch {
+          // Ignore synthetic pointer events without an active browser pointer ID.
+        }
       }
     };
     const onPointerMove = (ev: PointerEvent): void => {
@@ -449,9 +331,13 @@ export function HubAvatarRig() {
       const dx = ev.clientX - dragLastPosRef.current.x;
       const dy = ev.clientY - dragLastPosRef.current.y;
       dragLastPosRef.current = { x: ev.clientX, y: ev.clientY };
-      dragDistSqRef.current += dx * dx + dy * dy;
+      const netDx = ev.clientX - dragStartPosRef.current.x;
+      const netDy = ev.clientY - dragStartPosRef.current.y;
+      if (netDx * netDx + netDy * netDy >= WAR_TABLE_DRAG_THRESHOLD_SQ) {
+        dragCommittedRef.current = true;
+      }
       if (useHubStageStore.getState().activeStation === 'war-table') {
-        if (dragDistSqRef.current < 16) return;
+        if (!dragCommittedRef.current) return;
         applyWarTableOrbitDrag(dx, dy);
         return;
       }
@@ -467,18 +353,26 @@ export function HubAvatarRig() {
     const onLostPointerCapture = (ev: PointerEvent): void => {
       if (dragPointerIdRef.current === ev.pointerId) {
         dragPointerIdRef.current = null;
-        dragDistSqRef.current = 0;
+        dragCommittedRef.current = false;
       }
     };
     const onWheel = (ev: WheelEvent): void => {
       if (!isOrbitAllowed()) return;
+      const deltaY = normalizeWheelDeltaY(ev);
       if (useHubStageStore.getState().activeStation === 'war-table') {
-        applyWarTableOrbitWheel(ev.deltaY);
+        applyWarTableOrbitWheel(deltaY);
         return;
       }
-      ctrlRef.current = zoomThirdPersonCamera(ctrlRef.current, ev.deltaY * WHEEL_ZOOM_SENSITIVITY);
+      ctrlRef.current = zoomThirdPersonCamera(ctrlRef.current, deltaY * WHEEL_ZOOM_SENSITIVITY);
+    };
+    const onStageOrOverlayChange = (): void => {
+      if (!isOrbitAllowed()) {
+        releaseDragCapture();
+      }
     };
 
+    const unsubStage = useHubStageStore.subscribe(onStageOrOverlayChange);
+    const unsubOverlay = useOverlayStore.subscribe(onStageOrOverlayChange);
     const ac = new AbortController();
     const { signal } = ac;
     window.addEventListener('keydown', onKeyDown, { signal });
@@ -520,6 +414,9 @@ export function HubAvatarRig() {
     window.addEventListener('pointercancel', onPointerUp, { signal });
     dom.addEventListener('wheel', onWheel, { passive: true, signal });
     return () => {
+      releaseDragCapture();
+      unsubStage();
+      unsubOverlay();
       ac.abort();
     };
   }, [gl]);
@@ -593,10 +490,7 @@ export function HubAvatarRig() {
     }
 
     if (screen === 'hub' && transition.kind === 'idle' && activeStation === 'war-table') {
-      advanceWarTableOrbitStore(
-        dt,
-        dragPointerIdRef.current !== null && dragDistSqRef.current >= 16,
-      );
+      advanceWarTableOrbitStore(dt, dragPointerIdRef.current !== null && dragCommittedRef.current);
     }
 
     if (!updateHubCameraVectors(stage, ctrlRef.current, dt, perfNowMs, timeSec, camRig)) {

@@ -2,8 +2,13 @@
 // disjoint drops, rolling average) against a fake GL whose query clock
 // is a controllable counter. Durations are nanoseconds like the real
 // QUERY_RESULT.
-import { describe, expect, it } from 'vitest';
-import { GpuProfiler, type TimerQueryContext, type TimerQueryExt } from './gpu-profiler';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  GpuProfiler,
+  type AsyncTimestampSource,
+  type TimerQueryContext,
+  type TimerQueryExt,
+} from './gpu-profiler';
 
 const EXT: TimerQueryExt = { TIME_ELAPSED_EXT: 0x88bf, GPU_DISJOINT_EXT: 0x8fbb };
 const QUERY_RESULT_AVAILABLE = 0x8867;
@@ -382,5 +387,117 @@ describe('GpuProfiler', () => {
     p.dispose();
     expect(gl.deletedIds.length).toBe(gl.createdCount);
     expect(new Set(gl.deletedIds).size).toBe(gl.createdCount);
+  });
+});
+
+describe('GpuProfiler async WebGPU timestamp paths', () => {
+  it('recovers from synchronous throws in resolveRenderDurationMs without wedging asyncInFlight', async () => {
+    let calls = 0;
+    const source: AsyncTimestampSource = {
+      isSupported: () => true,
+      resolveRenderDurationMs: () => {
+        calls += 1;
+        if (calls === 1) {
+          throw new Error('transient backend state');
+        }
+        return Promise.resolve(3.25);
+      },
+    };
+    const p = new GpuProfiler(new FakeGl(), null, source);
+    expect(p.available).toBe(true);
+    expect(p.supportsPerObject).toBe(false);
+
+    // Frame 0 throws synchronously — must NOT wedge asyncInFlight.
+    p.beginFrame();
+    p.endFrame();
+
+    // Frame 1 succeeds and records renderMs.
+    p.beginFrame();
+    p.endFrame();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const snap = p.snapshot();
+    expect(snap.labels.find((l) => l.label === 'frame')?.ms).toBeCloseTo(3.25, 4);
+    p.dispose();
+  });
+
+  it('preserves renderMs via Promise.allSettled when resolveComputeDurationMs rejects', async () => {
+    const source: AsyncTimestampSource = {
+      isSupported: () => true,
+      hasComputeWork: () => true,
+      resolveRenderDurationMs: () => Promise.resolve(4.5),
+      resolveComputeDurationMs: () => Promise.reject(new Error('compute pool empty')),
+    };
+    const p = new GpuProfiler(new FakeGl(), null, source);
+    p.beginFrame();
+    p.endFrame();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const snap = p.snapshot();
+    expect(snap.labels.find((l) => l.label === 'frame')?.ms).toBeCloseTo(4.5, 4);
+    expect(snap.labels.find((l) => l.label === 'compute')).toBeUndefined();
+    expect(snap.totalMs).toBeCloseTo(4.5, 4);
+    p.dispose();
+  });
+
+  it('records both render and compute durations and drops stale in-flight reads after resetHistory/dispose', async () => {
+    let resolveRender!: (v: number | undefined) => void;
+    let resolveCompute!: (v: number | undefined) => void;
+    const resolveRenderDurationMs = vi.fn(
+      () =>
+        new Promise<number | undefined>((r) => {
+          resolveRender = r;
+        }),
+    );
+    const resolveComputeDurationMs = vi.fn(
+      () =>
+        new Promise<number | undefined>((r) => {
+          resolveCompute = r;
+        }),
+    );
+    const source: AsyncTimestampSource = {
+      isSupported: () => true,
+      hasComputeWork: () => true,
+      resolveRenderDurationMs,
+      resolveComputeDurationMs,
+    };
+    const p = new GpuProfiler(new FakeGl(), null, source);
+
+    // Frame 0 in flight, then invalidated by resetHistory before resolution.
+    p.beginFrame();
+    p.endFrame();
+    p.resetHistory();
+    resolveRender(99.0);
+    resolveCompute(50.0);
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(p.snapshot().labels).toEqual([]);
+
+    // Frame 1 resolves cleanly with both render and compute timings.
+    p.beginFrame();
+    p.endFrame();
+    resolveRender(2.0);
+    resolveCompute(0.75);
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const snap = p.snapshot();
+    expect(snap.labels.find((l) => l.label === 'frame')?.ms).toBeCloseTo(2.0, 4);
+    expect(snap.labels.find((l) => l.label === 'compute')?.ms).toBeCloseTo(0.75, 4);
+    expect(snap.totalMs).toBeCloseTo(2.75, 4);
+
+    // Frame 2 interrupted by dispose() must not commit.
+    p.beginFrame();
+    p.endFrame();
+    p.dispose();
+    resolveRender(12.0);
+    resolveCompute(3.0);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(p.snapshot().labels).toEqual([]);
   });
 });

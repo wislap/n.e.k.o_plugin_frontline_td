@@ -105,6 +105,10 @@ export function markStageBattleCompiled(matchKey: number): void {
   }
 }
 
+export function invalidateStageBattleCompiled(): void {
+  stageDiveState.compiledMatchKey = -1;
+}
+
 export interface DeployDiveStepResult {
   readonly progress: number;
   readonly reachedMidpoint: boolean;
@@ -165,11 +169,20 @@ export function stepDeployDiveProgress(
   }
 
   const clampedDt = Math.min(MAX_DIVE_STEP_SEC, Math.max(0, dtSec));
-  const step = clampedDt / Math.max(0.001, durationMs / 1000);
+  const durationSec = Math.max(0.001, durationMs / 1000);
+  const step = clampedDt / durationSec;
   let next = currentProgress + step;
 
+  // Catch up cleanly against wall-clock time if a GPU shader compile stalled
+  // a frame after crossing midpoint, instead of stretching the remainder across
+  // clamped 50ms increments.
+  if (currentProgress >= DIVE_MIDPOINT_RATIO && dtSec > MAX_DIVE_STEP_SEC) {
+    const wallProgress = clamp01(elapsedWallMs / Math.max(1, durationMs));
+    next = Math.max(next, wallProgress);
+  }
+
   // Hold softly just before midpoint so the War Table diorama bridges
-  // any remaining background KHR_parallel_shader_compile work cleanly.
+  // any remaining background async shader pre-compilation work cleanly.
   if (
     currentProgress < DIVE_MIDPOINT_RATIO &&
     !battleCompiled &&

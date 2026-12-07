@@ -56,7 +56,10 @@ export interface RenderWatchdogSnapshot {
 
 export interface RenderWatchdog {
   onFrameStart(nowMs: number): void;
-  onFrameEnd(nowMs: number, ctx?: RenderWatchdogContext): RenderWatchdogEvent | null;
+  onFrameEnd(
+    nowMs: number,
+    ctx?: RenderWatchdogContext | (() => RenderWatchdogContext),
+  ): RenderWatchdogEvent | null;
   onWindowError(error: RenderWatchdogError): void;
   checkStall(nowMs: number, ctx: RenderWatchdogContext): RenderWatchdogEvent | null;
   snapshot(): RenderWatchdogSnapshot;
@@ -130,7 +133,8 @@ export function createRenderWatchdog(options?: {
         return null;
       }
       stalled = false;
-      const evt = buildEvent('recovered', nowMs, Math.max(0, nowMs - baseline), ctx, 0);
+      const resolvedCtx = typeof ctx === 'function' ? ctx() : ctx;
+      const evt = buildEvent('recovered', nowMs, Math.max(0, nowMs - baseline), resolvedCtx, 0);
       lastEvent = evt;
       return evt;
     },

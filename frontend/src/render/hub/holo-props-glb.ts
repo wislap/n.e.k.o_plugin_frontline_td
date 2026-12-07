@@ -60,6 +60,27 @@ function getRequiredGeo(
   return geo;
 }
 
+/**
+ * Ensures Holo_AssaultCraft points nose-forward along +Z in Three.js space.
+ *
+ * The bundled holo-props.glb was originally exported with the craft facing +Y
+ * in Blender (`export_yup=True` maps +Y -> -Z, placing the needle prow at
+ * z = -1.02 and tail nacelles at z = +0.60). Inspecting the asymmetric Z bounds
+ * makes this normalization idempotent: once holo-props.glb is re-exported from
+ * the fixed build_holo_props.py (nose at +1.02, tail at -0.60), this becomes a
+ * no-op so the craft never double-flips.
+ */
+export function normalizeAssaultCraftOrientation(geo: THREE.BufferGeometry): THREE.BufferGeometry {
+  geo.computeBoundingBox();
+  const box = geo.boundingBox;
+  if (box !== null && Math.abs(box.min.z) > Math.abs(box.max.z)) {
+    geo.rotateY(Math.PI);
+    geo.computeBoundingBox();
+    geo.computeBoundingSphere();
+  }
+  return geo;
+}
+
 export async function loadHoloPropsGlb(): Promise<HoloPropsLibrary> {
   const bytes = await fetchCachedAssetBytes(holoPropsGlbUrl);
   const loader = new GLTFLoader();
@@ -93,7 +114,9 @@ export async function loadHoloPropsGlb(): Promise<HoloPropsLibrary> {
       oreCluster: getRequiredGeo(extracted, 'Holo_Ore_Cluster'),
       forestGrove: getRequiredGeo(extracted, 'Holo_Forest_Grove'),
       dropPod: getRequiredGeo(extracted, 'Holo_DropPod'),
-      assaultCraft: getRequiredGeo(extracted, 'Holo_AssaultCraft'),
+      assaultCraft: normalizeAssaultCraftOrientation(
+        getRequiredGeo(extracted, 'Holo_AssaultCraft'),
+      ),
       dispose: () => {
         for (const g of allGeos) {
           g.dispose();

@@ -26,8 +26,8 @@ export interface HubTacticalMarker {
 export interface HubTerrainData {
   readonly width: number;
   readonly height: number;
-  readonly positions: Float32Array;
-  readonly indices: Uint32Array;
+  readonly positions?: Float32Array | undefined;
+  readonly indices?: Uint32Array | undefined;
   readonly heights?: Uint8Array | undefined;
   readonly ramps?: Uint8Array | undefined;
   readonly surfaces?: Uint8Array | undefined;
@@ -263,13 +263,16 @@ export function buildHoloDioramaGeometries(
   const surfGrid = new Uint8Array((gxCount + 1) * (gyCount + 1));
 
   for (let iy = 0; iy <= gyCount; iy += 1) {
-    const fCellY = (iy / gyCount) * (height - 1);
-    const cy = Math.min(height - 1, Math.round(fCellY));
-    const localFy = Math.max(0, Math.min(1, fCellY - Math.floor(fCellY)));
+    // Map normalized grid coordinates consistently into [0, height] / [0, width]
+    // with Math.floor so 2x-subdivided ramp cells interpolate monotonically across
+    // [0, 1] and align 1:1 with surfaceTex and waterGeo.
+    const fCellY = (iy / gyCount) * height;
+    const cy = Math.min(height - 1, Math.floor(fCellY));
+    const localFy = Math.max(0, Math.min(1, fCellY - cy));
     for (let ix = 0; ix <= gxCount; ix += 1) {
-      const fCellX = (ix / gxCount) * (width - 1);
-      const cx = Math.min(width - 1, Math.round(fCellX));
-      const localFx = Math.max(0, Math.min(1, fCellX - Math.floor(fCellX)));
+      const fCellX = (ix / gxCount) * width;
+      const cx = Math.min(width - 1, Math.floor(fCellX));
+      const localFx = Math.max(0, Math.min(1, fCellX - cx));
       const vi = iy * (gxCount + 1) + ix;
       elevGrid[vi] = computeCellElevation(
         heights,

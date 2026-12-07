@@ -52,12 +52,19 @@ const UV_MAX = vec2(0.999, 0.999);
 
 interface RttNodeLike extends TextureNode {
   readonly isRTTNode: true;
+  readonly renderTarget: RenderTarget;
   autoUpdate: boolean;
   textureNeedsUpdate: boolean;
 }
 
 function isRttNode(node: TextureNode): node is RttNodeLike {
   return 'isRTTNode' in node && (node as { readonly isRTTNode?: unknown }).isRTTNode === true;
+}
+
+function shrinkRenderTargetToIdle(rt: RenderTarget): void {
+  if (rt.width > 1 || rt.height > 1) {
+    rt.setSize(1, 1);
+  }
 }
 
 const hexEdgeFactor = Fn(([p]: [Node<'vec2'>]) => {
@@ -71,6 +78,7 @@ const hexEdgeFactor = Fn(([p]: [Node<'vec2'>]) => {
 export class DeployPortalNode extends Node {
   readonly inputNode: Node;
   private readonly inputTexNode: TextureNode;
+  private readonly ownsInputTexNode: boolean;
   private readonly hubSnapshotRT: RenderTarget;
   private readonly hubTexNode: TextureNode;
   private readonly uActive: UniformNode<'float', number>;
@@ -86,6 +94,7 @@ export class DeployPortalNode extends Node {
     super('vec4');
     this.inputNode = inputNode;
     this.inputTexNode = convertToTexture(inputNode);
+    this.ownsInputTexNode = this.inputTexNode !== inputNode && isRttNode(this.inputTexNode);
     this.updateBeforeType = NodeUpdateType.FRAME;
 
     this.hubSnapshotRT = new RenderTarget(1, 1, {
@@ -117,14 +126,16 @@ export class DeployPortalNode extends Node {
 
   /**
    * Gates optional intermediate RTT capture so idle frames bypass the extra
-   * blit completely while midpoint/active frames produce a clean texture input.
+   * blit completely and release full-res intermediate VRAM while midpoint/active
+   * frames produce a clean texture input.
    */
   syncBeforeRender(): void {
-    if (isRttNode(this.inputTexNode)) {
+    if (this.ownsInputTexNode && isRttNode(this.inputTexNode)) {
       const needsTexture = stagePortalState.captureRequested || stagePortalState.active;
       this.inputTexNode.autoUpdate = needsTexture;
-      if (needsTexture) {
-        this.inputTexNode.textureNeedsUpdate = true;
+      this.inputTexNode.textureNeedsUpdate = needsTexture;
+      if (!needsTexture) {
+        shrinkRenderTargetToIdle(this.inputTexNode.renderTarget);
       }
     }
   }
@@ -180,6 +191,7 @@ export class DeployPortalNode extends Node {
     }
 
     this.uActive.value = 0;
+    shrinkRenderTargetToIdle(this.hubSnapshotRT);
     return undefined;
   }
 
@@ -256,6 +268,9 @@ export class DeployPortalNode extends Node {
   }
 
   override dispose(): void {
+    if (this.ownsInputTexNode) {
+      this.inputTexNode.dispose();
+    }
     this.hubSnapshotRT.dispose();
     super.dispose();
   }

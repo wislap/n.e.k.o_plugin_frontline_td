@@ -16,6 +16,7 @@ import {
   type PredictedCorridorRoute,
 } from '../../pathing/rules/index';
 import {
+  CLEARANCE_HEAVY,
   CLEARANCE_STANDARD,
   clearanceAnchorCell,
   type ClearanceTier,
@@ -525,6 +526,43 @@ export function findFurthestPassableAlongRay(
     }
   }
   return lastGood;
+}
+
+export function selectRepresentativePreviewClass(
+  grid: KnownGrid,
+  infos: readonly UnitDenseInfo[],
+): { cls: number; tier: ClearanceTier } {
+  const classes = grid.movementClasses;
+  const ignoresBlockers = (c: number): boolean => classes?.[c]?.ignoresBlockers === true;
+  if (infos.length === 0) {
+    let fallbackCls = 0;
+    if (classes !== undefined) {
+      const groundIdx = classes.findIndex((c) => !c.ignoresBlockers);
+      if (groundIdx >= 0) {
+        fallbackCls = groundIdx;
+      }
+    }
+    return { cls: fallbackCls, tier: CLEARANCE_STANDARD };
+  }
+  // Prefer the most constrained (non-flying) movement class present so mixed
+  // air+ground previews respect terrain obstacles instead of flying over walls.
+  let cls = infos[0]?.cls ?? 0;
+  if (ignoresBlockers(cls)) {
+    for (const info of infos) {
+      if (!ignoresBlockers(info.cls)) {
+        cls = info.cls;
+        break;
+      }
+    }
+  }
+  let tier: ClearanceTier = CLEARANCE_STANDARD;
+  for (const info of infos) {
+    if (info.cls === cls && info.tier === CLEARANCE_HEAVY) {
+      tier = CLEARANCE_HEAVY;
+      break;
+    }
+  }
+  return { cls, tier };
 }
 
 export function selectionKey(selected: ReadonlySet<number>): string {

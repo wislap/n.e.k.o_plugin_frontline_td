@@ -42,16 +42,21 @@ import {
   type StructureGpuAssets,
 } from './structure-gpu';
 import { disposeSilhouetteGeometries } from './structure-geometries';
+import { CombatDied, type DiedPayload } from '../../combat/protocol';
 import { renderNowMs } from '../../../client/capture-mode';
 import { useInteractionStore } from '../../../client/interaction-store';
 import { readChannel } from '../../../core/index';
-import { DemolishBurstTracker, updateDemolishOverlays } from './demolish-visuals';
+import {
+  DemolishBurstTracker,
+  makeDemolishOverlayCache,
+  updateDemolishOverlays,
+  type DemolishOverlayCache,
+} from './demolish-visuals';
 
 const ATTACH_MATERIAL = 'material';
 const YAW_EPSILON = 1e-4;
 const DEMOLISH_BAR_BG_COLOR = VISUAL.materials.structureTrim;
 const DEMOLISH_BAR_FILL_COLOR = VISUAL.markers.danger;
-const DEMOLISH_BURST_COLOR = VISUAL.markers.warn;
 
 function setInfo2dUniforms(uniforms: readonly { value: number }[], value: number): void {
   for (const u of uniforms) {
@@ -61,7 +66,7 @@ function setInfo2dUniforms(uniforms: readonly { value: number }[], value: number
 
 export function StructuresLayer({ ctx }: SceneLayerProps) {
   const { client, db, heights, isHostile } = ctx;
-  const { width: mapWidth, height: mapHeight } = ctx.map.grid;
+  const { width: mapWidth, height: mapHeight, ramps } = ctx.map.grid;
   const [capacity, setCapacity] = useState(64);
   const theme = VISUAL;
   const silRefs = useRef<Partial<Record<StructureSilhouette, THREE.InstancedMesh | null>>>({});
@@ -76,6 +81,9 @@ export function StructuresLayer({ ctx }: SceneLayerProps) {
   const demolishBarFillRef = useRef<THREE.InstancedMesh>(null);
   const demolishBurstRef = useRef<THREE.InstancedMesh>(null);
   const burstTrackerRef = useRef<DemolishBurstTracker | null>(null);
+  const demolishCacheRef = useRef<DemolishOverlayCache | null>(null);
+  const diedCursorRef = useRef<number | null>(null);
+  const diedHandlesRef = useRef(new Set<number>());
   // Per-silhouette aDim instanced attributes (body/trim dim factor for the
   // themed material; legacy ignores them).
   const dimAttrsRef = useRef<Partial<Record<StructureSilhouette, THREE.InstancedBufferAttribute>>>(
@@ -98,6 +106,13 @@ export function StructuresLayer({ ctx }: SceneLayerProps) {
   const colorRef = useRef<THREE.Color | null>(null);
   const structCacheRef = useRef<StructCache | null>(null);
   const crateCacheRef = useRef<CrateCache | null>(null);
+
+  useEffect(() => {
+    diedCursorRef.current = client.eventsSince(Number.MAX_SAFE_INTEGER).cursor;
+    diedHandlesRef.current.clear();
+    burstTrackerRef.current?.reset();
+    demolishCacheRef.current = null;
+  }, [client]);
 
   useEffect(() => {
     return () => {
@@ -255,6 +270,20 @@ export function StructuresLayer({ ctx }: SceneLayerProps) {
     }
 
     burstTrackerRef.current ??= new DemolishBurstTracker();
+    demolishCacheRef.current ??= makeDemolishOverlayCache();
+    const demolishCache = demolishCacheRef.current;
+    const diedHandles = diedHandlesRef.current;
+    if (channel !== demolishCache.channel) {
+      diedHandles.clear();
+      diedCursorRef.current ??= client.eventsSince(Number.MAX_SAFE_INTEGER).cursor;
+      const delivered = client.eventsSince(diedCursorRef.current);
+      diedCursorRef.current = delivered.cursor;
+      for (const ev of delivered.events) {
+        if (ev.type === CombatDied.type) {
+          diedHandles.add((ev.payload as DiedPayload).handle);
+        }
+      }
+    }
     const interaction = useInteractionStore.getState();
     const hoveredHandle =
       interaction.tool.kind === 'demolish' ? (interaction.demolishHover?.handle ?? null) : null;
@@ -266,15 +295,19 @@ export function StructuresLayer({ ctx }: SceneLayerProps) {
         burstMesh: demolishBurstRef.current,
       },
       burstTrackerRef.current,
+      demolishCache,
       channel,
       heights,
+      ramps,
       mapWidth,
       mapHeight,
       db,
       capacity,
-      glyphYawRot,
+      camera.quaternion,
       nowMs,
       hoveredHandle,
+      localFaction,
+      diedHandles,
       writerRef.current,
     );
   });
@@ -401,9 +434,10 @@ export function StructuresLayer({ ctx }: SceneLayerProps) {
       >
         <ringGeometry args={[0.7, 1, 24]} />
         <meshBasicMaterial
-          color={DEMOLISH_BURST_COLOR}
+          color={0xffffff}
           transparent
-          opacity={0.7}
+          opacity={0.82}
+          blending={THREE.AdditiveBlending}
           depthWrite={false}
           side={THREE.DoubleSide}
           toneMapped={false}

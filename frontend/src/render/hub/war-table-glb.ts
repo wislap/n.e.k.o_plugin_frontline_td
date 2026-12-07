@@ -16,7 +16,7 @@ const CONSOLE_SCREEN_MAT_NAME = 'WarTable_ConsoleScreenMat';
 
 function calibrateStandardMaterial(mat: THREE.MeshStandardMaterial): void {
   if (mat.name === CONSOLE_SCREEN_MAT_NAME) {
-    // Anti-reflective aerospace glass coating prevents grazing sun glare blowouts under NoToneMapping
+    // Anti-reflective aerospace glass coating prevents grazing sun glare blowouts under AgX + Bloom
     mat.emissiveIntensity = 0.92;
     mat.roughness = 0.74;
     mat.metalness = 0.04;
@@ -24,7 +24,7 @@ function calibrateStandardMaterial(mat: THREE.MeshStandardMaterial): void {
     mat.needsUpdate = true;
     return;
   }
-  // Calibrate single-pass AO + MikkTSpace Cycles-baked PBR for NoToneMapping + Bloom (threshold 0.9)
+  // Calibrate single-pass AO + MikkTSpace Cycles-baked PBR for AgX tone mapping + Bloom (threshold 0.9)
   mat.envMapIntensity = 1.06;
   mat.aoMapIntensity = 0.9;
   mat.emissiveIntensity = 0.96;
@@ -34,13 +34,43 @@ function calibrateStandardMaterial(mat: THREE.MeshStandardMaterial): void {
   mat.needsUpdate = true;
 }
 
-function disposeStandardMaterial(mat: THREE.MeshStandardMaterial): void {
-  mat.map?.dispose();
-  mat.normalMap?.dispose();
-  mat.roughnessMap?.dispose();
-  mat.metalnessMap?.dispose();
-  mat.aoMap?.dispose();
-  mat.emissiveMap?.dispose();
+function hasCloseMethod(value: unknown): value is { close(): void } {
+  return (
+    value !== null &&
+    value !== undefined &&
+    typeof value === 'object' &&
+    'close' in value &&
+    typeof value.close === 'function'
+  );
+}
+
+function disposeTextureWithBitmap(
+  tex: THREE.Texture | null | undefined,
+  disposedTextures: Set<THREE.Texture>,
+): void {
+  if (tex === null || tex === undefined || disposedTextures.has(tex)) {
+    return;
+  }
+  disposedTextures.add(tex);
+  // GLTFLoader decodes embedded textures into ImageBitmaps (~25 MiB for 2K PBR atlases);
+  // Three.js Texture.dispose() frees the GPU handle but does not call ImageBitmap.close().
+  const rawSource: unknown = tex.source.data ?? tex.image;
+  if (hasCloseMethod(rawSource)) {
+    rawSource.close();
+  }
+  tex.dispose();
+}
+
+function disposeStandardMaterial(
+  mat: THREE.MeshStandardMaterial,
+  disposedTextures: Set<THREE.Texture>,
+): void {
+  disposeTextureWithBitmap(mat.map, disposedTextures);
+  disposeTextureWithBitmap(mat.normalMap, disposedTextures);
+  disposeTextureWithBitmap(mat.roughnessMap, disposedTextures);
+  disposeTextureWithBitmap(mat.metalnessMap, disposedTextures);
+  disposeTextureWithBitmap(mat.aoMap, disposedTextures);
+  disposeTextureWithBitmap(mat.emissiveMap, disposedTextures);
   mat.dispose();
 }
 
@@ -89,8 +119,9 @@ export async function loadWarTableGlb(software: boolean): Promise<LoadedWarTable
       for (const g of geometries) {
         g.dispose();
       }
+      const disposedTextures = new Set<THREE.Texture>();
       for (const m of stdMaterials) {
-        disposeStandardMaterial(m);
+        disposeStandardMaterial(m, disposedTextures);
       }
       for (const m of otherMaterials) {
         m.dispose();

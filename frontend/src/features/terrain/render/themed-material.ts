@@ -117,17 +117,20 @@ function buildSampledCellRim(
   fw: Node<'vec2'>,
   mapSize: Node<'vec2'>,
 ): Node<'float'> {
+  // Explicit `.level(float(0))` emits `textureSampleLevel` (lossless since surface/deposit
+  // DataTextures disable mipmaps) so callers can early-out in non-uniform branches.
+  const lod0 = float(0);
   const nW = step(1, cellCoord.x).mul(
-    step(0.5, texNode.sample(cellCoord.add(vec2(-0.5, 0.5)).div(mapSize)).r),
+    step(0.5, texNode.sample(cellCoord.add(vec2(-0.5, 0.5)).div(mapSize)).level(lod0).r),
   );
   const nE = step(cellCoord.x.add(1.5), mapSize.x).mul(
-    step(0.5, texNode.sample(cellCoord.add(vec2(1.5, 0.5)).div(mapSize)).r),
+    step(0.5, texNode.sample(cellCoord.add(vec2(1.5, 0.5)).div(mapSize)).level(lod0).r),
   );
   const nN = step(1, cellCoord.y).mul(
-    step(0.5, texNode.sample(cellCoord.add(vec2(0.5, -0.5)).div(mapSize)).r),
+    step(0.5, texNode.sample(cellCoord.add(vec2(0.5, -0.5)).div(mapSize)).level(lod0).r),
   );
   const nS = step(cellCoord.y.add(1.5), mapSize.y).mul(
-    step(0.5, texNode.sample(cellCoord.add(vec2(0.5, 1.5)).div(mapSize)).r),
+    step(0.5, texNode.sample(cellCoord.add(vec2(0.5, 1.5)).div(mapSize)).level(lod0).r),
   );
   const rimX = max(
     float(1)
@@ -310,8 +313,9 @@ export function createThemedTerrainMaterial(
 
   // Pre-scene.fog post-lighting transforms (equivalent to #include <opaque_fragment>).
   const preFogOutput = (lit: Node<'vec4'>): Node<'vec4'> => {
-    // Hoisted outside all branches to preserve WGSL uniform control flow for fwidth().
-    const fw = max(fwidth(terP).mul(1.6), vec2(0.03));
+    // Materialize via `.toVar()` outside all branches so WGSL emits `fwidth()` in
+    // uniform control flow once instead of sinking it into conditional blocks.
+    const fw = max(fwidth(terP).mul(1.6), vec2(0.03)).toVar();
     const col = vec3(lit.rgb).toVar();
 
     If(uniforms.info2d.greaterThan(0.001), () => {
@@ -324,26 +328,30 @@ export function createThemedTerrainMaterial(
         );
         tacCol.assign(mix(tacCol, vec3(grey.mul(0.3).add(0.035)), rockW));
 
-        // Branchless ore-cell outline + hatch inside uniform info2d branch so
-        // neighbor texture samples remain in uniform control flow.
+        // Early-out on non-ore pixels using explicit `.level(float(0))` (`textureSampleLevel`)
+        // to skip 5 neighbor/fog texture reads per pixel legally in WGSL.
+        const lod0 = float(0);
         const tacCell = floor(terP);
         const tacIn = step(0, terP.x)
           .mul(step(terP.x, uMapSize.x))
           .mul(step(0, terP.y))
           .mul(step(terP.y, uMapSize.y));
-        const oreCell = step(0.5, surfaceTexNode.sample(tacCell.add(0.5).div(uMapSize)).r).mul(
-          tacIn,
-        );
-        const oreFogG = params.fog.uFtdFogMap.node.sample(
-          tacCell.add(0.5).div(params.fog.uFtdFogMapSize),
-        ).g;
-        const oreExplored = float(1).sub(smoothstep(0.6, 0.78, oreFogG));
-        const cf = fract(terP);
-        const tacRim = buildSampledCellRim(surfaceTexNode, tacCell, cf, fw, uMapSize);
-        const hatch = smoothstep(0.38, 0.5, abs(fract(terP.x.add(terP.y).mul(1.5)).sub(0.5)));
-        const tacOreFill = mix(vec3(0.145, 0.12, 0.072), vec3(0.195, 0.158, 0.085), hatch);
-        const tacOreCol = mix(tacOreFill, vec3(0.68, 0.48, 0.13), tacRim.mul(0.88));
-        tacCol.assign(mix(tacCol, tacOreCol, oreCell.mul(oreExplored)));
+        const oreCell = step(
+          0.5,
+          surfaceTexNode.sample(tacCell.add(0.5).div(uMapSize)).level(lod0).r,
+        ).mul(tacIn);
+        If(oreCell.greaterThan(0.5), () => {
+          const oreFogG = params.fog.uFtdFogMap.node
+            .sample(tacCell.add(0.5).div(params.fog.uFtdFogMapSize))
+            .level(lod0).g;
+          const oreExplored = float(1).sub(smoothstep(0.6, 0.78, oreFogG));
+          const cf = fract(terP);
+          const tacRim = buildSampledCellRim(surfaceTexNode, tacCell, cf, fw, uMapSize);
+          const hatch = smoothstep(0.38, 0.5, abs(fract(terP.x.add(terP.y).mul(1.5)).sub(0.5)));
+          const tacOreFill = mix(vec3(0.145, 0.12, 0.072), vec3(0.195, 0.158, 0.085), hatch);
+          const tacOreCol = mix(tacOreFill, vec3(0.68, 0.48, 0.13), tacRim.mul(0.88));
+          tacCol.assign(mix(tacCol, tacOreCol, oreExplored));
+        });
       }
       col.assign(mix(col, tacCol, uniforms.info2d));
     });
@@ -352,23 +360,28 @@ export function createThemedTerrainMaterial(
 
     if (hasDeposit) {
       If(uniforms.depositHighlight.greaterThan(0.001), () => {
+        const lod0 = float(0);
         const depCellCoord = floor(terP);
         const depIn = step(0, terP.x)
           .mul(step(terP.x, uMapSize.x))
           .mul(step(0, terP.y))
           .mul(step(terP.y, uMapSize.y));
-        const depCell = step(0.5, depositTexNode.sample(depCellCoord.add(0.5).div(uMapSize)).r).mul(
-          depIn,
-        );
-        const dcf = fract(terP);
-        const depRim = buildSampledCellRim(depositTexNode, depCellCoord, dcf, fw, uMapSize);
-        const fogG = params.fog.uFtdFogMap.node.sample(terP.div(params.fog.uFtdFogMapSize)).g;
-        const exploredMask = float(1).sub(smoothstep(0.6, 0.78, fogG));
-        const depAlpha = max(0.16, depRim.mul(0.9))
-          .mul(exploredMask)
-          .mul(depCell)
-          .mul(uniforms.depositHighlight);
-        col.assign(mix(col, uDepositHighlightColor, depAlpha));
+        const depCell = step(
+          0.5,
+          depositTexNode.sample(depCellCoord.add(0.5).div(uMapSize)).level(lod0).r,
+        ).mul(depIn);
+        If(depCell.greaterThan(0.5), () => {
+          const dcf = fract(terP);
+          const depRim = buildSampledCellRim(depositTexNode, depCellCoord, dcf, fw, uMapSize);
+          const fogG = params.fog.uFtdFogMap.node
+            .sample(terP.div(params.fog.uFtdFogMapSize))
+            .level(lod0).g;
+          const exploredMask = float(1).sub(smoothstep(0.6, 0.78, fogG));
+          const depAlpha = max(0.16, depRim.mul(0.9))
+            .mul(exploredMask)
+            .mul(uniforms.depositHighlight);
+          col.assign(mix(col, uDepositHighlightColor, depAlpha));
+        });
       });
     }
 
@@ -381,13 +394,14 @@ export function createThemedTerrainMaterial(
     colorNode,
     roughnessNode,
     preFogOutput,
+    cacheKeyTag: `terrain:s${hasSurface ? 1 : 0}:d${hasDeposit ? 1 : 0}:r${hasDirt ? 1 : 0}:h${hasHaze ? 1 : 0}`,
   });
 
   // Post-scene.fog, pre-ftdFogApply overlays (equivalent to #include <fog_fragment>).
   const postSceneFog = Fn((): Node<'vec4'> => {
-    // Hoist ftdGridLine outside uniform If() blocks to keep fwidth unconditionally uniform.
-    const cellLine = ftdGridLine(terP);
-    const secLine = ftdGridLine(terP.div(8));
+    // Materialize via `.toVar()` outside If() blocks to keep fwidth unconditionally uniform.
+    const cellLine = ftdGridLine(terP).toVar();
+    const secLine = ftdGridLine(terP.div(8)).toVar();
     const col = vec3(output.rgb).toVar();
 
     If(uniforms.gridOverlayOpacity.greaterThan(0), () => {

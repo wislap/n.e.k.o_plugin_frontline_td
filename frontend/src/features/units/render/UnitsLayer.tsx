@@ -118,7 +118,7 @@ function ensureUnitDimAttr(
       mesh.geometry.dispose();
     }
     attr = new THREE.InstancedBufferAttribute(new Float32Array(capacity).fill(1), 1);
-    attr.setUsage(THREE.DynamicDrawUsage);
+    attr.setUsage(THREE.StaticDrawUsage);
     mesh.geometry.setAttribute('aDim', attr);
     dimAttrRef.current = attr;
   } else if (mesh.geometry.getAttribute('aDim') !== attr) {

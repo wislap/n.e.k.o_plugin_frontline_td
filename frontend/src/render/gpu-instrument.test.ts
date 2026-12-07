@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
 import type { WebGPURenderer } from 'three/webgpu';
-import type { StagePipelineHandle } from './composer-ref';
 import { installGpuInstrumentation, materialLabel, resolveSceneLayerId } from './gpu-instrument';
 
 const EXT = { TIME_ELAPSED_EXT: 0x88bf, GPU_DISJOINT_EXT: 0x8fbb };
@@ -66,9 +65,7 @@ function createFakeRendererAndGl() {
     shadowMap,
   } as unknown as THREE.WebGLRenderer;
 
-  const pipeline = { passCount: 3 } as unknown as StagePipelineHandle;
-
-  return { renderer, pipeline, info, shadowMap, shadowRender, deletedIds };
+  return { renderer, info, shadowMap, shadowRender, deletedIds };
 }
 
 type FakeObject = {
@@ -125,7 +122,7 @@ describe('materialLabel', () => {
 
 describe('installGpuInstrumentation perObject gate', () => {
   it('defaults perObject to false and skips scene.traverse in endFrame', () => {
-    const { renderer, pipeline } = createFakeRendererAndGl();
+    const { renderer } = createFakeRendererAndGl();
     const scene = new THREE.Scene();
     const group = new THREE.Group();
     group.userData['sceneLayerId'] = 'units';
@@ -139,7 +136,7 @@ describe('installGpuInstrumentation perObject gate', () => {
     scene.add(group);
 
     const traverseSpy = vi.spyOn(scene, 'traverse');
-    const instr = installGpuInstrumentation(renderer, () => pipeline, scene);
+    const instr = installGpuInstrumentation(renderer, scene);
 
     expect(traverseSpy).not.toHaveBeenCalled();
     expect(Reflect.get(mesh, 'onBeforeRender')).toBe(origBefore);
@@ -154,7 +151,7 @@ describe('installGpuInstrumentation perObject gate', () => {
   });
 
   it('wraps objects when setPerObject(true) and restores/resets cleanly on false -> true -> uninstall', () => {
-    const { renderer, pipeline, info, shadowRender, deletedIds } = createFakeRendererAndGl();
+    const { renderer, info, shadowRender, deletedIds } = createFakeRendererAndGl();
     const scene = new THREE.Scene();
     const group = new THREE.Group();
     group.userData['sceneLayerId'] = 'structures';
@@ -168,7 +165,7 @@ describe('installGpuInstrumentation perObject gate', () => {
     scene.add(group);
 
     const traverseSpy = vi.spyOn(scene, 'traverse');
-    const instr = installGpuInstrumentation(renderer, () => pipeline, scene);
+    const instr = installGpuInstrumentation(renderer, scene);
 
     instr.setPerObject(true);
     expect(traverseSpy).toHaveBeenCalledTimes(1);
@@ -216,9 +213,10 @@ describe('installGpuInstrumentation perObject gate', () => {
     expect(deletedIds.length).toBeGreaterThan(0);
   });
 
-  it('supports WebGPURenderer TimestampQuery and readPerfSnapshot without WebGL assumptions', async () => {
+  it('enables opt-in trackTimestamp, advances info.frame monotonically, and skips perObject traverse on WebGPURenderer', async () => {
     const info = {
       autoReset: true,
+      frame: 0,
       reset: vi.fn(),
       render: { drawCalls: 19, triangles: 4200, calls: 2, frameCalls: 2 },
       compute: { calls: 0, frameCalls: 0, timestamp: 0 },
@@ -230,9 +228,10 @@ describe('installGpuInstrumentation perObject gate', () => {
         total: 65_536,
       },
     };
+    const backend = { isWebGPUBackend: true, trackTimestamp: false };
     const webgpuRenderer = {
       isWebGPURenderer: true,
-      backend: { isWebGPUBackend: true, trackTimestamp: true },
+      backend,
       hasInitialized: () => true,
       hasFeature: (name: string) => name === 'timestamp-query',
       resolveTimestampsAsync: vi.fn(() => Promise.resolve(2.5)),
@@ -242,8 +241,22 @@ describe('installGpuInstrumentation perObject gate', () => {
       info,
     } as unknown as WebGPURenderer;
 
-    const instr = installGpuInstrumentation(webgpuRenderer, () => undefined, new THREE.Scene());
+    const scene = new THREE.Scene();
+    const mesh = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial());
+    scene.add(mesh);
+    const origBefore: unknown = Reflect.get(mesh, 'onBeforeRender');
+    const traverseSpy = vi.spyOn(scene, 'traverse');
+
+    const instr = installGpuInstrumentation(webgpuRenderer, scene, { perObject: true });
+    expect(backend.trackTimestamp).toBe(true);
     expect(instr.profiler.available).toBe(true);
+    expect(instr.profiler.supportsPerObject).toBe(false);
+    expect(traverseSpy).not.toHaveBeenCalled();
+    expect(Reflect.get(mesh, 'onBeforeRender')).toBe(origBefore);
+
+    instr.setPerObject(true);
+    expect(traverseSpy).not.toHaveBeenCalled();
+
     expect(instr.readPerfSnapshot()).toEqual({
       backend: 'webgpu',
       drawCalls: 19,
@@ -260,7 +273,14 @@ describe('installGpuInstrumentation perObject gate', () => {
     });
 
     instr.beginFrame();
+    expect(info.frame).toBe(1);
     instr.endFrame();
+    expect(traverseSpy).not.toHaveBeenCalled();
+
+    instr.beginFrame();
+    expect(info.frame).toBe(2);
+    instr.endFrame();
+
     await Promise.resolve();
     await Promise.resolve();
 
@@ -269,5 +289,8 @@ describe('installGpuInstrumentation perObject gate', () => {
     expect(snap.labels.some((l) => l.label === 'frame' && l.ms === 2.5)).toBe(true);
     instr.uninstall();
     expect(info.autoReset).toBe(true);
+    expect(backend.trackTimestamp).toBe(false);
+    mesh.geometry.dispose();
+    mesh.material.dispose();
   });
 });

@@ -151,6 +151,10 @@ export class GpuProfiler {
     return this.asyncSource !== null && this.asyncSource.isSupported();
   }
 
+  get supportsPerObject(): boolean {
+    return this.ext !== null;
+  }
+
   static fromContext(gl: unknown): GpuProfiler {
     if (!isTimerQueryContextLike(gl)) {
       return new GpuProfiler(NULL_TIMER_QUERY_CONTEXT, null);
@@ -306,26 +310,33 @@ export class GpuProfiler {
     }
     this.asyncInFlight = true;
     const epoch = this.asyncEpoch;
-    const includeCompute = source.hasComputeWork?.() ?? false;
-    const computePromise =
-      includeCompute && source.resolveComputeDurationMs !== undefined
-        ? source.resolveComputeDurationMs()
-        : Promise.resolve(undefined);
+    let renderPromise: Promise<number | undefined>;
+    let computePromise: Promise<number | undefined>;
+    try {
+      const includeCompute = source.hasComputeWork?.() ?? false;
+      renderPromise = source.resolveRenderDurationMs();
+      computePromise =
+        includeCompute && source.resolveComputeDurationMs !== undefined
+          ? source.resolveComputeDurationMs()
+          : Promise.resolve(undefined);
+    } catch {
+      this.asyncInFlight = false;
+      return;
+    }
 
-    void Promise.all([source.resolveRenderDurationMs(), computePromise])
-      .then(([renderMs, computeMs]) => {
+    void Promise.allSettled([renderPromise, computePromise])
+      .then(([renderResult, computeResult]) => {
         if (this.disposed || epoch !== this.asyncEpoch) {
           return;
         }
+        const renderMs = renderResult.status === 'fulfilled' ? renderResult.value : undefined;
+        const computeMs = computeResult.status === 'fulfilled' ? computeResult.value : undefined;
         if (typeof renderMs === 'number' && Number.isFinite(renderMs) && renderMs >= 0) {
           this.pushHistorySample(GPU_FRAME_LABEL, renderMs, 1, targetFrame);
         }
         if (typeof computeMs === 'number' && Number.isFinite(computeMs) && computeMs > 0) {
           this.pushHistorySample(GPU_COMPUTE_LABEL, computeMs, 1, targetFrame);
         }
-      })
-      .catch(() => {
-        // Ignore rejected timestamp reads during device loss or teardown.
       })
       .finally(() => {
         this.asyncInFlight = false;

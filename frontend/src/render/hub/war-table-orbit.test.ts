@@ -1,6 +1,10 @@
 // Pure math & state-machine inertia unit tests for the 360° War Table orbit camera.
-import { describe, expect, it } from 'vitest';
-import { useWarTableStore } from '../../client/war-table-store';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  setWarTableOrbitPose,
+  useWarTableStore,
+  warTableOrbitState,
+} from '../../client/war-table-store';
 import { WAR_TABLE_CENTER } from './room-layout';
 import {
   WT_MAX_DRAG_STEP_RAD,
@@ -8,7 +12,9 @@ import {
   WT_MAX_RADIUS,
   WT_MIN_PITCH,
   WT_MIN_RADIUS,
+  advanceWarTableOrbitStore,
   applyWarTableOrbitDrag,
+  applyWarTableOrbitWheel,
   azimuthFacingLocalPoint,
   clampWarTablePitch,
   clampWarTableRadius,
@@ -72,13 +78,23 @@ describe('war-table-orbit', () => {
     expect(Math.abs(faceAz - Math.PI / 2)).toBeLessThan(1e-6);
   });
 
-  it('clamps extreme single-frame pointer drag deltas and frame dt hitches', () => {
-    const store = useWarTableStore.getState();
-    store.setOrbitPose(0, 0.75, 2.5, null, 0);
-    applyWarTableOrbitDrag(1200, -1200);
-    const afterDrag = useWarTableStore.getState();
-    expect(Math.abs(afterDrag.orbitAzimuth)).toBeLessThanOrEqual(WT_MAX_DRAG_STEP_RAD + 1e-6);
-    expect(Math.abs(afterDrag.orbitPitch - 0.75)).toBeLessThanOrEqual(WT_MAX_DRAG_STEP_RAD + 1e-6);
+  it('clamps extreme single-frame pointer drag deltas and frame dt hitches without reactive store writes', () => {
+    setWarTableOrbitPose(0, 0.75, 2.5, null, 0);
+    const onStoreChange = vi.fn();
+    const unsub = useWarTableStore.subscribe(onStoreChange);
+    try {
+      applyWarTableOrbitDrag(1200, -1200);
+      expect(Math.abs(warTableOrbitState.azimuth)).toBeLessThanOrEqual(WT_MAX_DRAG_STEP_RAD + 1e-6);
+      expect(Math.abs(warTableOrbitState.pitch - 0.75)).toBeLessThanOrEqual(
+        WT_MAX_DRAG_STEP_RAD + 1e-6,
+      );
+
+      applyWarTableOrbitWheel(200);
+      advanceWarTableOrbitStore(0.016, false);
+      expect(onStoreChange).not.toHaveBeenCalled();
+    } finally {
+      unsub();
+    }
 
     const hitched = stepWarTableOrbit(
       {

@@ -3,32 +3,12 @@ import { context, mrt, output, velocity } from 'three/tsl';
 import type { MRTNode, PassNode, RenderPipeline, WebGPURenderer } from 'three/webgpu';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildBattlePrewarmTargetScene, prewarmBattleGroupAsync } from './battle-prewarm';
-import { setRenderPipeline, type StagePipelineHandle } from './composer-ref';
+import { setRenderPipeline } from './composer-ref';
 import { VISUAL } from './theme/visual';
 
 vi.mock('./theme/battle-env', () => ({
   getBattleSkyEnvTexture: vi.fn(() => new THREE.Texture()),
 }));
-
-function makeMockRenderer(compileAsyncImpl?: THREE.WebGLRenderer['compileAsync']): {
-  gl: THREE.WebGLRenderer;
-  setRenderTarget: ReturnType<typeof vi.fn>;
-  compileAsync: ReturnType<typeof vi.fn>;
-} {
-  let activeRt: THREE.WebGLRenderTarget | null = null;
-  const setRenderTarget = vi.fn((rt: THREE.WebGLRenderTarget | null) => {
-    activeRt = rt;
-  });
-  const compileAsync = vi.fn(compileAsyncImpl ?? (() => Promise.resolve(new THREE.Scene())));
-  const gl = {
-    getRenderTarget: () => activeRt,
-    setRenderTarget,
-    compileAsync,
-    render: vi.fn(),
-    domElement: null,
-  } as unknown as THREE.WebGLRenderer;
-  return { gl, setRenderTarget, compileAsync };
-}
 
 function makeMockWebGPURenderer(
   initialized: boolean,
@@ -51,6 +31,7 @@ function makeMockWebGPURenderer(
     contextNode: initialContext,
     hasInitialized: () => initialized,
     getDrawingBufferSize: (target: THREE.Vector2) => target.set(1280, 720),
+    getOutputBufferType: () => THREE.HalfFloatType,
     getRenderTarget: () => activeRt,
     setRenderTarget,
     getMRT: () => activeMrt,
@@ -76,7 +57,7 @@ describe('battle-prewarm', () => {
   });
 
   it('builds a synthetic target scene matching SceneLighting lights, fog, and environment', () => {
-    const { gl } = makeMockRenderer();
+    const { gl } = makeMockWebGPURenderer(true);
     const targetScene = buildBattlePrewarmTargetScene(gl, VISUAL, true);
     const lights = targetScene.children.filter((c): c is THREE.Light => 'isLight' in c);
     expect(lights.filter((l) => l instanceof THREE.HemisphereLight)).toHaveLength(1);
@@ -89,8 +70,32 @@ describe('battle-prewarm', () => {
     expect(targetScene.environment).toBeInstanceOf(THREE.Texture);
   });
 
-  it('returns immediately on software renderers, aborted signals, uninitialized WebGPURenderer, or missing compileAsync', async () => {
-    const { gl, compileAsync } = makeMockRenderer();
+  it('disposes cached sun light and clears synthetic target scene on device loss', () => {
+    const { gl } = makeMockWebGPURenderer(true);
+    const firstScene = buildBattlePrewarmTargetScene(gl, VISUAL, true);
+    const sun = firstScene.children.find(
+      (c): c is THREE.DirectionalLight => c instanceof THREE.DirectionalLight && c.castShadow,
+    );
+    expect(sun).toBeDefined();
+    if (sun === undefined) {
+      throw new Error('expected shadow-casting directional sun light');
+    }
+    const disposeSpy = vi.spyOn(sun, 'dispose');
+
+    gl.onDeviceLost({
+      api: 'WebGPU',
+      message: 'lost',
+      reason: 'unknown',
+      originalEvent: null,
+    });
+    expect(disposeSpy).toHaveBeenCalledTimes(1);
+
+    const rebuiltScene = buildBattlePrewarmTargetScene(gl, VISUAL, true);
+    expect(rebuiltScene).not.toBe(firstScene);
+  });
+
+  it('returns immediately on software renderers, aborted signals, uninitialized or webgl-fallback WebGPURenderer', async () => {
+    const { gl, compileAsync } = makeMockWebGPURenderer(true);
     await prewarmBattleGroupAsync(gl, new THREE.Group(), new THREE.PerspectiveCamera(), {
       theme: VISUAL,
       shadows: true,
@@ -128,66 +133,9 @@ describe('battle-prewarm', () => {
       },
     );
     expect(fallbackGpu.compileAsync).not.toHaveBeenCalled();
-
-    const noAsyncGl = {
-      getRenderTarget: () => null,
-      setRenderTarget: vi.fn(),
-      compileAsync: undefined,
-      render: vi.fn(),
-      domElement: null,
-    } as unknown as THREE.WebGLRenderer;
-    await prewarmBattleGroupAsync(noAsyncGl, new THREE.Group(), new THREE.PerspectiveCamera(), {
-      theme: VISUAL,
-      shadows: true,
-      software: false,
-    });
   });
 
-  it('binds RenderPipeline scenePass renderTarget during legacy compileAsync and restores previous render target', async () => {
-    const inputRt = new THREE.WebGLRenderTarget(32, 32);
-    const pipelineHandle: StagePipelineHandle = {
-      pipeline: {} as unknown as RenderPipeline,
-      scenePass: {
-        camera: new THREE.PerspectiveCamera(),
-        renderTarget: inputRt,
-      } as unknown as PassNode,
-      passCount: 4,
-      setCamera: vi.fn(),
-    };
-    setRenderPipeline(pipelineHandle);
-
-    const observedTargets: Array<THREE.WebGLRenderTarget | null> = [];
-    const { gl, compileAsync } = makeMockRenderer(() => {
-      observedTargets.push(gl.getRenderTarget());
-      return Promise.resolve(new THREE.Scene());
-    });
-
-    const battleGroup = new THREE.Group();
-    const geo = new THREE.BoxGeometry(1, 1, 1);
-    const mat = new THREE.MeshStandardMaterial();
-    const customDepth = new THREE.MeshDepthMaterial();
-    const mesh = new THREE.Mesh(geo, mat);
-    mesh.customDepthMaterial = customDepth;
-    battleGroup.add(mesh);
-
-    await prewarmBattleGroupAsync(gl, battleGroup, new THREE.PerspectiveCamera(), {
-      theme: VISUAL,
-      shadows: true,
-      software: false,
-    });
-
-    expect(compileAsync).toHaveBeenCalledTimes(2);
-    expect(observedTargets[0]).toBe(inputRt);
-    expect(observedTargets[1]).toBeNull();
-    expect(gl.getRenderTarget()).toBeNull();
-
-    geo.dispose();
-    mat.dispose();
-    customDepth.dispose();
-    inputRt.dispose();
-  });
-
-  it('prewarms initialized WebGPURenderer with matching PassNode renderTarget, MRT, and contextNode without MeshDepthMaterial', async () => {
+  it('prewarms hidden battleGroup by revealing visible synchronously during compileAsync without presenting', async () => {
     const passRt = new THREE.RenderTarget(32, 32);
     const passMrt = mrt({ output, velocity });
     const passCtx = context({ aoApplied: true });
@@ -209,11 +157,13 @@ describe('battle-prewarm', () => {
 
     const { gl, initialContext, compileAsync, getActiveRt, getActiveMrt } =
       makeMockWebGPURenderer(true);
+    let observedVisibleDuringSyncProject = false;
     let observedRt: THREE.RenderTarget | null = null;
     let observedMrt: MRTNode | null = null;
     let observedCtxValue: unknown = null;
+    const deferred: { resolve: (() => void) | null } = { resolve: null };
     compileAsync.mockImplementation((obj: THREE.Object3D) => {
-      // Never compile MeshDepthMaterial on WebGPURenderer.
+      observedVisibleDuringSyncProject = obj.visible;
       obj.traverse((child) => {
         if ('material' in child) {
           expect(child.material).not.toBeInstanceOf(THREE.MeshDepthMaterial);
@@ -222,28 +172,41 @@ describe('battle-prewarm', () => {
       observedRt = getActiveRt();
       observedMrt = getActiveMrt();
       observedCtxValue = gl.contextNode.value;
-      return Promise.resolve();
+      return new Promise<void>((resolve) => {
+        deferred.resolve = resolve;
+      });
     });
 
     const battleGroup = new THREE.Group();
+    battleGroup.visible = false;
     const geo = new THREE.BoxGeometry(1, 1, 1);
     const mat = new THREE.MeshStandardMaterial();
     battleGroup.add(new THREE.Mesh(geo, mat));
 
-    await prewarmBattleGroupAsync(gl, battleGroup, new THREE.PerspectiveCamera(), {
+    const prewarmPromise = prewarmBattleGroupAsync(gl, battleGroup, new THREE.PerspectiveCamera(), {
       theme: VISUAL,
       shadows: true,
       software: false,
     });
 
+    // Wait one microtask for the per-renderer compile queue to start.
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(observedVisibleDuringSyncProject).toBe(true);
+    // Visibility must already be restored to false while compileAsync awaits GPU completion.
+    expect(battleGroup.visible).toBe(false);
+
+    if (deferred.resolve === null) {
+      throw new Error('expected deferred compileAsync resolver');
+    }
+    deferred.resolve();
+    await prewarmPromise;
+
     expect(compileAsync).toHaveBeenCalledTimes(1);
-    expect(compileAsync).toHaveBeenCalledWith(
-      battleGroup,
-      expect.any(THREE.PerspectiveCamera),
-      expect.any(THREE.Scene),
-    );
     expect(setSize).toHaveBeenCalledWith(1280, 720);
     expect(passRt.samples).toBe(4);
+    expect(passRt.texture.type).toBe(THREE.HalfFloatType);
     expect(observedRt).toBe(passRt);
     expect(observedMrt).toBe(passMrt);
     expect(observedCtxValue).toEqual({ baseFlag: true, aoApplied: true });
