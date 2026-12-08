@@ -216,6 +216,7 @@ function buildHubBridgeEnvRt(gl: StageRenderer): StagePmremRenderTarget | null {
 
   const horizonGeo = new THREE.PlaneGeometry(24, 2.2);
   const horizonMat = new THREE.MeshBasicMaterial({
+    name: 'PMREM_HubEnv',
     color: new THREE.Color('#ffd4a6').multiplyScalar(0.55),
     side: THREE.DoubleSide,
   });
@@ -225,6 +226,7 @@ function buildHubBridgeEnvRt(gl: StageRenderer): StagePmremRenderTarget | null {
 
   const stripGeo = new THREE.PlaneGeometry(0.45, 16);
   const stripMat = new THREE.MeshBasicMaterial({
+    name: 'PMREM_HubEnv',
     color: '#9cc8f0',
     side: THREE.DoubleSide,
   });
@@ -237,6 +239,7 @@ function buildHubBridgeEnvRt(gl: StageRenderer): StagePmremRenderTarget | null {
 
   const holoGeo = new THREE.SphereGeometry(1.6, 12, 10);
   const holoMat = new THREE.MeshBasicMaterial({
+    name: 'PMREM_HubEnv',
     color: new THREE.Color('#54f0ff').multiplyScalar(0.72),
   });
   const holoMesh = new THREE.Mesh(holoGeo, holoMat);
@@ -245,6 +248,7 @@ function buildHubBridgeEnvRt(gl: StageRenderer): StagePmremRenderTarget | null {
 
   const aftGeo = new THREE.PlaneGeometry(18, 4);
   const aftMat = new THREE.MeshBasicMaterial({
+    name: 'PMREM_HubEnv',
     color: new THREE.Color('#5a7ea8').multiplyScalar(0.45),
     side: THREE.DoubleSide,
   });

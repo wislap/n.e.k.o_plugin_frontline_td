@@ -137,8 +137,7 @@ export function createWarTableHologramSystem(software: boolean): WarTableHologra
   const oreCrystalMat = createHoloCrystalMaterial(HOLO_AMBER, 0.92);
   const forestSpireMat = createHoloCrystalMaterial('#26d09c', 0.78);
   const hqMat = createHoloPropShaderMaterial(HOLO_MINT, HOLO_CYAN, 0.94);
-  const hqShieldMat = createHoloPropShaderMaterial(HOLO_MINT, HOLO_CYAN, 0.24, true);
-  hqShieldMat.wireframe = true;
+  const hqShieldMat = createHoloPropShaderMaterial(HOLO_MINT, HOLO_CYAN, 0.24, true, true);
   const enemyMat = createHoloPropShaderMaterial(HOLO_DANGER, HOLO_AMBER, 0.95);
   const outpostMat = createHoloPropShaderMaterial('#6ad6f5', HOLO_CYAN, 0.9);
   const ruinMat = createHoloPropShaderMaterial(HOLO_GOLD, HOLO_AMBER, 0.92);

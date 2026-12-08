@@ -21,6 +21,7 @@ import {
   fwidth,
   instancedBufferAttribute,
   length,
+  materialReference,
   max,
   min,
   mix,
@@ -45,7 +46,7 @@ import {
   vec4,
   viewportSize,
 } from 'three/tsl';
-import { MeshBasicNodeMaterial, type TextureNode, type UniformNode } from 'three/webgpu';
+import { MeshBasicNodeMaterial, type Node, type TextureNode, type UniformNode } from 'three/webgpu';
 
 export const HOLO_CYAN = '#4ee8ff';
 export const HOLO_AMBER = '#ffb248';
@@ -77,6 +78,7 @@ interface MaterialUniformRegistry {
 }
 
 const uniformRegistry = new WeakMap<THREE.Material, MaterialUniformRegistry>();
+const userDataFloatKeys = new WeakMap<THREE.Material, ReadonlySet<string>>();
 
 function getOrCreateRegistry(mat: THREE.Material): MaterialUniformRegistry {
   const existing = uniformRegistry.get(mat);
@@ -91,6 +93,20 @@ export function registerFloatUniforms(
   floats: Readonly<Record<string, UniformNode<'float'>>>,
 ): void {
   Object.assign(getOrCreateRegistry(mat).floats, floats);
+}
+
+export function registerUserDataFloats(mat: THREE.Material, keys: readonly string[]): void {
+  userDataFloatKeys.set(mat, new Set(keys));
+}
+
+// `@types/three` fixes `materialReference()`'s return type to `Node<unknown>`,
+// stripping its TSL scalar/color channel operators; restore the declared channel type.
+export function userDataFloatRef(name: string): Node<'float'> {
+  return materialReference(`userData.${name}`, 'float') as unknown as Node<'float'>;
+}
+
+export function userDataColorRef(name: string): Node<'vec3'> {
+  return materialReference(`userData.${name}`, 'color') as unknown as Node<'vec3'>;
 }
 
 function registerVec2Uniforms(
@@ -109,7 +125,13 @@ export function registerTextureUniforms(
 
 export function setUniformFloat(mat: THREE.Material, name: string, value: number): void {
   const uNode = uniformRegistry.get(mat)?.floats[name];
-  if (uNode !== undefined) uNode.value = value;
+  if (uNode !== undefined) {
+    uNode.value = value;
+    return;
+  }
+  if (userDataFloatKeys.get(mat)?.has(name) === true) {
+    mat.userData[name] = value;
+  }
 }
 
 export function setUniformVec2(mat: THREE.Material, name: string, x: number, y: number): void {
