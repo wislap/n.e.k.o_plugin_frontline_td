@@ -62,6 +62,7 @@ const MOVE_ANIM_SPEED_THRESHOLD = 0.25;
 const POINTER_ORBIT_SENSITIVITY = 0.0055;
 const WHEEL_ZOOM_SENSITIVITY = 0.0025;
 const AVATAR_HIDE_CLEARANCE = 0.78;
+const AVATAR_FACE_FILL_INTENSITY = 0.78;
 
 const clampStep = (v: number, limit: number): number =>
   v < -limit ? -limit : v > limit ? limit : v;
@@ -77,8 +78,19 @@ function updateAvatarTransform(group: THREE.Group, ctrl: CharacterControllerStat
   group.rotation.set(0, ctrl.yaw, 0);
 }
 
-function setAvatarRootVisible(group: THREE.Group, visible: boolean): void {
-  if (group.visible !== visible) group.visible = visible;
+// Toggle only the avatar mesh and contact shadow while keeping avatarRoot and
+// avatarFaceFill permanently visible (modulating intensity instead of visible)
+// so hubScene's lightsNode cache key never invalidates during Deploy Dive.
+function setAvatarVisualVisible(
+  modelSlot: THREE.Group,
+  shadowMesh: THREE.Object3D,
+  faceFill: THREE.PointLight,
+  visible: boolean,
+): void {
+  if (modelSlot.visible !== visible) modelSlot.visible = visible;
+  if (shadowMesh.visible !== visible) shadowMesh.visible = visible;
+  const targetIntensity = visible ? AVATAR_FACE_FILL_INTENSITY : 0;
+  if (faceFill.intensity !== targetIntensity) faceFill.intensity = targetIntensity;
 }
 
 function crossFadeVrmClips(
@@ -122,7 +134,7 @@ export function HubAvatarRig() {
   const avatarModelSlot = useMemo(() => new THREE.Group(), []);
   const contactShadow = useMemo(() => createContactShadowDisc(), []);
   const avatarFaceFill = useMemo(() => {
-    const light = new THREE.PointLight('#ffebd6', 0.78, 3.8, 1.5);
+    const light = new THREE.PointLight('#ffebd6', AVATAR_FACE_FILL_INTENSITY, 3.8, 1.5);
     light.position.set(0.42, 1.56, 0.78);
     return light;
   }, []);
@@ -471,7 +483,7 @@ export function HubAvatarRig() {
     }
 
     if (!updateHubCameraVectors(stage, ctrlRef.current, dt, perfNowMs, timeSec, camRig)) {
-      setAvatarRootVisible(avatarRoot, false);
+      setAvatarVisualVisible(avatarModelSlot, contactShadow.mesh, avatarFaceFill, false);
       return;
     }
 
@@ -480,7 +492,12 @@ export function HubAvatarRig() {
       camRig.pos.y - 1.42,
       camRig.pos.z - ctrlRef.current.z,
     );
-    setAvatarRootVisible(avatarRoot, headDist >= AVATAR_HIDE_CLEARANCE);
+    setAvatarVisualVisible(
+      avatarModelSlot,
+      contactShadow.mesh,
+      avatarFaceFill,
+      headDist >= AVATAR_HIDE_CLEARANCE,
+    );
 
     const { persp } = getSceneCameras(gl);
     const aspect = size.height > 0 ? size.width / size.height : 16 / 9;

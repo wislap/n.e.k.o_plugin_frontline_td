@@ -3,7 +3,7 @@
 // Orbital Command Hub, and Level-3 Battle, coordinating cold-boot & deploy
 // shader pre-compilation behind LoadingOverlay and smooth Exit Rise.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { addAfterEffect, Canvas, useFrame, useThree } from '@react-three/fiber';
+import { addAfterEffect, Canvas, createPortal, useFrame, useThree } from '@react-three/fiber';
 import { useTranslation } from 'react-i18next';
 import * as THREE from 'three';
 import { WebGPURenderer } from 'three/webgpu';
@@ -18,7 +18,6 @@ import type { ContentDb, ResolvedMap } from '../content/index';
 import type { Snapshot } from '../core/index';
 import type { Intent } from '../input/intents';
 import { isTextEntryTarget, type PanTracker } from '../input/pan';
-import { disposeBattlePrewarmTargetScene } from './battle-prewarm';
 import { activateCameraTransitionRenderer, writeCameraTransitionState } from './camera-transition';
 import {
   FRAME_PRIORITY,
@@ -148,7 +147,6 @@ function StageRendererResourcesSync() {
     activateCameraTransitionRenderer(gl);
     return () => {
       disposeBattleSkyEnvTexture(gl);
-      disposeBattlePrewarmTargetScene(gl);
     };
   }, [gl]);
   return null;
@@ -161,11 +159,13 @@ function StageToneMappingSync({ hubActive }: { readonly hubActive: boolean }) {
     hubActiveRef.current = hubActive;
   }, [hubActive]);
   useEffect(() => {
-    applyStageToneMapping(gl, hubActiveRef.current);
+    if (!hasActivePostPipeline(gl)) {
+      applyStageToneMapping(gl, hubActiveRef.current);
+    }
   }, [gl]);
   // Only apply default stage tone mapping when PostEffects is inactive (e.g.
   // software rasterizer direct rendering) so we never fight PostEffects' own
-  // priority-1 exposure/tone-mapping controls.
+  // TSL tone-mapping tail.
   useFrame(() => {
     if (!hasActivePostPipeline(gl)) {
       applyStageToneMapping(gl, hubActiveRef.current);
@@ -175,14 +175,13 @@ function StageToneMappingSync({ hubActive }: { readonly hubActive: boolean }) {
 }
 
 /**
- * Dedicated direct-render fallback mounted only when PerfProbe disables R3F's
- * built-in render (positive priority) on a software renderer without PostEffects,
- * keeping PerfProbe strictly telemetry-only.
+ * Direct-render fallback for software renderers (e.g. CI SwiftShader) when
+ * PostEffects is inactive, rendering whichever isolated world scene is active.
  */
-function SoftwareDirectRender() {
+function SoftwareDirectRender({ activeScene }: { readonly activeScene?: THREE.Scene | undefined }) {
   useFrame((state) => {
     if (!hasActivePostPipeline(state.gl)) {
-      state.gl.render(state.scene, activeSceneCameraRef.current ?? state.camera);
+      state.gl.render(activeScene ?? state.scene, activeSceneCameraRef.current ?? state.camera);
     }
   }, FRAME_PRIORITY.POST_RENDER);
   return null;
@@ -283,17 +282,6 @@ function applyHubEnvironment(scene: THREE.Scene, envTexture: THREE.Texture | nul
   };
 }
 
-function syncHubFogAndTransition(
-  gl: StageRenderer,
-  scene: THREE.Scene,
-  hubFog: THREE.FogExp2,
-): void {
-  if (scene.fog !== hubFog) {
-    scene.fog = hubFog;
-  }
-  writeCameraTransitionState(0, 0, 46, 0, gl);
-}
-
 function HubSceneSetup({ active }: { readonly active: boolean }) {
   const gl = useThree((s) => s.gl);
   const scene = useThree((s) => s.scene);
@@ -307,21 +295,20 @@ function HubSceneSetup({ active }: { readonly active: boolean }) {
     };
   }, [envRt]);
 
+  // Apply Hub-owned fog, background, shadow map settings, and PMREM once for the
+  // lifetime of this isolated Hub scene; Battle renders in a separate THREE.Scene.
   useLayoutEffect(() => {
-    if (!active) {
-      return;
-    }
     const restoreRenderer = applyHubRendererState(gl, scene, software, hubFog);
     const restoreEnv = applyHubEnvironment(scene, envRt?.texture ?? null);
     return () => {
       restoreEnv();
       restoreRenderer();
     };
-  }, [active, envRt, gl, hubFog, scene, software]);
+  }, [envRt, gl, hubFog, scene, software]);
 
   useFrame(() => {
     if (active) {
-      syncHubFogAndTransition(gl, scene, hubFog);
+      writeCameraTransitionState(0, 0, 46, 0, gl);
     }
   });
 
@@ -456,6 +443,76 @@ export function dispatchStageContextLost({
   } else if (transitionKind === 'exit-rise') {
     onExitRiseComplete();
   }
+}
+
+function BattleWorldPortal({
+  activeMatch,
+  battleVisible,
+  hubVisible,
+  softwareGl,
+  client,
+  db,
+  layers,
+  canvasIntents,
+  readHeights,
+  panTracker,
+  isInputBlocked,
+  onPointerCancelReady,
+  contextLost,
+}: {
+  readonly activeMatch: PersistentStageMatchProps | null;
+  readonly battleVisible: boolean;
+  readonly hubVisible: boolean;
+  readonly softwareGl: boolean;
+  readonly client: SimClient;
+  readonly db: ContentDb;
+  readonly layers: readonly SceneLayerDef[];
+  readonly canvasIntents: ReadonlyMap<Intent['kind'], CanvasIntentHandlerDef>;
+  readonly readHeights: (snapshot: Snapshot | null) => ArrayLike<number> | null;
+  readonly panTracker: PanTracker;
+  readonly isInputBlocked: (() => boolean) | undefined;
+  readonly onPointerCancelReady: ((cancel: (() => void) | null) => void) | undefined;
+  readonly contextLost: boolean;
+}) {
+  const battleScene = useMemo(() => {
+    const s = new THREE.Scene();
+    s.name = 'BattleStageScene';
+    return s;
+  }, []);
+  useEffect(() => {
+    return () => {
+      battleScene.clear();
+    };
+  }, [battleScene]);
+
+  return (
+    <>
+      {softwareGl && !isCaptureMode() && (
+        <SoftwareDirectRender activeScene={battleVisible ? battleScene : undefined} />
+      )}
+      {activeMatch !== null &&
+        createPortal(
+          <BattleSceneContent
+            key={activeMatch.matchKey}
+            matchKey={activeMatch.matchKey}
+            client={client}
+            db={db}
+            map={activeMatch.map}
+            layers={layers}
+            canvasIntents={canvasIntents}
+            readHeights={readHeights}
+            panTracker={panTracker}
+            isHostile={activeMatch.isHostile}
+            isInputBlocked={isInputBlocked}
+            onPointerCancelReady={onPointerCancelReady}
+            visible={battleVisible}
+            contextLost={contextLost}
+          />,
+          battleScene,
+        )}
+      <PostEffects hubActive={hubVisible} activeScene={battleVisible ? battleScene : undefined} />
+    </>
+  );
 }
 
 export function PersistentStage({
@@ -648,7 +705,6 @@ export function PersistentStage({
           onExitRiseComplete={onExitRiseComplete}
         />
         {perfProbe && <PerfProbe />}
-        {perfProbe && softwareGl && !isCaptureMode() && <SoftwareDirectRender />}
         <group visible={hubVisible}>
           <HubCommandRoom
             active={hubVisible}
@@ -662,25 +718,21 @@ export function PersistentStage({
           />
           <HubAvatarRig />
         </group>
-        {activeMatch !== null && (
-          <BattleSceneContent
-            key={activeMatch.matchKey}
-            matchKey={activeMatch.matchKey}
-            client={client}
-            db={db}
-            map={activeMatch.map}
-            layers={layers}
-            canvasIntents={canvasIntents}
-            readHeights={readHeights}
-            panTracker={panTracker}
-            isHostile={activeMatch.isHostile}
-            isInputBlocked={isInputBlocked}
-            onPointerCancelReady={onPointerCancelReady}
-            visible={battleVisible}
-            contextLost={contextLost}
-          />
-        )}
-        <PostEffects hubActive={hubVisible} />
+        <BattleWorldPortal
+          activeMatch={activeMatch}
+          battleVisible={battleVisible}
+          hubVisible={hubVisible}
+          softwareGl={softwareGl}
+          client={client}
+          db={db}
+          layers={layers}
+          canvasIntents={canvasIntents}
+          readHeights={readHeights}
+          panTracker={panTracker}
+          isInputBlocked={isInputBlocked}
+          onPointerCancelReady={onPointerCancelReady}
+          contextLost={contextLost}
+        />
         {isCaptureMode() && <CaptureProbe />}
       </Canvas>
       <div ref={curtainRef} className={styles['stageCurtain']} aria-hidden="true" />

@@ -5,7 +5,13 @@ import type { StageRenderer } from '../stage-renderer';
 import { VISUAL } from './visual';
 
 export const HUB_SPACE_BG_HEX = '#04070d';
-const HUB_TONE_EXPOSURE = 1.12;
+export const HUB_TONE_EXPOSURE = 1.12;
+
+export function lockStageRendererNoToneMapping(gl: StageRenderer): void {
+  if (gl.toneMapping !== THREE.NoToneMapping) {
+    gl.toneMapping = THREE.NoToneMapping;
+  }
+}
 
 export function applyStageToneMapping(gl: StageRenderer, hubActive = true): void {
   const targetToneMapping = hubActive ? THREE.AgXToneMapping : THREE.NeutralToneMapping;

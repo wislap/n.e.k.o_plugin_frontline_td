@@ -245,12 +245,11 @@ const STAGE_GLOBAL_WRITE_SYNTAX = [
 ];
 
 // Explicit global stage-state owners allowed to mutate scene fog/env/bg or
-// renderer toneMapping. SceneLighting.tsx remains temporarily allowlisted as a
-// legacy owner until its mutations are gated behind PersistentStage.
+// renderer toneMapping. SceneLighting.tsx writes only to its isolated battleScene
+// (injected via createPortal) and remains allowlisted as a scene-setup owner.
 const STAGE_GLOBAL_WRITE_OWNERS = [
   'src/render/PersistentStage.tsx',
   'src/render/theme/stage-tone.ts',
-  'src/render/battle-prewarm.ts',
   'src/render/theme/SceneLighting.tsx',
 ] as const;
 

@@ -33,6 +33,7 @@ export interface StagePipelineHandle {
   readonly scenePass: PassNode;
   readonly passCount: number;
   setCamera(camera: THREE.Camera): void;
+  setScene?(scene: THREE.Scene): void;
   getPrewarmTargets?(): readonly PassNode[];
   dispose?(): void;
 }
