@@ -8,7 +8,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
-import { isSoftwareRenderer, VISUAL } from '../../../render/theme/index';
+import { getStageRenderCapabilities, VISUAL } from '../../../render/theme/index';
 import { InstanceWriter } from '../../../render/instance-writer';
 import type { SceneLayerProps } from '../../../render/scene';
 import { useGpuResource } from '../../../render/use-gpu-resource';
@@ -18,7 +18,7 @@ import { cameraTransitionState } from '../../../render/camera-transition';
 import { RoadWorksChannel, SalvageChannel, StructuresChannel } from '../../construction/protocol';
 import { ROAD_LAYER_ID } from '../../logistics/protocol';
 import { VISION_STATE_LAYER_ID } from '../../vision/protocol';
-import { isCaptureMode, renderNowMs } from '../../../client/capture-mode';
+import { renderNowMs } from '../../../client/capture-mode';
 import {
   applyScatter,
   computeProps,
@@ -70,10 +70,10 @@ export function ScatterLayer({ ctx }: SceneLayerProps) {
   const { client, db, map, heights, fog } = ctx;
   const theme = VISUAL;
   const gl = useThree((s) => s.gl);
-  const software = useMemo(() => !isCaptureMode() && isSoftwareRenderer(gl), [gl]);
+  const caps = useMemo(() => getStageRenderCapabilities(gl), [gl]);
   // Debug-panel render-cost toggle for the meadow grass mesh.
   const showGrass = useUiStore((s) => s.renderCost.scatter);
-  const effectiveShowGrass = showGrass && !software;
+  const effectiveShowGrass = showGrass && caps.meadowScatter;
   const groupRef = useRef<THREE.Group>(null);
   const writerRef = useRef(new InstanceWriter());
   const colorRef = useRef(new THREE.Color());

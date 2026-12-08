@@ -61,7 +61,7 @@ import {
   PostEffects,
   VISUAL,
   applyStageToneMapping,
-  isSoftwareRenderer,
+  getStageRenderCapabilities,
 } from './theme/index';
 import { useGpuResource } from './use-gpu-resource';
 
@@ -287,8 +287,11 @@ function applyHubEnvironment(scene: THREE.Scene, envTexture: THREE.Texture | nul
 function HubSceneSetup({ active }: { readonly active: boolean }) {
   const gl = useThree((s) => s.gl);
   const scene = useThree((s) => s.scene);
-  const software = useMemo(() => !isCaptureMode() && isSoftwareRenderer(gl), [gl]);
-  const envRt = useMemo(() => (software ? null : buildHubBridgeEnvRt(gl)), [gl, software]);
+  const caps = useMemo(() => getStageRenderCapabilities(gl), [gl]);
+  const envRt = useMemo(
+    () => (caps.bridgeEnvPmrem ? buildHubBridgeEnvRt(gl) : null),
+    [caps.bridgeEnvPmrem, gl],
+  );
   const hubFog = useMemo(() => new THREE.FogExp2(HUB_SPACE_FOG_HEX, HUB_SPACE_FOG_DENSITY), []);
 
   useEffect(() => {
@@ -300,13 +303,13 @@ function HubSceneSetup({ active }: { readonly active: boolean }) {
   // Apply Hub-owned fog, background, shadow map settings, and PMREM once for the
   // lifetime of this isolated Hub scene; Battle renders in a separate THREE.Scene.
   useLayoutEffect(() => {
-    const restoreRenderer = applyHubRendererState(gl, scene, software, hubFog);
+    const restoreRenderer = applyHubRendererState(gl, scene, caps.softwareFallback, hubFog);
     const restoreEnv = applyHubEnvironment(scene, envRt?.texture ?? null);
     return () => {
       restoreEnv();
       restoreRenderer();
     };
-  }, [envRt, gl, hubFog, scene, software]);
+  }, [caps.softwareFallback, envRt, gl, hubFog, scene]);
 
   useFrame(() => {
     if (active) {
@@ -320,7 +323,7 @@ function HubSceneSetup({ active }: { readonly active: boolean }) {
 function StagePreloadCoordinator({ contextLost }: { readonly contextLost: boolean }) {
   const gl = useThree((s) => s.gl);
   const scene = useThree((s) => s.scene);
-  const software = useMemo(() => !isCaptureMode() && isSoftwareRenderer(gl), [gl]);
+  const caps = useMemo(() => getStageRenderCapabilities(gl), [gl]);
   const mode = usePreloadStore((s) => s.mode);
   const phase = usePreloadStore((s) => s.phase);
   const sessionId = usePreloadStore((s) => s.sessionId);
@@ -343,7 +346,7 @@ function StagePreloadCoordinator({ contextLost }: { readonly contextLost: boolea
       return;
     }
     prewarmSessionRef.current = sessionId;
-    if (software) {
+    if (!caps.shaderPrewarm) {
       usePreloadStore.getState().completeTask('hub_shaders', false, sessionId);
       return;
     }
@@ -355,7 +358,7 @@ function StagePreloadCoordinator({ contextLost }: { readonly contextLost: boolea
     getBattleSkyEnvTexture(gl, VISUAL);
     const { persp } = getSceneCameras(gl);
     void prewarmHubSceneAsync(gl, scene, persp, {
-      software,
+      software: !caps.shaderPrewarm,
       includeHiddenWarTable: true,
       signal: abort.signal,
     }).then(
@@ -373,7 +376,17 @@ function StagePreloadCoordinator({ contextLost }: { readonly contextLost: boolea
     return () => {
       abort.abort();
     };
-  }, [bootAssetsReady, contextLost, gl, hubShadersDone, mode, phase, scene, sessionId, software]);
+  }, [
+    bootAssetsReady,
+    caps.shaderPrewarm,
+    contextLost,
+    gl,
+    hubShadersDone,
+    mode,
+    phase,
+    scene,
+    sessionId,
+  ]);
 
   useEffect(() => {
     if (contextLost || phase !== 'loading' || mode !== 'boot' || !hubShadersDone) {
@@ -657,10 +670,10 @@ export function PersistentStage({
           activateStageRenderer(gl);
           activateCameraTransitionRenderer(gl);
           applyStageToneMapping(gl);
-          const sw = !isCaptureMode() && isSoftwareRenderer(gl);
-          setSoftwareGl(sw);
-          usePreloadStore.getState().setFast(sw || isCaptureMode());
-          onSoftwareRendererDetected?.(sw);
+          const caps = getStageRenderCapabilities(gl);
+          setSoftwareGl(caps.softwareFallback);
+          usePreloadStore.getState().setFast(caps.fastTransitions);
+          onSoftwareRendererDetected?.(caps.softwareFallback);
         }}
         {...(effectiveDpr !== undefined ? { dpr: effectiveDpr } : {})}
       >

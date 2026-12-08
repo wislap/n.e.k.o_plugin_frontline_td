@@ -7,7 +7,7 @@
 import { useEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
-import { isCaptureMode, renderNowMs } from '../../client/capture-mode';
+import { renderNowMs } from '../../client/capture-mode';
 import { SPECTATE_FOV_DEG } from '../../client/camera-math';
 import { useHubStageStore } from '../../client/hub-stage-store';
 import { useOverlayStore } from '../../client/overlay-store';
@@ -33,7 +33,7 @@ import {
   stageDiveTarget,
   stagePortalState,
 } from '../stage-transition-state';
-import { isSoftwareRenderer } from '../theme/software-gl';
+import { getStageRenderCapabilities } from '../theme/software-gl';
 import { useGpuResource } from '../use-gpu-resource';
 import {
   AVATAR_MAX_SPEED,
@@ -179,7 +179,7 @@ export function HubAvatarRig() {
     lastTransitionKind: 'idle',
   });
 
-  const softwareRenderer = useMemo(() => !isCaptureMode() && isSoftwareRenderer(gl), [gl]);
+  const caps = useMemo(() => getStageRenderCapabilities(gl), [gl]);
 
   useEffect(() => {
     const store = useHubStageStore.getState();
@@ -193,7 +193,7 @@ export function HubAvatarRig() {
     };
     vrmBundleRef.current = null;
     attachFallback();
-    if (softwareRenderer) {
+    if (!caps.vrmAvatar) {
       store.setAvatarStatus('fallback');
       preload.completeTask('vrm_avatar', true, sid);
       return;
@@ -295,7 +295,7 @@ export function HubAvatarRig() {
     gl,
     proceduralRig,
     scene,
-    softwareRenderer,
+    caps.vrmAvatar,
   ]);
 
   useEffect(() => {

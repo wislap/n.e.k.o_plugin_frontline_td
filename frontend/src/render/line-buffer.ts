@@ -20,21 +20,14 @@ export interface LineBuffer {
 }
 
 function installAttributes(buf: LineBuffer): void {
-  // StaticDrawUsage so WebGPURenderer r187 only uploads when `needsUpdate` increments
-  // `attribute.version` (DynamicDrawUsage forces unconditional full-capacity uploads
-  // every frame in `Attributes.update`, defeating dirty-gated `addUpdateRange`).
-  const position = new THREE.BufferAttribute(buf.positions, 3);
-  position.setUsage(THREE.StaticDrawUsage);
-  buf.geometry.setAttribute('position', position);
+  // Keep default StaticDrawUsage so WebGPURenderer r187 only uploads when `needsUpdate`
+  // increments `attribute.version` (avoiding per-frame full-capacity uploads).
+  buf.geometry.setAttribute('position', new THREE.BufferAttribute(buf.positions, 3));
   if (buf.colors !== null) {
-    const color = new THREE.BufferAttribute(buf.colors, 3);
-    color.setUsage(THREE.StaticDrawUsage);
-    buf.geometry.setAttribute('color', color);
+    buf.geometry.setAttribute('color', new THREE.BufferAttribute(buf.colors, 3));
   }
   if (buf.lineDistances !== null) {
-    const lineDistance = new THREE.BufferAttribute(buf.lineDistances, 1);
-    lineDistance.setUsage(THREE.StaticDrawUsage);
-    buf.geometry.setAttribute('lineDistance', lineDistance);
+    buf.geometry.setAttribute('lineDistance', new THREE.BufferAttribute(buf.lineDistances, 1));
   }
   buf.geometry.setDrawRange(0, 0);
   buf.geometry.boundingSphere = new THREE.Sphere(

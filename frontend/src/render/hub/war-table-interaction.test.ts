@@ -2,6 +2,7 @@
 // frame caching, spatial HUD signature invalidation, ReflectorNode guards,
 // and WarTableHologram GPU lifecycle/renderOrder hygiene (zero jsdom).
 import * as THREE from 'three';
+import type { WebGPURenderer } from 'three/webgpu';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { useHubStageStore } from '../../client/hub-stage-store';
 import { useOverlayStore } from '../../client/overlay-store';
@@ -12,6 +13,7 @@ import {
   type WarTableIntel,
 } from '../../client/war-table-store';
 import type { ContentId } from '../../core/index';
+import { compileWithPassNodeAsync } from '../stage-renderer';
 import type { HoloPropsLibrary } from './holo-props-glb';
 import { buildBridgeConsole } from './orbital-bridge-furniture';
 import {
@@ -470,7 +472,7 @@ describe('war-table-interaction & hologram invariants', () => {
     expect(disposeSpy).toHaveBeenCalledTimes(1);
   });
 
-  it('exposes clean HubBridgeShellHandle and guards ReflectorNode against precompile & shadow double-render', () => {
+  it('exposes clean HubBridgeShellHandle and guards ReflectorNode against precompile & shadow double-render', async () => {
     const gradientStub = { addColorStop: () => undefined };
     const ctxTarget: Record<string, unknown> = {
       createLinearGradient: () => gradientStub,
@@ -521,13 +523,32 @@ describe('war-table-interaction & hologram invariants', () => {
     const uMix = { value: 0 };
     const setActive = guardBridgeReflectorNode(fakeReflector, uMix);
 
-    // 1. Precompilation guard skips synchronous render
-    fakeReflector.updateBefore({ renderer: { _precompilationState: {} }, scene });
+    // 1. Precompilation guard skips synchronous render while compileWithPassNodeAsync is active
+    let releaseCompile!: () => void;
+    const compileAsyncSpy = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          releaseCompile = resolve;
+        }),
+    );
+    const fakeRenderer = {
+      compileAsync: compileAsyncSpy,
+    } as unknown as WebGPURenderer;
+    const cam = new THREE.PerspectiveCamera();
+
+    const compilePromise = compileWithPassNodeAsync(fakeRenderer, scene, cam, null, null);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(compileAsyncSpy).toHaveBeenCalledTimes(1);
+    fakeReflector.updateBefore({ renderer: fakeRenderer, scene });
     expect(origSpy).not.toHaveBeenCalled();
+
+    releaseCompile();
+    await compilePromise;
 
     // 2. Back-facing early exit (returns undefined, hasOutput=false) keeps uMix at 0
     simulateOutput = false;
-    fakeReflector.updateBefore({ renderer: { _precompilationState: null }, scene });
+    fakeReflector.updateBefore({ renderer: fakeRenderer, scene });
     expect(origSpy).toHaveBeenCalledTimes(1);
     expect(observedShadowAuto).toEqual([false]);
     expect(dirLight.shadow.autoUpdate).toBe(true);
@@ -535,7 +556,7 @@ describe('war-table-interaction & hologram invariants', () => {
 
     // 3. Real render (hasOutput=true) enables uMix=1 while freezing shadows during pass
     simulateOutput = true;
-    fakeReflector.updateBefore({ renderer: { _precompilationState: null }, scene });
+    fakeReflector.updateBefore({ renderer: fakeRenderer, scene });
     expect(origSpy).toHaveBeenCalledTimes(2);
     expect(observedShadowAuto).toEqual([false, false]);
     expect(dirLight.shadow.autoUpdate).toBe(true);
@@ -544,7 +565,7 @@ describe('war-table-interaction & hologram invariants', () => {
     // 4. Disabling reflection immediately zeroes uMix and skips further reflector renders
     setActive(false);
     expect(uMix.value).toBe(0);
-    fakeReflector.updateBefore({ renderer: { _precompilationState: null }, scene });
+    fakeReflector.updateBefore({ renderer: fakeRenderer, scene });
     expect(origSpy).toHaveBeenCalledTimes(2);
 
     shell.dispose();

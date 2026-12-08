@@ -13,6 +13,7 @@ export {
   compileWithPassNodeAsync,
   formatRendererError,
   isRendererContextLost,
+  isRendererPrecompiling,
   isWebGPURenderer,
   readRendererErrorCode,
   subscribeRendererError,

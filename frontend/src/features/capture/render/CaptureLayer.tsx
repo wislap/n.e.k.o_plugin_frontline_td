@@ -133,8 +133,7 @@ export function CaptureLayer({ ctx }: SceneLayerProps) {
   const arcGeo = useMemo(() => {
     const geo = new THREE.RingGeometry(0.8, 1, RING_SEGMENTS);
     const attr = new THREE.InstancedBufferAttribute(new Float32Array(MAX_POINTS * 2), 2);
-    // StaticDrawUsage so WebGPURenderer r187 only uploads on explicit needsUpdate bumps.
-    attr.setUsage(THREE.StaticDrawUsage);
+    // Keep default StaticDrawUsage so WebGPURenderer r187 only uploads on explicit needsUpdate bumps.
     geo.setAttribute('aArc', attr);
     return geo;
   }, []);

@@ -4,7 +4,6 @@
 import { useLayoutEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
-import { isCaptureMode } from '../../client/capture-mode';
 import { useUiStore } from '../../client/ui-store';
 import { cameraTransitionState } from '../camera-transition';
 import {
@@ -15,7 +14,7 @@ import {
 import { stageMaterializeState } from '../stage-transition-state';
 import type { SceneLayerProps } from '../scene';
 import { getBattleSkyEnvTexture } from './battle-env';
-import { isSoftwareRenderer } from './software-gl';
+import { getStageRenderCapabilities } from './software-gl';
 import { HUB_SPACE_BG_HEX } from './stage-tone';
 import { TACTICAL_BG } from './ThemeBackground';
 import { VISUAL } from './visual';
@@ -178,15 +177,15 @@ export function SceneLighting({ ctx }: SceneLayerProps) {
   const { lighting } = theme;
   // Debug-panel render-cost toggle: drops the sun's shadow pass.
   const shadows = useUiStore((s) => s.renderCost.shadows);
-  const software = useMemo(() => !isCaptureMode() && isSoftwareRenderer(gl), [gl]);
-  const effectiveShadows = lighting.shadow && shadows && !software;
+  const caps = useMemo(() => getStageRenderCapabilities(gl), [gl]);
+  const effectiveShadows = lighting.shadow && shadows && caps.highResShadows;
   const sunRef = useRef<THREE.DirectionalLight>(null);
 
   // PMREM environment from the procedural sky: MeshStandardMaterials pick
   // up ambient/reflection light from scene.environment. Skipped on
   // non-capture software rasterizers to avoid ~40 cubeUV taps per pixel.
   useLayoutEffect(() => {
-    if (software) {
+    if (!caps.bridgeEnvPmrem) {
       return;
     }
     let cancelled = false;
@@ -210,7 +209,7 @@ export function SceneLighting({ ctx }: SceneLayerProps) {
       cancelAnimationFrame(raf);
       restoreEnv?.();
     };
-  }, [gl, scene, theme, software]);
+  }, [caps.bridgeEnvPmrem, gl, scene, theme]);
 
   const diag = Math.hypot(mapWidth, mapHeight);
 

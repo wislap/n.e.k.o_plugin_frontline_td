@@ -122,9 +122,7 @@ export function CommandOrderLayer({ ctx }: SceneLayerProps) {
   const pipGeo = useMemo(() => {
     const geo = new THREE.PlaneGeometry(1, 1);
     const styleAttr = new THREE.InstancedBufferAttribute(new Float32Array(pipCap * 2), 2);
-    // StaticDrawUsage so WebGPURenderer r187 only uploads on needsUpdate (version bump),
-    // not every steady frame (Attributes.update unconditionally re-uploads DynamicDrawUsage).
-    styleAttr.setUsage(THREE.StaticDrawUsage);
+    // Keep default StaticDrawUsage so WebGPURenderer r187 only uploads on needsUpdate (version bump).
     geo.setAttribute('aStyle', styleAttr);
     return geo;
   }, [pipCap]);

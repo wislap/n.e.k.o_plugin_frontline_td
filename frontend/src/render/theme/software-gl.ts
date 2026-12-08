@@ -1,16 +1,46 @@
 // Detects CPU software rasterizers (SwiftShader on headless Linux/Windows,
-// Mesa llvmpipe/softpipe) so live interactive sessions can skip multi-pass
-// TSL post-processing, 2048x2048 shadow maps, and high-instance meadow grass
-// that otherwise starve the browser main thread on 4-vCPU CI runners.
-// Capture mode (?capture=<preset>) callers must gate with !isCaptureMode()
-// so deterministic screenshot baselines still exercise every render pass.
+// Mesa llvmpipe/softpipe) and consolidates stage render capabilities so
+// live interactive sessions gracefully skip expensive passes while
+// capture mode (?capture=<preset>) still exercises every render pass.
+import { isCaptureMode } from '../../client/capture-mode';
 import { isSoftwareRendererBackend, type SoftwareRendererTarget } from '../stage-renderer';
 
-/**
- * Accepts StageRenderer, WebGLRenderingContext, WebGL2RenderingContext, or
- * WebGPUAdapterSummary. Intentionally excludes raw GPUCanvasContext so callers
- * pass the renderer (`gl`) rather than `gl.getContext()`.
- */
-export function isSoftwareRenderer(target: SoftwareRendererTarget): boolean {
+export interface StageRenderCapabilities {
+  readonly softwareFallback: boolean;
+  readonly postEffects: boolean;
+  readonly bridgeReflections: boolean;
+  readonly bridgeEnvPmrem: boolean;
+  readonly highResShadows: boolean;
+  readonly vrmAvatar: boolean;
+  readonly meadowScatter: boolean;
+  readonly fastTransitions: boolean;
+  readonly shaderPrewarm: boolean;
+}
+
+function isSoftwareRenderer(target: SoftwareRendererTarget): boolean {
   return isSoftwareRendererBackend(target);
+}
+
+/**
+ * Resolves consolidated per-stage capabilities for WebGPURenderer, WebGL contexts,
+ * or WebGPU adapter summaries. Excludes raw GPUCanvasContext by type so callers
+ * pass the renderer rather than `gl.getContext()`.
+ */
+export function getStageRenderCapabilities(
+  target: SoftwareRendererTarget,
+  captureMode: boolean = isCaptureMode(),
+): StageRenderCapabilities {
+  const softwareFallback = !captureMode && isSoftwareRenderer(target);
+  const fullVisuals = !softwareFallback;
+  return {
+    softwareFallback,
+    postEffects: fullVisuals,
+    bridgeReflections: fullVisuals,
+    bridgeEnvPmrem: fullVisuals,
+    highResShadows: fullVisuals,
+    vrmAvatar: fullVisuals,
+    meadowScatter: fullVisuals,
+    fastTransitions: softwareFallback || captureMode,
+    shaderPrewarm: fullVisuals,
+  };
 }
