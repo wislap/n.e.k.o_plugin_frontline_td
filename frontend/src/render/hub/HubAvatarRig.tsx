@@ -14,7 +14,18 @@ import { useOverlayStore } from '../../client/overlay-store';
 import { usePreloadStore } from '../../client/preload-store';
 import { loadCustomVrm } from '../../host/vrm-storage';
 import { isTextEntryTarget } from '../../input/pan';
-import { FRAME_PRIORITY, getSceneCameras, syncActiveSceneCamera } from '../composer-ref';
+import {
+  FRAME_PRIORITY,
+  getSceneCameras,
+  renderPipelineRef,
+  syncActiveSceneCamera,
+} from '../composer-ref';
+import {
+  compileWithPassNodeAsync,
+  getRendererBackendKind,
+  isRendererInitialized,
+  isWebGPURenderer,
+} from '../stage-renderer';
 import {
   DIVE_MIDPOINT_RATIO,
   computeHubDiveHandoffPose,
@@ -125,6 +136,7 @@ function readMoveInput(held: ReadonlySet<string>): { right: number; forward: num
 
 export function HubAvatarRig() {
   const gl = useThree((s) => s.gl);
+  const scene = useThree((s) => s.scene);
   const set = useThree((s) => s.set);
   const size = useThree((s) => s.size);
   const avatarPref = useHubStageStore((s) => s.avatarPref);
@@ -168,12 +180,12 @@ export function HubAvatarRig() {
   });
 
   const softwareRenderer = useMemo(() => !isCaptureMode() && isSoftwareRenderer(gl), [gl]);
-  const preloadIdle = usePreloadStore((s) => s.phase === 'idle');
 
   useEffect(() => {
     const store = useHubStageStore.getState();
     const preload = usePreloadStore.getState();
     const sid = preload.sessionId;
+    const bootSessionId = preload.mode === 'boot' && preload.phase === 'loading' ? sid : null;
     const attachFallback = (): void => {
       avatarModelSlot.clear();
       avatarModelSlot.add(proceduralRig.group);
@@ -187,18 +199,13 @@ export function HubAvatarRig() {
       return;
     }
 
-    // Complete the boot preload slot as soon as the procedural commander rig
-    // is mounted, and stream the 15.7 MB VRM + MToon shaders asynchronously
-    // after Cold Boot finishes so boot never stalls on VRM download/decode.
-    preload.completeTask('vrm_avatar', false, sid);
-    if (!preloadIdle) {
-      return;
-    }
-
     const abort = new AbortController();
     const isAborted = (): boolean => abort.signal.aborted;
     let mountedBundle: LoadedVrmBundle | null = null;
     store.setAvatarStatus('loading');
+    if (bootSessionId !== null) {
+      preload.setTaskProgress('vrm_avatar', 0.2, bootSessionId);
+    }
 
     const run = async (): Promise<void> => {
       try {
@@ -215,6 +222,27 @@ export function HubAvatarRig() {
           disposeVrmAssets(loaded.vrm, loaded.mixer);
           return;
         }
+        // When switching avatars after boot has settled (e.g. Wardrobe), compile
+        // MToonNodeMaterial pipelines asynchronously off-screen before attaching.
+        if (
+          usePreloadStore.getState().phase === 'idle' &&
+          isWebGPURenderer(gl) &&
+          isRendererInitialized(gl) &&
+          getRendererBackendKind(gl) === 'webgpu'
+        ) {
+          await compileWithPassNodeAsync(
+            gl,
+            loaded.vrm.scene,
+            getSceneCameras(gl).persp,
+            scene,
+            renderPipelineRef.current?.scenePass ?? null,
+            { signal: abort.signal },
+          ).catch(() => undefined);
+          if (isAborted()) {
+            disposeVrmAssets(loaded.vrm, loaded.mixer);
+            return;
+          }
+        }
         activeClipRef.current = 'idle';
         mountedBundle = loaded;
         vrmBundleRef.current = loaded;
@@ -224,6 +252,9 @@ export function HubAvatarRig() {
         loaded.mixer.update(0);
         resetVrmSpringBones(avatarRoot, loaded.vrm);
         useHubStageStore.getState().setAvatarStatus('loaded');
+        if (bootSessionId !== null) {
+          usePreloadStore.getState().completeTask('vrm_avatar', false, bootSessionId);
+        }
       } catch (err) {
         if (isAborted() || (err instanceof DOMException && err.name === 'AbortError')) {
           return;
@@ -235,6 +266,9 @@ export function HubAvatarRig() {
         vrmBundleRef.current = null;
         attachFallback();
         useHubStageStore.getState().setAvatarStatus('fallback');
+        if (bootSessionId !== null) {
+          usePreloadStore.getState().completeTask('vrm_avatar', true, bootSessionId);
+        }
       }
     };
 
@@ -258,8 +292,9 @@ export function HubAvatarRig() {
     avatarPref,
     avatarRoot,
     avatarVersion,
-    preloadIdle,
+    gl,
     proceduralRig,
+    scene,
     softwareRenderer,
   ]);
 

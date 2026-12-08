@@ -43,8 +43,6 @@ import {
   applyStageShadowMap,
   extractAdapterSummary,
   generatePmremFromScene,
-  getRendererBackendKind,
-  isWebGPURenderer,
   readWebGPUDevice,
   registerWebGPUAdapterInfo,
   type StagePmremRenderTarget,
@@ -347,9 +345,14 @@ function StagePreloadCoordinator({ contextLost }: { readonly contextLost: boolea
     }
     const abort = new AbortController();
     usePreloadStore.getState().setTaskProgress('hub_shaders', 0.25, sessionId);
+    // Build the Battle PMREM sky env texture while LoadingOverlay is opaque and
+    // compile Hub + VRM + hidden WarTable holographic subtrees in one pass so
+    // dismissing LoadingOverlay reaches a fully warm Title/Hub scene.
+    getBattleSkyEnvTexture(gl, VISUAL);
     const { persp } = getSceneCameras(gl);
     void prewarmHubSceneAsync(gl, scene, persp, {
       software,
+      includeHiddenWarTable: true,
       signal: abort.signal,
     }).then(
       () => {
@@ -392,33 +395,6 @@ function StagePreloadCoordinator({ contextLost }: { readonly contextLost: boolea
       unsub();
     };
   }, [contextLost, hubShadersDone, mode, phase, sessionId]);
-
-  useEffect(() => {
-    if (contextLost || software || phase !== 'idle' || isCaptureMode()) {
-      return;
-    }
-    const abort = new AbortController();
-    const timer = window.setTimeout(() => {
-      if (abort.signal.aborted) {
-        return;
-      }
-      getBattleSkyEnvTexture(gl, VISUAL);
-      if (isWebGPURenderer(gl) && getRendererBackendKind(gl) === 'webgpu') {
-        const { persp } = getSceneCameras(gl);
-        void prewarmHubSceneAsync(gl, scene, persp, {
-          software: false,
-          includeHiddenWarTable: true,
-          signal: abort.signal,
-        }).catch(() => {
-          // Background idle prewarm failure is non-fatal.
-        });
-      }
-    }, 150);
-    return () => {
-      abort.abort();
-      window.clearTimeout(timer);
-    };
-  }, [contextLost, gl, phase, scene, software]);
 
   return null;
 }

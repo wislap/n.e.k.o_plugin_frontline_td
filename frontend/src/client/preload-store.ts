@@ -56,6 +56,7 @@ const BOOT_ASSET_IDS: readonly BootTaskId[] = [
   'bridge_scene',
   'war_table_glb',
   'holo_props_glb',
+  'vrm_avatar',
 ];
 
 function nowMs(): number {
@@ -152,6 +153,21 @@ export function areBootAssetsReady(tasks: Readonly<Record<string, PreloadTaskEnt
     }
   }
   return true;
+}
+
+/**
+ * True during cold boot while live PostEffects rendering must stay paused so
+ * R3F frames never fire synchronous shader compilations into D3D12 ahead of
+ * unified prewarmHubSceneAsync().
+ */
+export function isBootPrewarmRenderGated(
+  state: Pick<PreloadState, 'mode' | 'phase' | 'tasks'>,
+): boolean {
+  if (state.mode !== 'boot' || state.phase !== 'loading') {
+    return false;
+  }
+  const status = state.tasks['hub_shaders']?.status;
+  return status === undefined || !isFinishedStatus(status);
 }
 
 export interface PreloadState {

@@ -35,6 +35,7 @@ import { ao } from 'three/addons/tsl/display/GTAONode.js';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import { smaa } from 'three/addons/tsl/display/SMAANode.js';
 import { isCaptureMode } from '../../client/capture-mode';
+import { isBootPrewarmRenderGated, usePreloadStore } from '../../client/preload-store';
 import { useUiStore } from '../../client/ui-store';
 import { cameraTransitionState } from '../camera-transition';
 import {
@@ -316,6 +317,9 @@ function PostEffectsPipeline({
   // built-in gl.render) after StageTransitionDirector (-510), CameraRig (-500),
   // and HubAvatarRig (-490) have synced cameras and portal uniforms.
   useFrame(() => {
+    if (isBootPrewarmRenderGated(usePreloadStore.getState())) {
+      return;
+    }
     const bundle = bundleRef.current;
     if (bundle === null) return;
     bundle.handle.setScene?.(activeSceneRef.current);
