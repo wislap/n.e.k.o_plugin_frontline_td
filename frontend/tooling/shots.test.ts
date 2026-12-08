@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   classifyShotConsoleFailure,
   computeSettleTargetFrames,
+  findWgslLocationViolations,
   killProcessTree,
   parsePresetFilter,
   validateLabel,
@@ -53,6 +54,37 @@ describe('classifyShotConsoleFailure', () => {
     expect(
       classifyShotConsoleFailure('warning', 'non-fatal warning', 'http://127.0.0.1:4299/app.js'),
     ).toBeNull();
+    expect(
+      classifyShotConsoleFailure(
+        'warning',
+        'Render pipeline creation failed (renderPipeline_FtdStandardNodeMaterial_268)',
+        'http://127.0.0.1:4299/app.js',
+      ),
+    ).toContain('Render pipeline creation failed');
+    expect(
+      classifyShotConsoleFailure(
+        'error',
+        '[WGSL Limit Violation] shader: @location(16) >= 16',
+        'http://127.0.0.1:4299/app.js',
+      ),
+    ).toContain('WGSL Limit Violation');
+  });
+});
+
+describe('findWgslLocationViolations', () => {
+  it('passes @location(0..15) and flags @location(>= 16) with shader label', () => {
+    expect(
+      findWgslLocationViolations(
+        'struct Varyings { @location(0) uv: vec2f, @location(15) col: vec4f };',
+        'valid_shader',
+      ),
+    ).toEqual([]);
+    expect(
+      findWgslLocationViolations(
+        'struct Varyings { @location(15) a: vec4f, @location( 16 ) b: vec4f, @location(19) c: vec4f, @location(16) dup: vec2f };',
+        'slot_pbr_vs',
+      ),
+    ).toEqual(['slot_pbr_vs: @location(16) >= 16', 'slot_pbr_vs: @location(19) >= 16']);
   });
 });
 

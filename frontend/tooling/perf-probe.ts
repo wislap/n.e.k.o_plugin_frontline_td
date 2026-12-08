@@ -16,7 +16,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { chromium, type Browser, type BrowserContext, type LaunchOptions } from '@playwright/test';
-import { chromiumGlArgs } from './browser-gl.ts';
+import { chromiumLaunchOptions, resolveChromiumGpuConfig } from './browser-gl.ts';
 import {
   classifyProbePhase,
   evaluateProbeBudgets,
@@ -273,10 +273,6 @@ function launchOptionsForBackend(
   backend: ProbeBackendId,
   opts: Pick<PerfProbeCliOptions, 'headed'>,
 ): LaunchOptions {
-  const webgpuArgs =
-    backend === 'webgl'
-      ? chromiumGlArgs()
-      : ['--use-angle=d3d11', '--enable-gpu', '--ignore-gpu-blocklist', '--enable-unsafe-webgpu'];
   if (backend === 'msedge' || backend === 'chrome') {
     return {
       channel: backend,
@@ -284,9 +280,12 @@ function launchOptionsForBackend(
       args: ['--enable-gpu', '--ignore-gpu-blocklist', '--enable-unsafe-webgpu'],
     };
   }
+  const gpuConfig = resolveChromiumGpuConfig({
+    forceMode: backend === 'webgl' ? 'webgl' : 'webgpu',
+  });
   return {
+    ...chromiumLaunchOptions(gpuConfig),
     headless: !opts.headed,
-    args: webgpuArgs,
   };
 }
 

@@ -1,7 +1,8 @@
 import { defineConfig, devices } from '@playwright/test';
-import { chromiumGlArgs } from './tooling/browser-gl.ts';
+import { resolveChromiumGpuConfig } from './tooling/browser-gl.ts';
 
 const isCI = process.env['CI'] !== undefined;
+const gpu = resolveChromiumGpuConfig();
 
 // Serves the real production build in static/ (npm run build output)
 // via `vite preview` — the e2e suite never uses the dev server.
@@ -22,10 +23,19 @@ export default defineConfig({
     // Avoid recording CDP traces on every passing CI test (+~24% overhead);
     // capture traces only when a failing test retries on CI, or on failure locally.
     trace: isCI ? 'on-first-retry' : 'retain-on-failure',
-    // Real-GPU rendering locally (no-op under CI / non-Windows).
-    launchOptions: { args: chromiumGlArgs() },
+    ...(gpu.channel !== undefined ? { channel: gpu.channel } : {}),
+    // Native bundled Chromium WebGPU locally on Windows (no-op under CI / non-Windows).
+    launchOptions: { args: gpu.args },
   },
-  projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
+  projects: [
+    {
+      name: 'chromium',
+      use: {
+        ...devices['Desktop Chrome'],
+        ...(gpu.channel !== undefined ? { channel: gpu.channel } : {}),
+      },
+    },
+  ],
   webServer: {
     command: 'npx vite preview --host 127.0.0.1 --port 4173 --strictPort',
     url: 'http://127.0.0.1:4173',

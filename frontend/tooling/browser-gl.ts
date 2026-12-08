@@ -1,22 +1,58 @@
 /**
- * Shared Chromium GPU selection for shots and e2e.
+ * Shared Chromium GPU selection for shots, perf-probe, and Playwright E2E.
  *
- * Locally on Windows the default headless SwiftShader renders at ~1fps,
- * which dominates every capture/test budget. Requesting ANGLE/D3D11
- * gives real-GPU rendering (~60fps+). CI has no GPU, so the override is
- * gated on win32 + no CI env; FTD_GL=software forces SwiftShader for
- * local A/B or debugging.
+ * Playwright 1.49+ splits headless Chromium into `chromium_headless_shell`
+ * (default when `channel` is unset, which strips `dxcompiler.dll` on Windows
+ * and silently forces WebGPURenderer into WebGL2 fallback) and the bundled
+ * full `chromium` binary (`channel: 'chromium'`, `--headless=new`), which ships
+ * full ANGLE/D3D11 + DXC WebGPU support.
+ *
+ * On local Windows without `CI`, we default to bundled native WebGPU
+ * (`channel: 'chromium'` + `--enable-unsafe-webgpu`). `FTD_GPU=webgl` selects
+ * hardware ANGLE/D3D11 WebGL2 fallback testing, while `FTD_GL=software`, `CI`,
+ * and non-Windows hosts keep standard software/CI defaults.
  */
-export function chromiumGlArgs(): string[] {
-  if (process.env['FTD_GL'] === 'software') {
-    return [];
+type ChromiumGpuMode = 'webgpu' | 'webgl' | 'software';
+
+export interface ChromiumGpuConfig {
+  readonly mode: ChromiumGpuMode;
+  readonly channel?: 'chromium';
+  readonly args: string[];
+}
+
+export interface ResolveChromiumGpuOptions {
+  readonly platform?: NodeJS.Platform;
+  readonly env?: Readonly<Record<string, string | undefined>>;
+  readonly forceMode?: 'webgpu' | 'webgl';
+}
+
+export function resolveChromiumGpuConfig(
+  options: ResolveChromiumGpuOptions = {},
+): ChromiumGpuConfig {
+  const platform = options.platform ?? process.platform;
+  const env = options.env ?? process.env;
+  if (env['FTD_GL'] === 'software' || platform !== 'win32' || env['CI'] !== undefined) {
+    return { mode: 'software', args: [] };
   }
-  if (process.platform === 'win32' && process.env['CI'] === undefined) {
-    const args = ['--use-angle=d3d11', '--enable-gpu', '--ignore-gpu-blocklist'];
-    if (process.env['FTD_GPU'] === 'webgpu') {
-      args.push('--enable-unsafe-webgpu');
-    }
-    return args;
+  const mode = options.forceMode ?? (env['FTD_GPU'] === 'webgl' ? 'webgl' : 'webgpu');
+  if (mode === 'webgl') {
+    return {
+      mode: 'webgl',
+      args: ['--use-angle=d3d11', '--enable-gpu', '--ignore-gpu-blocklist'],
+    };
   }
-  return [];
+  return {
+    mode: 'webgpu',
+    channel: 'chromium',
+    args: ['--use-angle=d3d11', '--enable-gpu', '--ignore-gpu-blocklist', '--enable-unsafe-webgpu'],
+  };
+}
+
+export function chromiumLaunchOptions(config: ChromiumGpuConfig = resolveChromiumGpuConfig()): {
+  readonly channel?: 'chromium';
+  readonly args: string[];
+} {
+  return config.channel !== undefined
+    ? { channel: config.channel, args: config.args }
+    : { args: config.args };
 }

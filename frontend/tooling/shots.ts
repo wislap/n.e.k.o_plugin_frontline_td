@@ -15,7 +15,7 @@ import path from 'node:path';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { chromium, type Browser, type Page } from '@playwright/test';
-import { chromiumGlArgs } from './browser-gl.ts';
+import { chromiumLaunchOptions, resolveChromiumGpuConfig } from './browser-gl.ts';
 
 const FRONTEND_ROOT = path.resolve(import.meta.dirname, '..');
 const SHOTS_ROOT = path.join(FRONTEND_ROOT, '.shots');
@@ -25,7 +25,8 @@ const WIDTH = 1920;
 const HEIGHT = 1080;
 const READY_TIMEOUT_MS = 120_000;
 const SDK_404 = '/plugin-ui-sdk/display.js';
-const FATAL_CONSOLE_RE = /GPUValidationError|ShaderCompileError|Uncaptured WebGPU error/i;
+const FATAL_CONSOLE_RE =
+  /GPUValidationError|ShaderCompileError|Uncaptured WebGPU|Render pipeline creation failed|Async render pipeline creation failed|WGSL Limit Violation/i;
 // Wait for a fixed number of rendered frames AFTER the first battle snapshot
 // is pinned: this guarantees async WebGPU/WebGL2 pipeline compilation,
 // render-target initialization, and first-frame GPU uploads settle
@@ -52,6 +53,75 @@ export function classifyShotConsoleFailure(type: string, text: string, url: stri
   }
   return null;
 }
+
+export function findWgslLocationViolations(code: string, label: string = 'unnamed'): string[] {
+  const seen = new Set<string>();
+  const violations: string[] = [];
+  const locRe = /@location\(\s*(\d+)\s*\)/g;
+  let match: RegExpExecArray | null;
+  while ((match = locRe.exec(code)) !== null) {
+    if (Number(match[1]) >= 16) {
+      const entry = `${label}: @location(${match[1]}) >= 16`;
+      if (!seen.has(entry)) {
+        seen.add(entry);
+        violations.push(entry);
+      }
+    }
+  }
+  return violations;
+}
+
+const SHOT_GPU_GUARD_INIT = `(() => {
+  const violationSet = new Set();
+  const origWarn = console.warn;
+  console.warn = function(...args) {
+    const joined = args.map((a) => String(a)).join(' ');
+    if (/WebGPURenderer:.*running under WebGL2 backend/i.test(joined)) {
+      Reflect.set(globalThis, '__ftdShotWebglFallback', true);
+    }
+    return origWarn.apply(this, args);
+  };
+  if (typeof GPUAdapter !== 'undefined' && GPUAdapter.prototype && typeof GPUAdapter.prototype.requestDevice === 'function') {
+    const origRequestDevice = GPUAdapter.prototype.requestDevice;
+    GPUAdapter.prototype.requestDevice = function(...args) {
+      return origRequestDevice.apply(this, args).then((device) => {
+        if (device && typeof device.addEventListener === 'function') {
+          device.addEventListener('uncapturederror', (ev) => {
+            const msg = ev && ev.error && ev.error.message ? ev.error.message : String(ev);
+            console.error('[Uncaptured WebGPU error] ' + msg);
+          });
+        }
+        return device;
+      });
+    };
+  }
+  if (typeof GPUDevice !== 'undefined' && GPUDevice.prototype) {
+    const proto = GPUDevice.prototype;
+    const readLabel = (d) => (d && typeof d.label === 'string' && d.label !== '' ? d.label : 'unnamed');
+    if (typeof proto.createShaderModule === 'function') {
+      const origShader = proto.createShaderModule;
+      proto.createShaderModule = function(d) {
+        Reflect.set(globalThis, '__ftdShotWebgpuActive', true);
+        const code = d && typeof d.code === 'string' ? d.code : '';
+        if (code !== '') {
+          const label = readLabel(d);
+          const locRe = /@location\\(\\s*(\\d+)\\s*\\)/g;
+          let match;
+          while ((match = locRe.exec(code)) !== null) {
+            if (Number(match[1]) >= 16) {
+              const entry = label + ': @location(' + match[1] + ') >= 16';
+              if (!violationSet.has(entry)) {
+                violationSet.add(entry);
+                console.error('[WGSL Limit Violation] ' + entry);
+              }
+            }
+          }
+        }
+        return origShader.call(this, d);
+      };
+    }
+  }
+})();`;
 
 export function validateLabel(label: string): string {
   const trimmed = label.trim();
@@ -158,6 +228,7 @@ async function waitForCaptureReady(page: Page): Promise<number> {
 async function capturePreset(browser: Browser, preset: string, outDir: string): Promise<number> {
   const page = await browser.newPage({ viewport: { width: WIDTH, height: HEIGHT } });
   const failures: string[] = [];
+  await page.addInitScript(SHOT_GPU_GUARD_INIT);
   page.on('pageerror', (error) => {
     failures.push(`pageerror: ${error.message}`);
   });
@@ -174,6 +245,17 @@ async function capturePreset(browser: Browser, preset: string, outDir: string): 
   try {
     await page.goto(`${BASE_URL}/?capture=${preset}`);
     const tick = await waitForCaptureReady(page);
+    if (resolveChromiumGpuConfig().mode === 'webgpu') {
+      const gpuStatus = await page.evaluate(() => ({
+        webgpuActive: Reflect.get(globalThis, '__ftdShotWebgpuActive') === true,
+        webglFallback: Reflect.get(globalThis, '__ftdShotWebglFallback') === true,
+      }));
+      if (!gpuStatus.webgpuActive || gpuStatus.webglFallback) {
+        throw new Error(
+          `preset '${preset}' silently fell back to WebGL2 while native WebGPU was expected`,
+        );
+      }
+    }
     if (failures.length > 0) {
       throw new Error(`preset '${preset}' hit runtime errors:\n  - ${failures.join('\n  - ')}`);
     }
@@ -200,8 +282,15 @@ interface BrowserGpuAdapterInfo {
   readonly device?: string;
   readonly description?: string;
 }
+interface BrowserGpuDevice {
+  destroy(): void;
+}
+interface BrowserGpuAdapter {
+  readonly info?: BrowserGpuAdapterInfo;
+  requestDevice(): Promise<BrowserGpuDevice>;
+}
 interface BrowserGpu {
-  requestAdapter(): Promise<{ info?: BrowserGpuAdapterInfo } | null>;
+  requestAdapter(): Promise<BrowserGpuAdapter | null>;
 }
 interface GlBrowserGlobal {
   document: { createElement(tag: string): { getContext(kind: string): BrowserGl | null } };
@@ -215,9 +304,20 @@ interface RendererProvenance {
 
 // Record which renderer produced the shots: GPU baselines cannot be
 // diffed against SwiftShader or cross-backend (WebGPU vs WebGL2) captures.
+// Verify `requestDevice()` actually succeeds because `chromium_headless_shell`
+// can return an adapter while failing device creation on missing `dxcompiler.dll`.
 async function probeRendererInfo(browser: Browser): Promise<RendererProvenance> {
   const page = await browser.newPage();
   try {
+    // WebGPU requires a Secure Context (http://127.0.0.1); `about:blank` leaves `navigator.gpu` undefined.
+    await page.route(`${BASE_URL}/`, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'text/html',
+        body: '<!doctype html><html><body></body></html>',
+      }),
+    );
+    await page.goto(`${BASE_URL}/`, { waitUntil: 'domcontentloaded' });
     const info = await page.evaluate(async (): Promise<RendererProvenance> => {
       const w = globalThis as unknown as GlBrowserGlobal;
       let webgpu = 'unavailable';
@@ -228,13 +328,21 @@ async function probeRendererInfo(browser: Browser): Promise<RendererProvenance> 
           if (adapter === null) {
             webgpu = 'no adapter';
           } else {
-            const parts = [
-              adapter.info?.description,
-              adapter.info?.device,
-              adapter.info?.vendor,
-              adapter.info?.architecture,
-            ].filter((part): part is string => part !== undefined && part.trim() !== '');
-            webgpu = parts.length > 0 ? parts.join(' / ') : 'available';
+            let device: BrowserGpuDevice | null = null;
+            try {
+              device = await adapter.requestDevice();
+              const parts = [
+                adapter.info?.description,
+                adapter.info?.device,
+                adapter.info?.vendor,
+                adapter.info?.architecture,
+              ].filter((part): part is string => part !== undefined && part.trim() !== '');
+              webgpu = parts.length > 0 ? parts.join(' / ') : 'available';
+            } catch {
+              webgpu = 'requestDevice failed';
+            } finally {
+              device?.destroy();
+            }
           }
         } catch {
           webgpu = 'requestAdapter failed';
@@ -282,7 +390,7 @@ async function capture(label: string, presets: string[]): Promise<void> {
   const ticksByPreset: Record<string, number> = {};
   let renderer: RendererProvenance;
   try {
-    const browser = await chromium.launch({ args: chromiumGlArgs() });
+    const browser = await chromium.launch(chromiumLaunchOptions());
     try {
       renderer = await probeRendererInfo(browser);
       const ticks = await Promise.all(
@@ -479,7 +587,7 @@ async function diff(labelA: string, labelB: string): Promise<void> {
   }
   const outDir = path.join(SHOTS_ROOT, `diff-${labelA}-vs-${labelB}`);
   mkdirSync(outDir, { recursive: true });
-  const browser = await chromium.launch({ args: chromiumGlArgs() });
+  const browser = await chromium.launch(chromiumLaunchOptions());
   let worst = 0;
   try {
     const page = await browser.newPage();

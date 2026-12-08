@@ -1,7 +1,8 @@
 import { expect, type Page } from '@playwright/test';
 
 const SDK_404 = '/plugin-ui-sdk/display.js';
-const FATAL_CONSOLE_RE = /ShaderCompileError|GPUValidationError/i;
+const FATAL_CONSOLE_RE =
+  /ShaderCompileError|GPUValidationError|Uncaptured WebGPU|Render pipeline creation failed|Async render pipeline creation failed|WGSL Limit Violation/i;
 const DEFAULT_READY_TIMEOUT_MS = 15_000;
 const SIM_READY_TIMEOUT_MS = 25_000;
 
@@ -99,26 +100,55 @@ export async function deployFromHub(
 
 export interface E2eGpuPipelineSummary {
   readonly webgpuActive: boolean;
+  readonly webgpuFallbackToWebgl2: boolean;
   readonly syncPipelines: number;
   readonly asyncPipelines: number;
   readonly shaderModules: number;
   readonly webglLinks: number;
   readonly deployHubRecompiles: readonly string[];
+  readonly uncapturedErrors: readonly string[];
+  readonly wgslLocationViolations: readonly string[];
 }
 
 const E2E_GPU_PROBE_INIT = `(() => {
   let phase = 'boot';
   let webgpuActive = false;
+  let webgpuFallbackToWebgl2 = false;
   let syncPipelines = 0;
   let asyncPipelines = 0;
   let shaderModules = 0;
   let webglLinks = 0;
   const deployHubRecompiles = [];
+  const uncapturedErrors = [];
+  const wgslLocationViolations = [];
+  const wgslLocationViolationSet = new Set();
+  const origWarn = console.warn;
+  console.warn = function(...args) {
+    const joined = args.map((a) => String(a)).join(' ');
+    if (/WebGPURenderer:.*running under WebGL2 backend/i.test(joined)) {
+      webgpuFallbackToWebgl2 = true;
+    }
+    return origWarn.apply(this, args);
+  };
   if (typeof WebGL2RenderingContext !== 'undefined') {
     const origLink = WebGL2RenderingContext.prototype.linkProgram;
     WebGL2RenderingContext.prototype.linkProgram = function(p) {
       webglLinks += 1;
       return origLink.call(this, p);
+    };
+  }
+  if (typeof GPUAdapter !== 'undefined' && GPUAdapter.prototype && typeof GPUAdapter.prototype.requestDevice === 'function') {
+    const origRequestDevice = GPUAdapter.prototype.requestDevice;
+    GPUAdapter.prototype.requestDevice = function(...args) {
+      return origRequestDevice.apply(this, args).then((device) => {
+        if (device && typeof device.addEventListener === 'function') {
+          device.addEventListener('uncapturederror', (ev) => {
+            const msg = ev && ev.error && ev.error.message ? ev.error.message : String(ev);
+            uncapturedErrors.push(msg);
+          });
+        }
+        return device;
+      });
     };
   }
   if (typeof GPUDevice !== 'undefined' && GPUDevice.prototype) {
@@ -129,6 +159,22 @@ const E2E_GPU_PROBE_INIT = `(() => {
       proto.createShaderModule = function(d) {
         webgpuActive = true;
         shaderModules += 1;
+        const code = d && typeof d.code === 'string' ? d.code : '';
+        if (code !== '') {
+          const label = readLabel(d);
+          const locRe = /@location\\(\\s*(\\d+)\\s*\\)/g;
+          let match;
+          while ((match = locRe.exec(code)) !== null) {
+            if (Number(match[1]) >= 16) {
+              const violation = label + ': @location(' + match[1] + ') >= 16';
+              if (!wgslLocationViolationSet.has(violation)) {
+                wgslLocationViolationSet.add(violation);
+                wgslLocationViolations.push(violation);
+                console.error('[WGSL Limit Violation] ' + violation);
+              }
+            }
+          }
+        }
         return orig.call(this, d);
       };
     }
@@ -159,11 +205,14 @@ const E2E_GPU_PROBE_INIT = `(() => {
     snapshot() {
       return {
         webgpuActive,
+        webgpuFallbackToWebgl2,
         syncPipelines,
         asyncPipelines,
         shaderModules,
         webglLinks,
         deployHubRecompiles: [...deployHubRecompiles],
+        uncapturedErrors: [...uncapturedErrors],
+        wgslLocationViolations: [...wgslLocationViolations],
       };
     },
   });
@@ -188,11 +237,14 @@ export async function readGpuPipelineSummary(page: Page): Promise<E2eGpuPipeline
     return (
       probe?.snapshot?.() ?? {
         webgpuActive: false,
+        webgpuFallbackToWebgl2: false,
         syncPipelines: 0,
         asyncPipelines: 0,
         shaderModules: 0,
         webglLinks: 0,
         deployHubRecompiles: [],
+        uncapturedErrors: [],
+        wgslLocationViolations: [],
       }
     );
   });

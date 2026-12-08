@@ -6,6 +6,7 @@
 // The NEKO display SDK script (/plugin-ui-sdk/display.js) is expected
 // to 404 outside the plugin host — it is the only tolerated failure.
 import { expect, test, type Page } from '@playwright/test';
+import { resolveChromiumGpuConfig } from '../tooling/browser-gl.ts';
 import {
   collectFailures,
   deployFromHub,
@@ -74,9 +75,20 @@ test('app boots into Title, enters Hub, deploys proto_01, sim ticks, canvas rend
   await assertTicksAndPause(page);
 
   const gpu = await readGpuPipelineSummary(page);
-  expect(gpu.syncPipelines).toBeGreaterThanOrEqual(0);
-  expect(gpu.asyncPipelines).toBeGreaterThanOrEqual(0);
-  expect(gpu.webglLinks).toBeGreaterThanOrEqual(0);
+  expect(gpu.uncapturedErrors).toEqual([]);
+  expect(gpu.wgslLocationViolations).toEqual([]);
+  const expectedMode = resolveChromiumGpuConfig().mode;
+  if (expectedMode === 'webgpu') {
+    expect(gpu.webgpuActive).toBe(true);
+    expect(gpu.webgpuFallbackToWebgl2).toBe(false);
+    expect(gpu.shaderModules).toBeGreaterThan(0);
+    expect(gpu.syncPipelines + gpu.asyncPipelines).toBeGreaterThan(0);
+  } else if (expectedMode === 'webgl') {
+    expect(gpu.webgpuActive).toBe(false);
+    expect(gpu.webglLinks).toBeGreaterThan(0);
+  } else {
+    expect(gpu.shaderModules + gpu.webglLinks).toBeGreaterThan(0);
+  }
   if (process.env['FTD_STRICT_PIPELINE_BUDGET'] === '1' && gpu.webgpuActive) {
     expect(gpu.deployHubRecompiles).toEqual([]);
   }
