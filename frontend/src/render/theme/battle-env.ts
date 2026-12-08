@@ -44,7 +44,7 @@ export function disposeBattleSkyEnvTexture(gl: StageRenderer): void {
 }
 
 function themeEnvKey(theme: RenderVisual): string {
-  return `${theme.background.top}|${theme.background.horizon}|${theme.background.bottom}|${theme.lighting.sunDir.join(',')}|${theme.lighting.sunColor}`;
+  return `v2|${theme.background.top}|${theme.background.horizon}|${theme.background.bottom}|${theme.lighting.sunDir.join(',')}|${theme.lighting.sunColor}`;
 }
 
 function buildBattleSkyEnvScene(theme: RenderVisual): {
@@ -55,6 +55,9 @@ function buildBattleSkyEnvScene(theme: RenderVisual): {
   const uTop = uniform(new THREE.Color(theme.background.top));
   const uHorizon = uniform(new THREE.Color(theme.background.horizon));
   const uBottom = uniform(new THREE.Color(theme.background.bottom));
+  // Subtle warm-olive ground bounce in the lower hemisphere simulates natural
+  // terrain GI on downward facets without warming upward-facing cast shadows.
+  const uGroundBounce = uniform(new THREE.Color('#3b4432'));
   const [sx, sy, sz] = theme.lighting.sunDir;
   const uSunDir = uniform(new THREE.Vector3(sx, sy, sz).normalize());
   const uSunColor = uniform(new THREE.Color(theme.lighting.sunColor));
@@ -62,21 +65,21 @@ function buildBattleSkyEnvScene(theme: RenderVisual): {
   const dir = normalize(positionGeometry).toVarying('vBattleSkyDir');
   const h = dir.y;
   // Clamp base of pow strictly > 0 so eager select() evaluation never produces NaN in WGSL.
-  const zenithT = pow(clamp(h, 1e-5, 1.0), 0.55);
+  // Keep direct sun disc & strong Mie energy out of the PMREM so diffuse IBL delivers pure
+  // cool azure sky irradiance into cast shadows while DirectionalLight handles warm direct + GGX.
+  const zenithT = pow(clamp(h, 1e-5, 1.0), 0.48);
   const upperBase = mix(uHorizon, uTop, zenithT);
-  const rayleighGlow = uHorizon.mul(exp(h.mul(h).negate().mul(14.0)).mul(0.35));
-  const lowerT = clamp(h.negate().mul(2.2), 0.0, 1.0);
-  const lowerCol = mix(uHorizon, uBottom, lowerT);
-  const baseSky = select(h.greaterThan(0.0), upperBase, lowerCol).add(rayleighGlow);
-
-  // HDR Solar Disc + Mie lobe around normalized sunDir for crisp specular reflections.
+  const rayleighGlow = uHorizon.mul(exp(h.mul(h).negate().mul(26.0)).mul(0.16));
   const mu = max(dot(dir, uSunDir), 1e-5);
-  const mieBroad = pow(mu, 16.0).mul(0.85);
-  const mieTight = pow(mu, 180.0).mul(7.5);
-  const solarDisc = smoothstep(0.9982, 0.9995, mu).mul(20.0);
-  const sunGate = smoothstep(-0.1, 0.08, h);
-  const sunLobe = uSunColor.mul(mieBroad.add(mieTight).add(solarDisc)).mul(sunGate);
-  const col = baseSky.add(sunLobe);
+  const skyScatter = uSunColor.mul(pow(mu, 8.0).mul(0.1)).mul(smoothstep(-0.05, 0.25, h));
+
+  const lowerT = clamp(h.negate().mul(2.2), 0.0, 1.0);
+  const lowerCol = mix(
+    mix(uHorizon, uGroundBounce, 0.55),
+    mix(uGroundBounce, uBottom, 0.5),
+    lowerT,
+  );
+  const col = select(h.greaterThan(0.0), upperBase.add(rayleighGlow).add(skyScatter), lowerCol);
 
   const mat = new MeshBasicNodeMaterial({
     name: 'PMREM_BattleSkyEnv',

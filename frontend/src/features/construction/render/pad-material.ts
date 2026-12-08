@@ -101,6 +101,10 @@ export function createPadMaterial(
     0.96,
   );
   const metalnessNode = mix(float(pad.metalness), float(0.72), steelMask);
+  const aoNode = float(1)
+    .sub(groove.mul(0.42))
+    .mul(float(1).sub(boltMask.mul(0.45)))
+    .mul(mix(0.78, 1.0, topFace));
 
   const mat = new MeshStandardNodeMaterial({
     color: pad.color,
@@ -108,6 +112,7 @@ export function createPadMaterial(
     metalness: pad.metalness,
     envMapIntensity: pad.envMapIntensity,
     colorNode,
+    aoNode,
     roughnessNode,
     metalnessNode,
     emissiveNode: null,

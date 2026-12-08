@@ -1,7 +1,7 @@
 // TSL post-processing finishing stages for RenderPipeline:
 //   1. Dual-camera linear view distance + 9-tap depth-bilateral AO spatial filter
 //   2. 2nd-order Depth-Laplacian industrial crease & silhouette pass
-//   3. Unified AgX tone mapping + Perceptual Oklab shaper (contrast + chroma roll-off)
+//   3. Unified AgX Base + display-space ASC-CDL Punchy look transform
 //   4. 5-tap AMD FidelityFX CAS micro-sharpening + IGN +-0.5/255 dither
 //
 // All texture samples and depth conversions are materialized in uniform control
@@ -10,7 +10,6 @@ import type { Node, TextureNode, UniformNode } from 'three/webgpu';
 import type * as THREE from 'three';
 import {
   abs,
-  agxToneMapping,
   clamp,
   convertToTexture,
   dot,
@@ -19,6 +18,8 @@ import {
   Fn,
   interleavedGradientNoise,
   length,
+  log2,
+  mat3,
   max,
   min,
   mix,
@@ -37,22 +38,29 @@ import {
 const UV_MIN = vec2(0.001, 0.001);
 const UV_MAX = vec2(0.999, 0.999);
 
-// Canonical Björn Ottosson Oklab transform rows (linear sRGB <-> LMS <-> Oklab).
-const RGB_TO_LMS_0 = vec3(0.4122214708, 0.5363325363, 0.0514459929);
-const RGB_TO_LMS_1 = vec3(0.2119034982, 0.6806995451, 0.1073969566);
-const RGB_TO_LMS_2 = vec3(0.0883024619, 0.2817188376, 0.6299787005);
-
-const LMS_TO_OKLAB_L = vec3(0.2104542553, 0.793617785, -0.0040720468);
-const LMS_TO_OKLAB_A = vec3(1.9779984951, -2.428592205, 0.4505937099);
-const LMS_TO_OKLAB_B = vec3(0.0259040371, 0.7827717662, -0.808675766);
-
-const OKLAB_TO_LMS_0 = vec3(1.0, 0.3963377774, 0.2158037573);
-const OKLAB_TO_LMS_1 = vec3(1.0, -0.1055613458, -0.0638541728);
-const OKLAB_TO_LMS_2 = vec3(1.0, -0.0894841775, -1.291485548);
-
-const LMS_TO_RGB_0 = vec3(4.0767416621, -3.3077115913, 0.2309699292);
-const LMS_TO_RGB_1 = vec3(-1.2684380046, 2.6097574011, -0.3413193965);
-const LMS_TO_RGB_2 = vec3(-0.0041960863, -0.7034186147, 1.707614701);
+// AgX Inset/Outset + Rec.2020 conversion matrices matching Three.js r187 ToneMappingFunctions.
+const LINEAR_SRGB_TO_LINEAR_REC2020 = mat3(
+  vec3(0.6274, 0.0691, 0.0164),
+  vec3(0.3293, 0.9195, 0.088),
+  vec3(0.0433, 0.0113, 0.8956),
+);
+const LINEAR_REC2020_TO_LINEAR_SRGB = mat3(
+  vec3(1.6605, -0.1246, -0.0182),
+  vec3(-0.5876, 1.1329, -0.1006),
+  vec3(-0.0728, -0.0083, 1.1187),
+);
+const AGX_INSET_MATRIX = mat3(
+  vec3(0.856627153315983, 0.137318972929847, 0.11189821299995),
+  vec3(0.0951212405381588, 0.761241990602591, 0.0767994186031903),
+  vec3(0.0482516061458583, 0.101439036467562, 0.811302368396859),
+);
+const AGX_OUTSET_MATRIX = mat3(
+  vec3(1.1271005818144368, -0.1413297634984383, -0.14132976349843826),
+  vec3(-0.11060664309660323, 1.157823702216272, -0.11060664309660294),
+  vec3(-0.016493938717834573, -0.016493938717834257, 1.2519364065950405),
+);
+const AGX_MIN_EV = float(-12.47393);
+const AGX_MAX_EV = float(4.026069);
 
 const BILATERAL_TAPS: ReadonlyArray<readonly [number, number, number]> = [
   [-1, -1, 1],
@@ -202,18 +210,18 @@ export function buildAoAndCreaseNode({
       .toConst('postCreaseStr');
 
     const seamFactor = float(1.0)
-      .sub(concave.mul(0.2).mul(creaseStrength))
-      .mul(float(1.0).add(convex.mul(0.11).mul(creaseStrength)))
-      .mul(float(1.0).sub(sil.mul(0.14).mul(creaseStrength)));
+      .sub(concave.mul(0.14).mul(creaseStrength))
+      .mul(float(1.0).add(convex.mul(0.09).mul(creaseStrength)))
+      .mul(float(1.0).sub(sil.mul(0.12).mul(creaseStrength)));
 
     return vec4(litRgb.mul(seamFactor), float(1.0));
   })();
 }
 
 /**
- * Applies unified AgX tone mapping followed by a perceptual Oklab shaper
- * (midtone contrast pivoted at L = 0.50, high-chroma soft shoulder roll-off,
- * and a subtle top-down tactical saturation calm).
+ * Applies unified AgX Base followed by an inline display-space ASC-CDL
+ * Punchy curve (asymptotic filmic power toe + luma-preserving saturation
+ * and soft high-chroma shoulder before AgXOutset & gamma 2.2 linearization).
  */
 export function buildAgxOklabShaperNode({
   hdrInput,
@@ -223,42 +231,50 @@ export function buildAgxOklabShaperNode({
   uTopDownBlend,
 }: AgxOklabShaperOptions): Node<'vec4'> {
   return Fn(() => {
-    const toned = vec3(0.0, 0.0, 0.0).toVar('postAgxRgb');
-    toned.assign(agxToneMapping(hdrInput.rgb, uExposure));
+    const exposed = max(hdrInput.rgb.mul(uExposure), vec3(0.0)).toConst('postAgxExposed');
+    const inset = AGX_INSET_MATRIX.mul(LINEAR_SRGB_TO_LINEAR_REC2020.mul(exposed));
+    const logScaled = clamp(
+      log2(max(inset, vec3(1e-10)))
+        .sub(AGX_MIN_EV)
+        .div(AGX_MAX_EV.sub(AGX_MIN_EV)),
+      0.0,
+      1.0,
+    ).toConst('postAgxLog');
 
-    const lms = vec3(dot(RGB_TO_LMS_0, toned), dot(RGB_TO_LMS_1, toned), dot(RGB_TO_LMS_2, toned));
-    const lmsCbrt = pow(max(lms, vec3(1e-7)), vec3(1.0 / 3.0)).toConst('postLmsCbrt');
+    const x2 = logScaled.mul(logScaled).toConst('postAgxX2');
+    const x4 = x2.mul(x2).toConst('postAgxX4');
+    const agxDisp = float(15.5)
+      .mul(x4.mul(x2))
+      .sub(x4.mul(logScaled).mul(40.14))
+      .add(
+        x4
+          .mul(31.96)
+          .sub(x2.mul(logScaled).mul(6.868))
+          .add(x2.mul(0.4298).add(logScaled.mul(0.1191).sub(0.00232))),
+      )
+      .toConst('postAgxBaseDisp');
 
-    const okL = dot(LMS_TO_OKLAB_L, lmsCbrt).toConst('postOkL');
-    const okA = dot(LMS_TO_OKLAB_A, lmsCbrt).toConst('postOkA');
-    const okB = dot(LMS_TO_OKLAB_B, lmsCbrt).toConst('postOkB');
-
-    // Taper contrast smoothly near black/white to avoid crushing shadows or clipping highlights.
-    const midWeight = smoothstep(0.0, 0.06, okL).mul(smoothstep(1.0, 0.94, okL));
-    const pivotedL = okL.sub(0.5).mul(uContrast).add(0.5);
-    const shapedL = clamp(mix(okL, pivotedL, midWeight), 0.0, 1.0);
-
-    const chroma = length(vec2(okA, okB));
-    const excessChroma = max(chroma.sub(0.16), 0.0).div(0.16);
-    const chromaRoll = float(1.0).div(
-      sqrt(float(1.0).add(excessChroma.mul(excessChroma).mul(0.25))),
+    // Display-space ASC-CDL Punchy look: preserves cool shadow toes while
+    // keeping uContrast = 1.0 as pure AgX Base for shared Hub compatibility.
+    const pExcess = max(uContrast.sub(1.0), 0.0).toConst('postAgxPunchExcess');
+    const powerVec = vec3(
+      float(1.0).add(pExcess),
+      float(1.0).add(pExcess),
+      float(1.0).add(pExcess.mul(0.94)),
     );
-    const satScale = max(uSaturation.sub(uTopDownBlend.mul(0.04)), 0.0);
-    const abGain = chromaRoll.mul(satScale);
+    const cdlCurved = pow(max(agxDisp, vec3(1e-6)), powerVec).toConst('postAgxCdlCurved');
 
-    const okLab = vec3(shapedL, okA.mul(abGain), okB.mul(abGain));
-    const lmsPrime = vec3(
-      dot(OKLAB_TO_LMS_0, okLab),
-      dot(OKLAB_TO_LMS_1, okLab),
-      dot(OKLAB_TO_LMS_2, okLab),
-    ).max(vec3(0.0));
-    const lmsBack = lmsPrime.mul(lmsPrime).mul(lmsPrime).toConst('postLmsBack');
+    const dispLuma = dot(cdlCurved, vec3(0.2126, 0.7152, 0.0722));
+    const chromaVec = cdlCurved.sub(vec3(dispLuma)).toConst('postAgxChroma');
+    const chromaMag = length(chromaVec);
+    const excessChroma = max(chromaMag.sub(0.22), 0.0).div(0.22);
+    const shoulder = float(1.0).div(sqrt(float(1.0).add(excessChroma.mul(excessChroma).mul(0.22))));
+    const satGain = max(uSaturation.sub(uTopDownBlend.mul(0.05)), 0.0).mul(shoulder);
+    const gradedDisp = clamp(vec3(dispLuma).add(chromaVec.mul(satGain)), vec3(0.0), vec3(1.0));
 
-    const rgbOut = clamp(
-      vec3(dot(LMS_TO_RGB_0, lmsBack), dot(LMS_TO_RGB_1, lmsBack), dot(LMS_TO_RGB_2, lmsBack)),
-      vec3(0.0),
-      vec3(1.0),
-    );
+    const outsetRgb = AGX_OUTSET_MATRIX.mul(gradedDisp);
+    const linearRec2020 = pow(max(vec3(0.0), outsetRgb), vec3(2.2));
+    const rgbOut = clamp(LINEAR_REC2020_TO_LINEAR_SRGB.mul(linearRec2020), vec3(0.0), vec3(1.0));
     return vec4(rgbOut, hdrInput.a);
   })();
 }

@@ -139,11 +139,6 @@ export function createSlotPbrMaterial(
     if (vShade !== null) {
       base = base.mul(vShade);
     }
-    if (isStructure) {
-      // Subtle vertical grounding cavity near the base of structures.
-      const groundAo = mix(0.82, 1.0, smoothstep(0.0, 0.22, vLocal.y));
-      base = base.mul(mix(groundAo, float(1), s3));
-    }
 
     const litColor = base.mul(mix(vSlotDim.y, float(1), s2));
     return vec4(litColor, 1);
@@ -161,7 +156,23 @@ export function createSlotPbrMaterial(
       .add(float(slotR[3]).mul(s3));
     const microShift = micro.roughnessDelta.mul(0.14).mul(float(1).sub(s3));
     const seamShift = seamMask.mul(0.22).mul(s0.add(s1)).mul(uDetail);
-    return clamp(baseR.add(microShift).add(seamShift), 0.08, 0.96);
+    // Subtle grazing-angle ceramic clearcoat sheen on Slot 0 paint without dual-lobe BRDF cost.
+    const viewDir = positionView.negate().normalize();
+    const grazing = float(1).sub(clamp(normalView.dot(viewDir), 0, 1));
+    const grazingTighten = grazing.mul(0.08).mul(s0);
+    return clamp(baseR.add(microShift).add(seamShift).sub(grazingTighten), 0.08, 0.96);
+  })();
+
+  const aoNode = Fn(() => {
+    const { s0, s1, s3 } = slotWeights(vSlotDim.x);
+    const { seamMask } = seamSample(vLocal, vLocalN);
+    const skyHemi = mix(0.72, 1.0, clamp(normalWorld.y.mul(0.5).add(0.5), 0.0, 1.0));
+    const seamAo = float(1).sub(seamMask.mul(0.26).mul(s0.add(s1)).mul(uDetail));
+    const vGround = isStructure
+      ? mix(0.62, 1.0, smoothstep(-0.02, 0.3, vLocal.y))
+      : mix(0.74, 1.0, smoothstep(-0.15, 0.24, vLocal.y));
+    const combinedAo = clamp(skyHemi.mul(seamAo).mul(vGround), 0.22, 1.0);
+    return mix(combinedAo, float(1), s3);
   })();
 
   const metalnessNode = Fn(() => {
@@ -215,6 +226,7 @@ export function createSlotPbrMaterial(
     metalness: slotM[0],
     skipAutoInstanceColor: true,
     slotColorNode,
+    aoNode,
     roughnessNode,
     metalnessNode,
     normalNode,

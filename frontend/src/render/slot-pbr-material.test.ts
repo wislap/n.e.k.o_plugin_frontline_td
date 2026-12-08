@@ -19,6 +19,7 @@ interface CompiledSlotWgsl {
   readonly varyingsBlock: string;
   readonly locationCount: number;
   readonly customVaryings: readonly string[];
+  readonly hasAoNode: boolean;
 }
 
 function compileSlotPbrWgsl(
@@ -47,6 +48,7 @@ function compileSlotPbrWgsl(
   });
   Reflect.set(renderer, '_bindings', { getSharedBindGroup: (g: unknown) => g });
   Reflect.set(renderer, 'hasFeature', () => false);
+  renderer.shadowMap.enabled = true;
 
   const geo = new THREE.BoxGeometry(1, 1, 1);
   const vertCount = geo.getAttribute('position').count;
@@ -73,9 +75,16 @@ function compileSlotPbrWgsl(
     mesh.receiveShadow = true;
   }
 
+  const scene = new THREE.Scene();
+  scene.add(mesh);
+  const sun = new THREE.DirectionalLight('#fff0cf', 4.45);
+  sun.castShadow = true;
+  scene.add(sun);
+  scene.add(new THREE.HemisphereLight('#7eb8f0', '#3d4533', 0.2));
+
   const builder = new WGSLNodeBuilder(mesh, renderer) as unknown as BuiltWgslNodeBuilder;
   builder.camera = new THREE.PerspectiveCamera();
-  builder.scene = new THREE.Scene();
+  builder.scene = scene;
   builder.build();
 
   const vertex = builder.vertexShader;
@@ -85,6 +94,7 @@ function compileSlotPbrWgsl(
   const locationMatches = [...varyingsBlock.matchAll(/@location\(\s*\d+\s*\)\s+(\w+)\s*:/g)];
   const names = locationMatches.map((m) => m[1] ?? '');
   const customVaryings = names.filter((name) => name.startsWith('vSlot'));
+  const hasAoNode = material.aoNode !== null;
 
   geo.dispose();
   material.dispose();
@@ -95,6 +105,7 @@ function compileSlotPbrWgsl(
     varyingsBlock,
     locationCount: locationMatches.length,
     customVaryings,
+    hasAoNode,
   };
 }
 
@@ -105,6 +116,8 @@ describe('createSlotPbrMaterial', () => {
 
     expect(structureWgsl.fragment).toContain('@fragment');
     expect(unitWgsl.fragment).toContain('@fragment');
+    expect(structureWgsl.hasAoNode).toBe(true);
+    expect(unitWgsl.hasAoNode).toBe(true);
 
     expect(structureWgsl.customVaryings).toEqual(
       expect.arrayContaining(['vSlotDim', 'vSlotLocalPos', 'vSlotLocalN', 'vSlotShade']),

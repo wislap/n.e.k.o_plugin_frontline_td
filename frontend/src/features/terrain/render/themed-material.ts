@@ -357,6 +357,19 @@ export function createThemedTerrainMaterial(
 
   const normalNode = Fn(() => {
     const landGrainScale = mix(float(0.28), float(0.72), cliffW).mul(float(1).sub(waterW));
+    const flatLandW = float(1).sub(cliffW).mul(float(1).sub(rampW)).mul(float(1).sub(waterW));
+    const macroBase = ftdValueNoise(terP.div(22.0))
+      .mul(0.65)
+      .add(ftdValueNoise(terP.div(11.0).add(31.7)).mul(0.35));
+    const macroDx = ftdValueNoise(terP.add(vec2(1.5, 0)).div(22.0))
+      .mul(0.65)
+      .add(ftdValueNoise(terP.add(vec2(1.5, 0)).div(11.0).add(31.7)).mul(0.35))
+      .sub(macroBase);
+    const macroDz = ftdValueNoise(terP.add(vec2(0, 1.5)).div(22.0))
+      .mul(0.65)
+      .add(ftdValueNoise(terP.add(vec2(0, 1.5)).div(11.0).add(31.7)).mul(0.35))
+      .sub(macroBase);
+    const macroSwellOff = vec3(macroDx.mul(-0.42), 0, macroDz.mul(-0.42)).mul(flatLandW);
     const strataNormalOff = vec3(0, strataY.sub(0.5).mul(0.24).mul(cliffW), 0);
     const rampNormalDir = select(
       rampAlongX,
@@ -365,6 +378,7 @@ export function createThemedTerrainMaterial(
     );
     const worldPerturbed = vTerNormal
       .add(micro.normalOffset.mul(landGrainScale))
+      .add(macroSwellOff)
       .add(strataNormalOff)
       .add(rampNormalDir)
       .add(waterWaveOff.mul(waterW))

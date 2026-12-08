@@ -15,8 +15,10 @@ import {
   materialOpacity,
   max,
   mix,
+  normalize,
   output,
   positionWorld,
+  pow,
   sin,
   smoothstep,
   texture,
@@ -103,14 +105,16 @@ const FOG_OOB_FADE_START = 0.15;
 const FOG_OOB_FADE = 1.0;
 const FOG_MASK_LO = 0.18;
 const FOG_MASK_HI = 0.82;
-const FOG_SEEN_DESAT = 0.3;
-const FOG_SEEN_DIM = 0.66;
-const FOG_SEEN_FOG_MIX = 0.2;
-const FOG_UNEXP_BASE_DIM = 0.76;
-const FOG_RAYLEIGH_START = 32;
-const FOG_RAYLEIGH_END = 138;
+const FOG_SEEN_DESAT = 0.45;
+const FOG_SEEN_DIM = 0.55;
+const FOG_SEEN_FOG_MIX = 0.24;
+const FOG_EXP_RAYLEIGH_START = 48;
+const FOG_EXP_RAYLEIGH_END = 165;
 const FOG_RAYLEIGH_HEIGHT_DECAY = 0.38;
-const FOG_RAYLEIGH_MIX = 0.86;
+const FOG_EXP_RAYLEIGH_MAX_MIX = 0.58;
+const FOG_UNEXP_DIST_START = 95;
+const FOG_UNEXP_DIST_END = 215;
+const FOG_UNEXP_DIST_MAX_MIX = 0.42;
 
 const EMPTY_FOG_TEX = (() => {
   const tex = new THREE.DataTexture(new Uint8Array([255, 255, 0, 255]), 1, 1);
@@ -132,10 +136,13 @@ export interface FogUniforms {
   uFtdFogMapSize: UniformNode<'vec2'>;
   uFtdFogColor: UniformNode<'color'>;
   uFtdFogHaze: UniformNode<'color'>;
+  uFtdFogMieHaze: UniformNode<'color'>;
   uFtdFogHazeAmt: UniformNode<'float'>;
   uFtdFogExtraDist: UniformNode<'float'>;
   uFtdFogBlend: UniformNode<'float'>;
   uFtdFogHeightBase: UniformNode<'float'>;
+  uFtdFogTime: UniformNode<'float'>;
+  uFtdSunDir: UniformNode<'vec3'>;
 }
 
 export function createFogUniforms(): FogUniforms {
@@ -143,12 +150,15 @@ export function createFogUniforms(): FogUniforms {
     uFtdFogMap: createDataTextureSlot(EMPTY_FOG_TEX),
     uFtdFogTexel: uniform(new THREE.Vector2(1, 1)),
     uFtdFogMapSize: uniform(new THREE.Vector2(1, 1)),
-    uFtdFogColor: uniform(new THREE.Color('#485868')),
-    uFtdFogHaze: uniform(new THREE.Color('#d4e1ea')),
+    uFtdFogColor: uniform(new THREE.Color('#243242')),
+    uFtdFogHaze: uniform(new THREE.Color('#7da6d2')),
+    uFtdFogMieHaze: uniform(new THREE.Color('#e6d9bf')),
     uFtdFogHazeAmt: uniform(1),
     uFtdFogExtraDist: uniform(0),
     uFtdFogBlend: uniform(0),
     uFtdFogHeightBase: uniform(0),
+    uFtdFogTime: uniform(0),
+    uFtdSunDir: uniform(new THREE.Vector3(-0.52, 0.68, 0.48).normalize()),
   };
 }
 
@@ -188,24 +198,52 @@ function buildFogApplyFn(fog: FogUniforms) {
       const luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
       const seenCol = mix(
         mix(color, vec3(luma), FOG_SEEN_DESAT).mul(FOG_SEEN_DIM),
-        fog.uFtdFogColor,
+        fog.uFtdFogColor.mul(1.35),
         FOG_SEEN_FOG_MIX,
       );
       const afterSeen = mix(seenCol, color, visMask);
 
-      const unexpBase = fog.uFtdFogColor.mul(FOG_UNEXP_BASE_DIM);
-      const afterFow = mix(unexpBase, afterSeen, expMask);
+      // Deep cool pure-horizontal 3-octave cloud canopy shroud (never exposes
+      // underlying terrain or pedestal elevations inside unexplored territory).
+      const cloudUv0 = worldXZ
+        .div(74.0)
+        .add(vec2(fog.uFtdFogTime.mul(0.006), fog.uFtdFogTime.mul(0.004)));
+      const cloudUv1 = worldXZ
+        .div(36.0)
+        .add(vec2(fog.uFtdFogTime.mul(0.012), fog.uFtdFogTime.mul(0.008)));
+      const cloudUv2 = worldXZ
+        .div(17.0)
+        .sub(vec2(fog.uFtdFogTime.mul(0.007), fog.uFtdFogTime.mul(-0.011)));
+      const cloudFbm = ftdValueNoise(cloudUv0)
+        .mul(0.5)
+        .add(ftdValueNoise(cloudUv1).mul(0.32))
+        .add(ftdValueNoise(cloudUv2).mul(0.18));
+      const unexpCol = fog.uFtdFogColor.mul(float(0.78).add(cloudFbm.mul(0.44)));
 
-      // Single world-height + distance Rayleigh atmosphere pass across both explored and unexplored regions.
+      const rimPenumbra = float(1.0).sub(expMask.mul(float(1.0).sub(expMask)).mul(4.0).mul(0.15));
+      const afterFow = mix(unexpCol, afterSeen, expMask).mul(rimPenumbra);
+
+      // Decoupled anisotropic Rayleigh + Mie aerial perspective for explored vistas;
+      // unexplored shroud only fades gently at extreme distance into deep slate.
       const effDist = max(0, vDist.sub(fog.uFtdFogExtraDist));
       const heightFactor = exp(
         max(0, worldPos.y.sub(fog.uFtdFogHeightBase)).mul(-FOG_RAYLEIGH_HEIGHT_DECAY),
       );
-      const distFog = smoothstep(FOG_RAYLEIGH_START, FOG_RAYLEIGH_END, effDist)
-        .mul(float(0.5).add(heightFactor.mul(0.5)))
+      const heightWeight = float(0.5).add(heightFactor.mul(0.5));
+      const viewDir = normalize(worldPos.sub(cameraPosition));
+      const sunAlign = max(dot(viewDir, fog.uFtdSunDir), 0.0);
+      const anisoHaze = mix(fog.uFtdFogHaze, fog.uFtdFogMieHaze, pow(sunAlign, 6.0));
+      const exploredDistFog = smoothstep(FOG_EXP_RAYLEIGH_START, FOG_EXP_RAYLEIGH_END, effDist)
+        .mul(heightWeight)
         .mul(fog.uFtdFogHazeAmt)
-        .mul(FOG_RAYLEIGH_MIX);
-      const finalRgb = mix(afterFow, fog.uFtdFogHaze, distFog);
+        .mul(FOG_EXP_RAYLEIGH_MAX_MIX)
+        .mul(expMask);
+      const unexploredDistFog = smoothstep(FOG_UNEXP_DIST_START, FOG_UNEXP_DIST_END, effDist)
+        .mul(fog.uFtdFogHazeAmt)
+        .mul(FOG_UNEXP_DIST_MAX_MIX)
+        .mul(float(1.0).sub(expMask));
+      const withExploredHaze = mix(afterFow, anisoHaze, exploredDistFog);
+      const finalRgb = mix(withExploredHaze, fog.uFtdFogColor.mul(1.12), unexploredDistFog);
       return vec4(finalRgb, expMask);
     },
   );

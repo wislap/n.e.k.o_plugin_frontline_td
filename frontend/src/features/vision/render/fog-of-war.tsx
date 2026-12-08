@@ -6,6 +6,7 @@ import { useEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { cameraTransitionState } from '../../../render/camera-transition';
+import { renderNowMs } from '../../../client/capture-mode';
 import { getCameraElevationField } from '../../../client/world';
 import type { ResolvedMap } from '../../../content/index';
 import { readLayer } from '../../../core/index';
@@ -31,6 +32,8 @@ function uploadFog(texture: THREE.DataTexture, layer: ArrayLike<number>, cells: 
   texture.needsUpdate = true;
 }
 
+const scratchFogSunDir = new THREE.Vector3();
+
 // Uniform sync lives in a module-scope helper for the same reason as
 // uploadFog: shared uniform objects are mutated per frame.
 function syncFogUniforms(
@@ -47,7 +50,12 @@ function syncFogUniforms(
   uniforms.uFtdFogBlend.value = blend;
   uniforms.uFtdFogColor.value.set(theme.fogColor);
   uniforms.uFtdFogHaze.value.set(theme.background.haze || theme.fogColor);
+  uniforms.uFtdFogMieHaze.value.set('#e6d9bf');
   uniforms.uFtdFogExtraDist.value = cameraTransitionState.extraDist;
+  uniforms.uFtdFogTime.value = renderNowMs() / 1000;
+  const [sx, sy, sz] = theme.lighting.sunDir;
+  scratchFogSunDir.set(sx, sy, sz).normalize();
+  uniforms.uFtdSunDir.value.copy(scratchFogSunDir);
   uniforms.uFtdFogHeightBase.value = getCameraElevationField(
     heights,
     map.grid.width,
