@@ -960,7 +960,7 @@
 | `RenderVisual` | interface |  |
 | `SceneLighting` | function |  |
 | `ThemeBackground` | function |  |
-| `VISUAL` | const | Calibrated for HDR AgX + environmentIntensity 0.58. |
+| `VISUAL` | const | Calibrated for Battle Zero-Toe PBR Neutral + environmentIntensity 0.48. |
 
 ## src/testing/index.ts
 

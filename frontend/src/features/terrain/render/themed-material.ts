@@ -295,10 +295,10 @@ export function createThemedTerrainMaterial(
 
     if (hasSurface) {
       if (hasDirt) {
-        const dirtM = smoothstep(0.56, 0.72, ftdValueNoise(terP.div(11).add(91.3)))
+        const dirtM = smoothstep(0.62, 0.78, ftdValueNoise(terP.div(11).add(91.3)))
           .mul(float(0.75).add(ftdValueNoise(terP.div(3).add(17.7)).mul(0.5)))
           .mul(float(1).sub(anySurface));
-        col.assign(mix(col, uDirtColor, dirtM.mul(0.65)));
+        col.assign(mix(col, uDirtColor, dirtM.mul(0.22)));
       }
       const forestCol = uForestColor.mul(
         float(0.86).add(ftdValueNoise(terP.mul(0.85).add(5.7)).mul(0.24)),
@@ -324,10 +324,10 @@ export function createThemedTerrainMaterial(
         .add(uOreVeinColor.mul(smoothstep(0.78, 0.98, oreRaw).mul(0.05)));
       col.assign(mix(col, screeCore, oreW.mul(0.46)));
     } else if (hasDirt) {
-      const dirtM = smoothstep(0.56, 0.72, ftdValueNoise(terP.div(11).add(91.3))).mul(
+      const dirtM = smoothstep(0.62, 0.78, ftdValueNoise(terP.div(11).add(91.3))).mul(
         float(0.75).add(ftdValueNoise(terP.div(3).add(17.7)).mul(0.5)),
       );
-      col.assign(mix(col, uDirtColor, dirtM.mul(0.65)));
+      col.assign(mix(col, uDirtColor, dirtM.mul(0.22)));
     }
 
     // Engineered stone/steel anti-slip tread ribs along 1-cell ramps.

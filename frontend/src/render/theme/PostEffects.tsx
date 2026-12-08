@@ -1,9 +1,9 @@
 // Native Three.js TSL RenderPipeline:
 //   ScenePass (single-target color + depth; shares pipeline variants with ReflectorNode)
 //   -> Depth-only GTAONode (1/2 res, 12 samples, Battle-only & perspective-only)
-//   -> 9-tap Depth-Bilateral AO Filter + 2nd-order Depth-Laplacian Crease & Silhouette Pass
-//   -> BloomNode (HDR linear threshold >= 1.15, optional)
-//   -> Unified AgX Tone Mapping + Perceptual Oklab Shaper
+//   -> 9-tap Depth-Bilateral AO Filter + Subtle 2nd-order Depth-Laplacian Crease Pass
+//   -> BloomNode (HDR linear threshold >= 1.08, optional)
+//   -> World-split Tone Mapping (Hub AgX Base+CDL vs Battle Zero-Toe PBR Neutral)
 //   -> SMAANode anti-aliasing (post-tonemap LDR, optional)
 //   -> 5-tap AMD CAS micro-sharpening + IGN +-0.5/255 dither
 //   -> DeployPortalNode (mid-dive dual-buffer transition)
@@ -49,7 +49,7 @@ import { VISUAL } from './visual';
 const HUB_CONTRAST = 1.06;
 const HUB_SATURATION = 1.08;
 const HUB_CAS_STRENGTH = 0.08;
-const BATTLE_CAS_STRENGTH = 0.22;
+const BATTLE_CAS_STRENGTH = 0.14;
 
 interface PipelineBundle {
   readonly handle: StagePipelineHandle;
@@ -131,6 +131,7 @@ function createStagePipelineBundle(
     computeTopDownSettledBlend(cameraTransitionState.blend, initialHubActive),
   );
   const uExposure = uniform(initialHubActive ? HUB_TONE_EXPOSURE : post.exposure);
+  const uHubTone = uniform(initialHubActive ? 1 : 0);
   const uCasStrength = uniform(initialHubActive ? HUB_CAS_STRENGTH : BATTLE_CAS_STRENGTH);
 
   const state = { aoActive: initialAoActive, aoWarmed: false };
@@ -187,6 +188,7 @@ function createStagePipelineBundle(
     uContrast,
     uSaturation,
     uTopDownBlend,
+    uHubTone,
   });
 
   // SMAANode runs post-tonemap in LDR space so edge detection aligns cleanly
@@ -296,6 +298,10 @@ function createStagePipelineBundle(
       const targetExposure = hubActive ? HUB_TONE_EXPOSURE : post.exposure;
       if (Math.abs(uExposure.value - targetExposure) > 1e-4) {
         uExposure.value = targetExposure;
+      }
+      const targetHubTone = hubActive ? 1 : 0;
+      if (uHubTone.value !== targetHubTone) {
+        uHubTone.value = targetHubTone;
       }
       const targetCas = hubActive ? HUB_CAS_STRENGTH : BATTLE_CAS_STRENGTH;
       if (Math.abs(uCasStrength.value - targetCas) > 1e-4) {

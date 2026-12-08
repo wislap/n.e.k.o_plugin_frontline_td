@@ -6,7 +6,6 @@ import { useEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { cameraTransitionState } from '../../../render/camera-transition';
-import { renderNowMs } from '../../../client/capture-mode';
 import { getCameraElevationField } from '../../../client/world';
 import type { ResolvedMap } from '../../../content/index';
 import { readLayer } from '../../../core/index';
@@ -32,6 +31,8 @@ function uploadFog(texture: THREE.DataTexture, layer: ArrayLike<number>, cells: 
   texture.needsUpdate = true;
 }
 
+const TACTICAL_FOG_COLOR = new THREE.Color('#1f2830');
+const spectateFogColor = new THREE.Color();
 const scratchFogSunDir = new THREE.Vector3();
 
 // Uniform sync lives in a module-scope helper for the same reason as
@@ -48,11 +49,11 @@ function syncFogUniforms(
   uniforms.uFtdFogMapSize.value.set(map.grid.width, map.grid.height);
   const blend = cameraTransitionState.blend;
   uniforms.uFtdFogBlend.value = blend;
-  uniforms.uFtdFogColor.value.set(theme.fogColor);
+  spectateFogColor.set(theme.fogColor);
+  uniforms.uFtdFogColor.value.copy(spectateFogColor).lerp(TACTICAL_FOG_COLOR, blend);
   uniforms.uFtdFogHaze.value.set(theme.background.haze || theme.fogColor);
-  uniforms.uFtdFogMieHaze.value.set('#e6d9bf');
+  uniforms.uFtdFogMieHaze.value.set('#f2eee2');
   uniforms.uFtdFogExtraDist.value = cameraTransitionState.extraDist;
-  uniforms.uFtdFogTime.value = renderNowMs() / 1000;
   const [sx, sy, sz] = theme.lighting.sunDir;
   scratchFogSunDir.set(sx, sy, sz).normalize();
   uniforms.uFtdSunDir.value.copy(scratchFogSunDir);

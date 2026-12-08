@@ -129,7 +129,7 @@ export function createSlotPbrMaterial(
 
     const { seamMask } = seamSample(vLocal, vLocalN);
     const bodyOrTrim = s0.add(s1);
-    base = base.mul(float(1).sub(seamMask.mul(0.14).mul(bodyOrTrim).mul(uDetail)));
+    base = base.mul(float(1).sub(seamMask.mul(0.09).mul(bodyOrTrim).mul(uDetail)));
 
     // Perimeter warning stripe only on Slot 2 accent faces.
     const bandM = smoothstep(0.3, 0.42, max(abs(vLocal.x), abs(vLocal.z)));
@@ -137,7 +137,8 @@ export function createSlotPbrMaterial(
     base = mix(base, mix(uAccent.mul(0.22), uAccent, stripe), s2.mul(bandM).mul(0.6).mul(uDetail));
 
     if (vShade !== null) {
-      base = base.mul(vShade);
+      const shadeMix = mix(float(0.55), float(0.25), s1);
+      base = base.mul(mix(vec3(1.0), vShade, shadeMix));
     }
 
     const litColor = base.mul(mix(vSlotDim.y, float(1), s2));
@@ -166,12 +167,12 @@ export function createSlotPbrMaterial(
   const aoNode = Fn(() => {
     const { s0, s1, s3 } = slotWeights(vSlotDim.x);
     const { seamMask } = seamSample(vLocal, vLocalN);
-    const skyHemi = mix(0.72, 1.0, clamp(normalWorld.y.mul(0.5).add(0.5), 0.0, 1.0));
-    const seamAo = float(1).sub(seamMask.mul(0.26).mul(s0.add(s1)).mul(uDetail));
+    const skyHemi = mix(0.88, 1.0, clamp(normalWorld.y.mul(0.5).add(0.5), 0.0, 1.0));
+    const seamAo = float(1).sub(seamMask.mul(0.22).mul(s0.add(s1)).mul(uDetail));
     const vGround = isStructure
-      ? mix(0.62, 1.0, smoothstep(-0.02, 0.3, vLocal.y))
-      : mix(0.74, 1.0, smoothstep(-0.15, 0.24, vLocal.y));
-    const combinedAo = clamp(skyHemi.mul(seamAo).mul(vGround), 0.22, 1.0);
+      ? mix(0.84, 1.0, smoothstep(-0.02, 0.26, vLocal.y))
+      : mix(0.88, 1.0, smoothstep(-0.15, 0.22, vLocal.y));
+    const combinedAo = clamp(skyHemi.mul(seamAo).mul(vGround), 0.56, 1.0);
     return mix(combinedAo, float(1), s3);
   })();
 

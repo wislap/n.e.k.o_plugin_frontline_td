@@ -14,7 +14,7 @@ export function lockStageRendererNoToneMapping(gl: StageRenderer): void {
 }
 
 export function applyStageToneMapping(gl: StageRenderer, hubActive = true): void {
-  const targetToneMapping = THREE.AgXToneMapping;
+  const targetToneMapping = hubActive ? THREE.AgXToneMapping : THREE.NeutralToneMapping;
   const targetExposure = hubActive ? HUB_TONE_EXPOSURE : VISUAL.post.exposure;
   if (gl.toneMapping !== targetToneMapping) {
     gl.toneMapping = targetToneMapping;

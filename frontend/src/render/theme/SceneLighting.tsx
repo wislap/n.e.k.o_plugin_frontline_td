@@ -4,13 +4,11 @@
 import { useEffect, useLayoutEffect, useMemo } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
-import { clamp, float, mix, positionWorld, smoothstep, uniform, vec2 } from 'three/tsl';
 import { visibleGroundHeight } from '../../client/camera-math';
 import { useCameraStore } from '../../client/camera-store';
-import { isCaptureMode, renderNowMs } from '../../client/capture-mode';
+import { isCaptureMode } from '../../client/capture-mode';
 import { useUiStore } from '../../client/ui-store';
 import { cameraTransitionState } from '../camera-transition';
-import { ftdValueNoise } from '../shaders';
 import {
   requestShadowRefresh,
   setLightsShadowRefresh,
@@ -66,7 +64,7 @@ function applyPmremEnvironment(
   const prev = scene.environment;
   const prevIntensity = scene.environmentIntensity;
   scene.environment = envTex;
-  scene.environmentIntensity = 0.56;
+  scene.environmentIntensity = 0.48;
   return () => {
     scene.environment = prev;
     scene.environmentIntensity = prevIntensity;
@@ -85,7 +83,7 @@ function resolveDaylightBgColor(
 ): void {
   const bottom = getCachedColor(bottomBgColor);
   const horizon = getCachedColor(horizonBgColor);
-  out.copy(bottom).lerp(horizon, 0.35);
+  out.copy(bottom).lerp(horizon, 0.68);
 }
 
 function updateSceneBackground(
@@ -196,7 +194,7 @@ function initSunLightRig(
   light.position.set(initialSunPos[0], initialSunPos[1], initialSunPos[2]);
   light.shadow.mapSize.set(SHADOW_MAP_SIZE, SHADOW_MAP_SIZE);
   light.shadow.bias = -0.0002;
-  light.shadow.normalBias = 0.014;
+  light.shadow.normalBias = 0.012;
   light.shadow.camera.left = -initialExtent;
   light.shadow.camera.right = initialExtent;
   light.shadow.camera.top = initialExtent;
@@ -206,18 +204,10 @@ function initSunLightRig(
   light.shadow.camera.updateProjectionMatrix();
 }
 
-function syncSunCloudState(
-  light: THREE.DirectionalLight,
-  castShadow: boolean,
-  uTime: { value: number },
-  uTacticalBlend: { value: number },
-  blend: number,
-): void {
+function syncSunShadowState(light: THREE.DirectionalLight, castShadow: boolean): void {
   if (light.castShadow !== castShadow) {
     light.castShadow = castShadow;
   }
-  uTime.value = renderNowMs() / 1000;
-  uTacticalBlend.value = blend;
 }
 
 function syncShadowTransition(
@@ -333,44 +323,22 @@ export function SceneLighting({ ctx }: SceneLayerProps) {
     cz + lighting.rimDir[2] * diag,
   ];
 
-  const sunRig = useMemo(() => {
-    const light = new THREE.DirectionalLight(lighting.sunColor, lighting.sunIntensity);
-    const uRadiance = uniform(
-      new THREE.Color(lighting.sunColor).multiplyScalar(lighting.sunIntensity),
-    );
-    const uTime = uniform(renderNowMs() / 1000);
-    const uTacticalBlend = uniform(0);
-
-    // AnalyticLightNode replaces `light.color * light.intensity` when `light.colorNode` is set,
-    // so combine calibrated solar radiance with world-space cloud shadows here. Attenuating only
-    // direct sunlight lets shaded pockets shift cleanly toward the cool azure sky PMREM fill.
-    const c1 = ftdValueNoise(
-      positionWorld.xz.div(34.0).add(vec2(uTime.mul(0.018), uTime.mul(0.011))),
-    );
-    const c2 = ftdValueNoise(
-      positionWorld.xz
-        .div(15.0)
-        .add(vec2(uTime.mul(0.026), uTime.mul(-0.014)))
-        .add(19.3),
-    );
-    const cloudDensity = smoothstep(0.32, 0.72, c1.mul(0.65).add(c2.mul(0.35)));
-    const minTrans = mix(float(0.64), float(0.9), clamp(uTacticalBlend, 0.0, 1.0));
-    const sunColorNode = uRadiance.mul(mix(float(1.0), minTrans, cloudDensity));
-    Reflect.set(light, 'colorNode', sunColorNode);
-    return { light, uTime, uTacticalBlend };
-  }, [lighting.sunColor, lighting.sunIntensity]);
+  const sunLight = useMemo(
+    () => new THREE.DirectionalLight(lighting.sunColor, lighting.sunIntensity),
+    [lighting.sunColor, lighting.sunIntensity],
+  );
 
   useEffect(() => {
     return () => {
-      sunRig.light.dispose();
+      sunLight.dispose();
     };
-  }, [sunRig]);
+  }, [sunLight]);
 
   useLayoutEffect(() => {
-    initSunLightRig(sunRig.light, target, initialSunPos, initialExtent, effectiveShadows);
-    syncFittedShadowBox(sunRig.light, target, lighting.sunDir, mapWidth, mapHeight, diag, aspect);
+    initSunLightRig(sunLight, target, initialSunPos, initialExtent, effectiveShadows);
+    syncFittedShadowBox(sunLight, target, lighting.sunDir, mapWidth, mapHeight, diag, aspect);
   }, [
-    sunRig,
+    sunLight,
     target,
     initialSunPos,
     initialExtent,
@@ -382,26 +350,20 @@ export function SceneLighting({ ctx }: SceneLayerProps) {
     aspect,
   ]);
 
-  // Sync background, cloud-shadow time uniform, fitted texel-snapped shadow box,
-  // and directional shadow intensity/autoUpdate with the per-frame camera state.
+  // Sync background, fitted texel-snapped shadow box, and directional shadow
+  // intensity/autoUpdate with the per-frame camera state.
   useFrame(() => {
     updateSceneBackground(scene, theme.background.bottom, theme.background.horizon);
-    syncSunCloudState(
-      sunRig.light,
-      effectiveShadows,
-      sunRig.uTime,
-      sunRig.uTacticalBlend,
-      cameraTransitionState.blend,
-    );
-    syncFittedShadowBox(sunRig.light, target, lighting.sunDir, mapWidth, mapHeight, diag, aspect);
-    syncShadowTransition(gl, sunRig.light, effectiveShadows, cameraTransitionState.blend);
+    syncSunShadowState(sunLight, effectiveShadows);
+    syncFittedShadowBox(sunLight, target, lighting.sunDir, mapWidth, mapHeight, diag, aspect);
+    syncShadowTransition(gl, sunLight, effectiveShadows, cameraTransitionState.blend);
   });
 
   return (
     <group>
       <primitive object={target} position={initialTargetPos} />
       <hemisphereLight args={[lighting.hemiSky, lighting.hemiGround, lighting.hemiIntensity]} />
-      <primitive object={sunRig.light} />
+      <primitive object={sunLight} />
       <directionalLight
         position={rimPos}
         intensity={lighting.rimIntensity}

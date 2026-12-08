@@ -44,7 +44,7 @@ export function disposeBattleSkyEnvTexture(gl: StageRenderer): void {
 }
 
 function themeEnvKey(theme: RenderVisual): string {
-  return `v2|${theme.background.top}|${theme.background.horizon}|${theme.background.bottom}|${theme.lighting.sunDir.join(',')}|${theme.lighting.sunColor}`;
+  return `v3|${theme.background.top}|${theme.background.horizon}|${theme.background.bottom}|${theme.lighting.sunDir.join(',')}|${theme.lighting.sunColor}`;
 }
 
 function buildBattleSkyEnvScene(theme: RenderVisual): {
@@ -55,9 +55,9 @@ function buildBattleSkyEnvScene(theme: RenderVisual): {
   const uTop = uniform(new THREE.Color(theme.background.top));
   const uHorizon = uniform(new THREE.Color(theme.background.horizon));
   const uBottom = uniform(new THREE.Color(theme.background.bottom));
-  // Subtle warm-olive ground bounce in the lower hemisphere simulates natural
-  // terrain GI on downward facets without warming upward-facing cast shadows.
-  const uGroundBounce = uniform(new THREE.Color('#3b4432'));
+  // Sunlit meadow ground bounce in the lower hemisphere delivers natural
+  // upward-facing GI on undersides without darkening shadows into black holes.
+  const uGroundBounce = uniform(new THREE.Color('#788a68'));
   const [sx, sy, sz] = theme.lighting.sunDir;
   const uSunDir = uniform(new THREE.Vector3(sx, sy, sz).normalize());
   const uSunColor = uniform(new THREE.Color(theme.lighting.sunColor));

@@ -1,7 +1,7 @@
 // TSL post-processing finishing stages for RenderPipeline:
 //   1. Dual-camera linear view distance + 9-tap depth-bilateral AO spatial filter
-//   2. 2nd-order Depth-Laplacian industrial crease & silhouette pass
-//   3. Unified AgX Base + display-space ASC-CDL Punchy look transform
+//   2. Subtle 2nd-order Depth-Laplacian crease darkening & bevel catchlight
+//   3. World-split display transform: Hub AgX Base+CDL vs Battle Zero-Toe PBR Neutral
 //   4. 5-tap AMD FidelityFX CAS micro-sharpening + IGN +-0.5/255 dither
 //
 // All texture samples and depth conversions are materialized in uniform control
@@ -28,6 +28,7 @@ import {
   pow,
   screenCoordinate,
   screenUV,
+  select,
   smoothstep,
   sqrt,
   vec2,
@@ -92,6 +93,7 @@ export interface AgxOklabShaperOptions {
   readonly uContrast: UniformNode<'float', number>;
   readonly uSaturation: UniformNode<'float', number>;
   readonly uTopDownBlend: UniformNode<'float', number>;
+  readonly uHubTone: UniformNode<'float', number>;
 }
 
 export interface CasResult {
@@ -184,7 +186,7 @@ export function buildAoAndCreaseNode({
         }
       }
 
-      const filteredAo = aoSum.div(max(weightSum, 1e-4));
+      const filteredAo = max(aoSum.div(max(weightSum, 1e-4)), float(0.44));
       const effectiveAo = mix(
         float(1.0),
         filteredAo,
@@ -194,7 +196,7 @@ export function buildAoAndCreaseNode({
     }
 
     // 2nd-order Depth-Laplacian on positive view distances:
-    // lap < 0 => concave seam, lap > 0 => convex bevel ridge.
+    // lap < 0 => concave seam, lap > 0 => convex bevel ridge (depth jumps suppressed).
     const lapDenom = max(abs(zC).mul(0.028), 0.14);
     const lap = zL.add(zR).add(zU).add(zD).sub(zC.mul(4.0)).div(lapDenom).toConst('postDepthLap');
     const maxBehind = max(max(zL, zR), max(zU, zD)).sub(zC).max(0.0);
@@ -210,18 +212,19 @@ export function buildAoAndCreaseNode({
       .toConst('postCreaseStr');
 
     const seamFactor = float(1.0)
-      .sub(concave.mul(0.14).mul(creaseStrength))
-      .mul(float(1.0).add(convex.mul(0.09).mul(creaseStrength)))
-      .mul(float(1.0).sub(sil.mul(0.12).mul(creaseStrength)));
+      .sub(concave.mul(0.05).mul(creaseStrength))
+      .mul(float(1.0).add(convex.mul(0.06).mul(creaseStrength)));
 
     return vec4(litRgb.mul(seamFactor), float(1.0));
   })();
 }
 
 /**
- * Applies unified AgX Base followed by an inline display-space ASC-CDL
- * Punchy curve (asymptotic filmic power toe + luma-preserving saturation
- * and soft high-chroma shoulder before AgXOutset & gamma 2.2 linearization).
+ * World-aware display transform in a single TSL graph (no RenderPipeline rebuild
+ * on Hub <-> Battle switches):
+ *   - Hub (`uHubTone == 1`): AgX Base + mild display-space ASC-CDL grade
+ *   - Battle (`uHubTone == 0`): 0.18-pivoted daylight grade + Zero-Toe Khronos PBR
+ *     Neutral highlight shoulder (1:1 faithful albedo/whites without dark-toe crush)
  */
 export function buildAgxOklabShaperNode({
   hdrInput,
@@ -229,9 +232,39 @@ export function buildAgxOklabShaperNode({
   uContrast,
   uSaturation,
   uTopDownBlend,
+  uHubTone,
 }: AgxOklabShaperOptions): Node<'vec4'> {
   return Fn(() => {
     const exposed = max(hdrInput.rgb.mul(uExposure), vec3(0.0)).toConst('postAgxExposed');
+
+    // Battle path: 0.18 mid-grey contrast pivot + luma-preserving saturation +
+    // Zero-Toe Khronos rational shoulder (StartCompression = 0.78, Desaturation = 0.15).
+    const pivoted = pow(max(exposed, vec3(1e-5)).div(0.18), vec3(uContrast))
+      .mul(0.18)
+      .toConst('postBattlePivoted');
+    const battleLuma = dot(pivoted, vec3(0.2126, 0.7152, 0.0722));
+    const battleChroma = pivoted.sub(vec3(battleLuma));
+    const effBattleSat = max(uSaturation.sub(uTopDownBlend.mul(0.04)), 0.0);
+    const graded = max(vec3(battleLuma).add(battleChroma.mul(effBattleSat)), vec3(0.0)).toConst(
+      'postBattleGraded',
+    );
+    const startCompression = float(0.78);
+    const d = float(0.22);
+    const peak = max(graded.r, max(graded.g, graded.b)).toConst('postBattlePeak');
+    const pSafe = max(peak, startCompression).toConst('postBattlePSafe');
+    const newPeak = float(1.0)
+      .sub(d.mul(d).div(pSafe.add(d.sub(startCompression))))
+      .toConst('postBattleNewPeak');
+    const scaled = graded.mul(newPeak.div(max(pSafe, 1e-5)));
+    const desatG = float(1.0).sub(float(1.0).div(float(0.15).mul(pSafe.sub(newPeak)).add(1.0)));
+    const compressed = mix(scaled, vec3(newPeak), desatG);
+    const battleRgb = clamp(
+      select(peak.greaterThan(startCompression), compressed, graded),
+      vec3(0.0),
+      vec3(1.0),
+    ).toConst('postBattleRgb');
+
+    // Hub path: AgX Base + display-space ASC-CDL look + AgXOutset + gamma 2.2 linearization.
     const inset = AGX_INSET_MATRIX.mul(LINEAR_SRGB_TO_LINEAR_REC2020.mul(exposed));
     const logScaled = clamp(
       log2(max(inset, vec3(1e-10)))
@@ -254,8 +287,6 @@ export function buildAgxOklabShaperNode({
       )
       .toConst('postAgxBaseDisp');
 
-    // Display-space ASC-CDL Punchy look: preserves cool shadow toes while
-    // keeping uContrast = 1.0 as pure AgX Base for shared Hub compatibility.
     const pExcess = max(uContrast.sub(1.0), 0.0).toConst('postAgxPunchExcess');
     const powerVec = vec3(
       float(1.0).add(pExcess),
@@ -274,8 +305,9 @@ export function buildAgxOklabShaperNode({
 
     const outsetRgb = AGX_OUTSET_MATRIX.mul(gradedDisp);
     const linearRec2020 = pow(max(vec3(0.0), outsetRgb), vec3(2.2));
-    const rgbOut = clamp(LINEAR_REC2020_TO_LINEAR_SRGB.mul(linearRec2020), vec3(0.0), vec3(1.0));
-    return vec4(rgbOut, hdrInput.a);
+    const hubRgb = clamp(LINEAR_REC2020_TO_LINEAR_SRGB.mul(linearRec2020), vec3(0.0), vec3(1.0));
+
+    return vec4(mix(battleRgb, hubRgb, uHubTone), hdrInput.a);
   })();
 }
 

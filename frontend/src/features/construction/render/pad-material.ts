@@ -89,9 +89,9 @@ export function createPadMaterial(
     .toVar('vPadBolt');
 
   const deckAndCurb = mix(uDeck, uEdge, steelMask);
-  const withBevel = deckAndCurb.mul(float(1).add(curbLip.mul(0.14)));
-  const withSeam = withBevel.mul(float(1).sub(groove.mul(0.28)));
-  const colorNode = withSeam.mul(float(1).sub(boltMask.mul(0.32)));
+  const withBevel = deckAndCurb.mul(float(1).add(curbLip.mul(0.16)));
+  const withSeam = withBevel.mul(float(1).sub(groove.mul(0.22)));
+  const colorNode = withSeam.mul(float(1).sub(boltMask.mul(0.26)));
 
   const micro = sampleTriplanarMicroDetail(microTexNode, positionWorld, normalWorld, 2.4);
   const baseRoughness = mix(float(pad.roughness), float(0.42), steelMask);
@@ -102,9 +102,9 @@ export function createPadMaterial(
   );
   const metalnessNode = mix(float(pad.metalness), float(0.72), steelMask);
   const aoNode = float(1)
-    .sub(groove.mul(0.42))
-    .mul(float(1).sub(boltMask.mul(0.45)))
-    .mul(mix(0.78, 1.0, topFace));
+    .sub(groove.mul(0.32))
+    .mul(float(1).sub(boltMask.mul(0.35)))
+    .mul(mix(0.88, 1.0, topFace));
 
   const mat = new MeshStandardNodeMaterial({
     color: pad.color,

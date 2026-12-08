@@ -1,7 +1,7 @@
 // The game's single visual look: stylized industrial PBR daylight calibrated
-// for HDR AgX tone mapping — crisp PMREM environment from procedural Rayleigh/Mie
-// sky, camera-fitted texel-snapped shadows, temperate olive terrain, graphite pads,
-// and Oklab perceptual finishing. Pure data consumed by the render layer.
+// for Zero-Toe Khronos PBR Neutral tone mapping — crisp sun-free PMREM sky
+// with sunlit ground bounce, camera-fitted texel-snapped shadows, clean meadow
+// terrain, readable slate-concrete pads, and translucent aerial FoW.
 import {
   CANONICAL_DANGER_RED,
   CANONICAL_MOVE_MARKER,
@@ -150,64 +150,64 @@ export interface RenderVisual {
   pad: VisualPad;
 }
 
-// Calibrated for HDR AgX + environmentIntensity 0.58.
+// Calibrated for Battle Zero-Toe PBR Neutral + environmentIntensity 0.48.
 export const VISUAL: RenderVisual = {
   accent: '#FFE600',
-  fogColor: '#344250',
+  fogColor: '#3b4d4e',
   // Distance haze starts inside the playfield at overview distance —
   // the far fog merges into the horizon.
   hazeNear: 0.68,
   hazeFar: 1.75,
   lighting: {
-    // Sun-free azure sky fill vs crisp golden sunlight (~4:1 key/fill ratio).
-    hemiSky: '#7eb8f0',
-    hemiGround: '#3d4533',
-    hemiIntensity: 0.2,
-    sunColor: '#fff0cf',
-    sunIntensity: 4.45,
-    sunDir: [-0.52, 0.68, 0.48],
-    rimColor: '#8ec2f2',
-    rimIntensity: 0.26,
-    rimDir: [0.58, 0.36, -0.52],
+    // Sun-free azure sky + meadow ground bounce vs cross-back-left sunlight (~3.8:1 key/fill ratio).
+    hemiSky: '#bce0fa',
+    hemiGround: '#647c54',
+    hemiIntensity: 0.24,
+    sunColor: '#fff3dc',
+    sunIntensity: 3.5,
+    sunDir: [-0.56, 0.66, -0.42],
+    rimColor: '#c4e0fa',
+    rimIntensity: 0.14,
+    rimDir: [0.56, 0.36, 0.58],
     shadow: true,
   },
   terrain: {
-    // Temperate alpine-olive ramp calibrated within PBR albedo safe-band for AgX Punchy.
-    rampLow: '#467339',
-    rampHigh: '#7ca64f',
-    cliffColor: '#91887b',
+    // Clean, sunny spring-meadow ramp calibrated for linear daylight PBR Neutral.
+    rampLow: '#588a41',
+    rampHigh: '#8eb864',
+    cliffColor: '#9e9482',
     cliffStart: 0.52,
     cliffEnd: 0.8,
     gridStrength: 0.07,
-    dirt: '#8c7e62',
-    slopeDarken: 0.24,
-    edgeOcc: 0.12,
+    dirt: '#8e846b',
+    slopeDarken: 0.2,
+    edgeOcc: 0.1,
     edgeFadeDist: 14,
     // Wide hill ring so max zoom-out always sees land fading into haze.
     skirtCells: 34,
   },
   post: {
-    aoIntensity: 1.35,
-    aoRadius: 0.6,
-    bloomIntensity: 0.3,
-    bloomThreshold: 1.15,
-    bloomRadius: 0.32,
-    exposure: 1.38,
-    contrast: 1.3,
-    saturation: 1.3,
+    aoIntensity: 0.95,
+    aoRadius: 0.55,
+    bloomIntensity: 0.24,
+    bloomThreshold: 1.08,
+    bloomRadius: 0.3,
+    exposure: 1.04,
+    contrast: 1.06,
+    saturation: 1.1,
   },
   materials: {
-    unitBody: '#e0e2da',
-    unitTrim: '#20252b',
-    structureBody: '#e3e4dd',
-    structureTrim: '#21262c',
+    unitBody: '#e2e3dc',
+    unitTrim: '#3c4450',
+    structureBody: '#e4e3dc',
+    structureTrim: '#3e4752',
     unitEmissive: 'faction',
     structureEmissive: '#ff9d2e',
     emissiveBoost: 2.4,
     roughness: 0.36,
     metalness: 0.06,
-    slotRoughness: [0.3, 0.42, 0.36, 0.2],
-    slotMetalness: [0.04, 0.82, 0.14, 0.0],
+    slotRoughness: [0.32, 0.44, 0.36, 0.2],
+    slotMetalness: [0.04, 0.38, 0.12, 0.0],
     detail: 1,
   },
   markers: {
@@ -230,20 +230,20 @@ export const VISUAL: RenderVisual = {
   },
   scatter: { density: 0.55 },
   background: {
-    top: '#2f72c8',
-    horizon: '#acc8de',
-    bottom: '#26323e',
-    platform: '#2f3d4b',
+    top: '#5ea4e6',
+    horizon: '#e8f1f5',
+    bottom: '#8ea084',
+    platform: '#819a6f',
     platformFadeStart: 0.5,
     platformFadeEnd: 1.05,
-    haze: '#7da6d2',
+    haze: '#d6e6ec',
   },
   geometry: { bevel: 0.04 },
   pad: {
-    color: '#242930',
-    edge: '#3d454f',
-    roughness: 0.72,
-    metalness: 0.3,
+    color: '#38404b',
+    edge: '#566272',
+    roughness: 0.64,
+    metalness: 0.22,
     envMapIntensity: 1,
     margin: -0.02,
     height: 0.12,
