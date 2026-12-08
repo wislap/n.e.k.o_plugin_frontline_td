@@ -1,17 +1,34 @@
-// Fog-of-war state texture owner (P2): uploads the per-observer vision layer
-// into an RGBA DataTexture (R = binomial-smoothed explored, G = binomial-smoothed
-// visible for organic 3D cloud-shadow penumbra; B/A = crisp binary explored/visible
-// for single-cell 2D tactical grid) and drives shared FogUniforms.
-import { useEffect, useMemo, useRef } from 'react';
+// Fog-of-war state texture owner + spatial 3D cloud & tactical survey frontier:
+//   - Uploads per-observer vision layer into an RGBA DataTexture (R/G smoothed for
+//     3D atmospheric penumbra, B/A crisp single-cell binary for 2D tactical grid).
+//   - Renders an elevated spatial 3D sunlit cloud & survey-contour sheet over
+//     unexplored map regions in 3D spectate mode, fading cleanly in 2D tactical.
+import { useEffect, useMemo, useRef, type ReactElement } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
+import { MeshBasicNodeMaterial, type Node } from 'three/webgpu';
+import {
+  clamp,
+  float,
+  length,
+  max,
+  mix,
+  positionWorld,
+  sin,
+  smoothstep,
+  uniform,
+  vec2,
+  vec3,
+} from 'three/tsl';
 import { useCameraStore } from '../../../client/camera-store';
-import { cameraTransitionState } from '../../../render/camera-transition';
+import { renderNowMs } from '../../../client/capture-mode';
 import { getCameraElevationField } from '../../../client/world';
 import type { ResolvedMap } from '../../../content/index';
 import { readLayer } from '../../../core/index';
+import { cameraTransitionState } from '../../../render/camera-transition';
+import { getAovMode } from '../../../render/lookdev/aov-debug';
 import type { SceneLayerProps } from '../../../render/scene';
-import type { FogUniforms } from '../../../render/shaders';
+import { ftdValueNoise, type FogUniforms } from '../../../render/shaders';
 import { VISUAL } from '../../../render/theme/index';
 import { markBuilt, useGpuResource } from '../../../render/use-gpu-resource';
 import { VISION_STATE_LAYER_ID } from '../protocol';
@@ -130,8 +147,95 @@ function clearFogUniforms(uniforms: FogUniforms): void {
   uniforms.uFtdFogMap.value = null;
 }
 
-export function FogOfWar({ ctx }: SceneLayerProps): null {
+const CLOUD_HEIGHT = 2.4;
+const CLOUD_PAD = 18;
+
+function createSpatialFogCloudMaterial(uniforms: FogUniforms) {
+  const uTime = uniform(renderNowMs() / 1000);
+  const worldXZ = positionWorld.xz;
+
+  // Taper clouds cleanly near the map boundary so distant horizon outskirts stay open.
+  const outVec = max(vec2(0).sub(worldXZ), max(worldXZ.sub(uniforms.uFtdFogMapSize), vec2(0)));
+  const outDist = length(outVec);
+  const arenaMask = float(1).sub(smoothstep(float(1.0), float(10.0), outDist));
+
+  // Domain-warped 3-octave animated FBM cloud deck.
+  const driftA = uTime.mul(vec2(0.24, 0.14));
+  const driftB = uTime.mul(vec2(-0.16, 0.21));
+  const warpX = ftdValueNoise(worldXZ.mul(0.055).add(driftA)).sub(0.5).mul(4.8);
+  const warpZ = ftdValueNoise(worldXZ.mul(0.055).add(vec2(19.4, 7.1)).add(driftB))
+    .sub(0.5)
+    .mul(4.8);
+  const pCloud = worldXZ.add(vec2(warpX, warpZ));
+
+  // Warp the fog-map lookup gently at cloud edge so clouds billow organically across the frontier.
+  const cloudUv = worldXZ.add(vec2(warpX, warpZ).mul(0.65)).div(uniforms.uFtdFogMapSize);
+  const rawFog = uniforms.uFtdFogMap.node.sample(cloudUv).level(float(0));
+  const exactUv = worldXZ.div(uniforms.uFtdFogMapSize);
+  const exactFog = uniforms.uFtdFogMap.node.sample(exactUv).level(float(0));
+
+  const sampleCloudFbm = (p: Node<'vec2'>) =>
+    ftdValueNoise(p.mul(0.062).add(driftA.mul(0.8)))
+      .mul(0.54)
+      .add(ftdValueNoise(p.mul(0.14).add(driftB)).mul(0.3))
+      .add(ftdValueNoise(p.mul(0.32).add(driftA.mul(1.3))).mul(0.16));
+
+  const density = sampleCloudFbm(pCloud).toVar('fowCloudDens');
+  const densitySun = sampleCloudFbm(pCloud.add(uniforms.uFtdSunDir.xz.mul(1.6))).toVar(
+    'fowCloudSun',
+  );
+
+  const expSmooth = smoothstep(float(0.1), float(0.72), rawFog.x);
+  const visSmooth = smoothstep(float(0.2), float(0.75), exactFog.y);
+  const unexpWeight = float(1).sub(expSmooth).mul(arenaMask);
+  const seenMistWeight = smoothstep(float(0.2), float(0.7), exactFog.x)
+    .mul(float(1).sub(visSmooth))
+    .mul(arenaMask);
+
+  // Sunlit cream-white cloud tops vs cool atmospheric slate undersides.
+  const sunRelief = clamp(density.sub(densitySun).mul(2.8).add(0.6), 0.0, 1.0);
+  const cloudUnderside = vec3(0.41, 0.51, 0.64);
+  const cloudCrest = vec3(0.92, 0.95, 0.98);
+  const cloudCol = mix(cloudUnderside, cloudCrest, sunRelief);
+
+  // Subtle translucent wispy mist over explored-out-of-sight areas; billowing sunlit sea-of-clouds over unexplored.
+  const puffShape = smoothstep(float(0.22), float(0.76), density);
+  const cloudAlpha = unexpWeight.mul(mix(float(0.44), float(0.82), puffShape));
+  const mistAlpha = seenMistWeight.mul(puffShape).mul(0.09);
+  const spectateWeight = smoothstep(float(0.78), float(0.05), uniforms.uFtdFogBlend);
+
+  const totalAlpha = clamp(cloudAlpha.add(mistAlpha).mul(spectateWeight), 0.0, 0.84);
+  const finalCol = mix(
+    cloudCol,
+    vec3(0.74, 0.84, 0.94),
+    sin(worldXZ.x.add(worldXZ.y).mul(0.12)).mul(0.04).add(0.04),
+  );
+
+  const mat = new MeshBasicNodeMaterial({
+    transparent: true,
+    depthWrite: false,
+    fog: false,
+    toneMapped: true,
+  });
+  mat.colorNode = finalCol;
+  mat.opacityNode = totalAlpha;
+  return { material: mat, uTime };
+}
+
+function syncCloudTime(uTime: { value: number }, nowSec: number): void {
+  uTime.value = nowSec;
+}
+
+export function FogOfWar({ ctx }: SceneLayerProps): ReactElement | null {
   const { client, map, heights, fog: uniforms } = ctx;
+  const cloudY = useMemo(() => {
+    let maxH = 0;
+    for (let i = 0; i < heights.length; i++) {
+      const h = heights[i] ?? 0;
+      if (h > maxH) maxH = h;
+    }
+    return Math.max(CLOUD_HEIGHT, maxH + 0.55);
+  }, [heights]);
   const { texture, scratch } = useMemo(() => {
     const { width, height } = map.grid;
     const cells = width * height;
@@ -149,6 +253,10 @@ export function FogOfWar({ ctx }: SceneLayerProps): null {
     return { texture: tex, scratch: buffers };
   }, [map]);
   useGpuResource(texture);
+
+  const cloudBundle = useMemo(() => createSpatialFogCloudMaterial(uniforms), [uniforms]);
+  useGpuResource(cloudBundle.material);
+
   useEffect(() => {
     return () => {
       clearFogUniforms(uniforms);
@@ -159,6 +267,7 @@ export function FogOfWar({ ctx }: SceneLayerProps): null {
 
   useFrame(() => {
     syncFogUniforms(uniforms, texture, map, heights);
+    syncCloudTime(cloudBundle.uTime, renderNowMs() / 1000);
     const latest = client.snapshots().latest;
     if (latest === null) {
       return;
@@ -177,5 +286,21 @@ export function FogOfWar({ ctx }: SceneLayerProps): null {
     uploadFog(texture, layer, map.grid.width, map.grid.height, scratch);
   });
 
-  return null;
+  if (getAovMode() !== 'beauty') {
+    return null;
+  }
+
+  const planeW = map.grid.width + CLOUD_PAD * 2;
+  const planeH = map.grid.height + CLOUD_PAD * 2;
+  return (
+    <mesh
+      position={[map.grid.width * 0.5, cloudY, map.grid.height * 0.5]}
+      rotation={[-Math.PI / 2, 0, 0]}
+      renderOrder={12}
+      frustumCulled={false}
+      material={cloudBundle.material}
+    >
+      <planeGeometry args={[planeW, planeH]} />
+    </mesh>
+  );
 }

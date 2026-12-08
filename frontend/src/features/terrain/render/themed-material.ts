@@ -1,7 +1,9 @@
-// Themed terrain material: FtdStandardNodeMaterial with triplanar micro-detail
-// grain, cliff stratification and crest weathering, engineered ramp tread ribs,
-// animated water capillary wave normals + sky reflection, subtle tactical blend,
-// and a cursor-centered radial holographic survey grid.
+// Themed terrain material: FtdStandardNodeMaterial with 8x-supersampled
+// domain-warped biome splatting, 5-layer tileable PBR height-lerp blending
+// (olive meadow, compacted soil/gravel, stratified slate cliff, wet riverbed
+// cobble, shaded forest humus), plateau crest soft-bevel normals, cliff-foot
+// talus, engineered ramp tread ribs, subtle tactical blend, and holographic
+// survey grids.
 import * as THREE from 'three';
 import {
   abs,
@@ -21,6 +23,7 @@ import {
   mix,
   modelWorldMatrix,
   normalLocal,
+  normalize,
   output,
   positionWorld,
   select,
@@ -36,22 +39,28 @@ import {
 import type { Node, TextureNode, UniformNode } from 'three/webgpu';
 import { ftdCoverApply, type CoverUniforms } from '../../../render/cover-uniforms';
 import {
-  getTerrainMicroDetailTexture,
-  sampleTriplanarMicroDetail,
-} from '../../../render/micro-detail-atlas';
-import {
   applyFtdFog,
   FtdStandardNodeMaterial,
   ftdValueNoise,
   type FogUniforms,
 } from '../../../render/shaders';
 import type { RenderVisual } from '../../../render/theme/index';
+import { getTerrainPbrArrays, TERRAIN_LAYER } from './terrain-pbr-atlas';
 
 export const HEIGHT_RAMP_LEVELS = 3;
-const BASE_TERRAIN_ROUGHNESS = 0.95;
+const BASE_TERRAIN_ROUGHNESS = 0.88;
 
 const EMPTY_SURFACE_TEX = (() => {
   const tex = new THREE.DataTexture(new Uint8Array([0, 0, 0, 0]), 1, 1);
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearFilter;
+  tex.generateMipmaps = false;
+  tex.needsUpdate = true;
+  return tex;
+})();
+
+const EMPTY_GEO_TEX = (() => {
+  const tex = new THREE.DataTexture(new Uint8Array([128, 0, 0, 128]), 1, 1);
   tex.magFilter = THREE.LinearFilter;
   tex.minFilter = THREE.LinearFilter;
   tex.generateMipmaps = false;
@@ -80,23 +89,17 @@ export interface ThemedTerrainParams {
   heightMax: number;
   mapWidth: number;
   mapHeight: number;
-  // Retained for caller compatibility; horizon Rayleigh haze is applied post-lighting by applyFtdFog.
   hazeFade?: { color: string; start: number; end: number } | undefined;
-  // Fog-of-war uniforms (shared object; mixed after scene fog in
-  // Linear working space).
   fog: FogUniforms;
-  // Shared logistics service-coverage uniforms.
   cover: CoverUniforms;
-  // Static RGBA surface classification texture (R=ore, G=water, B=rock, A=forest).
+  // 8x-supersampled warped RGBA biome texture (R=ore, G=waterDepth, B=rock, A=forest).
   surfaceMap?: THREE.DataTexture | undefined;
+  // 8x-supersampled geometric crest/talus SDF (R=gradX, G=crestBevel, B=talus, A=gradZ).
+  geoFieldMap?: THREE.DataTexture | undefined;
   // Dynamic RedFormat deposit mask uploaded when placing requiresDeposit structures.
   depositMap?: THREE.DataTexture | undefined;
 }
 
-// Shared mutable uniforms (mutated per frame by TerrainMesh):
-// uTime drives water capillary wave normals; uTacticalBlend softens top-down
-// readability subtly; uTacticalGridOpacity controls overhead survey lines;
-// uCursorGridOrigin/uCursorGridStrength drive the radial holographic build grid.
 export interface ThemedTerrainUniforms {
   uTime: UniformNode<'float', number>;
   uTacticalBlend: UniformNode<'float', number>;
@@ -121,8 +124,6 @@ function buildSampledCellRim(
   fw: Node<'vec2'>,
   mapSize: Node<'vec2'>,
 ): Node<'float'> {
-  // Explicit `.level(float(0))` emits `textureSampleLevel` (lossless since surface/deposit
-  // DataTextures disable mipmaps) so callers can early-out in non-uniform branches.
   const lod0 = float(0);
   const nW = step(1, cellCoord.x).mul(
     step(0.5, texNode.sample(cellCoord.add(vec2(-0.5, 0.5)).div(mapSize)).level(lod0).r),
@@ -171,6 +172,7 @@ export function createThemedTerrainMaterial(
     materializeOrigin: uniform(new THREE.Vector2(params.mapWidth * 0.5, params.mapHeight * 0.5)),
   };
   const hasSurface = params.surfaceMap !== undefined;
+  const hasGeoField = params.geoFieldMap !== undefined;
   const hasDeposit = params.depositMap !== undefined;
   const hasDirt = t.dirt !== undefined;
 
@@ -179,7 +181,6 @@ export function createThemedTerrainMaterial(
   const uCliffColor = uniform(new THREE.Color(t.cliffColor));
   const uCliffStart = uniform(t.cliffStart);
   const uCliffEnd = uniform(t.cliffEnd);
-  const uDirtColor = uniform(new THREE.Color(t.dirt ?? '#000000'));
   const uSlopeDarken = uniform(t.slopeDarken);
   const uEdgeOcc = uniform(t.edgeOcc);
   const uEdgeFade = uniform(t.edgeFadeDist);
@@ -187,19 +188,16 @@ export function createThemedTerrainMaterial(
     new THREE.Vector2(params.heightMin, Math.max(params.heightMax, params.heightMin + 1e-3)),
   );
   const uMapSize = uniform(new THREE.Vector2(params.mapWidth, params.mapHeight));
-  const uOreApronColor = uniform(new THREE.Color('#7b7966'));
-  const uOreBedColor = uniform(new THREE.Color('#585548'));
-  const uOreVeinColor = uniform(new THREE.Color('#b87828'));
-  const uForestColor = uniform(new THREE.Color('#2c5628'));
-  const uWaterBankColor = uniform(new THREE.Color('#4d4a3c'));
-  const uShallowWaterColor = uniform(new THREE.Color('#2a6f88'));
-  const uDeepWaterColor = uniform(new THREE.Color('#133954'));
-  const uRockColor = uniform(new THREE.Color('#6c7278'));
+  const uOreVeinColor = uniform(new THREE.Color('#c8822a'));
   const uDepositHighlightColor = uniform(new THREE.Color(theme.markers.accent));
 
   const surfaceTexNode = texture(params.surfaceMap ?? EMPTY_SURFACE_TEX);
+  const geoFieldTexNode = texture(params.geoFieldMap ?? EMPTY_GEO_TEX);
   const depositTexNode = texture(params.depositMap ?? EMPTY_DEPOSIT_TEX);
-  const microTexNode = texture(getTerrainMicroDetailTexture());
+
+  const { albedoArray, nrhArray } = getTerrainPbrArrays();
+  const albedoArrNode = texture(albedoArray);
+  const nrhArrNode = texture(nrhArray);
 
   const terP = positionWorld.xz;
   const vTerNormal = normalLocal
@@ -207,45 +205,75 @@ export function createThemedTerrainMaterial(
     .toVarying('vTerNormal')
     .normalize();
 
-  // Sample triplanar micro-detail and dual water wave normals in uniform control flow.
-  const micro = sampleTriplanarMicroDetail(microTexNode, positionWorld, vTerNormal, 0.48);
-  const wUv1 = terP
-    .mul(0.72)
-    .add(uniforms.uTime.mul(vec2(0.08, 0.05)))
-    .toVar('vTerWuv1');
-  const wUv2 = terP
-    .mul(1.18)
-    .add(uniforms.uTime.mul(vec2(-0.06, 0.07)))
-    .toVar('vTerWuv2');
-  const wS1 = microTexNode.sample(wUv1).xy.mul(2).sub(1).toVar('vTerWs1');
-  const wS2 = microTexNode.sample(wUv2).xy.mul(2).sub(1).toVar('vTerWs2');
-  const waterWaveOff = vec3(wS1.x.add(wS2.x).mul(0.11), 0, wS1.y.add(wS2.y).mul(0.11));
+  // Dual-scale anti-tiling UVs for planar layers + wall-projected UV for vertical cliffs.
+  const uvPrimary = terP.mul(0.36).toVar('tUvA');
+  const uvRotated = vec2(
+    terP.x.mul(0.866025).sub(terP.y.mul(0.5)),
+    terP.x.mul(0.5).add(terP.y.mul(0.866025)),
+  )
+    .mul(0.165)
+    .add(vec2(1.73, 4.19))
+    .toVar('tUvB');
+  const antiTileMix = smoothstep(
+    0.24,
+    0.76,
+    ftdValueNoise(terP.div(19.0).add(vec2(5.2, 8.7))),
+  ).toVar('tAntiTile');
 
-  // Biome surface weights shared across colorNode, roughnessNode, normalNode, and preFogOutput.
-  const surf = hasSurface ? surfaceTexNode.sample(terP.div(uMapSize)) : null;
+  const cliffProjUV = vec2(terP.x.add(terP.y).mul(0.34), positionWorld.y.mul(0.95)).toVar(
+    'tCliffUv',
+  );
+
+  // Sample 5 PBR terrain layers (0=grass, 1=dirt, 2=rock, 3=cobble, 4=forest).
+  const sampleLayerPbr = (layerIdx: number, uvCoordA: Node<'vec2'>, uvCoordB: Node<'vec2'>) => {
+    const layerNode = float(layerIdx);
+    const albA = albedoArrNode.sample(uvCoordA).depth(layerNode).rgb;
+    const albB = albedoArrNode.sample(uvCoordB).depth(layerNode).rgb;
+    const nrhA = nrhArrNode.sample(uvCoordA).depth(layerNode);
+    const nrhB = nrhArrNode.sample(uvCoordB).depth(layerNode);
+    return {
+      albedo: mix(albA, albB, antiTileMix).toVar(`tAlb${layerIdx}`),
+      nrh: mix(nrhA, nrhB, antiTileMix).toVar(`tNrh${layerIdx}`),
+    };
+  };
+
+  const pbrGrass = sampleLayerPbr(TERRAIN_LAYER.GRASS, uvPrimary, uvRotated);
+  const pbrDirt = sampleLayerPbr(TERRAIN_LAYER.DIRT, uvPrimary.mul(1.15), uvRotated.mul(1.15));
+  const pbrRockFlat = sampleLayerPbr(TERRAIN_LAYER.ROCK, uvPrimary.mul(0.85), uvRotated.mul(0.85));
+  const pbrRockWallAlb = albedoArrNode.sample(cliffProjUV).depth(float(TERRAIN_LAYER.ROCK)).rgb;
+  const pbrRockWallNrh = nrhArrNode.sample(cliffProjUV).depth(float(TERRAIN_LAYER.ROCK));
+  const pbrCobble = sampleLayerPbr(TERRAIN_LAYER.COBBLE, uvPrimary.mul(1.2), uvRotated.mul(1.2));
+  const pbrForest = sampleLayerPbr(TERRAIN_LAYER.FOREST, uvPrimary.mul(0.95), uvRotated.mul(0.95));
+
+  // Biome & crest/talus SDF sampling in uniform control flow.
+  const surfUv = terP.div(uMapSize);
+  const surf = hasSurface ? surfaceTexNode.sample(surfUv) : null;
+  const geoField = hasGeoField ? geoFieldTexNode.sample(surfUv) : null;
   const dOutSurf = hasSurface ? terEdgeDist(terP, uMapSize) : float(0);
   const inBoundsSoft = hasSurface ? float(1).sub(smoothstep(0, 0.55, dOutSurf)) : float(0);
-  const waterBounds = hasSurface ? float(1).sub(smoothstep(-0.1, 0.2, dOutSurf)) : float(0);
+  const waterBounds = hasSurface ? float(1).sub(smoothstep(-0.1, 0.25, dOutSurf)) : float(0);
   const inBounds = step(0, terP.x)
     .mul(step(terP.x, uMapSize.x))
     .mul(step(0, terP.y))
     .mul(step(terP.y, uMapSize.y));
-  const surfJitter = hasSurface
-    ? ftdValueNoise(terP.mul(1.35).add(23.1)).sub(0.5).mul(0.22)
-    : float(0);
+
+  // Fine high-frequency organic edge detail so even 8x biome edges have pebble/moss crispness.
+  const fineEdgeNoise = ftdValueNoise(terP.mul(2.8).add(13.7)).sub(0.5).mul(0.12);
+
   const forestW =
-    surf !== null ? smoothstep(0.18, 0.72, surf.a.add(surfJitter)).mul(inBoundsSoft) : float(0);
+    surf !== null ? smoothstep(0.24, 0.64, surf.a.add(fineEdgeNoise)).mul(inBoundsSoft) : float(0);
   const waterRaw = surf !== null ? surf.g.mul(waterBounds) : float(0);
-  const bankWet = hasSurface ? smoothstep(0.08, 0.3, waterRaw.add(surfJitter.mul(0.5))) : float(0);
-  const waterW = hasSurface ? smoothstep(0.24, 0.46, waterRaw.add(surfJitter.mul(0.45))) : float(0);
-  const deepT = hasSurface ? smoothstep(0.58, 0.86, waterRaw) : float(0);
+  const bankWet = hasSurface
+    ? smoothstep(0.05, 0.24, waterRaw.add(fineEdgeNoise.mul(0.5)))
+    : float(0);
+  const waterBedMask = hasSurface ? smoothstep(0.16, 0.36, waterRaw) : float(0);
   const rockW =
-    surf !== null ? smoothstep(0.2, 0.66, surf.b.add(surfJitter)).mul(inBoundsSoft) : float(0);
+    surf !== null ? smoothstep(0.24, 0.62, surf.b.add(fineEdgeNoise)).mul(inBoundsSoft) : float(0);
   const oreGrit = hasSurface
     ? ftdValueNoise(terP.mul(3.1).add(17.9))
         .sub(0.5)
-        .mul(0.2)
-        .add(ftdValueNoise(terP.mul(7.4).add(63.4)).sub(0.5).mul(0.12))
+        .mul(0.18)
+        .add(ftdValueNoise(terP.mul(7.4).add(63.4)).sub(0.5).mul(0.1))
     : float(0);
   const oreFogExp = hasSurface
     ? smoothstep(
@@ -256,19 +284,21 @@ export function createThemedTerrainMaterial(
     : float(0);
   const oreRaw = surf !== null ? surf.r.mul(inBoundsSoft).mul(oreFogExp) : float(0);
   const oreApron = hasSurface
-    ? smoothstep(0.3, 0.72, oreRaw.add(oreGrit)).mul(inBoundsSoft)
+    ? smoothstep(0.24, 0.68, oreRaw.add(oreGrit)).mul(inBoundsSoft)
     : float(0);
   const oreW = hasSurface
-    ? smoothstep(0.62, 0.94, oreRaw.add(oreGrit.mul(0.6))).mul(inBoundsSoft)
+    ? smoothstep(0.58, 0.92, oreRaw.add(oreGrit.mul(0.5))).mul(inBoundsSoft)
     : float(0);
-  const anySurface = hasSurface ? max(max(waterW, oreApron), max(forestW, rockW)) : float(0);
+  const anySurface = hasSurface ? max(max(bankWet, oreApron), max(forestW, rockW)) : float(0);
 
-  // Terrain slope classification: cliffs (ny < 0.78) and dry 1-cell ramps (ny in [0.78, 0.94]).
+  // Slope, ramp, plateau crest bevel & cliff-foot talus.
   const ny = clamp(vTerNormal.y, 0, 1);
-  const cliffW = float(1).sub(smoothstep(uCliffStart, uCliffEnd, ny));
-  const dryMask = float(1).sub(max(waterW, bankWet.mul(0.8)));
+  const cliffW = float(1)
+    .sub(smoothstep(uCliffStart, uCliffEnd, ny))
+    .toVar('tCliffW');
+  const dryMask = float(1).sub(max(waterBedMask, bankWet.mul(0.75)));
   const rampBand = smoothstep(0.76, 0.82, ny).mul(float(1).sub(smoothstep(0.92, 0.96, ny)));
-  const rampW = rampBand.mul(dryMask).mul(inBounds);
+  const rampW = rampBand.mul(dryMask).mul(inBounds).toVar('tRampW');
   const rampAlongX = abs(vTerNormal.x).greaterThan(abs(vTerNormal.z));
   const rampAxisCoord = select(rampAlongX, terP.x, terP.y);
   const rampCrossCoord = select(rampAlongX, terP.y, terP.x);
@@ -279,92 +309,160 @@ export function createThemedTerrainMaterial(
   const ribWave = sin(ribPhase.mul(Math.PI * 2));
   const rampCurb = smoothstep(0.41, 0.47, abs(fract(rampCrossCoord).sub(0.5)));
 
-  // Cliff stratification + per-tier crest weathering & base crevice darkening.
-  const strataY = sin(positionWorld.y.mul(18.0).add(micro.strata.mul(3.4)))
-    .mul(0.5)
-    .add(0.5);
-  const cliffBand = mix(micro.strata, strataY, 0.55);
+  const crestBevel =
+    geoField !== null
+      ? geoField.g.mul(inBoundsSoft).mul(float(1).sub(cliffW)).mul(float(1).sub(rampW))
+      : float(0);
+  const talusCrevice =
+    geoField !== null
+      ? geoField.b.mul(inBoundsSoft).mul(float(1).sub(cliffW)).mul(float(1).sub(rampW))
+      : float(0);
+  const crestGradXZ =
+    geoField !== null ? vec2(geoField.r, geoField.a).mul(2.0).sub(1.0) : vec2(0, 0);
+
+  // Rock PBR blends planar rock with vertical cliff-wall rock.
+  const pbrRockAlbedo = mix(pbrRockFlat.albedo, pbrRockWallAlb, cliffW).toVar('tRockAlb');
+  const pbrRockNrh = mix(pbrRockFlat.nrh, pbrRockWallNrh, cliffW).toVar('tRockNrh');
+
+  // Macro dirt patches (lowlands, worn trails, ore apron, cliff talus, plateau crest exposure).
+  const macroDirtNoise = smoothstep(
+    0.55,
+    0.78,
+    ftdValueNoise(terP.div(12.5).add(91.3))
+      .mul(0.68)
+      .add(ftdValueNoise(terP.div(3.8).add(17.7)).mul(0.32)),
+  );
+  const dirtPatch = hasDirt ? macroDirtNoise.mul(0.55).mul(float(1).sub(anySurface)) : float(0);
+  const dirtW = clamp(
+    dirtPatch.add(oreApron.mul(0.75)).add(talusCrevice.mul(0.72)).add(crestBevel.mul(0.45)),
+    0.0,
+    1.0,
+  ).toVar('tDirtW');
+
+  const cobbleW = clamp(max(bankWet, oreW.mul(0.55)), 0.0, 1.0).toVar('tCobbleW');
+  const rockLayerW = clamp(max(rockW, cliffW.mul(1.35)).add(crestBevel.mul(0.38)), 0.0, 1.35).toVar(
+    'tRockW',
+  );
+  const forestLayerW = forestW.toVar('tForestW');
+  const grassLayerW = clamp(
+    float(1.0).sub(max(max(cobbleW, rockLayerW), max(forestLayerW, dirtW.mul(0.85)))),
+    0.0,
+    1.0,
+  ).toVar('tGrassW');
+
+  // 5-way Height-Lerp Splatting: high-relief pebbles/rocks poke cleanly through grass/soil seams!
+  const hScale = float(0.34);
+  const sGrass = grassLayerW.add(pbrGrass.nrh.a.mul(hScale)).mul(step(0.005, grassLayerW));
+  const sDirt = dirtW.add(pbrDirt.nrh.a.mul(hScale)).mul(step(0.005, dirtW));
+  const sRock = rockLayerW.add(pbrRockNrh.a.mul(hScale)).mul(step(0.005, rockLayerW));
+  const sCobble = cobbleW.add(pbrCobble.nrh.a.mul(hScale)).mul(step(0.005, cobbleW));
+  const sForest = forestLayerW.add(pbrForest.nrh.a.mul(hScale)).mul(step(0.005, forestLayerW));
+
+  const maxS = max(sGrass, max(sDirt, max(sRock, max(sCobble, sForest)))).sub(0.14);
+  const bGrassRaw = max(sGrass.sub(maxS), 0.0).mul(step(0.005, grassLayerW));
+  const bDirtRaw = max(sDirt.sub(maxS), 0.0).mul(step(0.005, dirtW));
+  const bRockRaw = max(sRock.sub(maxS), 0.0).mul(step(0.005, rockLayerW));
+  const bCobbleRaw = max(sCobble.sub(maxS), 0.0).mul(step(0.005, cobbleW));
+  const bForestRaw = max(sForest.sub(maxS), 0.0).mul(step(0.005, forestLayerW));
+
+  const bSum = max(bGrassRaw.add(bDirtRaw).add(bRockRaw).add(bCobbleRaw).add(bForestRaw), 1e-4);
+  const wGrass = bGrassRaw.div(bSum).toVar('twGrass');
+  const wDirt = bDirtRaw.div(bSum).toVar('twDirt');
+  const wRock = bRockRaw.div(bSum).toVar('twRock');
+  const wCobble = bCobbleRaw.div(bSum).toVar('twCobble');
+  const wForest = bForestRaw.div(bSum).toVar('twForest');
+
+  // Blended height-lerped NRH (xy normal, z roughness, w height).
+  const splatNrh = pbrGrass.nrh
+    .mul(wGrass)
+    .add(pbrDirt.nrh.mul(wDirt))
+    .add(pbrRockNrh.mul(wRock))
+    .add(pbrCobble.nrh.mul(wCobble))
+    .add(pbrForest.nrh.mul(wForest))
+    .toVar('tSplatNrh');
+
+  // Cliff stratification & crevice darkening.
   const tierH = fract(clamp(positionWorld.y.sub(0.002), 0, 10).mul(2.0));
-  const creviceDark = float(1).sub(smoothstep(0.0, 0.22, tierH));
-  const crestLight = smoothstep(0.78, 0.98, tierH);
+  const creviceDark = float(1).sub(smoothstep(0.0, 0.24, tierH));
+  const crestLight = smoothstep(0.76, 0.98, tierH);
 
   const colorNode = Fn((): Node<'vec3'> => {
     const hNorm = clamp(positionWorld.y.sub(uHRange.x).div(uHRange.y.sub(uHRange.x)), 0, 1);
-    const col = vec3(mix(uRampLow, uRampHigh, hNorm)).toVar();
-    // Macro variation: continuous multi-octave value noise at ~4-35 cell scales.
-    const macro = ftdValueNoise(terP.div(34))
-      .mul(0.4)
-      .add(ftdValueNoise(terP.div(17).add(13.7)).mul(0.3))
-      .add(ftdValueNoise(terP.div(8.5).add(41.3)).mul(0.2))
-      .add(ftdValueNoise(terP.div(4.2).add(71.9)).mul(0.1));
-    col.mulAssign(float(1).add(macro.sub(0.5).mul(0.16)));
-    col.assign(mix(col, mix(uRampLow, uRampHigh, macro), 0.16));
 
-    if (hasSurface) {
-      if (hasDirt) {
-        const dirtM = smoothstep(0.62, 0.78, ftdValueNoise(terP.div(11).add(91.3)))
-          .mul(float(0.75).add(ftdValueNoise(terP.div(3).add(17.7)).mul(0.5)))
-          .mul(float(1).sub(anySurface));
-        col.assign(mix(col, uDirtColor, dirtM.mul(0.22)));
-      }
-      const forestCol = uForestColor.mul(
-        float(0.86).add(ftdValueNoise(terP.mul(0.85).add(5.7)).mul(0.24)),
-      );
-      col.assign(mix(col, forestCol, forestW));
-      col.assign(mix(col, uWaterBankColor, bankWet.mul(float(1).sub(waterW)).mul(0.78)));
-      const shallowCol = uShallowWaterColor.mul(
-        float(0.9).add(ftdValueNoise(terP.mul(3.6).add(7.1)).mul(0.2)),
-      );
-      const deepCol = uDeepWaterColor.mul(
-        float(0.92).add(ftdValueNoise(terP.mul(1.4).add(31.4)).mul(0.16)),
-      );
-      col.assign(mix(col, mix(shallowCol, deepCol, deepT), waterW));
-      const rockCol = uRockColor.mul(
-        float(0.8).add(ftdValueNoise(terP.mul(2.8).add(41)).mul(0.36)),
-      );
-      col.assign(mix(col, rockCol, rockW));
-      const fineGrit = float(0.9).add(ftdValueNoise(terP.mul(9.5).add(19.3)).mul(0.2));
-      const screeOuter = uOreApronColor.mul(fineGrit);
-      col.assign(mix(col, screeOuter, oreApron.mul(0.4)));
-      const screeCore = uOreBedColor
-        .mul(float(0.88).add(ftdValueNoise(terP.mul(11).add(37.2)).mul(0.22)))
-        .add(uOreVeinColor.mul(smoothstep(0.78, 0.98, oreRaw).mul(0.05)));
-      col.assign(mix(col, screeCore, oreW.mul(0.46)));
-    } else if (hasDirt) {
-      const dirtM = smoothstep(0.62, 0.78, ftdValueNoise(terP.div(11).add(91.3))).mul(
-        float(0.75).add(ftdValueNoise(terP.div(3).add(17.7)).mul(0.5)),
-      );
-      col.assign(mix(col, uDirtColor, dirtM.mul(0.22)));
-    }
+    // Subtle macro meadow hue/value modulation (olive-sage lowland -> slightly warmer upland).
+    const macro = ftdValueNoise(terP.div(36))
+      .mul(0.45)
+      .add(ftdValueNoise(terP.div(16).add(13.7)).mul(0.35))
+      .add(ftdValueNoise(terP.div(7.5).add(41.3)).mul(0.2));
+    const meadowTint = mix(uRampLow, uRampHigh, clamp(hNorm.mul(0.55).add(macro.mul(0.45)), 0, 1));
+    const grassAlbedo = pbrGrass.albedo.mul(mix(vec3(1.0), meadowTint.mul(1.85), 0.38));
 
-    // Engineered stone/steel anti-slip tread ribs along 1-cell ramps.
-    const rampDeck = mix(vec3(0.32, 0.35, 0.38), vec3(0.48, 0.52, 0.56), ribMask);
-    const rampCol = mix(rampDeck, vec3(0.22, 0.25, 0.28), rampCurb.mul(0.75));
-    col.assign(mix(col, rampCol, rampW.mul(0.88)));
+    const dirtAlbedo = pbrDirt.albedo;
+    const rockAlbedo = pbrRockAlbedo.mul(mix(vec3(1.0), uCliffColor.mul(1.65), 0.25));
+    // Wet shore / riverbed cobble darkens slightly as it approaches & submerges under water.
+    const cobbleAlbedo = pbrCobble.albedo.mul(mix(1.05, 0.72, bankWet));
+    const forestAlbedo = pbrForest.albedo;
 
-    // Stratified cliff faces with sunlit crest weathering & base crevice darkening.
-    const cliffBase = uCliffColor
-      .mul(float(0.82).add(cliffBand.mul(0.32)))
-      .mul(float(1).sub(creviceDark.mul(0.28)));
-    const cliffCol = mix(cliffBase, vec3(0.64, 0.6, 0.54), crestLight.mul(0.26));
-    col.assign(mix(col, cliffCol, cliffW));
+    const col = grassAlbedo
+      .mul(wGrass)
+      .add(dirtAlbedo.mul(wDirt))
+      .add(rockAlbedo.mul(wRock))
+      .add(cobbleAlbedo.mul(wCobble))
+      .add(forestAlbedo.mul(wForest))
+      .toVar('tCol');
 
-    col.mulAssign(float(1).sub(uSlopeDarken.mul(float(1).sub(ny))));
+    // Subtle warm ore mineral fleck inside ore deposit beds.
+    col.addAssign(uOreVeinColor.mul(smoothstep(0.72, 0.96, oreRaw).mul(0.07)));
+
+    // Engineered steel/concrete anti-slip tread ribs along 1-cell ramps.
+    const rampDeck = mix(vec3(0.24, 0.27, 0.3), vec3(0.38, 0.41, 0.44), ribMask);
+    const rampCol = mix(rampDeck, vec3(0.16, 0.18, 0.21), rampCurb.mul(0.8));
+    col.assign(mix(col, rampCol, rampW.mul(0.92)));
+
+    // Cliff weathering: crevice shadow at tier foot + sunlit crest wear on upper lip.
+    const cliffFactor = max(cliffW, crestBevel.mul(0.4));
+    col.mulAssign(float(1).sub(creviceDark.mul(0.26).mul(cliffW)));
+    col.assign(mix(col, vec3(0.46, 0.44, 0.4), crestLight.mul(0.22).mul(cliffW)));
+    col.assign(mix(col, vec3(0.42, 0.4, 0.36), crestBevel.mul(0.24)));
+
+    // Cliff-foot talus ambient darkening where plateau walls meet valley ground.
+    col.mulAssign(float(1).sub(talusCrevice.mul(0.22)));
+    col.mulAssign(
+      float(1).sub(uSlopeDarken.mul(float(1).sub(ny)).mul(float(1).sub(cliffFactor).add(0.45))),
+    );
+
     const dEdge = min(min(terP.x, terP.y), min(uMapSize.x.sub(terP.x), uMapSize.y.sub(terP.y)));
     col.mulAssign(mix(float(1).sub(uEdgeOcc), 1, smoothstep(0, uEdgeFade, dEdge)));
 
     return col;
   })();
 
-  const baseLandRough = clamp(float(0.855).add(micro.roughnessDelta.mul(0.15)), 0.78, 0.93);
-  const rampRough = mix(0.72, 0.48, ribMask);
-  const landAndRampRough = mix(baseLandRough, rampRough, rampW);
-  const wetRough = hasSurface ? mix(landAndRampRough, 0.32, bankWet.mul(0.85)) : landAndRampRough;
-  const roughnessNode = hasSurface ? mix(wetRough, 0.07, waterW) : wetRough;
+  // Roughness from height-splatted NRH map: wet shore drops to glossy ~0.24; dry land stays matte 0.78..0.94.
+  const splatRough = clamp(splatNrh.z, 0.18, 0.96);
+  const rampRough = mix(0.68, 0.42, ribMask);
+  const landRough = mix(splatRough, rampRough, rampW);
+  const roughnessNode = mix(landRough, float(0.22), bankWet.mul(0.75).mul(float(1).sub(cliffW)));
 
   const normalNode = Fn(() => {
-    const landGrainScale = mix(float(0.28), float(0.72), cliffW).mul(float(1).sub(waterW));
-    const flatLandW = float(1).sub(cliffW).mul(float(1).sub(rampW)).mul(float(1).sub(waterW));
+    const tangentOff = splatNrh.xy.mul(2.0).sub(1.0);
+    // Planar tangent-space normal perturbation in world XZ (or wall-aligned on cliffs).
+    const flatDetail = vec3(tangentOff.x, 0, tangentOff.y).mul(0.55);
+    const wallTangent = normalize(
+      vec3(vTerNormal.z.negate(), 0, vTerNormal.x).add(vec3(1e-4, 0, 0)),
+    );
+    const wallDetail = wallTangent
+      .mul(tangentOff.x.mul(0.55))
+      .add(vec3(0, tangentOff.y.mul(0.62), 0));
+    const detailOff = mix(flatDetail, wallDetail, cliffW);
+
+    // Plateau rim soft chamfer bevel: smoothly tilts normal outward toward cliff face!
+    const bevelTarget = normalize(
+      vec3(crestGradXZ.x.mul(0.55), float(0.84), crestGradXZ.y.mul(0.55)),
+    );
+    const beveledBase = normalize(mix(vTerNormal, bevelTarget, crestBevel.mul(0.45)));
+
+    // Subtle rolling macro terrain swell on flat ground so wide meadows catch grazing light.
+    const flatLandW = float(1).sub(cliffW).mul(float(1).sub(rampW)).mul(float(1).sub(waterBedMask));
     const macroBase = ftdValueNoise(terP.div(22.0))
       .mul(0.65)
       .add(ftdValueNoise(terP.div(11.0).add(31.7)).mul(0.35));
@@ -376,33 +474,28 @@ export function createThemedTerrainMaterial(
       .mul(0.65)
       .add(ftdValueNoise(terP.add(vec2(0, 1.5)).div(11.0).add(31.7)).mul(0.35))
       .sub(macroBase);
-    const macroSwellOff = vec3(macroDx.mul(-0.42), 0, macroDz.mul(-0.42)).mul(flatLandW);
-    const strataNormalOff = vec3(0, strataY.sub(0.5).mul(0.24).mul(cliffW), 0);
+    const macroSwellOff = vec3(macroDx.mul(-0.34), 0, macroDz.mul(-0.34)).mul(flatLandW);
+
     const rampNormalDir = select(
       rampAlongX,
-      vec3(ribWave.mul(0.18).mul(rampW), 0, 0),
-      vec3(0, 0, ribWave.mul(0.18).mul(rampW)),
+      vec3(ribWave.mul(0.2).mul(rampW), 0, 0),
+      vec3(0, 0, ribWave.mul(0.2).mul(rampW)),
     );
-    const worldPerturbed = vTerNormal
-      .add(micro.normalOffset.mul(landGrainScale))
+
+    const worldPerturbed = beveledBase
+      .add(detailOff)
       .add(macroSwellOff)
-      .add(strataNormalOff)
       .add(rampNormalDir)
-      .add(waterWaveOff.mul(waterW))
       .normalize();
     return worldPerturbed.transformNormalByViewMatrix(cameraViewMatrix);
   })();
 
-  // Pre-scene.fog post-lighting transforms (equivalent to #include <opaque_fragment>).
   const preFogOutput = (lit: Node<'vec4'>): Node<'vec4'> => {
-    // Materialize via `.toVar()` outside all branches so WGSL emits `fwidth()` in
-    // uniform control flow once instead of sinking it into conditional blocks.
     const fw = max(fwidth(terP).mul(1.6), vec2(0.03)).toVar();
     const col = vec3(lit.rgb).toVar();
 
-    // Subtle <= 8% top-down contrast/saturation soften without darkening terrain.
     const tacLuma = dot(col, vec3(0.2126, 0.7152, 0.0722));
-    const softCol = mix(col, mix(vec3(tacLuma), vec3(0.45), 0.14), 0.08);
+    const softCol = mix(col, mix(vec3(tacLuma), vec3(0.42), 0.14), 0.08);
     col.assign(mix(col, softCol, clamp(uniforms.uTacticalBlend, 0, 1)));
 
     col.assign(ftdCoverApply(col, terP, params.cover));
@@ -444,12 +537,10 @@ export function createThemedTerrainMaterial(
     roughnessNode,
     normalNode,
     preFogOutput,
-    cacheKeyTag: `terrain:s${hasSurface ? 1 : 0}:d${hasDeposit ? 1 : 0}:r${hasDirt ? 1 : 0}`,
+    cacheKeyTag: `terrain-pbr-v2:s${hasSurface ? 1 : 0}:g${hasGeoField ? 1 : 0}:d${hasDeposit ? 1 : 0}:r${hasDirt ? 1 : 0}`,
   });
 
-  // Post-scene.fog, pre-ftdFogApply overlays (equivalent to #include <fog_fragment>).
   const postSceneFog = Fn((): Node<'vec4'> => {
-    // Materialize via `.toVar()` outside If() blocks to keep fwidth/sampling unconditionally uniform.
     const cellFw = max(fwidth(terP), vec2(1e-4)).toVar('vPostCellFw');
     const secFw = max(fwidth(terP.div(8)), vec2(1e-4)).toVar('vPostSecFw');
     const cellDist = abs(fract(terP.sub(0.5)).sub(0.5))

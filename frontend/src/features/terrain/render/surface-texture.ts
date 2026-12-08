@@ -4,6 +4,7 @@
 // enum-index artifacts.
 import * as THREE from 'three';
 import type { SecondaryTool } from '../../../client/interaction-store';
+import { terrainY } from '../../../client/world';
 import type { ContentDb } from '../../../content/index';
 
 const SHALLOW_WATER_BYTE = 136;
@@ -56,22 +57,6 @@ export function resolveRequiredDepositCargo(tool: SecondaryTool, db: ContentDb):
   return st.requiresDeposit;
 }
 
-export function createRgbaSurfaceTexture(
-  data: Uint8Array,
-  width: number,
-  height: number,
-): THREE.DataTexture {
-  const tex = new THREE.DataTexture(data, width, height, THREE.RGBAFormat, THREE.UnsignedByteType);
-  tex.magFilter = THREE.LinearFilter;
-  tex.minFilter = THREE.LinearFilter;
-  tex.wrapS = THREE.ClampToEdgeWrapping;
-  tex.wrapT = THREE.ClampToEdgeWrapping;
-  tex.generateMipmaps = false;
-  tex.unpackAlignment = 1;
-  tex.needsUpdate = true;
-  return tex;
-}
-
 export function createRedDepositTexture(width: number, height: number): THREE.DataTexture {
   const tex = new THREE.DataTexture(
     new Uint8Array(width * height),
@@ -88,4 +73,267 @@ export function createRedDepositTexture(width: number, height: number): THREE.Da
   tex.unpackAlignment = 1;
   tex.needsUpdate = true;
   return tex;
+}
+
+const BIOME_SUPERSAMPLE = 8;
+
+function hash2d(ix: number, iy: number, seed: number): number {
+  let h = (ix * 374761393 + iy * 668265263 + seed * 1442695041) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  h = h ^ (h >>> 16);
+  return (h >>> 0) / 4294967295;
+}
+
+function valueNoise2d(x: number, y: number, seed: number): number {
+  const ix = Math.floor(x);
+  const iy = Math.floor(y);
+  const fx = x - ix;
+  const fy = y - iy;
+  const sx = fx * fx * (3 - 2 * fx);
+  const sy = fy * fy * (3 - 2 * fy);
+  const a = hash2d(ix, iy, seed);
+  const b = hash2d(ix + 1, iy, seed);
+  const c = hash2d(ix, iy + 1, seed);
+  const d = hash2d(ix + 1, iy + 1, seed);
+  return a + (b - a) * sx + (c - a + (a - b - c + d) * sx) * sy;
+}
+
+function fbm2d(x: number, y: number, seed: number): number {
+  return (
+    valueNoise2d(x, y, seed) * 0.58 +
+    valueNoise2d(x * 2.13 + 7.1, y * 2.13 + 13.7, seed + 29) * 0.28 +
+    valueNoise2d(x * 4.31 + 21.4, y * 4.31 + 5.9, seed + 61) * 0.14
+  );
+}
+
+function boxBlurH(src: Float32Array, dst: Float32Array, w: number, h: number, r: number): void {
+  const invSpan = 1 / (r * 2 + 1);
+  for (let y = 0; y < h; y++) {
+    const row = y * w;
+    let sum = 0;
+    for (let k = -r; k <= r; k++) {
+      sum += src[row + Math.min(w - 1, Math.max(0, k))] ?? 0;
+    }
+    dst[row] = sum * invSpan;
+    for (let x = 1; x < w; x++) {
+      const addX = Math.min(w - 1, x + r);
+      const subX = Math.max(0, x - 1 - r);
+      sum += (src[row + addX] ?? 0) - (src[row + subX] ?? 0);
+      dst[row + x] = sum * invSpan;
+    }
+  }
+}
+
+function boxBlurV(src: Float32Array, dst: Float32Array, w: number, h: number, r: number): void {
+  const invSpan = 1 / (r * 2 + 1);
+  for (let x = 0; x < w; x++) {
+    let sum = 0;
+    for (let k = -r; k <= r; k++) {
+      sum += src[Math.min(h - 1, Math.max(0, k)) * w + x] ?? 0;
+    }
+    dst[x] = sum * invSpan;
+    for (let y = 1; y < h; y++) {
+      const addY = Math.min(h - 1, y + r);
+      const subY = Math.max(0, y - 1 - r);
+      sum += (src[addY * w + x] ?? 0) - (src[subY * w + x] ?? 0);
+      dst[y * w + x] = sum * invSpan;
+    }
+  }
+}
+
+function smoothField(
+  buf: Float32Array,
+  tmp: Float32Array,
+  w: number,
+  h: number,
+  r: number,
+  passes: number,
+): void {
+  for (let p = 0; p < passes; p++) {
+    boxBlurH(buf, tmp, w, h, r);
+    boxBlurV(tmp, buf, w, h, r);
+  }
+}
+
+function sampleBilinear(buf: Float32Array, w: number, h: number, fx: number, fy: number): number {
+  const cx = Math.min(w - 1, Math.max(0, fx));
+  const cy = Math.min(h - 1, Math.max(0, fy));
+  const x0 = Math.floor(cx);
+  const y0 = Math.floor(cy);
+  const x1 = Math.min(w - 1, x0 + 1);
+  const y1 = Math.min(h - 1, y0 + 1);
+  const tx = cx - x0;
+  const ty = cy - y0;
+  const v00 = buf[y0 * w + x0] ?? 0;
+  const v10 = buf[y0 * w + x1] ?? 0;
+  const v01 = buf[y1 * w + x0] ?? 0;
+  const v11 = buf[y1 * w + x1] ?? 0;
+  return v00 + (v10 - v00) * tx + (v01 - v00 + (v00 - v10 - v01 + v11) * tx) * ty;
+}
+
+function clampByte(v: number): number {
+  return Math.max(0, Math.min(255, Math.round(v)));
+}
+
+export interface SupersampledTerrainMaps {
+  readonly biomeTex: THREE.DataTexture;
+  readonly geoFieldTex: THREE.DataTexture;
+  readonly biomeData: Uint8Array;
+  readonly superWidth: number;
+  readonly superHeight: number;
+}
+
+/**
+ * Generates 8x-supersampled, domain-warped biome weights (R=ore, G=waterDepth,
+ * B=rock, A=forest) and terrain crest/talus SDF (R=gradX, G=crestBevel,
+ * B=talusCrevice, A=gradZ) so rivers, forests, and cliff rims lose all 1-cell
+ * staircase artifacts while respecting shallow fords and narrow causeways.
+ */
+export function buildSupersampledBiomeMaps(
+  surfaces: ArrayLike<number>,
+  heights: ArrayLike<number>,
+  ramps: ArrayLike<number>,
+  width: number,
+  height: number,
+  db: ContentDb,
+): SupersampledTerrainMaps {
+  const ss = BIOME_SUPERSAMPLE;
+  const sw = width * ss;
+  const sh = height * ss;
+  const count = sw * sh;
+
+  const oreSrc = new Float32Array(count);
+  const waterSrc = new Float32Array(count);
+  const rockSrc = new Float32Array(count);
+  const forestSrc = new Float32Array(count);
+  const heightExact = new Float32Array(count);
+  const heightBlur = new Float32Array(count);
+  const tmp = new Float32Array(count);
+
+  const cellRgba = buildSurfaceRgba(surfaces, width, height, db);
+
+  for (let sy = 0; sy < sh; sy++) {
+    const wy = (sy + 0.5) / ss;
+    const cy = Math.min(height - 1, Math.max(0, Math.floor(wy)));
+    for (let sx = 0; sx < sw; sx++) {
+      const wx = (sx + 0.5) / ss;
+      const cx = Math.min(width - 1, Math.max(0, Math.floor(wx)));
+      const cellIdx = (cy * width + cx) * 4;
+      const idx = sy * sw + sx;
+      oreSrc[idx] = (cellRgba[cellIdx] ?? 0) / 255;
+      waterSrc[idx] = (cellRgba[cellIdx + 1] ?? 0) / 255;
+      rockSrc[idx] = (cellRgba[cellIdx + 2] ?? 0) / 255;
+      forestSrc[idx] = (cellRgba[cellIdx + 3] ?? 0) / 255;
+      const hy = terrainY(heights, width, height, wx, wy, ramps);
+      heightExact[idx] = hy;
+      heightBlur[idx] = hy;
+    }
+  }
+
+  // Multi-pass smoothing eliminates 90-degree corners & diagonal staircases.
+  smoothField(oreSrc, tmp, sw, sh, Math.round(ss * 0.45), 2);
+  smoothField(waterSrc, tmp, sw, sh, Math.round(ss * 0.55), 3);
+  smoothField(rockSrc, tmp, sw, sh, Math.round(ss * 0.55), 2);
+  smoothField(forestSrc, tmp, sw, sh, Math.round(ss * 0.95), 3);
+  smoothField(heightBlur, tmp, sw, sh, Math.round(ss * 0.42), 2);
+
+  const biomeData = new Uint8Array(count * 4);
+  const geoFieldData = new Uint8Array(count * 4);
+
+  for (let sy = 0; sy < sh; sy++) {
+    const wy = (sy + 0.5) / ss;
+    for (let sx = 0; sx < sw; sx++) {
+      const wx = (sx + 0.5) / ss;
+      const idx = sy * sw + sx;
+
+      // Domain warp in cell units: medium meander + fine shoreline nibble.
+      const nX =
+        (fbm2d(wx * 0.36 + 11.3, wy * 0.36 + 4.7, 701) - 0.5) * 1.15 +
+        (valueNoise2d(wx * 1.35 + 3.1, wy * 1.35 + 9.2, 719) - 0.5) * 0.32;
+      const nY =
+        (fbm2d(wx * 0.36 + 43.9, wy * 0.36 + 27.1, 733) - 0.5) * 1.15 +
+        (valueNoise2d(wx * 1.35 + 17.4, wy * 1.35 + 5.6, 751) - 0.5) * 0.32;
+
+      const fx = sx + nX * ss;
+      const fy = sy + nY * ss;
+
+      // Water keeps slightly tighter meander on narrow channels while erasing all staircases.
+      const wFx = sx + nX * ss * 0.78;
+      const wFy = sy + nY * ss * 0.78;
+      const wVal = sampleBilinear(waterSrc, sw, sh, wFx, wFy);
+      const oreVal = sampleBilinear(oreSrc, sw, sh, fx * 0.5 + sx * 0.5, fy * 0.5 + sy * 0.5);
+      const rockVal = sampleBilinear(rockSrc, sw, sh, fx, fy);
+      // Broader organic meander on forest & humus patches so 10x10 map blocks read as natural groves.
+      const fMeanderX = (fbm2d(wx * 0.16 + 71.2, wy * 0.16 + 19.8, 761) - 0.5) * 2.1;
+      const fMeanderY = (fbm2d(wx * 0.16 + 33.5, wy * 0.16 + 61.4, 773) - 0.5) * 2.1;
+      const forestVal = sampleBilinear(
+        forestSrc,
+        sw,
+        sh,
+        sx + (nX + fMeanderX) * ss,
+        sy + (nY + fMeanderY) * ss,
+      );
+
+      const out = idx * 4;
+      biomeData[out] = clampByte(oreVal * 255);
+      biomeData[out + 1] = clampByte(wVal * 255);
+      biomeData[out + 2] = clampByte(rockVal * 255);
+      biomeData[out + 3] = clampByte(forestVal * 255);
+
+      const hEx = heightExact[idx] ?? 0;
+      const hBl = heightBlur[idx] ?? 0;
+      const hDiff = hEx - hBl;
+
+      // Gradient of smoothed height points downward (from plateau toward cliff drop-off).
+      const xm = Math.max(0, sx - 1);
+      const xp = Math.min(sw - 1, sx + 1);
+      const ym = Math.max(0, sy - 1);
+      const yp = Math.min(sh - 1, sy + 1);
+      const gx = (heightBlur[sy * sw + xm] ?? hBl) - (heightBlur[sy * sw + xp] ?? hBl);
+      const gz = (heightBlur[ym * sw + sx] ?? hBl) - (heightBlur[yp * sw + sx] ?? hBl);
+      const gLen = Math.hypot(gx, gz);
+      const nx = gLen > 1e-4 ? gx / gLen : 0;
+      const nz = gLen > 1e-4 ? gz / gLen : 0;
+
+      const crest = Math.max(0, Math.min(1, (hDiff - 0.015) / 0.16));
+      const talus = Math.max(0, Math.min(1, (-hDiff - 0.015) / 0.18));
+
+      geoFieldData[out] = clampByte((nx * 0.5 + 0.5) * 255);
+      geoFieldData[out + 1] = clampByte(crest * 255);
+      geoFieldData[out + 2] = clampByte(talus * 255);
+      geoFieldData[out + 3] = clampByte((nz * 0.5 + 0.5) * 255);
+    }
+  }
+
+  const biomeTex = new THREE.DataTexture(
+    biomeData,
+    sw,
+    sh,
+    THREE.RGBAFormat,
+    THREE.UnsignedByteType,
+  );
+  biomeTex.magFilter = THREE.LinearFilter;
+  biomeTex.minFilter = THREE.LinearFilter;
+  biomeTex.wrapS = THREE.ClampToEdgeWrapping;
+  biomeTex.wrapT = THREE.ClampToEdgeWrapping;
+  biomeTex.generateMipmaps = false;
+  biomeTex.unpackAlignment = 1;
+  biomeTex.needsUpdate = true;
+
+  const geoFieldTex = new THREE.DataTexture(
+    geoFieldData,
+    sw,
+    sh,
+    THREE.RGBAFormat,
+    THREE.UnsignedByteType,
+  );
+  geoFieldTex.magFilter = THREE.LinearFilter;
+  geoFieldTex.minFilter = THREE.LinearFilter;
+  geoFieldTex.wrapS = THREE.ClampToEdgeWrapping;
+  geoFieldTex.wrapT = THREE.ClampToEdgeWrapping;
+  geoFieldTex.generateMipmaps = false;
+  geoFieldTex.unpackAlignment = 1;
+  geoFieldTex.needsUpdate = true;
+
+  return { biomeTex, geoFieldTex, biomeData, superWidth: sw, superHeight: sh };
 }

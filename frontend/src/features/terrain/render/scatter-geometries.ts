@@ -32,7 +32,7 @@ export function createRockGeometry(radius: number, seed: number): THREE.BufferGe
 // dark-root → light-tip gradient; wind sway displaces tips in the
 // material shader by instance world position.
 const GRASS_ROOT_SHADE = 0.4;
-const GRASS_TIP_SHADE = 1.15;
+const GRASS_TIP_SHADE = 1.16;
 
 export function createGrassGeometry(): THREE.BufferGeometry {
   const pos: number[] = [];

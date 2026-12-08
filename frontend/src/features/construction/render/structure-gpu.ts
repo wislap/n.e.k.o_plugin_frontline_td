@@ -43,6 +43,7 @@ import {
   disposeGlyphMaterials,
   type GlyphMaterialEntry,
 } from './structure-glyphs';
+import { PAD_SKIRT_MARGIN } from './pad-material';
 
 export const STATUS_COLOR = VISUAL.markers.warn;
 const SALVAGE_SIZE = 0.3;
@@ -401,6 +402,7 @@ export function rebuildStructuresFull(
   writer: InstanceWriter,
   color: THREE.Color,
   cache: StructCache,
+  skirtMesh: THREE.InstancedMesh | null = null,
 ): void {
   resetSilhouetteCounts(silCounts);
   resetGlyphCounts(glyphCounts);
@@ -495,6 +497,11 @@ export function rebuildStructuresFull(
       // fitted inside the footprint, sunk slightly into the terrain.
       if (padMesh !== null && state !== STATE_RUIN) {
         writer.set(padMesh, padCount, cx, groundY - 0.04 + padHeight / 2, cy, bpW, padHeight, bpH);
+        if (skirtMesh !== null) {
+          const skW = bpW + PAD_SKIRT_MARGIN * 2;
+          const skH = bpH + PAD_SKIRT_MARGIN * 2;
+          writer.set(skirtMesh, padCount, cx, groundY + 0.014, cy, skW, 1, skH);
+        }
         padCount += 1;
       }
 
@@ -579,6 +586,9 @@ export function rebuildStructuresFull(
   commitMeshBuffers(waitMesh, waitCount);
   if (padMesh !== null) {
     commitMeshBuffers(padMesh, padCount);
+  }
+  if (skirtMesh !== null) {
+    commitMeshBuffers(skirtMesh, padCount);
   }
 
   cache.channel = channel;

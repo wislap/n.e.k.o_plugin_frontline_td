@@ -43,6 +43,7 @@ import {
   type StageRenderer,
 } from './stage-renderer';
 import { makeDispatch } from './input-dispatch';
+import { LookDevCalibrationRig } from './lookdev/LookDevCalibrationRig';
 import { markStageBattleCompiled } from './stage-transition-state';
 import { isSoftwareRenderer, SceneLighting, ThemeBackground, VISUAL } from './theme/index';
 
@@ -589,6 +590,7 @@ export function BattleSceneContent({
               </group>
             ))}
             <MoveMarker ctx={ctx} />
+            <LookDevCalibrationRig ctx={ctx} />
             {visible && (
               <InputBridge
                 ctx={ctx}

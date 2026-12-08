@@ -34,7 +34,8 @@ const FATAL_CONSOLE_RE =
 const SETTLE_FRAMES = 60;
 
 // Keep in sync with src/client/capture-mode.ts PRESETS.
-const PRESETS = ['open', 'near', 'far', 'build', 'tactical'] as const;
+const DEFAULT_PRESETS = ['open', 'near', 'far', 'build', 'tactical'] as const;
+const ALL_PRESETS = [...DEFAULT_PRESETS, 'lookdev', 'lookdev_close'] as const;
 
 export function computeSettleTargetFrames(
   baseFrames: number,
@@ -225,7 +226,12 @@ async function waitForCaptureReady(page: Page): Promise<number> {
   return tick;
 }
 
-async function capturePreset(browser: Browser, preset: string, outDir: string): Promise<number> {
+async function capturePreset(
+  browser: Browser,
+  preset: string,
+  outDir: string,
+  aov: string | null,
+): Promise<number> {
   const page = await browser.newPage({ viewport: { width: WIDTH, height: HEIGHT } });
   const failures: string[] = [];
   await page.addInitScript(SHOT_GPU_GUARD_INIT);
@@ -243,7 +249,8 @@ async function capturePreset(browser: Browser, preset: string, outDir: string): 
     }
   });
   try {
-    await page.goto(`${BASE_URL}/?capture=${preset}`);
+    const aovParam = aov !== null ? `&aov=${encodeURIComponent(aov)}` : '';
+    await page.goto(`${BASE_URL}/?capture=${preset}${aovParam}`);
     const tick = await waitForCaptureReady(page);
     if (resolveChromiumGpuConfig().mode === 'webgpu') {
       const gpuStatus = await page.evaluate(() => ({
@@ -259,11 +266,12 @@ async function capturePreset(browser: Browser, preset: string, outDir: string): 
     if (failures.length > 0) {
       throw new Error(`preset '${preset}' hit runtime errors:\n  - ${failures.join('\n  - ')}`);
     }
-    await page.screenshot({ path: path.join(outDir, `${preset}.png`) });
+    const suffix = aov !== null ? `.${aov}` : '';
+    await page.screenshot({ path: path.join(outDir, `${preset}${suffix}.png`) });
     if (failures.length > 0) {
       throw new Error(`preset '${preset}' hit runtime errors:\n  - ${failures.join('\n  - ')}`);
     }
-    console.log(`${preset}: captured (pinned tick ${tick})`);
+    console.log(`${preset}${suffix}: captured (pinned tick ${tick})`);
     return tick;
   } finally {
     await page.close();
@@ -367,7 +375,7 @@ async function probeRendererInfo(browser: Browser): Promise<RendererProvenance> 
 export function parsePresetFilter(args: string[]): string[] {
   const idx = args.indexOf('--preset');
   if (idx === -1) {
-    return [...PRESETS];
+    return [...DEFAULT_PRESETS];
   }
   const value = args[idx + 1];
   if (value === undefined) {
@@ -375,14 +383,26 @@ export function parsePresetFilter(args: string[]): string[] {
   }
   const chosen = value.split(',').map((s) => s.trim());
   for (const p of chosen) {
-    if (!(PRESETS as readonly string[]).includes(p)) {
-      throw new Error(`unknown preset '${p}' (known: ${PRESETS.join(', ')})`);
+    if (!(ALL_PRESETS as readonly string[]).includes(p)) {
+      throw new Error(`unknown preset '${p}' (known: ${ALL_PRESETS.join(', ')})`);
     }
   }
   return chosen;
 }
 
-async function capture(label: string, presets: string[]): Promise<void> {
+function parseAovArg(args: string[]): string | null {
+  const idx = args.indexOf('--aov');
+  if (idx === -1) {
+    return null;
+  }
+  const value = args[idx + 1];
+  if (value === undefined || value.trim() === '') {
+    throw new Error('--aov requires a channel name');
+  }
+  return value.trim().toLowerCase();
+}
+
+async function capture(label: string, presets: string[], aov: string | null): Promise<void> {
   const safeLabel = validateLabel(label);
   const outDir = path.join(SHOTS_ROOT, safeLabel);
   mkdirSync(outDir, { recursive: true });
@@ -395,7 +415,7 @@ async function capture(label: string, presets: string[]): Promise<void> {
       renderer = await probeRendererInfo(browser);
       const ticks = await Promise.all(
         presets.map((preset) =>
-          capturePreset(browser, preset, outDir).then((t) => [preset, t] as const),
+          capturePreset(browser, preset, outDir, aov).then((t) => [preset, t] as const),
         ),
       );
       for (const [preset, tick] of ticks) {
@@ -624,11 +644,13 @@ async function diff(labelA: string, labelB: string): Promise<void> {
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const [command, ...args] = process.argv.slice(2);
   if (command === 'capture' && args.length >= 1) {
-    await capture(args[0] ?? '', parsePresetFilter(args.slice(1)));
+    await capture(args[0] ?? '', parsePresetFilter(args.slice(1)), parseAovArg(args.slice(1)));
   } else if (command === 'diff' && args.length === 2) {
     await diff(args[0] ?? '', args[1] ?? '');
   } else {
-    console.error('usage: shots.ts capture <label> [--preset a,b] | shots.ts diff <a> <b>');
+    console.error(
+      'usage: shots.ts capture <label> [--preset a,b] [--aov ch] | shots.ts diff <a> <b>',
+    );
     process.exit(2);
   }
 }

@@ -1,6 +1,6 @@
 // TSL post-processing finishing stages for RenderPipeline:
-//   1. Dual-camera linear view distance + 9-tap depth-bilateral AO spatial filter
-//   2. Subtle 2nd-order Depth-Laplacian crease darkening & bevel catchlight
+//   1. 9-tap Depth-Bilateral AO Spatial Filter (fed into scenePass builtinAOContext -> indirect-only)
+//   2. 6-tap Screen-Space Contact Shadows + 2nd-order Depth-Laplacian crease & bevel catchlight
 //   3. World-split display transform: Hub AgX Base+CDL vs Battle Zero-Toe PBR Neutral
 //   4. 5-tap AMD FidelityFX CAS micro-sharpening + IGN +-0.5/255 dither
 //
@@ -16,6 +16,8 @@ import {
   exp,
   float,
   Fn,
+  getScreenPositionFromClip,
+  getViewPosition,
   interleavedGradientNoise,
   length,
   log2,
@@ -75,16 +77,80 @@ const BILATERAL_TAPS: ReadonlyArray<readonly [number, number, number]> = [
   [1, 1, 1],
 ];
 
-export interface AoAndCreaseOptions {
-  readonly sceneColor: Node<'vec4'>;
-  readonly sceneDepth: TextureNode;
-  readonly aoTexNode: TextureNode | null;
-  readonly uInvResolution: UniformNode<'vec2', THREE.Vector2>;
+export interface FilteredAoOptions {
+  readonly aoTexNode: TextureNode;
+  readonly depthTexNode: TextureNode;
+  readonly uInvAoResolution: UniformNode<'vec2', THREE.Vector2>;
   readonly uCamNear: UniformNode<'float', number>;
   readonly uCamFar: UniformNode<'float', number>;
   readonly uIsOrtho: UniformNode<'float', number>;
   readonly uAoBlend: UniformNode<'float', number>;
+}
+
+/**
+ * 9-tap depth-bilateral spatial filter for half-res GTAO, returning scalar AO
+ * in [0.35, 1.0] for `builtinAOContext` (applied ONLY to indirect lighting).
+ */
+export function buildFilteredAoNode({
+  aoTexNode,
+  depthTexNode,
+  uInvAoResolution,
+  uCamNear,
+  uCamFar,
+  uIsOrtho,
+  uAoBlend,
+}: FilteredAoOptions): Node<'float'> {
+  const sampleViewDist = (uvCoord: Node<'vec2'>): Node<'float'> => {
+    const rawDepth = depthTexNode.sample(uvCoord).r;
+    const vzPersp = perspectiveDepthToViewZ(rawDepth, uCamNear, uCamFar);
+    const vzOrtho = orthographicDepthToViewZ(rawDepth, uCamNear, uCamFar);
+    return mix(vzPersp, vzOrtho, uIsOrtho).negate().max(0.0);
+  };
+
+  return Fn(() => {
+    const uvCenter = clamp(screenUV, UV_MIN, UV_MAX).toConst('aoFiltUvC');
+    const aoTexel = uInvAoResolution.toConst('aoFiltTexel');
+    const zC = sampleViewDist(uvCenter).toConst('aoFiltZC');
+
+    const aoSum = float(0.0).toVar('aoFiltSum');
+    const weightSum = float(0.0).toVar('aoFiltWSum');
+
+    for (const [tapIdx, [dx, dy, spatialWeight]] of BILATERAL_TAPS.entries()) {
+      if (dx === 0 && dy === 0) {
+        const aoCenter = aoTexNode.sample(uvCenter).r.toConst('aoFiltTapC');
+        aoSum.addAssign(aoCenter.mul(spatialWeight));
+        weightSum.addAssign(spatialWeight);
+      } else {
+        const tapUv = clamp(uvCenter.add(vec2(dx, dy).mul(aoTexel)), UV_MIN, UV_MAX).toConst(
+          `aoFiltTapUv_${tapIdx}`,
+        );
+        const aoTap = aoTexNode.sample(tapUv).r.toConst(`aoFiltTap_${tapIdx}`);
+        const zTap = sampleViewDist(tapUv).toConst(`aoFiltTapZ_${tapIdx}`);
+        const wBilateral = exp(abs(zTap.sub(zC)).negate().mul(3.5))
+          .mul(spatialWeight)
+          .toConst(`aoFiltTapW_${tapIdx}`);
+        aoSum.addAssign(aoTap.mul(wBilateral));
+        weightSum.addAssign(wBilateral);
+      }
+    }
+
+    const filtered = max(aoSum.div(max(weightSum, 1e-4)), float(0.32));
+    return mix(float(1.0), filtered, uAoBlend);
+  })();
+}
+
+export interface AoAndCreaseOptions {
+  readonly sceneColor: Node<'vec4'>;
+  readonly sceneDepth: TextureNode;
+  readonly uInvResolution: UniformNode<'vec2', THREE.Vector2>;
+  readonly uCamNear: UniformNode<'float', number>;
+  readonly uCamFar: UniformNode<'float', number>;
+  readonly uIsOrtho: UniformNode<'float', number>;
   readonly uCreaseBlend: UniformNode<'float', number>;
+  readonly uContactShadowBlend: UniformNode<'float', number>;
+  readonly uViewSunDir: UniformNode<'vec3', THREE.Vector3>;
+  readonly uProjMatrix: UniformNode<'mat4', THREE.Matrix4>;
+  readonly uInvProjMatrix: UniformNode<'mat4', THREE.Matrix4>;
 }
 
 export interface AgxOklabShaperOptions {
@@ -111,20 +177,22 @@ function isOwnedRttTexture(node: TextureNode): boolean {
 }
 
 /**
- * Combines 9-tap depth-bilateral AO spatial denoising with 2nd-order
- * Depth-Laplacian industrial crease darkening, convex bevel catchlight, and
- * silhouette edge separation in linear HDR before Bloom.
+ * Combines 6-tap screen-space contact shadows with 2nd-order Depth-Laplacian
+ * industrial crease darkening & convex bevel catchlight in linear HDR before Bloom.
+ * (Indirect-only GTAO runs inside ScenePass via `builtinAOContext`.)
  */
 export function buildAoAndCreaseNode({
   sceneColor,
   sceneDepth,
-  aoTexNode,
   uInvResolution,
   uCamNear,
   uCamFar,
   uIsOrtho,
-  uAoBlend,
   uCreaseBlend,
+  uContactShadowBlend,
+  uViewSunDir,
+  uProjMatrix,
+  uInvProjMatrix,
 }: AoAndCreaseOptions): Node<'vec4'> {
   const sampleViewDist = (uvCoord: Node<'vec2'>): Node<'float'> => {
     const rawDepth = sceneDepth.sample(uvCoord).r;
@@ -138,6 +206,7 @@ export function buildAoAndCreaseNode({
     const depthTexel = uInvResolution.toConst('postDepthTexel');
 
     const col = sceneColor.toVar('postSceneColor');
+    const rawDepthC = sceneDepth.sample(uvCenter).r.toConst('postRawDepthC');
     const zC = sampleViewDist(uvCenter).toVar('postViewDistC');
     const zL = sampleViewDist(clamp(uvCenter.sub(vec2(depthTexel.x, 0.0)), UV_MIN, UV_MAX)).toVar(
       'postViewDistL',
@@ -161,39 +230,35 @@ export function buildAoAndCreaseNode({
 
     const litRgb = col.rgb.toVar('postAoLitRgb');
 
-    if (aoTexNode !== null) {
-      // GTAO runs at dyadic resolutionScale = 0.5, so one AO texel spans 2 full-res pixels.
-      const aoTexel = depthTexel.mul(2.0).toConst('postAoTexel');
-      const aoSum = float(0.0).toVar('postAoSum');
-      const weightSum = float(0.0).toVar('postAoWeightSum');
+    // 6-tap Screen-Space Contact Shadow raymarch toward sun in view space (persp battle only).
+    const viewPosC = getViewPosition(uvCenter, rawDepthC, uInvProjMatrix).toConst('postContactVP');
+    const jitter = interleavedGradientNoise(screenCoordinate).mul(0.55).add(0.45);
+    const contactOcc = float(0.0).toVar('postContactOcc');
+    const stepLen = float(0.075);
+    const contactDistFade = float(1.0).sub(smoothstep(24.0, 62.0, abs(zC)));
 
-      for (const [tapIdx, [dx, dy, spatialWeight]] of BILATERAL_TAPS.entries()) {
-        if (dx === 0 && dy === 0) {
-          const aoCenter = aoTexNode.sample(uvCenter).r.toConst('postAoTapC');
-          aoSum.addAssign(aoCenter.mul(spatialWeight));
-          weightSum.addAssign(spatialWeight);
-        } else {
-          const tapUv = clamp(uvCenter.add(vec2(dx, dy).mul(aoTexel)), UV_MIN, UV_MAX).toConst(
-            `postAoTapUv_${tapIdx}`,
-          );
-          const aoTap = aoTexNode.sample(tapUv).r.toConst(`postAoTapSample_${tapIdx}`);
-          const zTap = sampleViewDist(tapUv).toConst(`postAoTapDepth_${tapIdx}`);
-          const wBilateral = exp(abs(zTap.sub(zC)).negate().mul(3.5))
-            .mul(spatialWeight)
-            .toConst(`postAoTapWeight_${tapIdx}`);
-          aoSum.addAssign(aoTap.mul(wBilateral));
-          weightSum.addAssign(wBilateral);
-        }
-      }
-
-      const filteredAo = max(aoSum.div(max(weightSum, 1e-4)), float(0.44));
-      const effectiveAo = mix(
-        float(1.0),
-        filteredAo,
-        uAoBlend.mul(distFade).mul(emissiveGuard).mul(exploredGuard),
+    for (let s = 1; s <= 6; s++) {
+      const marchDist = float(s).sub(0.35).add(jitter.mul(0.35)).mul(stepLen);
+      const rayView = viewPosC.add(uViewSunDir.mul(marchDist));
+      const rayClip = uProjMatrix.mul(vec4(rayView, 1.0));
+      const rayUv = clamp(getScreenPositionFromClip(rayClip), UV_MIN, UV_MAX).toConst(
+        `postContactUv_${s}`,
       );
-      litRgb.mulAssign(effectiveAo);
+      const sampleDist = sampleViewDist(rayUv).toConst(`postContactZ_${s}`);
+      const rayDist = rayView.z.negate();
+      const depthDiff = rayDist.sub(sampleDist);
+      const hit = smoothstep(0.015, 0.045, depthDiff).mul(
+        float(1.0).sub(smoothstep(0.12, 0.28, depthDiff)),
+      );
+      contactOcc.assign(max(contactOcc, hit));
     }
+
+    const contactStr = uContactShadowBlend
+      .mul(contactDistFade)
+      .mul(emissiveGuard)
+      .mul(exploredGuard)
+      .mul(0.38);
+    litRgb.mulAssign(float(1.0).sub(contactOcc.mul(contactStr)));
 
     // 2nd-order Depth-Laplacian on positive view distances:
     // lap < 0 => concave seam, lap > 0 => convex bevel ridge (depth jumps suppressed).

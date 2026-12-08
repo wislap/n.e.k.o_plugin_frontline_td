@@ -12,14 +12,14 @@
 //   rendered tick can never drift between runs,
 // - a named camera preset applied before the first frame (main.tsx), so
 //   the pose is exact with no transition in flight.
-type CapturePreset = 'open' | 'near' | 'far' | 'build' | 'tactical';
+type CapturePreset = 'open' | 'near' | 'far' | 'build' | 'tactical' | 'lookdev' | 'lookdev_close';
 
 export interface CaptureSpec {
   readonly preset: CapturePreset;
   readonly seed: number;
   readonly cameraMode: 'spectate' | 'tactical';
   readonly interactionMode: 'command' | 'build' | 'logistics';
-  readonly center: 'start' | 'map';
+  readonly center: 'start' | 'map' | { readonly x: number; readonly y: number };
   // Spectate zoom (world distance); null = keep the resolved default.
   readonly zoom: number | null;
 }
@@ -49,6 +49,18 @@ const PRESETS: Record<CapturePreset, Omit<CaptureSpec, 'preset' | 'seed'>> = {
     interactionMode: 'command',
     center: 'start',
     zoom: null,
+  },
+  lookdev: {
+    cameraMode: 'spectate',
+    interactionMode: 'command',
+    center: { x: 25.5, y: 50.5 },
+    zoom: 30,
+  },
+  lookdev_close: {
+    cameraMode: 'spectate',
+    interactionMode: 'command',
+    center: { x: 18.0, y: 53.0 },
+    zoom: 16,
   },
 };
 

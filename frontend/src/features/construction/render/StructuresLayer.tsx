@@ -18,7 +18,7 @@ import { visibleGroundHeight } from '../../../client/camera-math';
 import { useCameraStore } from '../../../client/camera-store';
 import { STRUCTURE_SILHOUETTES, type StructureSilhouette } from '../content';
 import { SalvageChannel, StructuresChannel } from '../protocol';
-import { createPadMaterial } from './pad-material';
+import { createPadMaterial, createPadSkirtMaterial } from './pad-material';
 import { createThemedStructureMaterial } from './themed-structure-material';
 import { ACTIVE_STRUCTURE_GLYPHS, disposeGlyphMaterials } from './structure-glyphs';
 import {
@@ -73,6 +73,7 @@ export function StructuresLayer({ ctx }: SceneLayerProps) {
   const crateRef = useRef<THREE.InstancedMesh>(null);
   const statusRef = useRef<THREE.InstancedMesh>(null);
   const padRef = useRef<THREE.InstancedMesh>(null);
+  const skirtRef = useRef<THREE.InstancedMesh>(null);
   const demolishBoxRef = useRef<THREE.InstancedMesh>(null);
   const demolishBarBgRef = useRef<THREE.InstancedMesh>(null);
   const demolishBarFillRef = useRef<THREE.InstancedMesh>(null);
@@ -94,6 +95,21 @@ export function StructuresLayer({ ctx }: SceneLayerProps) {
   // structure — what separates industry from nature.
   const padMat = useMemo(() => createPadMaterial(theme, fog), [theme, fog]);
   useGpuResource(padMat);
+
+  const skirtMat = useMemo(() => createPadSkirtMaterial(fog), [fog]);
+  useGpuResource(skirtMat);
+
+  const skirtGeo = useMemo(() => {
+    const geo = new THREE.PlaneGeometry(1, 1);
+    geo.rotateX(-Math.PI / 2);
+    return geo;
+  }, []);
+  useEffect(
+    () => () => {
+      skirtGeo.dispose();
+    },
+    [skirtGeo],
+  );
 
   const gpuRef = useRef<StructureGpuAssets | null>(null);
   const silCountsRef = useRef<Record<StructureSilhouette, number> | null>(null);
@@ -163,6 +179,7 @@ export function StructuresLayer({ ctx }: SceneLayerProps) {
         statusMesh,
         padMesh,
         [
+          skirtRef.current,
           demolishBoxRef.current,
           demolishBarBgRef.current,
           demolishBarFillRef.current,
@@ -237,6 +254,7 @@ export function StructuresLayer({ ctx }: SceneLayerProps) {
         writerRef.current,
         colorRef.current,
         structCache,
+        skirtRef.current,
       );
     } else if (
       Math.abs(glyphYawRot - structCache.yaw) > YAW_EPSILON &&
@@ -386,6 +404,16 @@ export function StructuresLayer({ ctx }: SceneLayerProps) {
       >
         <boxGeometry args={[1, 1, 1]} />
         <primitive object={padMat} attach={ATTACH_MATERIAL} />
+      </instancedMesh>
+      <instancedMesh
+        key={`skirt-${capacity}`}
+        ref={skirtRef}
+        args={[skirtGeo, undefined, capacity]}
+        visible={false}
+        frustumCulled={false}
+        receiveShadow
+      >
+        <primitive object={skirtMat} attach={ATTACH_MATERIAL} />
       </instancedMesh>
       <instancedMesh
         key={`demolish-box-${capacity}`}

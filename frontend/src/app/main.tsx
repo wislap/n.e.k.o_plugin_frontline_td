@@ -30,6 +30,7 @@ import { LoadingOverlay } from '../ui/loading/index';
 import { AppRoot, type InitialHubState } from './AppRoot';
 import { createIntentRouter } from './dispatch';
 import { createDefaultSaveSlot } from './hub-save-controller';
+import { buildLookDevSetup, wrapLookDevClient } from './lookdev-setup';
 import {
   centerOnStart,
   createFreshSlotProfile,
@@ -269,9 +270,13 @@ async function boot(): Promise<void> {
 
   if (capture !== null) {
     useHubStageStore.getState().finishDeployDive();
-    const setup = defaultSetup(capture.seed);
+    const isLookDevCapture = capture.preset === 'lookdev' || capture.preset === 'lookdev_close';
+    const setup = isLookDevCapture ? buildLookDevSetup(capture.seed) : defaultSetup(capture.seed);
     const map = resolveMapOrThrow(db, setup.mapId ?? '');
-    client.start(setup);
+    const activeClient = isLookDevCapture
+      ? wrapLookDevClient(client, map.width, map.height)
+      : client;
+    activeClient.start(setup);
 
     const cam = useCameraStore.getState();
     centerOnStart(setup, map);
@@ -280,6 +285,8 @@ async function boot(): Promise<void> {
     }
     if (capture.center === 'map') {
       cam.setCenter({ x: map.width / 2, y: map.height / 2 });
+    } else if (typeof capture.center === 'object') {
+      cam.setCenter(capture.center);
     }
     if (capture.zoom !== null) {
       cam.setZoom(capture.zoom);
@@ -302,7 +309,7 @@ async function boot(): Promise<void> {
       <AppRoot
         db={db}
         metaCatalog={metaCatalog}
-        client={client}
+        client={activeClient}
         storage={storage}
         storageBackend={bootState.backend}
         panTracker={panTracker}

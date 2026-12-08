@@ -4,11 +4,13 @@
 import { useEffect, useLayoutEffect, useMemo } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
+import { CSMShadowNode } from 'three/addons/csm/CSMShadowNode.js';
 import { visibleGroundHeight } from '../../client/camera-math';
 import { useCameraStore } from '../../client/camera-store';
 import { isCaptureMode } from '../../client/capture-mode';
 import { useUiStore } from '../../client/ui-store';
 import { cameraTransitionState } from '../camera-transition';
+import { activeSceneCameraRef } from '../composer-ref';
 import {
   requestShadowRefresh,
   setLightsShadowRefresh,
@@ -28,6 +30,9 @@ const SHADOW_MAX_DIAG_RATIO = 0.62;
 const SHADOW_UPWIND_CASTER_MARGIN = 22;
 const SHADOW_TACTICAL_SOFTEN = 0.68;
 const MAX_PMREM_ENV_RETRIES = 60;
+const CSM_PERSP_MAX_FAR = 180;
+const CSM_ORTHO_MAX_FAR = 280;
+const CSM_NEAR_CASCADE_RANGE = 50;
 
 // Module-scope scratch vectors for zero-allocation per-frame shadow texel snapping.
 const WORLD_UP = new THREE.Vector3(0, 1, 0);
@@ -64,7 +69,7 @@ function applyPmremEnvironment(
   const prev = scene.environment;
   const prevIntensity = scene.environmentIntensity;
   scene.environment = envTex;
-  scene.environmentIntensity = 0.48;
+  scene.environmentIntensity = 0.56;
   return () => {
     scene.environment = prev;
     scene.environmentIntensity = prevIntensity;
@@ -213,6 +218,7 @@ function syncSunShadowState(light: THREE.DirectionalLight, castShadow: boolean):
 function syncShadowTransition(
   gl: StageRenderer,
   light: THREE.DirectionalLight | null,
+  csmNode: CSMShadowNode | null,
   shadowsOn: boolean,
   blend: number,
 ): void {
@@ -223,11 +229,71 @@ function syncShadowTransition(
   if (Math.abs(light.shadow.intensity - targetInt) > 1e-4) {
     light.shadow.intensity = targetInt;
   }
+  if (csmNode !== null) {
+    const cascadeLights = csmNode.lights;
+    for (let i = 0; i < cascadeLights.length; i++) {
+      const cl = cascadeLights[i];
+      if (cl === undefined || cl.shadow === undefined) continue;
+      if (Math.abs(cl.shadow.intensity - targetInt) > 1e-4) {
+        cl.shadow.intensity = targetInt;
+      }
+      if (cl.shadow.autoUpdate !== shadowsOn) {
+        cl.shadow.autoUpdate = shadowsOn;
+        if (shadowsOn) {
+          cl.shadow.needsUpdate = true;
+        }
+      }
+    }
+  }
   if (light.shadow.autoUpdate !== shadowsOn) {
     setLightsShadowRefresh([light], { autoUpdate: shadowsOn, needsUpdate: shadowsOn });
     if (shadowsOn) {
       requestShadowRefresh(gl, [light]);
     }
+  }
+}
+
+interface CsmCamCache {
+  cam: THREE.Camera | null;
+  near: number;
+  far: number;
+  fov: number;
+  aspect: number;
+  isOrtho: boolean;
+}
+
+function syncCsmCamera(
+  csmNode: CSMShadowNode | null,
+  activeCam: THREE.Camera,
+  cache: CsmCamCache,
+): void {
+  // Wait until CSMShadowNode.setup() has run _init(builder) (which requires camera === null
+  // on first build); mutating csmNode.camera beforehand skips _init and leaves _shadowNodes empty.
+  if (csmNode === null || csmNode.camera === null || csmNode.lights.length === 0) return;
+  const isOrtho = activeCam instanceof THREE.OrthographicCamera;
+  const near = 'near' in activeCam && typeof activeCam.near === 'number' ? activeCam.near : 0.1;
+  const far = 'far' in activeCam && typeof activeCam.far === 'number' ? activeCam.far : 500;
+  const fov = activeCam instanceof THREE.PerspectiveCamera ? activeCam.fov : 0;
+  const aspect = activeCam instanceof THREE.PerspectiveCamera ? activeCam.aspect : 0;
+  const maxFar = isOrtho ? CSM_ORTHO_MAX_FAR : CSM_PERSP_MAX_FAR;
+  const camChanged =
+    cache.cam !== activeCam ||
+    cache.isOrtho !== isOrtho ||
+    Math.abs(cache.near - near) > 1e-3 ||
+    Math.abs(cache.far - far) > 1e-3 ||
+    Math.abs(cache.fov - fov) > 1e-3 ||
+    Math.abs(cache.aspect - aspect) > 1e-4;
+  if (!camChanged) return;
+  cache.cam = activeCam;
+  cache.isOrtho = isOrtho;
+  cache.near = near;
+  cache.far = far;
+  cache.fov = fov;
+  cache.aspect = aspect;
+  csmNode.camera = activeCam;
+  csmNode.maxFar = maxFar;
+  if (csmNode.frustums.length > 0 || csmNode.mainFrustum !== null) {
+    csmNode.updateFrustums();
   }
 }
 
@@ -246,6 +312,21 @@ function applySceneBackground(scene: THREE.Scene, bottomBg: string, horizonBg: s
     scene.background = prev;
     scene.fog = prevFog;
   };
+}
+
+function attachCsmShadowNode(light: THREE.DirectionalLight, csmNode: CSMShadowNode | null): void {
+  if (csmNode !== null) {
+    light.shadow.shadowNode = csmNode;
+  } else {
+    Reflect.deleteProperty(light.shadow, 'shadowNode');
+  }
+}
+
+function detachCsmShadowNode(light: THREE.DirectionalLight, csmNode: CSMShadowNode | null): void {
+  if (light.shadow.shadowNode === csmNode) {
+    Reflect.deleteProperty(light.shadow, 'shadowNode');
+  }
+  csmNode?.dispose();
 }
 
 export function SceneLighting({ ctx }: SceneLayerProps) {
@@ -328,6 +409,40 @@ export function SceneLighting({ ctx }: SceneLayerProps) {
     [lighting.sunColor, lighting.sunIntensity],
   );
 
+  // 2-cascade CSM: Cascade 0 delivers ~1.5cm/texel crisp near contact shadows (~0..50m),
+  // Cascade 1 delivers wide ~180m terrain/outpost shadow coverage.
+  const csmNode = useMemo(() => {
+    if (!effectiveShadows) return null;
+    const csm = new CSMShadowNode(sunLight, {
+      cascades: 2,
+      maxFar: CSM_PERSP_MAX_FAR,
+      lightMargin: 90,
+      mode: 'custom',
+      customSplitsCallback: (_cascades, near, far, breaks) => {
+        const span = Math.max(1e-3, far - near);
+        if (far > 230) {
+          breaks.push(0.5, 1);
+          return;
+        }
+        breaks.push(Math.min(0.45, Math.max(0.15, CSM_NEAR_CASCADE_RANGE / span)), 1);
+      },
+    });
+    csm.fade = true;
+    return csm;
+  }, [sunLight, effectiveShadows]);
+
+  const csmCache = useMemo<CsmCamCache>(
+    () => ({ cam: null, near: 0, far: 0, fov: 0, aspect: 0, isOrtho: false }),
+    [],
+  );
+
+  useLayoutEffect(() => {
+    attachCsmShadowNode(sunLight, csmNode);
+    return () => {
+      detachCsmShadowNode(sunLight, csmNode);
+    };
+  }, [sunLight, csmNode]);
+
   useEffect(() => {
     return () => {
       sunLight.dispose();
@@ -350,13 +465,14 @@ export function SceneLighting({ ctx }: SceneLayerProps) {
     aspect,
   ]);
 
-  // Sync background, fitted texel-snapped shadow box, and directional shadow
-  // intensity/autoUpdate with the per-frame camera state.
-  useFrame(() => {
+  // Sync background, fitted texel-snapped shadow box, CSM frustums, and
+  // directional shadow intensity/autoUpdate with the per-frame camera state.
+  useFrame(({ camera }) => {
     updateSceneBackground(scene, theme.background.bottom, theme.background.horizon);
     syncSunShadowState(sunLight, effectiveShadows);
     syncFittedShadowBox(sunLight, target, lighting.sunDir, mapWidth, mapHeight, diag, aspect);
-    syncShadowTransition(gl, sunLight, effectiveShadows, cameraTransitionState.blend);
+    syncCsmCamera(csmNode, activeSceneCameraRef.current ?? camera, csmCache);
+    syncShadowTransition(gl, sunLight, csmNode, effectiveShadows, cameraTransitionState.blend);
   });
 
   return (

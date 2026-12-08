@@ -3,7 +3,9 @@
 import * as THREE from 'three';
 import {
   cameraPosition,
+  clamp,
   diffuseColor,
+  diffuseContribution,
   dot,
   exp,
   float,
@@ -15,10 +17,12 @@ import {
   materialOpacity,
   max,
   mix,
+  normalWorld,
   normalize,
   output,
   positionWorld,
   pow,
+  roughness,
   sin,
   smoothstep,
   texture,
@@ -36,6 +40,7 @@ import {
   type TextureNode,
   type UniformNode,
 } from 'three/webgpu';
+import { getAovMode } from './lookdev/aov-debug';
 
 /**
  * Mutable DataTexture wrapper backed by a non-null 1x1 placeholder so TSL
@@ -66,7 +71,7 @@ export function createDataTextureSlot(placeholder: THREE.DataTexture): DataTextu
 }
 
 /** Deterministic 2D hash → [0, 1). Named WGSL function via setLayout to avoid inlining bloat. */
-const ftdHash = Fn(([p]: [Node<'vec2'>]): Node<'float'> => {
+export const ftdHash = Fn(([p]: [Node<'vec2'>]): Node<'float'> => {
   return fract(sin(dot(p, vec2(127.1, 311.7))).mul(43758.5453));
 }).setLayout({
   name: 'ftdHash',
@@ -189,9 +194,9 @@ function buildFogApplyFn(fog: FogUniforms) {
       const visMask = smoothstep(FOG_MASK_LO, FOG_MASK_HI, rg.y);
 
       const luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
-      const seenDesat = mix(float(0.18), float(0.32), fog.uFtdFogBlend);
-      const seenDim = mix(float(0.74), float(0.66), fog.uFtdFogBlend);
-      const seenTint = mix(float(0.08), float(0.18), fog.uFtdFogBlend);
+      const seenDesat = mix(float(0.16), float(0.36), fog.uFtdFogBlend);
+      const seenDim = mix(float(0.88), float(0.66), fog.uFtdFogBlend);
+      const seenTint = mix(float(0.08), float(0.2), fog.uFtdFogBlend);
       const seenCol = mix(
         mix(color, vec3(luma), seenDesat).mul(seenDim),
         fog.uFtdFogColor,
@@ -199,14 +204,19 @@ function buildFogApplyFn(fog: FogUniforms) {
       );
       const afterSeen = mix(seenCol, color, visMask);
 
-      // Unexplored land stays living 3D terrain under a crisp natural cloud shadow
-      // in 3D spectate, transitioning cleanly to deep architectural slate in 2D tactical.
-      const unexpDesat = mix(float(0.24), float(0.65), fog.uFtdFogBlend);
-      const unexpDim = mix(float(0.52), float(0.42), fog.uFtdFogBlend);
-      const unexpTintMix = mix(float(0.14), float(0.86), fog.uFtdFogBlend);
+      // Unexplored land in 3D stays bright cool-shaded terrain beneath the spatial
+      // 3D cloud/survey deck rather than dark-green multiplicative vignetting;
+      // outer horizon valley lifts smoothly back to full sunlit color before haze.
+      const unexpDesat = mix(float(0.42), float(0.65), fog.uFtdFogBlend);
+      const unexpDim = mix(float(0.8), float(0.42), fog.uFtdFogBlend);
+      const unexpTintMix = mix(float(0.28), float(0.86), fog.uFtdFogBlend);
       const unexpTerrain = mix(color, vec3(luma), unexpDesat).mul(unexpDim);
       const unexpTarget = mix(unexpTerrain, fog.uFtdFogColor, unexpTintMix);
-      const afterFow = mix(unexpTarget, afterSeen, expMask);
+      const afterMapFow = mix(unexpTarget, afterSeen, expMask);
+      const oobSunlit = smoothstep(float(1.5), float(14.0), outDist).mul(
+        float(1).sub(fog.uFtdFogBlend),
+      );
+      const afterFow = mix(afterMapFow, color, oobSunlit);
 
       // True far-distance Rayleigh aerial perspective (zero near/mid smog): fades
       // distant 105m..332m hills smoothly into the bright blue-white sky horizon.
@@ -265,6 +275,13 @@ export function applyFtdFog(
   fog: FogUniforms,
   baseOutput?: Node<'vec4'>,
 ): void {
+  if (getAovMode() !== 'beauty') {
+    if (baseOutput !== undefined) {
+      const existing = baseOutput.toVar('vFtdAovBase');
+      material.outputNode = vec4(existing.rgb, material.transparent ? existing.a : float(1));
+    }
+    return;
+  }
   const existingOutput = material.outputNode as Node<'vec4'> | null;
   const baseVar = (baseOutput ?? existingOutput ?? output).toVar('vFtdPreFogOut');
   const fogDist = positionWorld.distance(cameraPosition);
@@ -335,7 +352,50 @@ export class FtdStandardNodeMaterial extends MeshStandardNodeMaterial {
     const slotColorKey = this.slotColorNode !== null ? this.slotColorNode.getCacheKey(true) : 0;
     const slotOpacityKey =
       this.slotOpacityNode !== null ? this.slotOpacityNode.getCacheKey(true) : 0;
-    return `${super.customProgramCacheKey()}|preFog:${this.preFogOutput !== null ? 1 : 0}|skipIC:${this.skipAutoInstanceColor ? 1 : 0}|tag:${this.cacheKeyTag}|sc:${slotColorKey}|so:${slotOpacityKey}`;
+    return `${super.customProgramCacheKey()}|preFog:${this.preFogOutput !== null ? 1 : 0}|skipIC:${this.skipAutoInstanceColor ? 1 : 0}|tag:${this.cacheKeyTag}|sc:${slotColorKey}|so:${slotOpacityKey}|aov:${getAovMode()}`;
+  }
+
+  override setupLightingModel() {
+    const model = super.setupLightingModel();
+    const aov = getAovMode();
+    if (aov === 'beauty') {
+      return model;
+    }
+    const origFinish = model.finish.bind(model);
+    model.finish = (data) => {
+      origFinish(data);
+      const { context } = data as unknown as {
+        context: {
+          outgoingLight: Node<'vec3'> & { assign(v: Node<'vec3'>): void };
+          ambientOcclusion: Node<'float'>;
+          reflectedLight: {
+            directDiffuse: Node<'vec3'>;
+            directSpecular: Node<'vec3'>;
+            indirectDiffuse: Node<'vec3'>;
+            indirectSpecular: Node<'vec3'>;
+          };
+        };
+      };
+      const { outgoingLight, reflectedLight, ambientOcclusion } = context;
+      if (aov === 'albedo') {
+        outgoingLight.assign(diffuseColor.rgb);
+      } else if (aov === 'normal') {
+        outgoingLight.assign(normalWorld.mul(0.5).add(0.5));
+      } else if (aov === 'roughness') {
+        outgoingLight.assign(vec3(roughness));
+      } else if (aov === 'indirect') {
+        outgoingLight.assign(reflectedLight.indirectDiffuse.add(reflectedLight.indirectSpecular));
+      } else if (aov === 'direct') {
+        outgoingLight.assign(reflectedLight.directDiffuse.add(reflectedLight.directSpecular));
+      } else if (aov === 'shadow') {
+        const directLuma = dot(reflectedLight.directDiffuse, vec3(0.2126, 0.7152, 0.0722));
+        const albedoLuma = max(dot(diffuseContribution, vec3(0.2126, 0.7152, 0.0722)), 1e-3);
+        outgoingLight.assign(vec3(clamp(directLuma.div(albedoLuma.mul(1.8)), 0.0, 1.0)));
+      } else {
+        outgoingLight.assign(vec3(ambientOcclusion));
+      }
+    };
+    return model;
   }
 
   override setupDiffuseColor(builder: NodeBuilder): void {
@@ -350,6 +410,20 @@ export class FtdStandardNodeMaterial extends MeshStandardNodeMaterial {
   }
 
   override setupOutput(builder: NodeBuilder, outputNode: Node): Node {
+    const aov = getAovMode();
+    if (aov !== 'beauty') {
+      const alpha = (outputNode as Node<'vec4'>).a;
+      if (aov === 'albedo') {
+        return super.setupOutput(builder, vec4(diffuseColor.rgb, alpha));
+      }
+      if (aov === 'normal') {
+        return super.setupOutput(builder, vec4(normalWorld.mul(0.5).add(0.5), alpha));
+      }
+      if (aov === 'roughness') {
+        return super.setupOutput(builder, vec4(vec3(roughness), alpha));
+      }
+      return super.setupOutput(builder, outputNode);
+    }
     if (this.preFogOutput === null) {
       return super.setupOutput(builder, outputNode);
     }

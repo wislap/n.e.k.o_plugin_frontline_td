@@ -3,16 +3,25 @@
 // per-theme prop palettes and the per-frame instanced-matrix writer.
 import * as THREE from 'three';
 import {
+  abs,
+  cameraPosition,
+  cameraViewMatrix,
+  clamp,
   cos,
   diffuseColor,
+  dot,
   float,
   Fn,
   materialEmissive,
   max,
   mix,
   modelWorldMatrix,
+  normalWorld,
+  normalize,
   positionGeometry,
   positionLocal,
+  positionWorld,
+  pow,
   referenceAttribute,
   sin,
   smoothstep,
@@ -23,6 +32,7 @@ import {
 import type { Node, NodeBuilder, UniformNode } from 'three/webgpu';
 import { commitInstancedMesh } from '../../../render/instanced-mesh';
 import { InstanceWriter } from '../../../render/instance-writer';
+import { getAovMode } from '../../../render/lookdev/aov-debug';
 import {
   applyFtdFog,
   FtdStandardNodeMaterial,
@@ -343,19 +353,37 @@ export function computeProps(
       }
 
       if (visual === 'forest') {
-        if (h1 < 0.72) {
-          const shrubs = 1 + (h2 > 0.55 ? 1 : 0);
+        const isForestCell = (nx: number, ny: number): number =>
+          nx >= 0 &&
+          nx < grid.width &&
+          ny >= 0 &&
+          ny < grid.height &&
+          list[surfaces[ny * grid.width + nx] ?? 0]?.visual === 'forest'
+            ? 1
+            : 0;
+        const fNeighbors =
+          isForestCell(x - 1, y) +
+          isForestCell(x + 1, y) +
+          isForestCell(x, y - 1) +
+          isForestCell(x, y + 1);
+        const groveNoise = clumpValueNoise(x * 0.24 + 5.7, y * 0.24 + 13.1, 347);
+        // Break rectangular forest blocks into organic groves at perimeter cells.
+        const keepEdge = fNeighbors >= 4 || fNeighbors * 0.18 + groveNoise * 0.72 > 0.56;
+        if (keepEdge && h1 < 0.76) {
+          const interiorScale =
+            fNeighbors >= 4 ? 0.92 + groveNoise * 0.35 : 0.68 + groveNoise * 0.28;
+          const shrubs = 1 + (h2 > 0.52 ? 1 : 0);
           for (let si = 0; si < shrubs; si++) {
             const jx = cellHash(x, y, 281 + si) * U32;
             const jz = cellHash(x, y, 301 + si) * U32;
             const jr = cellHash(x, y, 321 + si) * U32;
             empty.shrub.push({
-              x: x + 0.2 + jx * 0.6,
-              z: y + 0.2 + jz * 0.6,
+              x: x + 0.15 + jx * 0.7,
+              z: y + 0.15 + jz * 0.7,
               cell,
               rotY: jr * Math.PI * 2,
               lean: 0,
-              scale: 0.8 + jx * 0.45,
+              scale: (0.76 + jx * 0.42) * interiorScale,
               tint: 0.86 + jr * 0.24,
               yOffset: 0.02,
             });
@@ -458,10 +486,10 @@ export interface PropPalette {
 // warm weathered mineral tone matching cliff stone instead of green or blue.
 export function propPalette(theme: RenderVisual): PropPalette {
   return {
-    stone: '#7d776e',
+    stone: '#726d65',
     grass: `#${new THREE.Color(theme.terrain.rampLow).lerp(new THREE.Color(theme.terrain.rampHigh), GRASS_PALETTE_MIX).getHexString()}`,
     ore: '#f0a830',
-    shrub: '#36642d',
+    shrub: '#3b4e2d',
   };
 }
 
@@ -482,6 +510,7 @@ export interface GrassMaterialResult {
 
 interface ScatterMaterialParams extends FtdStandardNodeMaterialParameters {
   preInstancePositionNode?: (() => Node<'vec3'>) | null;
+  foliageTranslucencyNode?: Node<'vec3'> | null;
 }
 
 /**
@@ -495,15 +524,40 @@ class ScatterStandardNodeMaterial extends FtdStandardNodeMaterial {
   }
 
   preInstancePositionNode: (() => Node<'vec3'>) | null;
+  foliageTranslucencyNode: Node<'vec3'> | null;
 
   constructor(parameters?: ScatterMaterialParams) {
-    const { preInstancePositionNode = null, ...rest } = parameters ?? {};
+    const {
+      preInstancePositionNode = null,
+      foliageTranslucencyNode = null,
+      ...rest
+    } = parameters ?? {};
     super(rest);
     this.preInstancePositionNode = preInstancePositionNode;
+    this.foliageTranslucencyNode = foliageTranslucencyNode;
   }
 
   override customProgramCacheKey(): string {
-    return `${super.customProgramCacheKey()}|preInst:${this.preInstancePositionNode !== null ? 1 : 0}`;
+    return `${super.customProgramCacheKey()}|preInst:${this.preInstancePositionNode !== null ? 1 : 0}|sss:${this.foliageTranslucencyNode !== null ? 1 : 0}`;
+  }
+
+  override setupLightingModel() {
+    const model = super.setupLightingModel();
+    const sssNode = this.foliageTranslucencyNode;
+    if (sssNode === null || getAovMode() !== 'beauty') {
+      return model;
+    }
+    const origFinish = model.finish.bind(model);
+    model.finish = (data) => {
+      const { context } = data as unknown as {
+        context: {
+          reflectedLight: { directDiffuse: { addAssign(v: Node<'vec3'>): void } };
+        };
+      };
+      context.reflectedLight.directDiffuse.addAssign(sssNode);
+      origFinish(data);
+    };
+    return model;
   }
 
   override setupPosition(builder: NodeBuilder): Node {
@@ -554,17 +608,45 @@ export function createGrassMaterial(
     return positionLocal.add(vec3(swayX, 0, swayZ));
   })();
 
+  // Upward-blended foliage normal (eliminates dark backface origami spikes on double-sided blades)
+  // paired with warm sun backlight subsurface translucency.
+  const grassNormalNode = Fn(() => {
+    const upwardWorld = normalize(
+      vec3(normalWorld.x.mul(0.24), max(abs(normalWorld.y), 0.78), normalWorld.z.mul(0.24)),
+    );
+    return upwardWorld.transformNormalByViewMatrix(cameraViewMatrix);
+  })();
+
+  const grassTranslucencyNode = Fn(() => {
+    const viewDir = normalize(positionWorld.sub(cameraPosition));
+    const backAlign = pow(clamp(dot(viewDir, fog.uFtdSunDir), 0.0, 1.0), 3.0);
+    const sunLift = clamp(
+      dot(vec3(0, 1, 0), fog.uFtdSunDir)
+        .mul(0.5)
+        .add(0.5),
+      0.0,
+      1.0,
+    );
+    const tipMask = smoothstep(0.04, 0.26, positionGeometry.y);
+    return diffuseColor.rgb
+      .mul(vec3(1.18, 1.15, 0.68))
+      .mul(backAlign.mul(0.48).add(sunLift.mul(0.14)))
+      .mul(tipMask);
+  })();
+
   const mat = new ScatterStandardNodeMaterial({
     // White base: the per-instance color carries the terrain-matched
     // tint and the vertex color carries the root→tip gradient.
     color: '#ffffff',
     vertexColors: true,
-    roughness: 1,
+    roughness: 0.86,
     side: THREE.DoubleSide,
     emissiveIntensity: GRASS_EMISSIVE_INTENSITY,
     preInstancePositionNode: makeShrinkSinkPrePosition(transition.presence, uSink),
     positionNode: swayPositionNode,
-    cacheKeyTag: 'scatter-grass',
+    normalNode: grassNormalNode,
+    foliageTranslucencyNode: grassTranslucencyNode,
+    cacheKeyTag: 'scatter-grass-sss-v2',
   });
   applyFtdFog(mat, fog);
   return { material: mat, uTime };
@@ -580,6 +662,7 @@ interface PropMatSpec {
   sink: number;
   decorative?: boolean;
   crystalShader?: boolean;
+  foliageWrap?: boolean;
 }
 
 // Solid prop materials (stone/flower/ore/shrub) as owned objects; callers
@@ -592,6 +675,7 @@ export function createPropMaterials(
 ): Record<'stone' | 'flower' | 'ore' | 'shrub', FtdStandardNodeMaterial> {
   const mk = (spec: PropMatSpec): FtdStandardNodeMaterial => {
     const isCrystal = spec.crystalShader === true;
+    const isFoliage = spec.foliageWrap === true;
     const ftdCrystal = isCrystal
       ? smoothstep(
           0.03,
@@ -600,6 +684,22 @@ export function createPropMaterials(
             .sub(diffuseColor.b)
             .div(max(diffuseColor.r.add(diffuseColor.g).add(diffuseColor.b), 1e-3)),
         )
+      : null;
+
+    const shrubNormal = isFoliage
+      ? Fn(() =>
+          normalize(
+            vec3(normalWorld.x.mul(0.5), max(normalWorld.y, 0.45), normalWorld.z.mul(0.5)),
+          ).transformNormalByViewMatrix(cameraViewMatrix),
+        )()
+      : null;
+
+    const shrubSss = isFoliage
+      ? Fn(() => {
+          const viewDir = normalize(positionWorld.sub(cameraPosition));
+          const backAlign = pow(clamp(dot(viewDir, fog.uFtdSunDir), 0.0, 1.0), 2.5);
+          return diffuseColor.rgb.mul(vec3(1.12, 1.15, 0.72)).mul(backAlign.mul(0.28).add(0.06));
+        })()
       : null;
 
     const uSink = uniform(spec.sink);
@@ -611,13 +711,19 @@ export function createPropMaterials(
         spec.decorative === true ? makeShrinkSinkPrePosition(transition.presence, uSink) : null,
       roughnessNode: ftdCrystal !== null ? mix(0.88, 0.14, ftdCrystal) : null,
       metalnessNode: ftdCrystal !== null ? mix(0.02, 0.14, ftdCrystal) : null,
+      normalNode: shrubNormal,
+      foliageTranslucencyNode: shrubSss,
       emissiveNode:
         ftdCrystal !== null
           ? materialEmissive.mul(ftdCrystal).mul(smoothstep(0.2, 0.65, diffuseColor.r))
           : spec.emissive !== undefined
             ? materialEmissive
             : null,
-      cacheKeyTag: isCrystal ? 'scatter-ore-crystal' : 'scatter-basic',
+      cacheKeyTag: isCrystal
+        ? 'scatter-ore-crystal'
+        : isFoliage
+          ? 'scatter-shrub-sss'
+          : 'scatter-basic',
     });
     if (spec.color !== undefined) {
       mat.color.set(spec.color);
@@ -642,6 +748,6 @@ export function createPropMaterials(
       sink: 0.14,
       crystalShader: true,
     }),
-    shrub: mk({ color: palette.shrub, roughness: 0.92, sink: 0.14 }),
+    shrub: mk({ color: palette.shrub, roughness: 0.88, sink: 0.14, foliageWrap: true }),
   };
 }

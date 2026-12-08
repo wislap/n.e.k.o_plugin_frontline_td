@@ -16,7 +16,17 @@ import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { RenderPipeline, type Node, type WebGPURenderer } from 'three/webgpu';
-import { pass, renderOutput, uniform, vec4 } from 'three/tsl';
+import {
+  builtinAOContext,
+  context,
+  float,
+  mrt,
+  normalView,
+  pass,
+  renderOutput,
+  uniform,
+  vec4,
+} from 'three/tsl';
 import { ao } from 'three/addons/tsl/display/GTAONode.js';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import { smaa } from 'three/addons/tsl/display/SMAANode.js';
@@ -36,11 +46,13 @@ import {
   type StagePipelineHandle,
 } from '../composer-ref';
 import { isWebGPURenderer, type StageRenderer } from '../stage-renderer';
+import { getAovMode } from '../lookdev/aov-debug';
 import { deployPortal, type DeployPortalNode } from './deploy-portal-pass';
 import {
   buildAgxOklabShaperNode,
   buildAoAndCreaseNode,
   buildCasAndIgnDitherNode,
+  buildFilteredAoNode,
 } from './post-grade-and-crease';
 import { isSoftwareRenderer } from './software-gl';
 import { HUB_TONE_EXPOSURE, lockStageRendererNoToneMapping } from './stage-tone';
@@ -117,11 +129,23 @@ function createStagePipelineBundle(
   const uInvResolution = uniform(
     new THREE.Vector2(1 / Math.max(1, sizeScratch.x), 1 / Math.max(1, sizeScratch.y)),
   );
+  const uInvAoResolution = uniform(
+    new THREE.Vector2(2 / Math.max(1, sizeScratch.x), 2 / Math.max(1, sizeScratch.y)),
+  );
   const uCamNear = uniform(initialCamInfo.near);
   const uCamFar = uniform(initialCamInfo.far);
   const uIsOrtho = uniform(initialCamInfo.isOrtho);
   const uAoBlend = uniform(initialAoActive ? 1 : 0);
   const uCreaseBlend = uniform(initialHubActive ? 0 : 1);
+  const uContactShadowBlend = uniform(!initialHubActive && initialCamInfo.isOrtho === 0 ? 1 : 0);
+  const [sx, sy, sz] = VISUAL.lighting.sunDir;
+  const worldSunDir = new THREE.Vector3(sx, sy, sz).normalize();
+  const scratchViewSunDir = new THREE.Vector3();
+  const uViewSunDir = uniform(
+    scratchViewSunDir.copy(worldSunDir).transformDirection(initialCamera.matrixWorldInverse),
+  );
+  const uProjMatrix = uniform(initialCamera.projectionMatrix.clone());
+  const uInvProjMatrix = uniform(initialCamera.projectionMatrixInverse.clone());
   const uBloomStrength = uniform(post.bloomIntensity);
   const uBloomRadius = uniform(post.bloomRadius);
   const uBloomThreshold = uniform(post.bloomThreshold);
@@ -134,17 +158,35 @@ function createStagePipelineBundle(
   const uHubTone = uniform(initialHubActive ? 1 : 0);
   const uCasStrength = uniform(initialHubActive ? HUB_CAS_STRENGTH : BATTLE_CAS_STRENGTH);
 
-  const state = { aoActive: initialAoActive, aoWarmed: false };
+  const state = { aoActive: initialAoActive, aoWarmed: false, preWarmed: false };
 
   const scenePass = pass(initialScene, initialCamera);
   const sceneDepth = scenePass.getTextureNode('depth');
 
+  let prePass: ReturnType<typeof pass> | null = null;
   let aoPass: ReturnType<typeof ao> | null = null;
   if (aoEnabled) {
-    const gtao = ao(sceneDepth, sceneDepth, cameras.persp);
-    // @types/three types ao's normalNode as non-null even though GTAONode reconstructs
-    // normals from depth when normalNode === null; clear before setup() builds the shader.
-    Reflect.set(gtao, 'normalNode', null);
+    // Half-res opaque normal+depth pre-pass for true-normal GTAO without lighting/transparent overhead.
+    const normalPre = pass(initialScene, initialCamera, {
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+    });
+    normalPre.setResolutionScale(0.5);
+    normalPre.transparent = false;
+    normalPre.setMRT(mrt({ output: normalView }));
+    // Override inherited scenePass builtinAOContext so the pre-pass never samples its own depth.
+    normalPre.contextNode = context({ getAO: (inputNode: Node | null) => inputNode });
+    const origPreUpdate = normalPre.updateBefore.bind(normalPre);
+    normalPre.updateBefore = (frame) => {
+      if (!state.aoActive && state.preWarmed) return undefined;
+      state.preWarmed = true;
+      return origPreUpdate(frame);
+    };
+    prePass = normalPre;
+
+    const preNormal = normalPre.getTextureNode('output');
+    const preDepth = normalPre.getTextureNode('depth');
+    const gtao = ao(preDepth, preNormal, cameras.persp);
     gtao.resolutionScale = 0.5;
     gtao.radius.value = post.aoRadius;
     gtao.scale.value = post.aoIntensity;
@@ -152,31 +194,47 @@ function createStagePipelineBundle(
     gtao.useTemporalFiltering = false;
     const origAoUpdate = gtao.updateBefore.bind(gtao);
     gtao.updateBefore = (frame) => {
-      // Run once while uAoBlend === 0 so GTAO pipelines warm during boot without
-      // darkening the Hub, then skip all subsequent Hub frames cleanly.
       if (!state.aoActive && state.aoWarmed) return undefined;
       state.aoWarmed = true;
       return origAoUpdate(frame);
     };
     aoPass = gtao;
+
+    const filteredAo = buildFilteredAoNode({
+      aoTexNode: gtao.getTextureNode(),
+      depthTexNode: preDepth,
+      uInvAoResolution,
+      uCamNear,
+      uCamFar,
+      uIsOrtho,
+      uAoBlend,
+    });
+    // Indirect-only AO: PhysicalLightingModel applies ambientOcclusion solely to IBL/GI,
+    // leaving direct sunlit surfaces 100% clean.
+    scenePass.contextNode = builtinAOContext(filteredAo);
   }
 
   const sceneColor = scenePass.getTextureNode('output');
   const aoAndCreaseNode = buildAoAndCreaseNode({
     sceneColor,
     sceneDepth,
-    aoTexNode: aoPass !== null ? aoPass.getTextureNode() : null,
     uInvResolution,
     uCamNear,
     uCamFar,
     uIsOrtho,
-    uAoBlend,
     uCreaseBlend,
+    uContactShadowBlend,
+    uViewSunDir,
+    uProjMatrix,
+    uInvProjMatrix,
   });
+
+  const aovMode = getAovMode();
+  const effectiveBloom = bloomEnabled && aovMode === 'beauty';
 
   let bloomPass: ReturnType<typeof bloom> | null = null;
   let litNode: Node<'vec4'> = aoAndCreaseNode;
-  if (bloomEnabled) {
+  if (effectiveBloom) {
     bloomPass = bloom(aoAndCreaseNode, uBloomStrength, uBloomRadius, uBloomThreshold);
     bloomPass.smoothWidth.value = 0.12;
     litNode = vec4(aoAndCreaseNode.rgb.add(bloomPass.rgb), aoAndCreaseNode.a);
@@ -195,20 +253,29 @@ function createStagePipelineBundle(
   // with AgX/Oklab contrast without false HDR bloom triggers.
   let smaaPass: ReturnType<typeof smaa> | null = null;
   let postAaNode: Node<'vec4'> = tonedShapedNode;
-  if (aaMode === 'smaa') {
+  if (aaMode === 'smaa' && aovMode === 'beauty') {
     smaaPass = smaa(tonedShapedNode);
     postAaNode = smaaPass.getTextureNode();
   }
 
   const casResult = buildCasAndIgnDitherNode(postAaNode, uCasStrength, uInvResolution);
   const portalNode = deployPortal(casResult.node);
-  const outputNode = renderOutput(portalNode, THREE.NoToneMapping, THREE.SRGBColorSpace);
+  const rawAovNode =
+    aovMode === 'ao' && aoPass !== null
+      ? vec4(aoPass.getTextureNode().rgb, float(1.0))
+      : aovMode === 'indirect' || aovMode === 'direct'
+        ? tonedShapedNode
+        : aovMode !== 'beauty'
+          ? vec4(sceneColor.rgb, float(1.0))
+          : portalNode;
+  const outputNode = renderOutput(rawAovNode, THREE.NoToneMapping, THREE.SRGBColorSpace);
   lockStageRendererNoToneMapping(renderer);
   const pipeline = new RenderPipeline(renderer, outputNode);
   pipeline.outputColorTransform = false;
 
   const passCount =
     1 +
+    (prePass !== null ? 1 : 0) +
     (aoPass !== null ? 1 : 0) +
     (bloomPass !== null ? 1 : 0) +
     (aaMode !== 'none' ? 1 : 0) +
@@ -220,6 +287,10 @@ function createStagePipelineBundle(
     uCamNear.value = info.near;
     uCamFar.value = info.far;
     uIsOrtho.value = info.isOrtho;
+    uProjMatrix.value.copy(camera.projectionMatrix);
+    uInvProjMatrix.value.copy(camera.projectionMatrixInverse);
+    scratchViewSunDir.copy(worldSunDir).transformDirection(camera.matrixWorldInverse).normalize();
+    uViewSunDir.value.copy(scratchViewSunDir);
   };
 
   const handle: StagePipelineHandle = {
@@ -228,15 +299,21 @@ function createStagePipelineBundle(
     passCount,
     setCamera(camera) {
       scenePass.camera = camera;
+      if (prePass !== null) {
+        prePass.camera = camera;
+      }
       syncCameraUniforms(camera);
     },
     setScene(nextScene) {
       if (scenePass.scene !== nextScene) {
         scenePass.scene = nextScene;
       }
+      if (prePass !== null && prePass.scene !== nextScene) {
+        prePass.scene = nextScene;
+      }
     },
     getPrewarmTargets() {
-      return [scenePass];
+      return prePass !== null ? [prePass, scenePass] : [scenePass];
     },
     dispose() {
       portalNode.dispose();
@@ -251,6 +328,7 @@ function createStagePipelineBundle(
       }
       bloomPass?.dispose();
       aoPass?.dispose();
+      prePass?.dispose();
       scenePass.dispose();
       pipeline.dispose();
     },
@@ -268,18 +346,24 @@ function createStagePipelineBundle(
         Math.abs(uInvResolution.value.y - invH) > 1e-7
       ) {
         uInvResolution.value.set(invW, invH);
+        uInvAoResolution.value.set(invW * 2, invH * 2);
       }
       syncCameraUniforms(scenePass.camera);
       // Disable GTAO in the dark Orbital Bridge Hub (Decision 6A): Hub lighting is
       // studio-baked + directional, and disabling GTAO eliminates facial darkening
-      // on VRM avatars while skipping the half-res depth AO pass on every Hub frame.
+      // on VRM avatars while skipping the half-res normal/depth AO passes on every Hub frame.
       const aoActive = aoEnabled && !hubActive && blend < 1;
       state.aoActive = aoActive;
-      const targetBlend = aoActive ? 1 - blend : 0;
+      const targetBlend = aoActive && aovMode === 'beauty' ? 1 - blend : 0;
       if (Math.abs(uAoBlend.value - targetBlend) > 1e-4) {
         uAoBlend.value = targetBlend;
       }
-      const targetCrease = hubActive ? 0 : 1;
+      const targetContact =
+        !hubActive && uIsOrtho.value < 0.5 && aovMode === 'beauty' ? 1 - blend : 0;
+      if (Math.abs(uContactShadowBlend.value - targetContact) > 1e-4) {
+        uContactShadowBlend.value = targetContact;
+      }
+      const targetCrease = hubActive || aovMode !== 'beauty' ? 0 : 1;
       if (uCreaseBlend.value !== targetCrease) {
         uCreaseBlend.value = targetCrease;
       }

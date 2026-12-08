@@ -77,6 +77,7 @@ function computeWaterVertexOffsets(
   heights: ArrayLike<number>,
   ramps: ArrayLike<number>,
   waterMask: ArrayLike<number> | undefined,
+  recessDepth: number = WATER_BASIN_RECESS,
 ): Float32Array | null {
   if (waterMask === undefined || width <= 1 || height <= 1) {
     return null;
@@ -115,7 +116,7 @@ function computeWaterVertexOffsets(
         (isWater(vx - 1, vy) ? 1 : 0) +
         (isWater(vx, vy) ? 1 : 0);
       if (waterCount === 4) {
-        offsets[vy * vxCount + vx] = WATER_BASIN_RECESS;
+        offsets[vy * vxCount + vx] = recessDepth;
       }
     }
   }
@@ -128,13 +129,21 @@ export function buildTerrainGeometry(
   heights: ArrayLike<number>,
   ramps: ArrayLike<number>,
   waterMask?: ArrayLike<number>,
+  waterRecessDepth: number = WATER_BASIN_RECESS,
 ): TerrainGeometryData {
   // Up to 1 top/ramp quad + 4 cliff quads per cell.
   const maxQuads = width * height * 5;
   const positions = new Float32Array(maxQuads * 4 * 3);
   const indices = new Uint32Array(maxQuads * 6);
   const cursor: QuadCursor = { v: 0, i: 0 };
-  const waterOffsets = computeWaterVertexOffsets(width, height, heights, ramps, waterMask);
+  const waterOffsets = computeWaterVertexOffsets(
+    width,
+    height,
+    heights,
+    ramps,
+    waterMask,
+    waterRecessDepth,
+  );
   const vStride = width + 1;
   const vertexOffset = (vx: number, vy: number): number =>
     waterOffsets === null ? 0 : (waterOffsets[vy * vStride + vx] ?? 0);

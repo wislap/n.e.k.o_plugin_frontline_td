@@ -21,14 +21,20 @@ import {
   texture,
   uniform,
   vec2,
+  vec3,
   vec4,
 } from 'three/tsl';
-import { MeshStandardNodeMaterial, type Node, type NodeBuilder } from 'three/webgpu';
+import { type Node, type NodeBuilder } from 'three/webgpu';
 import {
   getIndustrialMicroDetailTexture,
   sampleTriplanarMicroDetail,
 } from '../../../render/micro-detail-atlas';
-import { applyFtdFog, type FogUniforms } from '../../../render/shaders';
+import {
+  applyFtdFog,
+  FtdStandardNodeMaterial,
+  ftdValueNoise,
+  type FogUniforms,
+} from '../../../render/shaders';
 import type { RenderVisual } from '../../../render/theme/index';
 
 const CURB_WIDTH = 0.08;
@@ -36,10 +42,7 @@ const CURB_BEVEL_START = 0.052;
 const SEAM_INSET = 0.14;
 const BOLT_INSET = 0.044;
 
-export function createPadMaterial(
-  theme: RenderVisual,
-  fog?: FogUniforms,
-): MeshStandardNodeMaterial {
+export function createPadMaterial(theme: RenderVisual, fog?: FogUniforms): FtdStandardNodeMaterial {
   const pad = theme.pad;
   const uDeck = uniform(new THREE.Color(pad.color));
   const uEdge = uniform(new THREE.Color(pad.edge));
@@ -106,7 +109,7 @@ export function createPadMaterial(
     .mul(float(1).sub(boltMask.mul(0.35)))
     .mul(mix(0.88, 1.0, topFace));
 
-  const mat = new MeshStandardNodeMaterial({
+  const mat = new FtdStandardNodeMaterial({
     color: pad.color,
     roughness: pad.roughness,
     metalness: pad.metalness,
@@ -116,6 +119,67 @@ export function createPadMaterial(
     roughnessNode,
     metalnessNode,
     emissiveNode: null,
+    cacheKeyTag: 'pad-plinth',
+  });
+
+  if (fog !== undefined) {
+    applyFtdFog(mat, fog);
+  }
+
+  return mat;
+}
+
+export const PAD_SKIRT_MARGIN = 0.62;
+
+/**
+ * Feathered compacted-gravel & weathered soil grounding apron around structure pads
+ * so industrial foundations blend organically into meadow/earth instead of hard-clipping grass.
+ */
+export function createPadSkirtMaterial(fog?: FogUniforms): FtdStandardNodeMaterial {
+  const vLocal = positionGeometry.toVarying('vSkirtLocal');
+  const vScale = Fn((builder: NodeBuilder) => {
+    const obj = builder.object;
+    if (obj instanceof THREE.InstancedMesh) {
+      const instMat = referenceAttribute('instanceMatrix', 'mat4') as unknown as Node<'mat4'>;
+      return vec2(
+        length(instMat.mul(vec4(1, 0, 0, 0)).xyz),
+        length(instMat.mul(vec4(0, 0, 1, 0)).xyz),
+      );
+    }
+    return vec2(1, 1);
+  })().toVarying('vSkirtScale');
+
+  const halfExt = vScale.mul(0.5);
+  const innerHalf = max(halfExt.sub(vec2(PAD_SKIRT_MARGIN)), vec2(0.1));
+  const delta = abs(vLocal.xz).mul(vScale).sub(innerHalf);
+  const outsideDist = length(max(delta, vec2(0.0))).add(min(max(delta.x, delta.y), float(0.0)));
+
+  const warpN = ftdValueNoise(positionWorld.xz.mul(3.1)).toVar('skWarp');
+  const pebbleN = ftdValueNoise(positionWorld.xz.mul(9.8)).toVar('skPebble');
+  const effDist = outsideDist.sub(warpN.sub(0.5).mul(0.24)).toVar('skEffD');
+
+  const innerGravel = vec3(0.32, 0.3, 0.27);
+  const outerDirt = vec3(0.26, 0.24, 0.19);
+  const colorNode = mix(innerGravel, outerDirt, smoothstep(float(0.05), float(0.45), effDist)).mul(
+    float(0.86).add(pebbleN.mul(0.26)),
+  );
+  const opacityNode = clamp(
+    float(1.0).sub(smoothstep(float(0.04), float(PAD_SKIRT_MARGIN - 0.06), effDist)),
+    0.0,
+    1.0,
+  ).mul(0.86);
+
+  const mat = new FtdStandardNodeMaterial({
+    roughness: 0.92,
+    metalness: 0.02,
+    transparent: true,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
+    colorNode,
+    opacityNode,
+    cacheKeyTag: 'pad-grounding-skirt',
   });
 
   if (fog !== undefined) {
