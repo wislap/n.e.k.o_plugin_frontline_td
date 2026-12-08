@@ -383,7 +383,7 @@ export function BattleSceneContent({
   matchKey = 0,
 }: BattleSceneProps) {
   const gl = useThree((s) => s.gl);
-  const shadowToggle = useUiStore((s) => s.renderCost.shadows);
+  const mountedScene = useThree((s) => s.scene);
   const software = useMemo(() => !isCaptureMode() && isSoftwareRenderer(gl), [gl]);
   const battleGroupRef = useRef<THREE.Group>(null);
   const router = useIntentRouter();
@@ -510,20 +510,15 @@ export function BattleSceneContent({
     };
   }, [ready, visible, mountedLayerCount, layers.length]);
 
-  // Run full-battle async prewarm after all hidden layers mount (giving initial
-  // useFrame passes like StructuresLayer asset binding time to settle), using a
-  // battle-posed perspective camera so frustum-culled meshes are not skipped,
-  // then mark this match compiled so StageTransitionDirector clears midpoint cleanly.
+  // Run full-battle async prewarm against the isolated battleScene after
+  // SceneLighting and all Battle layers mount (already visible inside the
+  // detached portal scene), then mark this match compiled so
+  // StageTransitionDirector clears midpoint cleanly.
   useEffect(() => {
     if (!ready || activeLayerCount < layers.length || contextLost) {
       return;
     }
     if (visible || isCaptureMode()) {
-      markStageBattleCompiled(matchKey);
-      return;
-    }
-    const group = battleGroupRef.current;
-    if (group === null) {
       markStageBattleCompiled(matchKey);
       return;
     }
@@ -555,9 +550,7 @@ export function BattleSceneContent({
       prewarmCam.rotation.set(pose.eulerYXZ.x, pose.eulerYXZ.y, 0);
       prewarmCam.updateProjectionMatrix();
       prewarmCam.updateMatrixWorld();
-      void prewarmBattleGroupAsync(gl, group, prewarmCam, {
-        theme: VISUAL,
-        shadows: shadowToggle,
+      void prewarmBattleGroupAsync(gl, mountedScene, prewarmCam, {
         software,
         signal: abort.signal,
       })
@@ -583,12 +576,10 @@ export function BattleSceneContent({
     gl,
     grid.width,
     grid.height,
-    shadowToggle,
+    mountedScene,
     software,
     matchKey,
   ]);
-
-  const mountedScene = useThree((s) => s.scene);
 
   // After Battle settles in 3D spectate mode, prewarm the orthographic camera variant in
   // the background on native WebGPU so pressing Tab to enter 2D tactical mode is hitch-free.
@@ -659,8 +650,8 @@ export function BattleSceneContent({
 
   return (
     <>
-      {visible && <SceneLighting ctx={ctx} />}
-      <group ref={battleGroupRef} visible={visible}>
+      {ready && <SceneLighting ctx={ctx} />}
+      <group ref={battleGroupRef}>
         {ready && <ThemeBackground ctx={ctx} />}
         {ready && (
           <>

@@ -8,7 +8,6 @@ import { isCaptureMode } from '../../client/capture-mode';
 import { useUiStore } from '../../client/ui-store';
 import { cameraTransitionState } from '../camera-transition';
 import {
-  applyStageShadowMap,
   requestShadowRefresh,
   setLightsShadowRefresh,
   type StageRenderer,
@@ -29,14 +28,8 @@ const MAX_PMREM_ENV_RETRIES = 60;
 // Renderer/scene mutations live in module-scope helpers: the react-compiler
 // lint treats hook-derived objects as immutable, so the writes happen inside
 // plain functions whose params are not tracked (same pattern as the fog
-// texture upload in FogOfWar).
-function applyRendererSettings(gl: StageRenderer, enableShadowMap: boolean): () => void {
-  return applyStageShadowMap(gl, {
-    enabled: enableShadowMap,
-    type: THREE.PCFShadowMap,
-  });
-}
-
+// texture upload in FogOfWar). gl.shadowMap is owned by PersistentStage /
+// HubSceneSetup so mounting/unmounting BattleScene never toggles Hub shadows.
 function applyPmremEnvironment(
   gl: StageRenderer,
   scene: THREE.Scene,
@@ -188,10 +181,6 @@ export function SceneLighting({ ctx }: SceneLayerProps) {
   const software = useMemo(() => !isCaptureMode() && isSoftwareRenderer(gl), [gl]);
   const effectiveShadows = lighting.shadow && shadows && !software;
   const sunRef = useRef<THREE.DirectionalLight>(null);
-
-  useLayoutEffect(() => {
-    return applyRendererSettings(gl, !software);
-  }, [gl, software]);
 
   // PMREM environment from the procedural sky: MeshStandardMaterials pick
   // up ambient/reflection light from scene.environment. Skipped on

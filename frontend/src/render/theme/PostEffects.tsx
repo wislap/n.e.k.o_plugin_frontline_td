@@ -12,13 +12,18 @@
 // capture mode (?capture=) runs the full pipeline for baseline parity.
 import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
-import type * as THREE from 'three';
+import * as THREE from 'three';
 import { RenderPipeline, type Node, type WebGPURenderer } from 'three/webgpu';
 import {
+  agxToneMapping,
   dot,
   float,
+  Fn,
+  If,
   mix,
+  neutralToneMapping,
   pass,
+  renderOutput,
   saturation,
   screenUV,
   smoothstep,
@@ -46,7 +51,7 @@ import {
 import { isWebGPURenderer, type StageRenderer } from '../stage-renderer';
 import { deployPortal, type DeployPortalNode } from './deploy-portal-pass';
 import { isSoftwareRenderer } from './software-gl';
-import { applyStageToneMapping } from './stage-tone';
+import { HUB_TONE_EXPOSURE, lockStageRendererNoToneMapping } from './stage-tone';
 import { VISUAL } from './visual';
 
 const HUB_CONTRAST = 1.06;
@@ -89,7 +94,7 @@ function disposeOwnedRttNode(node: unknown): void {
 
 function createStagePipelineBundle(
   renderer: WebGPURenderer,
-  scene: THREE.Scene,
+  initialScene: THREE.Scene,
   cameras: SceneCameras,
   aoEnabled: boolean,
   bloomEnabled: boolean,
@@ -106,10 +111,12 @@ function createStagePipelineBundle(
   const uBloomThreshold = uniform(post.bloomThreshold);
   const uContrast = uniform(initialHubActive ? HUB_CONTRAST : post.contrast);
   const uSaturation = uniform(initialHubActive ? HUB_SATURATION : post.saturation);
+  const uHubTone = uniform(initialHubActive ? 1 : 0);
+  const uExposure = uniform(initialHubActive ? HUB_TONE_EXPOSURE : post.exposure);
 
-  const state = { aoActive: initialAoActive };
+  const state = { aoActive: initialAoActive, aoWarmed: false };
 
-  const scenePass = pass(scene, initialCamera);
+  const scenePass = pass(initialScene, initialCamera);
 
   let aoPass: ReturnType<typeof ao> | null = null;
   if (aoEnabled) {
@@ -125,7 +132,10 @@ function createStagePipelineBundle(
     gtao.useTemporalFiltering = false;
     const origAoUpdate = gtao.updateBefore.bind(gtao);
     gtao.updateBefore = (frame) => {
-      if (!state.aoActive) return undefined;
+      // Run once while uAoBlend === 0 so GTAO pipelines warm during boot without
+      // darkening the Hub, then skip all subsequent Hub frames cleanly.
+      if (!state.aoActive && state.aoWarmed) return undefined;
+      state.aoWarmed = true;
       return origAoUpdate(frame);
     };
     aoPass = gtao;
@@ -167,9 +177,22 @@ function createStagePipelineBundle(
 
   const portalNode = deployPortal(postAaNode);
 
-  applyStageToneMapping(renderer, initialHubActive);
-  const pipeline = new RenderPipeline(renderer, portalNode);
-  pipeline.outputColorTransform = true;
+  // Switch AgX (Hub) <-> Neutral (Battle) via uniform inside TSL instead of mutating
+  // renderer.toneMapping, so RenderPipeline._updateContext() never invalidates and
+  // recompiles all post-process pipelines on world transitions.
+  const tonedOutput = Fn(() => {
+    const out = vec3(0.0, 0.0, 0.0).toVar('stageToneRgb');
+    If(uHubTone.greaterThan(0.5), () => {
+      out.assign(agxToneMapping(portalNode.rgb, uExposure));
+    }).Else(() => {
+      out.assign(neutralToneMapping(portalNode.rgb, uExposure));
+    });
+    return vec4(out, portalNode.a);
+  })();
+  const outputNode = renderOutput(tonedOutput, THREE.NoToneMapping, THREE.SRGBColorSpace);
+  lockStageRendererNoToneMapping(renderer);
+  const pipeline = new RenderPipeline(renderer, outputNode);
+  pipeline.outputColorTransform = false;
 
   const passCount =
     1 + (aoPass !== null ? 1 : 0) + (aaMode !== 'none' ? 1 : 0) + (bloomPass !== null ? 1 : 0) + 1;
@@ -180,6 +203,11 @@ function createStagePipelineBundle(
     passCount,
     setCamera(camera) {
       scenePass.camera = camera;
+    },
+    setScene(nextScene) {
+      if (scenePass.scene !== nextScene) {
+        scenePass.scene = nextScene;
+      }
     },
     getPrewarmTargets() {
       return [scenePass];
@@ -220,6 +248,14 @@ function createStagePipelineBundle(
       if (Math.abs(uSaturation.value - targetSaturation) > 1e-4) {
         uSaturation.value = targetSaturation;
       }
+      const targetHubTone = hubActive ? 1 : 0;
+      if (uHubTone.value !== targetHubTone) {
+        uHubTone.value = targetHubTone;
+      }
+      const targetExposure = hubActive ? HUB_TONE_EXPOSURE : post.exposure;
+      if (Math.abs(uExposure.value - targetExposure) > 1e-4) {
+        uExposure.value = targetExposure;
+      }
     },
   };
 }
@@ -231,6 +267,7 @@ function PostEffectsPipeline({
   bloomEnabled,
   aaMode,
   hubActive,
+  activeScene,
 }: {
   readonly renderer: WebGPURenderer;
   readonly cameras: SceneCameras;
@@ -238,24 +275,31 @@ function PostEffectsPipeline({
   readonly bloomEnabled: boolean;
   readonly aaMode: StageAntialiasMode;
   readonly hubActive: boolean;
+  readonly activeScene: THREE.Scene;
 }) {
-  const scene = useThree((s) => s.scene);
   const bundleRef = useRef<PipelineBundle | null>(null);
   const hubActiveRef = useRef(hubActive);
+  const activeSceneRef = useRef(activeScene);
+  const initialSceneRef = useRef(activeScene);
   useLayoutEffect(() => {
     hubActiveRef.current = hubActive;
   }, [hubActive]);
+  useLayoutEffect(() => {
+    activeSceneRef.current = activeScene;
+    bundleRef.current?.handle.setScene?.(activeScene);
+  }, [activeScene]);
 
   useLayoutEffect(() => {
     const bundle = createStagePipelineBundle(
       renderer,
-      scene,
+      initialSceneRef.current,
       cameras,
       aoEnabled,
       bloomEnabled,
       aaMode,
       hubActiveRef.current,
     );
+    bundle.handle.setScene?.(activeSceneRef.current);
     bundleRef.current = bundle;
     setRenderPipeline(bundle.handle, renderer);
     resyncActiveSceneCamera(renderer);
@@ -266,7 +310,7 @@ function PostEffectsPipeline({
       }
       bundle.handle.dispose?.();
     };
-  }, [aaMode, aoEnabled, bloomEnabled, cameras, renderer, scene]);
+  }, [aaMode, aoEnabled, bloomEnabled, cameras, renderer]);
 
   // FRAME_PRIORITY.POST_RENDER (1) owns the frame render (disabling R3F's
   // built-in gl.render) after StageTransitionDirector (-510), CameraRig (-500),
@@ -274,8 +318,8 @@ function PostEffectsPipeline({
   useFrame(() => {
     const bundle = bundleRef.current;
     if (bundle === null) return;
+    bundle.handle.setScene?.(activeSceneRef.current);
     bundle.syncFrameState(cameraTransitionState.blend, hubActiveRef.current);
-    applyStageToneMapping(renderer, hubActiveRef.current);
     bundle.portalNode.syncBeforeRender();
     renderIsolatedPipeline(renderer, bundle.handle.pipeline);
   }, FRAME_PRIORITY.POST_RENDER);
@@ -283,8 +327,15 @@ function PostEffectsPipeline({
   return null;
 }
 
-export function PostEffects({ hubActive = false }: { readonly hubActive?: boolean }) {
+export function PostEffects({
+  hubActive = false,
+  activeScene,
+}: {
+  readonly hubActive?: boolean;
+  readonly activeScene?: THREE.Scene | undefined;
+}) {
   const gl = useThree((s) => s.gl);
+  const rootScene = useThree((s) => s.scene);
   const cameras = useMemo(() => getSceneCameras(gl), [gl]);
   const stageRenderer: StageRenderer = gl;
   const webgpu = isWebGPURenderer(stageRenderer);
@@ -317,6 +368,7 @@ export function PostEffects({ hubActive = false }: { readonly hubActive?: boolea
       bloomEnabled={cost.bloom}
       aaMode={aaMode}
       hubActive={hubActive}
+      activeScene={activeScene ?? rootScene}
     />
   );
 }

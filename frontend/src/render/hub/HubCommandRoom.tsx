@@ -118,6 +118,7 @@ export function HubCommandRoom({
   const dirLightRef = useRef<THREE.DirectionalLight | null>(null);
   const lastFrameSecRef = useRef<number | null>(null);
   const software = useMemo(() => !isCaptureMode() && isSoftwareRenderer(gl), [gl]);
+  const transitionKind = useHubStageStore((s) => s.transition.kind);
 
   const vista = useMemo(() => createOrbitalSpaceVista(software), [software]);
   const furnitureMats = useMemo(
@@ -383,8 +384,10 @@ export function HubCommandRoom({
   const beaconRef = useRef<THREE.Mesh>(null);
 
   useEffect(() => {
-    bridgeShell.setReflectionActive(active && activeStation !== 'war-table');
-  }, [active, activeStation, bridgeShell]);
+    bridgeShell.setReflectionActive(
+      active && activeStation !== 'war-table' && transitionKind === 'idle',
+    );
+  }, [active, activeStation, transitionKind, bridgeShell]);
 
   useEffect(() => {
     const light = dirLightRef.current;

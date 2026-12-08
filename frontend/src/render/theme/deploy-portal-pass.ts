@@ -75,7 +75,7 @@ const hexEdgeFactor = Fn(([p]: [Node<'vec2'>]) => {
   return smoothstep(0.025, 0.11, edgeDist).oneMinus();
 });
 
-export class DeployPortalNode extends Node {
+export class DeployPortalNode extends Node<'vec4'> {
   readonly inputNode: Node;
   private readonly inputTexNode: TextureNode;
   private readonly ownsInputTexNode: boolean;

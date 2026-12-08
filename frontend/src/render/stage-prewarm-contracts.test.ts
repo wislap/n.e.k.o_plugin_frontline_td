@@ -1,16 +1,18 @@
 import * as THREE from 'three';
 import { context, mrt, output, velocity } from 'three/tsl';
-import type { MRTNode, PassNode, WebGPURenderer } from 'three/webgpu';
+import type { MRTNode, PassNode, RenderPipeline, WebGPURenderer } from 'three/webgpu';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { buildBattlePrewarmTargetScene, disposeBattlePrewarmTargetScene } from './battle-prewarm';
+import { prewarmBattleGroupAsync } from './battle-prewarm';
 import { setRenderPipeline } from './composer-ref';
 import { prewarmHubSceneAsync } from './hub/hub-prewarm';
 import { compileWithPassNodeAsync } from './stage-renderer-lifecycle';
-import { VISUAL } from './theme/visual';
+import { HUB_TONE_EXPOSURE } from './theme/stage-tone';
 
-vi.mock('./theme/battle-env', () => ({
-  getBattleSkyEnvTexture: vi.fn(() => new THREE.Texture()),
-}));
+async function flushMicrotasks(rounds = 4): Promise<void> {
+  for (let i = 0; i < rounds; i += 1) {
+    await Promise.resolve();
+  }
+}
 
 function makeDeferred<T = void>() {
   let resolve!: (value: T | PromiseLike<T>) => void;
@@ -22,16 +24,13 @@ function makeDeferred<T = void>() {
   return { promise, resolve, reject };
 }
 
-async function flushMicrotasks(rounds = 4): Promise<void> {
-  for (let i = 0; i < rounds; i += 1) {
-    await Promise.resolve();
-  }
-}
-
 function makeContractRenderer(onCompile?: (scene: THREE.Object3D) => Promise<void>) {
   let activeRt: THREE.RenderTarget | null = null;
   let activeMrt: MRTNode | null = null;
   const baseContext = context({ baseFlag: true });
+  const compileAsync = vi.fn<
+    (obj: THREE.Object3D, cam?: THREE.Camera, target?: THREE.Scene | null) => Promise<void>
+  >((scene: THREE.Object3D) => (onCompile ? onCompile(scene) : Promise.resolve()));
   const gl = {
     isWebGPURenderer: true,
     backend: { isWebGPUBackend: true },
@@ -48,25 +47,16 @@ function makeContractRenderer(onCompile?: (scene: THREE.Object3D) => Promise<voi
     setMRT: vi.fn((node: MRTNode | null) => {
       activeMrt = node;
     }),
-    compileAsync: vi.fn((scene: THREE.Object3D) =>
-      onCompile ? onCompile(scene) : Promise.resolve(),
-    ),
+    compileAsync,
     onDeviceLost: () => {},
     domElement: null,
   } as unknown as WebGPURenderer;
   return {
     gl,
+    compileAsync,
     baseContext,
     getActiveRt: () => activeRt,
     getActiveMrt: () => activeMrt,
-    triggerLoss: () => {
-      gl.onDeviceLost({
-        api: 'WebGPU',
-        reason: 'destroyed',
-        message: 'lost',
-        originalEvent: new Event('deviceLost'),
-      });
-    },
   };
 }
 
@@ -123,25 +113,36 @@ describe('stage prewarm cross-module invariants', () => {
     expect(mock.getActiveMrt()).toBe(prevMrt);
   });
 
-  it('caches Battle prewarm targetScene matching VISUAL lights/fog and clears on loss', () => {
+  it('prewarms the isolated real battleScene directly without synthetic targetScene drift', async () => {
     const mock = makeContractRenderer();
-    const s1 = buildBattlePrewarmTargetScene(mock.gl, VISUAL, true);
-    const s2 = buildBattlePrewarmTargetScene(mock.gl, VISUAL, true);
-    expect(s2).toBe(s1);
-    expect(s1.children.some((c) => c instanceof THREE.HemisphereLight)).toBe(true);
-    const suns = s1.children.filter(
-      (c): c is THREE.DirectionalLight => c instanceof THREE.DirectionalLight,
-    );
-    expect(suns).toHaveLength(2);
-    expect(suns.some((l) => l.castShadow)).toBe(true);
-    if (VISUAL.background.haze !== '') {
-      expect(s1.fog).toBeInstanceOf(THREE.Fog);
-    }
+    const passRt = new THREE.RenderTarget(8, 8);
+    const scenePass = {
+      camera: new THREE.PerspectiveCamera(),
+      renderTarget: passRt,
+      options: {},
+      contextNode: null,
+      getMRT: () => null,
+      setSize: vi.fn(),
+    } as unknown as PassNode;
+    setRenderPipeline({
+      pipeline: {} as unknown as RenderPipeline,
+      scenePass,
+      passCount: 2,
+      setCamera: vi.fn(),
+      setScene: vi.fn(),
+    });
 
-    mock.triggerLoss();
-    const s3 = buildBattlePrewarmTargetScene(mock.gl, VISUAL, false);
-    expect(s3).not.toBe(s1);
-    disposeBattlePrewarmTargetScene(mock.gl);
+    const battleScene = new THREE.Scene();
+    battleScene.fog = new THREE.Fog('#112233', 10, 100);
+    await prewarmBattleGroupAsync(mock.gl, battleScene, new THREE.PerspectiveCamera(), {
+      software: false,
+    });
+
+    expect(mock.compileAsync).toHaveBeenCalledTimes(1);
+    expect(mock.compileAsync.mock.calls[0]?.[0]).toBe(battleScene);
+    expect(mock.compileAsync.mock.calls[0]?.[2]).toBeNull();
+    expect(HUB_TONE_EXPOSURE).toBeGreaterThan(1);
+    passRt.dispose();
   });
 
   it('reveals only named hidden WarTable subtrees synchronously and restores before await settles', async () => {

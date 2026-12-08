@@ -2,17 +2,8 @@ import * as THREE from 'three';
 import { context, mrt, output, velocity } from 'three/tsl';
 import type { MRTNode, PassNode, RenderPipeline, WebGPURenderer } from 'three/webgpu';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import {
-  buildBattlePrewarmTargetScene,
-  disposeBattlePrewarmTargetScene,
-  prewarmBattleGroupAsync,
-} from './battle-prewarm';
+import { prewarmBattleGroupAsync } from './battle-prewarm';
 import { setRenderPipeline } from './composer-ref';
-import { VISUAL } from './theme/visual';
-
-vi.mock('./theme/battle-env', () => ({
-  getBattleSkyEnvTexture: vi.fn(() => new THREE.Texture()),
-}));
 
 function makeMockWebGPURenderer(
   initialized: boolean,
@@ -27,7 +18,9 @@ function makeMockWebGPURenderer(
   const setMRT = vi.fn((node: MRTNode | null) => {
     activeMrt = node;
   });
-  const compileAsync = vi.fn<(obj: THREE.Object3D) => Promise<void>>(() => Promise.resolve());
+  const compileAsync = vi.fn<
+    (obj: THREE.Object3D, cam?: THREE.Camera, target?: THREE.Scene | null) => Promise<void>
+  >(() => Promise.resolve());
   const gl = {
     isWebGPURenderer: true,
     backend: backendKind === 'webgpu' ? { isWebGPUBackend: true } : { isWebGLBackend: true },
@@ -60,96 +53,23 @@ describe('battle-prewarm', () => {
     setRenderPipeline(null);
   });
 
-  it('builds a synthetic target scene matching SceneLighting lights, fog, and environment', () => {
-    const { gl } = makeMockWebGPURenderer(true);
-    const targetScene = buildBattlePrewarmTargetScene(gl, VISUAL, true);
-    const lights = targetScene.children.filter((c): c is THREE.Light => 'isLight' in c);
-    expect(lights.filter((l) => l instanceof THREE.HemisphereLight)).toHaveLength(1);
-    const dirLights = lights.filter(
-      (l): l is THREE.DirectionalLight => l instanceof THREE.DirectionalLight,
-    );
-    expect(dirLights).toHaveLength(2);
-    expect(dirLights.filter((l) => l.castShadow)).toHaveLength(1);
-    expect(targetScene.fog).toBeInstanceOf(THREE.Fog);
-    expect(targetScene.environment).toBeInstanceOf(THREE.Texture);
-  });
-
-  it('disposes cached sun light and clears synthetic target scene on device loss', () => {
-    const { gl } = makeMockWebGPURenderer(true);
-    const firstScene = buildBattlePrewarmTargetScene(gl, VISUAL, true);
-    const sun = firstScene.children.find(
-      (c): c is THREE.DirectionalLight => c instanceof THREE.DirectionalLight && c.castShadow,
-    );
-    expect(sun).toBeDefined();
-    if (sun === undefined) {
-      throw new Error('expected shadow-casting directional sun light');
-    }
-    const disposeSpy = vi.spyOn(sun, 'dispose');
-
-    gl.onDeviceLost({
-      api: 'WebGPU',
-      message: 'lost',
-      reason: 'unknown',
-      originalEvent: null,
-    });
-    expect(disposeSpy).toHaveBeenCalledTimes(1);
-
-    const rebuiltScene = buildBattlePrewarmTargetScene(gl, VISUAL, true);
-    expect(rebuiltScene).not.toBe(firstScene);
-    disposeBattlePrewarmTargetScene(gl);
-  });
-
-  it('unsubscribes renderer loss listener and disposes cached lights in disposeBattlePrewarmTargetScene', () => {
-    const { gl } = makeMockWebGPURenderer(true);
-    const initialOnDeviceLost = gl.onDeviceLost;
-    const firstScene = buildBattlePrewarmTargetScene(gl, VISUAL, true);
-    const sun = firstScene.children.find(
-      (c): c is THREE.DirectionalLight => c instanceof THREE.DirectionalLight && c.castShadow,
-    );
-    expect(sun).toBeDefined();
-    if (sun === undefined) {
-      throw new Error('expected shadow-casting directional sun light');
-    }
-    const disposeSpy = vi.spyOn(sun, 'dispose');
-    expect(gl.onDeviceLost).not.toBe(initialOnDeviceLost);
-
-    disposeBattlePrewarmTargetScene(gl);
-    expect(disposeSpy).toHaveBeenCalledTimes(1);
-    expect(gl.onDeviceLost).toBe(initialOnDeviceLost);
-    expect(firstScene.environment).toBeNull();
-    expect(firstScene.children).toHaveLength(0);
-
-    // Rebuilding after dispose creates a fresh scene and re-binds loss subscription.
-    const nextScene = buildBattlePrewarmTargetScene(gl, VISUAL, true);
-    expect(nextScene).not.toBe(firstScene);
-    expect(gl.onDeviceLost).not.toBe(initialOnDeviceLost);
-    disposeBattlePrewarmTargetScene(gl);
-    expect(gl.onDeviceLost).toBe(initialOnDeviceLost);
-  });
-
   it('returns immediately on software renderers, aborted signals, uninitialized or webgl-fallback WebGPURenderer', async () => {
     const { gl, compileAsync } = makeMockWebGPURenderer(true);
-    await prewarmBattleGroupAsync(gl, new THREE.Group(), new THREE.PerspectiveCamera(), {
-      theme: VISUAL,
-      shadows: true,
+    await prewarmBattleGroupAsync(gl, new THREE.Scene(), new THREE.PerspectiveCamera(), {
       software: true,
     });
     expect(compileAsync).not.toHaveBeenCalled();
 
     const abort = new AbortController();
     abort.abort();
-    await prewarmBattleGroupAsync(gl, new THREE.Group(), new THREE.PerspectiveCamera(), {
-      theme: VISUAL,
-      shadows: true,
+    await prewarmBattleGroupAsync(gl, new THREE.Scene(), new THREE.PerspectiveCamera(), {
       software: false,
       signal: abort.signal,
     });
     expect(compileAsync).not.toHaveBeenCalled();
 
     const uninitGpu = makeMockWebGPURenderer(false);
-    await prewarmBattleGroupAsync(uninitGpu.gl, new THREE.Group(), new THREE.PerspectiveCamera(), {
-      theme: VISUAL,
-      shadows: true,
+    await prewarmBattleGroupAsync(uninitGpu.gl, new THREE.Scene(), new THREE.PerspectiveCamera(), {
       software: false,
     });
     expect(uninitGpu.compileAsync).not.toHaveBeenCalled();
@@ -157,18 +77,14 @@ describe('battle-prewarm', () => {
     const fallbackGpu = makeMockWebGPURenderer(true, 'webgl-fallback');
     await prewarmBattleGroupAsync(
       fallbackGpu.gl,
-      new THREE.Group(),
+      new THREE.Scene(),
       new THREE.PerspectiveCamera(),
-      {
-        theme: VISUAL,
-        shadows: true,
-        software: false,
-      },
+      { software: false },
     );
     expect(fallbackGpu.compileAsync).not.toHaveBeenCalled();
   });
 
-  it('prewarms hidden battleGroup by revealing visible synchronously during compileAsync without presenting', async () => {
+  it('compiles the isolated battleScene directly with matching PassNode RT/MRT/contextNode', async () => {
     const passRt = new THREE.RenderTarget(32, 32);
     const passMrt = mrt({ output, velocity });
     const passCtx = context({ aoApplied: true });
@@ -190,18 +106,11 @@ describe('battle-prewarm', () => {
 
     const { gl, initialContext, compileAsync, getActiveRt, getActiveMrt } =
       makeMockWebGPURenderer(true);
-    let observedVisibleDuringSyncProject = false;
     let observedRt: THREE.RenderTarget | null = null;
     let observedMrt: MRTNode | null = null;
     let observedCtxValue: unknown = null;
     const deferred: { resolve: (() => void) | null } = { resolve: null };
-    compileAsync.mockImplementation((obj: THREE.Object3D) => {
-      observedVisibleDuringSyncProject = obj.visible;
-      obj.traverse((child) => {
-        if ('material' in child) {
-          expect(child.material).not.toBeInstanceOf(THREE.MeshDepthMaterial);
-        }
-      });
+    compileAsync.mockImplementation(() => {
       observedRt = getActiveRt();
       observedMrt = getActiveMrt();
       observedCtxValue = gl.contextNode.value;
@@ -210,25 +119,19 @@ describe('battle-prewarm', () => {
       });
     });
 
-    const battleGroup = new THREE.Group();
-    battleGroup.visible = false;
+    const battleScene = new THREE.Scene();
     const geo = new THREE.BoxGeometry(1, 1, 1);
     const mat = new THREE.MeshStandardMaterial();
-    battleGroup.add(new THREE.Mesh(geo, mat));
+    battleScene.add(new THREE.Mesh(geo, mat));
 
-    const prewarmPromise = prewarmBattleGroupAsync(gl, battleGroup, new THREE.PerspectiveCamera(), {
-      theme: VISUAL,
-      shadows: true,
+    const prewarmPromise = prewarmBattleGroupAsync(gl, battleScene, new THREE.PerspectiveCamera(), {
       software: false,
     });
 
-    // Wait one microtask for the per-renderer compile queue to start.
     await Promise.resolve();
     await Promise.resolve();
 
-    expect(observedVisibleDuringSyncProject).toBe(true);
-    // Visibility and RT/MRT must already be restored synchronously before GPU await finishes.
-    expect(battleGroup.visible).toBe(false);
+    // RT/MRT must already be restored synchronously before GPU await finishes.
     expect(gl.getRenderTarget()).toBeNull();
     expect(gl.getMRT()).toBeNull();
 
@@ -239,6 +142,8 @@ describe('battle-prewarm', () => {
     await prewarmPromise;
 
     expect(compileAsync).toHaveBeenCalledTimes(1);
+    expect(compileAsync.mock.calls[0]?.[0]).toBe(battleScene);
+    expect(compileAsync.mock.calls[0]?.[2]).toBeNull();
     expect(setSize).toHaveBeenCalledWith(1280, 720);
     expect(passRt.samples).toBe(4);
     expect(passRt.texture.type).toBe(THREE.HalfFloatType);
@@ -249,7 +154,6 @@ describe('battle-prewarm', () => {
     expect(gl.getMRT()).toBeNull();
     expect(gl.contextNode).toBe(initialContext);
 
-    disposeBattlePrewarmTargetScene(gl);
     geo.dispose();
     mat.dispose();
     passRt.dispose();
@@ -265,22 +169,13 @@ describe('battle-prewarm', () => {
         }),
     );
 
-    const g1 = new THREE.Group();
-    const g2 = new THREE.Group();
+    const s1 = new THREE.Scene();
+    const s2 = new THREE.Scene();
     const cam = new THREE.PerspectiveCamera();
     const abort2 = new AbortController();
 
-    const p1 = prewarmBattleGroupAsync(gl, g1, cam, {
-      theme: VISUAL,
-      shadows: false,
-      software: false,
-    });
-    const p2 = prewarmBattleGroupAsync(gl, g2, cam, {
-      theme: VISUAL,
-      shadows: false,
-      software: false,
-      signal: abort2.signal,
-    });
+    const p1 = prewarmBattleGroupAsync(gl, s1, cam, { software: false });
+    const p2 = prewarmBattleGroupAsync(gl, s2, cam, { software: false, signal: abort2.signal });
 
     await Promise.resolve();
     await Promise.resolve();
@@ -306,15 +201,10 @@ describe('battle-prewarm', () => {
       passCount: 1,
       setCamera: vi.fn(),
     });
-    await prewarmBattleGroupAsync(gl, g2, cam, {
-      theme: VISUAL,
-      shadows: false,
-      software: false,
-    });
+    await prewarmBattleGroupAsync(gl, s2, cam, { software: false });
     expect(compileAsync).toHaveBeenCalledTimes(1);
     expect(setSize).not.toHaveBeenCalled();
 
-    disposeBattlePrewarmTargetScene(gl);
     zeroRt.dispose();
   });
 });
