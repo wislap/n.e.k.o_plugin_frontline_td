@@ -173,6 +173,41 @@ describe('terrain buffer sizing & outskirts geometry', () => {
     expect(skirt.indices.length).toBe(expectedQuads * 6);
     expect(skirt.positions.length % 3).toBe(0);
   });
+
+  it('extends progressive 340m outskirts skirt to horizon ridges with compact quad budget and no sink', () => {
+    const width = 80;
+    const height = 80;
+    const heights = new Uint8Array(width * height);
+    const ramps = new Uint8Array(width * height);
+
+    const skirt = buildOutskirtsGeometry(width, height, heights, ramps, 340);
+    const quadCount = skirt.indices.length / 6;
+    expect(quadCount).toBeGreaterThan(1000);
+    expect(quadCount).toBeLessThan(30_000);
+
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    let rimMinY = Infinity;
+    for (let i = 0; i < skirt.positions.length; i += 3) {
+      const px = skirt.positions[i] ?? 0;
+      const py = skirt.positions[i + 1] ?? 0;
+      const pz = skirt.positions[i + 2] ?? 0;
+      minX = Math.min(minX, px);
+      maxX = Math.max(maxX, px);
+      minY = Math.min(minY, py);
+      maxY = Math.max(maxY, py);
+      if (px === -340 || px === width + 340 || pz === -340 || pz === height + 340) {
+        rimMinY = Math.min(rimMinY, py);
+      }
+    }
+    expect(minX).toBe(-340);
+    expect(maxX).toBe(width + 340);
+    expect(minY).toBeGreaterThan(-1.2);
+    expect(rimMinY).toBeGreaterThan(0.5);
+    expect(maxY).toBeGreaterThan(2);
+  });
 });
 
 describe('recessed water basin geometry', () => {

@@ -274,11 +274,10 @@ export function buildTerrainGeometry(
   };
 }
 
-// Out-of-bounds terrain skirt (visual-languages): a ring of rolling noise
-// hills beyond the map rect so themed worlds sit in a landscape instead of
-// on a floating table. Heights blend from the nearest border cell into
-// deterministic hills that sink below the platform at the outer rim; the
-// horizon haze hides the join. Render-only — never pickable.
+// Out-of-bounds terrain skirt (visual-languages): a progressive ring of
+// rolling countryside hills and distant highland ridges extending past the map
+// rect to the horizon (~340m), seamless at 1m step around the border and
+// coarsening outward for compact vertex counts. Render-only — never pickable.
 function outskirtsHash(x: number, y: number): number {
   let h = (x * 73856093) ^ (y * 19349663) ^ 0x9e3779b9;
   h = Math.imul(h ^ (h >>> 15), 0x2c1b3c6d);
@@ -300,7 +299,35 @@ function outskirtsNoise(x: number, y: number): number {
   return a + (b - a) * sx + (c - a) * sy + (a - b - c + d) * sx * sy;
 }
 
-const SKIRT_SINK_Y = -1.6;
+function buildSkirtAxisCoords(span: number, skirtExtent: number): number[] {
+  const innerLimit = Math.min(Math.floor(skirtExtent), 12);
+  const dList: number[] = [];
+  for (let k = 1; k <= innerLimit; k++) {
+    dList.push(k);
+  }
+  let extraIdx = 0;
+  while ((dList[dList.length - 1] ?? 0) < skirtExtent) {
+    const prev = dList[dList.length - 1] ?? 0;
+    const step = Math.min(22, 1.4 + extraIdx * 0.9);
+    const next = Math.min(skirtExtent, prev + step);
+    if (next <= prev + 1e-6) {
+      break;
+    }
+    dList.push(next);
+    extraIdx += 1;
+  }
+  const coords: number[] = [];
+  for (let i = dList.length - 1; i >= 0; i--) {
+    coords.push(-(dList[i] ?? 0));
+  }
+  for (let x = 0; x <= span; x++) {
+    coords.push(x);
+  }
+  for (let i = 0; i < dList.length; i++) {
+    coords.push(span + (dList[i] ?? 0));
+  }
+  return coords;
+}
 
 export function buildOutskirtsGeometry(
   width: number,
@@ -315,9 +342,10 @@ export function buildOutskirtsGeometry(
       indices: new Uint32Array(0),
     };
   }
-  const s = skirtCells;
-  const nx = width + s * 2;
-  const ny = height + s * 2;
+  const xs = buildSkirtAxisCoords(width, skirtCells);
+  const ys = buildSkirtAxisCoords(height, skirtCells);
+  const nx = xs.length - 1;
+  const ny = ys.length - 1;
   // Grid nodes indexed (iy * (nx + 1) + ix); -1 = unused.
   const nodeIndex = new Int32Array((nx + 1) * (ny + 1)).fill(-1);
   const positions: number[] = [];
@@ -342,8 +370,8 @@ export function buildOutskirtsGeometry(
   const distOutside = (x: number, y: number): number => Math.max(-x, x - width, -y, y - height, 0);
 
   const nodeY = (ix: number, iy: number): number => {
-    const x = ix - s;
-    const y = iy - s;
+    const x = xs[ix] ?? 0;
+    const y = ys[iy] ?? 0;
     const d = distOutside(x, y);
     // Continue the terrain's edge slope outward for a few cells instead of
     // clamping to the border height: a flat clamp against a sloped border
@@ -357,23 +385,23 @@ export function buildOutskirtsGeometry(
       const slope = edgeH(bx, by) - edgeH(bx - ux, by - uy);
       base += slope * d * Math.max(0, 1 - d / 4);
     }
-    const rim = 1 - Math.min(Math.max((d / s - 0.75) / 0.25, 0), 1);
-    const amp = Math.min(d * 0.45, 1.7);
-    // First ~3 cells hold the border height so the skirt meets the map
-    // edge with no ledge, then rolling noise fades in.
-    const hills =
-      (outskirtsNoise(x * 0.09, y * 0.09) * 0.62 +
-        outskirtsNoise(x * 0.31, y * 0.31) * 0.38 -
+    const nearAmp = Math.min(d * 0.35, 2.1) * Math.min(Math.max((d - 1) / 4, 0), 1);
+    const nearHills =
+      (outskirtsNoise(x * 0.075, y * 0.075) * 0.62 +
+        outskirtsNoise(x * 0.23, y * 0.23) * 0.38 -
         0.5) *
-      amp *
-      rim *
-      Math.min(Math.max((d - 1) / 2, 0), 1);
-    const sink = Math.min(Math.max((d / s - 0.82) / 0.18, 0), 1) * (base - SKIRT_SINK_Y + 0.5);
+      nearAmp;
+    const farRamp = Math.min(Math.max((d - 42) / 135, 0), 1);
+    const farSmooth = farRamp * farRamp * (3 - 2 * farRamp);
+    const ridge =
+      outskirtsNoise(x * 0.014 + 11.3, y * 0.014 + 7.9) * 0.65 +
+      outskirtsNoise(x * 0.036 + 31.7, y * 0.036 + 19.1) * 0.35;
+    const farHills = farSmooth * (1.2 + ridge * 9.5);
     // The outermost in-map ring is drawn by this skirt too (see the quad
     // test below) and must tuck just under the terrain surface so the two
     // meshes overlap without z-fighting: no sub-pixel crack can show sky.
     const strictlyInside = x > 0 && y > 0 && x < width && y < height;
-    return base + hills - sink - (strictlyInside ? 0.035 : 0);
+    return base + nearHills + farHills - (strictlyInside ? 0.035 : 0);
   };
 
   const emitNode = (ix: number, iy: number): number => {
@@ -384,7 +412,7 @@ export function buildOutskirtsGeometry(
     }
     const y = nodeY(ix, iy);
     idx = positions.length / 3;
-    positions.push(ix - s, y, iy - s);
+    positions.push(xs[ix] ?? 0, y, ys[iy] ?? 0);
     nodeIndex[key] = idx;
     return idx;
   };
@@ -395,8 +423,8 @@ export function buildOutskirtsGeometry(
       // except the outermost ring, which this skirt also draws (tucked
       // 0.035 under the terrain) so the mesh boundary overlaps instead of
       // cracking open to the sky at grazing angles.
-      const x0 = ix - s;
-      const y0 = iy - s;
+      const x0 = xs[ix] ?? 0;
+      const y0 = ys[iy] ?? 0;
       const inside = x0 >= 1 && y0 >= 1 && x0 < width - 1 && y0 < height - 1;
       if (inside) {
         continue;

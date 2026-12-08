@@ -153,7 +153,7 @@ export interface RenderVisual {
 // Calibrated for Battle Zero-Toe PBR Neutral + environmentIntensity 0.48.
 export const VISUAL: RenderVisual = {
   accent: '#FFE600',
-  fogColor: '#3b4d4e',
+  fogColor: '#384b62',
   // Distance haze starts inside the playfield at overview distance —
   // the far fog merges into the horizon.
   hazeNear: 0.68,
@@ -183,8 +183,8 @@ export const VISUAL: RenderVisual = {
     slopeDarken: 0.2,
     edgeOcc: 0.1,
     edgeFadeDist: 14,
-    // Wide hill ring so max zoom-out always sees land fading into haze.
-    skirtCells: 34,
+    // Progressive rolling hill landscape reaching the true 380m horizon.
+    skirtCells: 340,
   },
   post: {
     aoIntensity: 0.95,
@@ -230,13 +230,13 @@ export const VISUAL: RenderVisual = {
   },
   scatter: { density: 0.55 },
   background: {
-    top: '#5ea4e6',
-    horizon: '#e8f1f5',
-    bottom: '#8ea084',
-    platform: '#819a6f',
+    top: '#2a76d8',
+    horizon: '#edf4fb',
+    bottom: '#dce9f6',
+    platform: '#edf4fb',
     platformFadeStart: 0.5,
     platformFadeEnd: 1.05,
-    haze: '#d6e6ec',
+    haze: '#e6f0fa',
   },
   geometry: { bevel: 0.04 },
   pad: {

@@ -247,7 +247,14 @@ export function createThemedTerrainMaterial(
         .mul(0.2)
         .add(ftdValueNoise(terP.mul(7.4).add(63.4)).sub(0.5).mul(0.12))
     : float(0);
-  const oreRaw = surf !== null ? surf.r.mul(inBoundsSoft) : float(0);
+  const oreFogExp = hasSurface
+    ? smoothstep(
+        0.15,
+        0.55,
+        params.fog.uFtdFogMap.node.sample(terP.div(params.fog.uFtdFogMapSize)).level(float(0)).r,
+      )
+    : float(0);
+  const oreRaw = surf !== null ? surf.r.mul(inBoundsSoft).mul(oreFogExp) : float(0);
   const oreApron = hasSurface
     ? smoothstep(0.3, 0.72, oreRaw.add(oreGrit)).mul(inBoundsSoft)
     : float(0);

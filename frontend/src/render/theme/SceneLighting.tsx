@@ -83,7 +83,7 @@ function resolveDaylightBgColor(
 ): void {
   const bottom = getCachedColor(bottomBgColor);
   const horizon = getCachedColor(horizonBgColor);
-  out.copy(bottom).lerp(horizon, 0.68);
+  out.copy(bottom).lerp(horizon, 0.85);
 }
 
 function updateSceneBackground(

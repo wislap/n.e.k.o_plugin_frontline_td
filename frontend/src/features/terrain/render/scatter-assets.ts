@@ -54,8 +54,9 @@ const FLOWER_COLORS = ['#f4f2e8', '#ffd94d', '#e8ecf4', '#d7e8ff'] as const;
 // many instances actually get written, so dense fields don't truncate
 // partway through the scan order.
 const MAX_MEADOW_PROPS = 64000;
-// Unexplored cells hide props entirely; explored cells keep full CPU color
-// so `ftdFogApply` dims them uniformly with the terrain without double-darkening.
+// Ambient nature scatter (grass, flowers, stones, shrubs) renders seamlessly across
+// the cloud-shadow FoW boundary (dimmed naturally by `applyFtdFog`), while tactical
+// mineral `ore` deposits stay hidden until explored.
 const GRASS_EMISSIVE_INTENSITY = 0;
 const GRASS_PALETTE_MIX = 1 / 3;
 // Meadow grass is culled by distance from the camera focus so dense
@@ -164,7 +165,7 @@ export function applyScatter(
         }
       }
       const state = vision?.[p.cell] ?? 2;
-      if (state === 0) {
+      if (kind === 'ore' && state === 0) {
         continue;
       }
       writer.setEuler(

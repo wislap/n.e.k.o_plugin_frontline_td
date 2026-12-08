@@ -90,7 +90,7 @@ describe('computeProps & applyScatter across surfaces', () => {
     }
   });
 
-  it('hides scatter props on occupied cells and in unexplored fog', () => {
+  it('hides tactical ore in unexplored fog while keeping ambient grass/stone visible', () => {
     const grid = {
       width: 2,
       height: 1,
@@ -101,6 +101,7 @@ describe('computeProps & applyScatter across surfaces', () => {
     };
     const props = computeProps(1.0, grid, db);
     expect(props.ore.length).toBeGreaterThanOrEqual(4);
+    expect(props.stone.length).toBeGreaterThanOrEqual(1);
 
     const group = new THREE.Group();
     const kinds: PropKind[] = ['grass', 'flower', 'stone', 'ore', 'shrub'];
@@ -132,10 +133,12 @@ describe('computeProps & applyScatter across surfaces', () => {
     );
 
     const oreMesh = group.getObjectByName(`${SCATTER_MESH_PREFIX}ore`) as THREE.InstancedMesh;
+    const stoneMesh = group.getObjectByName(`${SCATTER_MESH_PREFIX}stone`) as THREE.InstancedMesh;
     const expectedCell1OreCount = props.ore.filter((p) => p.cell === 1).length;
+    const expectedCell1StoneCount = props.stone.filter((p) => p.cell === 1).length;
     expect(oreMesh.count).toBe(expectedCell1OreCount);
 
-    // Unexplored vision hides remaining cell
+    // Unexplored vision hides tactical ore while preserving ambient stone scatter
     vision[1] = 0;
     applyScatter(
       group,
@@ -154,6 +157,7 @@ describe('computeProps & applyScatter across surfaces', () => {
     );
     expect(oreMesh.count).toBe(0);
     expect(oreMesh.visible).toBe(false);
+    expect(stoneMesh.count).toBe(expectedCell1StoneCount);
     // instanceColor must stay pre-allocated even when count === 0 so WebGPU never locks a color-less pipeline.
     expect(oreMesh.instanceColor).not.toBeNull();
 
