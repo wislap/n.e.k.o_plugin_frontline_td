@@ -80,8 +80,7 @@ export interface ThemedTerrainParams {
   heightMax: number;
   mapWidth: number;
   mapHeight: number;
-  // Skirt mode: fade the surface toward the horizon haze color outside
-  // the map rect (distance in cells past the border).
+  // Retained for caller compatibility; horizon Rayleigh haze is applied post-lighting by applyFtdFog.
   hazeFade?: { color: string; start: number; end: number } | undefined;
   // Fog-of-war uniforms (shared object; mixed after scene fog in
   // Linear working space).
@@ -171,11 +170,9 @@ export function createThemedTerrainMaterial(
     materialize: uniform(1),
     materializeOrigin: uniform(new THREE.Vector2(params.mapWidth * 0.5, params.mapHeight * 0.5)),
   };
-  const haze = params.hazeFade;
   const hasSurface = params.surfaceMap !== undefined;
   const hasDeposit = params.depositMap !== undefined;
   const hasDirt = t.dirt !== undefined;
-  const hasHaze = haze !== undefined;
 
   const uRampLow = uniform(new THREE.Color(t.rampLow));
   const uRampHigh = uniform(new THREE.Color(t.rampHigh));
@@ -186,8 +183,6 @@ export function createThemedTerrainMaterial(
   const uSlopeDarken = uniform(t.slopeDarken);
   const uEdgeOcc = uniform(t.edgeOcc);
   const uEdgeFade = uniform(t.edgeFadeDist);
-  const uHazeColor = uniform(new THREE.Color(haze?.color ?? '#000000'));
-  const uHazeRange = uniform(new THREE.Vector2(haze?.start ?? 0, Math.max(haze?.end ?? 1, 0.001)));
   const uHRange = uniform(
     new THREE.Vector2(params.heightMin, Math.max(params.heightMax, params.heightMin + 1e-3)),
   );
@@ -230,7 +225,7 @@ export function createThemedTerrainMaterial(
   const surf = hasSurface ? surfaceTexNode.sample(terP.div(uMapSize)) : null;
   const dOutSurf = hasSurface ? terEdgeDist(terP, uMapSize) : float(0);
   const inBoundsSoft = hasSurface ? float(1).sub(smoothstep(0, 0.55, dOutSurf)) : float(0);
-  const waterBounds = hasSurface ? float(1).sub(smoothstep(0, 2.2, dOutSurf)) : float(0);
+  const waterBounds = hasSurface ? float(1).sub(smoothstep(-0.1, 0.2, dOutSurf)) : float(0);
   const inBounds = step(0, terP.x)
     .mul(step(terP.x, uMapSize.x))
     .mul(step(0, terP.y))
@@ -351,10 +346,6 @@ export function createThemedTerrainMaterial(
     const dEdge = min(min(terP.x, terP.y), min(uMapSize.x.sub(terP.x), uMapSize.y.sub(terP.y)));
     col.mulAssign(mix(float(1).sub(uEdgeOcc), 1, smoothstep(0, uEdgeFade, dEdge)));
 
-    if (hasHaze) {
-      const dOut = terEdgeDist(terP, uMapSize);
-      col.assign(mix(col, uHazeColor, smoothstep(uHazeRange.x, uHazeRange.y, dOut)));
-    }
     return col;
   })();
 
@@ -432,7 +423,7 @@ export function createThemedTerrainMaterial(
     roughnessNode,
     normalNode,
     preFogOutput,
-    cacheKeyTag: `terrain:s${hasSurface ? 1 : 0}:d${hasDeposit ? 1 : 0}:r${hasDirt ? 1 : 0}:h${hasHaze ? 1 : 0}`,
+    cacheKeyTag: `terrain:s${hasSurface ? 1 : 0}:d${hasDeposit ? 1 : 0}:r${hasDirt ? 1 : 0}`,
   });
 
   // Post-scene.fog, pre-ftdFogApply overlays (equivalent to #include <fog_fragment>).

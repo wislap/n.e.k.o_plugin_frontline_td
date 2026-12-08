@@ -150,37 +150,37 @@ export interface RenderVisual {
   pad: VisualPad;
 }
 
-// Calibrated for HDR AgX + environmentIntensity 0.95.
+// Calibrated for HDR AgX + environmentIntensity 0.58.
 export const VISUAL: RenderVisual = {
   accent: '#FFE600',
-  fogColor: '#485868',
+  fogColor: '#546660',
   // Distance haze starts inside the playfield at overview distance —
   // the far fog merges into the horizon.
   hazeNear: 0.68,
   hazeFar: 1.75,
   lighting: {
     // Hemisphere fill stays restrained — primary ambient + specular come from PMREM sky.
-    hemiSky: '#b8d6f2',
-    hemiGround: '#3d4852',
-    hemiIntensity: 0.28,
-    sunColor: '#fff3dc',
-    sunIntensity: 3.1,
+    hemiSky: '#9ec8f0',
+    hemiGround: '#323c44',
+    hemiIntensity: 0.18,
+    sunColor: '#fff1d4',
+    sunIntensity: 4.1,
     sunDir: [-0.52, 0.68, 0.48],
-    rimColor: '#bcdaf2',
-    rimIntensity: 0.32,
+    rimColor: '#bedcf5',
+    rimIntensity: 0.24,
     rimDir: [0.58, 0.36, -0.52],
     shadow: true,
   },
   terrain: {
     // Temperate alpine-olive ramp calibrated for HDR AgX (avoids toxic yellow-green).
-    rampLow: '#4a6741',
-    rampHigh: '#789158',
-    cliffColor: '#847e74',
+    rampLow: '#4e7d3e',
+    rampHigh: '#88b357',
+    cliffColor: '#91887b',
     cliffStart: 0.52,
     cliffEnd: 0.8,
     gridStrength: 0.07,
-    dirt: '#7c735e',
-    slopeDarken: 0.22,
+    dirt: '#8c7e62',
+    slopeDarken: 0.24,
     edgeOcc: 0.12,
     edgeFadeDist: 14,
     // Wide hill ring so max zoom-out always sees land fading into haze.
@@ -189,12 +189,12 @@ export const VISUAL: RenderVisual = {
   post: {
     aoIntensity: 1.35,
     aoRadius: 0.6,
-    bloomIntensity: 0.28,
+    bloomIntensity: 0.3,
     bloomThreshold: 1.15,
     bloomRadius: 0.32,
-    exposure: 1.08,
-    contrast: 1.06,
-    saturation: 1.08,
+    exposure: 1.05,
+    contrast: 1.16,
+    saturation: 1.3,
   },
   materials: {
     unitBody: '#dcded6',
@@ -230,13 +230,13 @@ export const VISUAL: RenderVisual = {
   },
   scatter: { density: 0.55 },
   background: {
-    top: '#6fa4d8',
-    horizon: '#dce7ef',
-    bottom: '#2c3540',
-    platform: '#6b7d63',
+    top: '#5d97d4',
+    horizon: '#d8e5e2',
+    bottom: '#323d44',
+    platform: '#687e5e',
     platformFadeStart: 0.5,
     platformFadeEnd: 1.05,
-    haze: '#d4e1ea',
+    haze: '#d2e0dc',
   },
   geometry: { bevel: 0.04 },
   pad: {

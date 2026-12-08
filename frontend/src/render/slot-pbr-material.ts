@@ -90,16 +90,24 @@ export function createSlotPbrMaterial(
   const seamScale = isStructure ? 4.0 : 5.0;
   const seamBumpStrength = isStructure ? 0.18 : 0.14;
 
-  const readSlot = (builder: NodeBuilder): Node<'float'> =>
-    builder.geometry.hasAttribute('aSlot') ? attribute('aSlot', 'float') : float(0);
-  const readDim = (builder: NodeBuilder): Node<'float'> =>
-    builder.geometry.hasAttribute('aDim') ? attribute('aDim', 'float') : float(1);
+  const vSlotDim = Fn((builder: NodeBuilder) => {
+    const s = builder.geometry.hasAttribute('aSlot') ? attribute('aSlot', 'float') : float(0);
+    const d = builder.geometry.hasAttribute('aDim') ? attribute('aDim', 'float') : float(1);
+    return vec2(s, d);
+  })().toVarying('vSlotDim');
+  const vLocal = positionGeometry.toVarying('vSlotLocalPos');
+  const vLocalN = normalGeometry.toVarying('vSlotLocalN');
+  const vShade = isStructure
+    ? Fn((builder: NodeBuilder) =>
+        builder.geometry.hasAttribute('color') ? attribute('color', 'vec3') : vec3(1, 1, 1),
+      )().toVarying('vSlotShade')
+    : null;
 
-  const seamSample = (vLocal: Node<'vec3'>, vLocalN: Node<'vec3'>) => {
+  const seamSample = (localPos: Node<'vec3'>, localNorm: Node<'vec3'>) => {
     const seamP = select(
-      abs(vLocalN.y).greaterThan(0.5),
-      vLocal.xz,
-      select(abs(vLocalN.x).greaterThan(0.5), vLocal.zy, vLocal.xy),
+      abs(localNorm.y).greaterThan(0.5),
+      localPos.xz,
+      select(abs(localNorm.x).greaterThan(0.5), localPos.zy, localPos.xy),
     ).toVar();
     const cellCoord = seamP.mul(seamScale).sub(0.5);
     const seamDist = abs(fract(cellCoord).sub(0.5));
@@ -113,11 +121,7 @@ export function createSlotPbrMaterial(
   };
 
   const slotColorNode = Fn((builder: NodeBuilder) => {
-    const vSlot = readSlot(builder).toVarying('vSlot');
-    const vDim = readDim(builder).toVarying('vDim');
-    const vLocal = positionGeometry.toVarying('vSlotLocalPos');
-    const vLocalN = normalGeometry.toVarying('vSlotLocalN');
-    const { s0, s1, s2, s3 } = slotWeights(vSlot);
+    const { s0, s1, s2, s3 } = slotWeights(vSlotDim.x);
 
     let base: Node<'vec3'> = uBody.mul(s0).add(uTrim.mul(s1)).add(uTrim.mul(0.25).mul(s3));
     const accentCol = hasInstanceColor(builder) ? instanceColor : uAccent;
@@ -132,25 +136,21 @@ export function createSlotPbrMaterial(
     const stripe = step(0.5, fract(vLocal.x.add(vLocal.y).mul(10)));
     base = mix(base, mix(uAccent.mul(0.22), uAccent, stripe), s2.mul(bandM).mul(0.6).mul(uDetail));
 
+    if (vShade !== null) {
+      base = base.mul(vShade);
+    }
     if (isStructure) {
-      if (builder.geometry.hasAttribute('color')) {
-        const vShade = attribute('color', 'vec3').toVarying('vSlotShade');
-        base = base.mul(vShade);
-      }
       // Subtle vertical grounding cavity near the base of structures.
       const groundAo = mix(0.82, 1.0, smoothstep(0.0, 0.22, vLocal.y));
       base = base.mul(mix(groundAo, float(1), s3));
     }
 
-    const litColor = base.mul(mix(vDim, float(1), s2));
+    const litColor = base.mul(mix(vSlotDim.y, float(1), s2));
     return vec4(litColor, 1);
   })();
 
-  const roughnessNode = Fn((builder: NodeBuilder) => {
-    const vSlot = readSlot(builder).toVarying('vSlotR');
-    const vLocal = positionGeometry.toVarying('vSlotLocalPosR');
-    const vLocalN = normalGeometry.toVarying('vSlotLocalNR');
-    const { s0, s1, s2, s3 } = slotWeights(vSlot);
+  const roughnessNode = Fn(() => {
+    const { s0, s1, s2, s3 } = slotWeights(vSlotDim.x);
     const { seamMask } = seamSample(vLocal, vLocalN);
     const micro = sampleTriplanarMicroDetail(microTexNode, positionWorld, normalWorld, microScale);
 
@@ -164,9 +164,8 @@ export function createSlotPbrMaterial(
     return clamp(baseR.add(microShift).add(seamShift), 0.08, 0.96);
   })();
 
-  const metalnessNode = Fn((builder: NodeBuilder) => {
-    const vSlot = readSlot(builder).toVarying('vSlotM');
-    const { s0, s1, s2, s3 } = slotWeights(vSlot);
+  const metalnessNode = Fn(() => {
+    const { s0, s1, s2, s3 } = slotWeights(vSlotDim.x);
     return float(slotM[0])
       .mul(s0)
       .add(float(slotM[1]).mul(s1))
@@ -175,11 +174,8 @@ export function createSlotPbrMaterial(
   })();
 
   // Normal perturbation evaluated in view space to match NodeMaterial.normalNode contract.
-  const normalNode = Fn((builder: NodeBuilder) => {
-    const vSlot = readSlot(builder).toVarying('vSlotN');
-    const vLocal = positionGeometry.toVarying('vSlotLocalPosN');
-    const vLocalN = normalGeometry.toVarying('vSlotLocalNN');
-    const { s0, s1 } = slotWeights(vSlot);
+  const normalNode = Fn(() => {
+    const { s0, s1 } = slotWeights(vSlotDim.x);
     const bodyOrTrim = s0.add(s1);
 
     const micro = sampleTriplanarMicroDetail(microTexNode, positionWorld, normalWorld, microScale);
@@ -208,12 +204,10 @@ export function createSlotPbrMaterial(
   })();
 
   const emissiveNode = Fn((builder: NodeBuilder) => {
-    const vSlot = readSlot(builder).toVarying('vSlotE');
-    const vDim = readDim(builder).toVarying('vDimE');
     const emis = hasInstanceColor(builder)
       ? mix(uEmissive, instanceColor, uEmissiveIsFaction)
       : uEmissive;
-    return emis.mul(step(2.5, vSlot)).mul(uEmissiveBoost).mul(vDim);
+    return emis.mul(step(2.5, vSlotDim.x)).mul(uEmissiveBoost).mul(vSlotDim.y);
   })();
 
   const mat = new FtdStandardNodeMaterial({

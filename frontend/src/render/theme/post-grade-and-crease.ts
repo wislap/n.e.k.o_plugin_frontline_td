@@ -147,6 +147,7 @@ export function buildAoAndCreaseNode({
     const distFade = float(1.0)
       .sub(smoothstep(45.0, 135.0, abs(zC)))
       .toConst('postDistFade');
+    const exploredGuard = smoothstep(0.12, 0.75, col.a).toConst('postExploredGuard');
 
     const litRgb = col.rgb.toVar('postAoLitRgb');
 
@@ -176,7 +177,11 @@ export function buildAoAndCreaseNode({
       }
 
       const filteredAo = aoSum.div(max(weightSum, 1e-4));
-      const effectiveAo = mix(float(1.0), filteredAo, uAoBlend.mul(distFade).mul(emissiveGuard));
+      const effectiveAo = mix(
+        float(1.0),
+        filteredAo,
+        uAoBlend.mul(distFade).mul(emissiveGuard).mul(exploredGuard),
+      );
       litRgb.mulAssign(effectiveAo);
     }
 
@@ -190,21 +195,25 @@ export function buildAoAndCreaseNode({
     );
     const concave = smoothstep(0.55, 1.9, lap.negate()).mul(sil.oneMinus());
     const convex = smoothstep(0.55, 1.9, lap).mul(sil.oneMinus());
-    const creaseStrength = distFade.mul(emissiveGuard).mul(uCreaseBlend).toConst('postCreaseStr');
+    const creaseStrength = distFade
+      .mul(emissiveGuard)
+      .mul(exploredGuard)
+      .mul(uCreaseBlend)
+      .toConst('postCreaseStr');
 
     const seamFactor = float(1.0)
       .sub(concave.mul(0.2).mul(creaseStrength))
       .mul(float(1.0).add(convex.mul(0.11).mul(creaseStrength)))
       .mul(float(1.0).sub(sil.mul(0.14).mul(creaseStrength)));
 
-    return vec4(litRgb.mul(seamFactor), col.a);
+    return vec4(litRgb.mul(seamFactor), float(1.0));
   })();
 }
 
 /**
  * Applies unified AgX tone mapping followed by a perceptual Oklab shaper
- * (midtone contrast pivoted at L = 0.52, highlight-chroma roll-off, and a
- * subtle top-down tactical saturation calm).
+ * (midtone contrast pivoted at L = 0.50, high-chroma soft shoulder roll-off,
+ * and a subtle top-down tactical saturation calm).
  */
 export function buildAgxOklabShaperNode({
   hdrInput,
@@ -225,13 +234,15 @@ export function buildAgxOklabShaperNode({
     const okB = dot(LMS_TO_OKLAB_B, lmsCbrt).toConst('postOkB');
 
     // Taper contrast smoothly near black/white to avoid crushing shadows or clipping highlights.
-    const midWeight = smoothstep(0.0, 0.12, okL).mul(smoothstep(1.0, 0.88, okL));
-    const pivotedL = okL.sub(0.52).mul(uContrast).add(0.52);
+    const midWeight = smoothstep(0.0, 0.06, okL).mul(smoothstep(1.0, 0.94, okL));
+    const pivotedL = okL.sub(0.5).mul(uContrast).add(0.5);
     const shapedL = clamp(mix(okL, pivotedL, midWeight), 0.0, 1.0);
 
     const chroma = length(vec2(okA, okB));
-    const chromaRatio = chroma.div(0.22);
-    const chromaRoll = float(1.0).div(sqrt(float(1.0).add(chromaRatio.mul(chromaRatio).mul(0.18))));
+    const excessChroma = max(chroma.sub(0.16), 0.0).div(0.16);
+    const chromaRoll = float(1.0).div(
+      sqrt(float(1.0).add(excessChroma.mul(excessChroma).mul(0.25))),
+    );
     const satScale = max(uSaturation.sub(uTopDownBlend.mul(0.04)), 0.0);
     const abGain = chromaRoll.mul(satScale);
 

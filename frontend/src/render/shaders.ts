@@ -101,21 +101,16 @@ const FOG_KERNEL_DIAG = 0.07;
 const FOG_DIAG_OFFSET = 0.70710678;
 const FOG_OOB_FADE_START = 0.15;
 const FOG_OOB_FADE = 1.0;
-const FOG_HORIZON_START = 8;
-const FOG_HORIZON_END = 28;
 const FOG_MASK_LO = 0.18;
 const FOG_MASK_HI = 0.82;
-const FOG_SEEN_DESAT = 0.38;
-const FOG_SEEN_DIM = 0.62;
-const FOG_SEEN_FOG_MIX = 0.24;
-const FOG_UNEXP_BASE_DIM = 0.52;
-const FOG_UNEXP_HORIZON_MIX = 0.72;
-const FOG_UNEXP_OPACITY_SPECTATE = 0.95;
-const FOG_UNEXP_OPACITY_TACTICAL = 0.97;
-const FOG_RAYLEIGH_START = 42;
-const FOG_RAYLEIGH_END = 148;
-const FOG_RAYLEIGH_HEIGHT_DECAY = 0.42;
-const FOG_RAYLEIGH_MIX = 0.78;
+const FOG_SEEN_DESAT = 0.3;
+const FOG_SEEN_DIM = 0.66;
+const FOG_SEEN_FOG_MIX = 0.2;
+const FOG_UNEXP_BASE_DIM = 0.76;
+const FOG_RAYLEIGH_START = 32;
+const FOG_RAYLEIGH_END = 138;
+const FOG_RAYLEIGH_HEIGHT_DECAY = 0.38;
+const FOG_RAYLEIGH_MIX = 0.86;
 
 const EMPTY_FOG_TEX = (() => {
   const tex = new THREE.DataTexture(new Uint8Array([255, 255, 0, 255]), 1, 1);
@@ -159,7 +154,7 @@ export function createFogUniforms(): FogUniforms {
 
 function buildFogApplyFn(fog: FogUniforms) {
   return Fn(
-    ([color, worldPos, vDist]: [Node<'vec3'>, Node<'vec3'>, Node<'float'>]): Node<'vec3'> => {
+    ([color, worldPos, vDist]: [Node<'vec3'>, Node<'vec3'>, Node<'float'>]): Node<'vec4'> => {
       const worldXZ = worldPos.xz;
       const sampleUv = worldXZ.div(fog.uFtdFogMapSize);
       const blurR = mix(FOG_BLUR_SPECTATE, FOG_BLUR_TACTICAL, fog.uFtdFogBlend);
@@ -186,7 +181,6 @@ function buildFogApplyFn(fog: FogUniforms) {
       const outVec = max(vec2(0).sub(worldXZ), max(worldXZ.sub(fog.uFtdFogMapSize), vec2(0)));
       const outDist = length(outVec);
       const rg = mix(rawRG, vec2(0, 0), smoothstep(FOG_OOB_FADE_START, FOG_OOB_FADE, outDist));
-      const horizonFactor = smoothstep(FOG_HORIZON_START, FOG_HORIZON_END, outDist);
 
       const expMask = smoothstep(FOG_MASK_LO, FOG_MASK_HI, rg.x);
       const visMask = smoothstep(FOG_MASK_LO, FOG_MASK_HI, rg.y);
@@ -199,29 +193,20 @@ function buildFogApplyFn(fog: FogUniforms) {
       );
       const afterSeen = mix(seenCol, color, visMask);
 
-      const unexpBase = mix(
-        fog.uFtdFogColor.mul(FOG_UNEXP_BASE_DIM),
-        fog.uFtdFogHaze,
-        horizonFactor.mul(FOG_UNEXP_HORIZON_MIX),
-      );
-      const unexpOpacity = mix(
-        FOG_UNEXP_OPACITY_SPECTATE,
-        FOG_UNEXP_OPACITY_TACTICAL,
-        fog.uFtdFogBlend,
-      );
-      const unexpCol = mix(color, unexpBase, unexpOpacity);
-      const afterFow = mix(unexpCol, afterSeen, expMask);
+      const unexpBase = fog.uFtdFogColor.mul(FOG_UNEXP_BASE_DIM);
+      const afterFow = mix(unexpBase, afterSeen, expMask);
 
-      // Single world-height + distance Rayleigh atmosphere pass.
+      // Single world-height + distance Rayleigh atmosphere pass across both explored and unexplored regions.
       const effDist = max(0, vDist.sub(fog.uFtdFogExtraDist));
       const heightFactor = exp(
         max(0, worldPos.y.sub(fog.uFtdFogHeightBase)).mul(-FOG_RAYLEIGH_HEIGHT_DECAY),
       );
       const distFog = smoothstep(FOG_RAYLEIGH_START, FOG_RAYLEIGH_END, effDist)
-        .mul(float(0.45).add(heightFactor.mul(0.55)))
+        .mul(float(0.5).add(heightFactor.mul(0.5)))
         .mul(fog.uFtdFogHazeAmt)
         .mul(FOG_RAYLEIGH_MIX);
-      return mix(afterFow, fog.uFtdFogHaze, distFog);
+      const finalRgb = mix(afterFow, fog.uFtdFogHaze, distFog);
+      return vec4(finalRgb, expMask);
     },
   );
 }
@@ -230,7 +215,8 @@ type FogApplyFn = ReturnType<typeof buildFogApplyFn>;
 const fogApplyCache = new WeakMap<FogUniforms, FogApplyFn>();
 
 /**
- * Branchless fog-of-war + Rayleigh atmosphere blend in Linear working space.
+ * Branchless fog-of-war + Rayleigh atmosphere blend in Linear working space,
+ * returning `(rgb, expMask)` so opaque ScenePass consumers can mask post AO/crease.
  * Safe in any control flow and designed to run after `scene.fog` (`outputNode`).
  */
 function ftdFogApply(
@@ -238,7 +224,7 @@ function ftdFogApply(
   worldPos: Node<'vec3'>,
   vDist: Node<'float'>,
   fog: FogUniforms,
-): Node<'vec3'> {
+): Node<'vec4'> {
   let fn = fogApplyCache.get(fog);
   if (fn === undefined) {
     fn = buildFogApplyFn(fog);
@@ -252,6 +238,7 @@ function ftdFogApply(
  * chaining any prior `outputNode` passed in or already assigned on the material.
  * Captures the incoming output in a named WGSL local via `.toVar()` so
  * chained `outputNode` graphs are evaluated once instead of inline-expanded.
+ * Opaque materials write `expMask` into `.a` for downstream post passes.
  */
 export function applyFtdFog(
   material: NodeMaterial,
@@ -260,8 +247,10 @@ export function applyFtdFog(
 ): void {
   const existingOutput = material.outputNode as Node<'vec4'> | null;
   const baseVar = (baseOutput ?? existingOutput ?? output).toVar('vFtdPreFogOut');
-  const fogDist = positionWorld.distance(cameraPosition).toVarying('vFtdFogDist');
-  material.outputNode = vec4(ftdFogApply(baseVar.rgb, positionWorld, fogDist, fog), baseVar.a);
+  const fogDist = positionWorld.distance(cameraPosition);
+  const fogged = ftdFogApply(baseVar.rgb, positionWorld, fogDist, fog).toVar('vFtdFoggedOut');
+  const outAlpha = material.transparent ? baseVar.a : fogged.a;
+  material.outputNode = vec4(fogged.rgb, outAlpha);
 }
 
 export interface FtdStandardNodeMaterialParameters extends MeshStandardNodeMaterialParameters {

@@ -960,7 +960,7 @@
 | `RenderVisual` | interface |  |
 | `SceneLighting` | function |  |
 | `ThemeBackground` | function |  |
-| `VISUAL` | const | Calibrated for HDR AgX + environmentIntensity 0.95. |
+| `VISUAL` | const | Calibrated for HDR AgX + environmentIntensity 0.58. |
 
 ## src/testing/index.ts
 

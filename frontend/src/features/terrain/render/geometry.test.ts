@@ -237,4 +237,51 @@ describe('recessed water basin geometry', () => {
     expect(Math.max(...ys)).toBeCloseTo(0, 5);
     expect(Math.min(...ys)).toBeCloseTo(-0.16, 5);
   });
+
+  it('skips recessing border-band water vertices on maps larger than 4x4 while recessing interior and 4x4 water', () => {
+    const minYAt = (positions: Float32Array, vx: number, vz: number): number => {
+      let minY = Infinity;
+      for (let i = 0; i < positions.length; i += 3) {
+        if (
+          Math.abs((positions[i] ?? 0) - vx) < 1e-5 &&
+          Math.abs((positions[i + 2] ?? 0) - vz) < 1e-5
+        ) {
+          minY = Math.min(minY, positions[i + 1] ?? 0);
+        }
+      }
+      return minY;
+    };
+
+    // 6x6 map filled entirely with water: vertices within 1 cell of any outer edge
+    // stay at y = 0 so perimeter water meets outskirts cleanly without a bevel glint.
+    const w6 = 6;
+    const h6 = 6;
+    const geo6 = buildTerrainGeometry(
+      w6,
+      h6,
+      new Uint8Array(w6 * h6),
+      new Uint8Array(w6 * h6),
+      new Float32Array(w6 * h6).fill(1),
+    );
+    expect(minYAt(geo6.positions, 1, 1)).toBeCloseTo(0, 5);
+    expect(minYAt(geo6.positions, 2, 1)).toBeCloseTo(0, 5);
+    expect(minYAt(geo6.positions, 1, 2)).toBeCloseTo(0, 5);
+    expect(minYAt(geo6.positions, 5, 2)).toBeCloseTo(0, 5);
+    expect(minYAt(geo6.positions, 2, 5)).toBeCloseTo(0, 5);
+    expect(minYAt(geo6.positions, 2, 2)).toBeCloseTo(-0.16, 5);
+    expect(minYAt(geo6.positions, 4, 4)).toBeCloseTo(-0.16, 5);
+
+    // 4x4 map filled with water: border-band skip does not apply, so (1,1) recesses.
+    const w4 = 4;
+    const h4 = 4;
+    const geo4 = buildTerrainGeometry(
+      w4,
+      h4,
+      new Uint8Array(w4 * h4),
+      new Uint8Array(w4 * h4),
+      new Float32Array(w4 * h4).fill(1),
+    );
+    expect(minYAt(geo4.positions, 1, 1)).toBeCloseTo(-0.16, 5);
+    expect(minYAt(geo4.positions, 2, 2)).toBeCloseTo(-0.16, 5);
+  });
 });

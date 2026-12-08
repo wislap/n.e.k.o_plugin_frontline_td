@@ -71,9 +71,9 @@ function buildBattleSkyEnvScene(theme: RenderVisual): {
 
   // HDR Solar Disc + Mie lobe around normalized sunDir for crisp specular reflections.
   const mu = max(dot(dir, uSunDir), 1e-5);
-  const mieBroad = pow(mu, 12.0).mul(0.65);
-  const mieTight = pow(mu, 180.0).mul(4.5);
-  const solarDisc = smoothstep(0.9985, 0.9996, mu).mul(14.0);
+  const mieBroad = pow(mu, 16.0).mul(0.85);
+  const mieTight = pow(mu, 180.0).mul(7.5);
+  const solarDisc = smoothstep(0.9982, 0.9995, mu).mul(20.0);
   const sunGate = smoothstep(-0.1, 0.08, h);
   const sunLobe = uSunColor.mul(mieBroad.add(mieTight).add(solarDisc)).mul(sunGate);
   const col = baseSky.add(sunLobe);

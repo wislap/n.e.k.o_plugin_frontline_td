@@ -23,9 +23,9 @@ import { VISUAL } from './visual';
 import type { RenderVisual } from './visual';
 
 const SHADOW_MAP_SIZE = 2048;
-const SHADOW_MIN_HALF_EXTENT = 18;
+const SHADOW_MIN_HALF_EXTENT = 28;
 const SHADOW_MAX_DIAG_RATIO = 0.62;
-const SHADOW_UPWIND_CASTER_MARGIN = 14;
+const SHADOW_UPWIND_CASTER_MARGIN = 22;
 const SHADOW_TACTICAL_SOFTEN = 0.68;
 const MAX_PMREM_ENV_RETRIES = 60;
 
@@ -64,7 +64,7 @@ function applyPmremEnvironment(
   const prev = scene.environment;
   const prevIntensity = scene.environmentIntensity;
   scene.environment = envTex;
-  scene.environmentIntensity = 0.95;
+  scene.environmentIntensity = 0.58;
   return () => {
     scene.environment = prev;
     scene.environmentIntensity = prevIntensity;
@@ -83,7 +83,7 @@ function resolveDaylightBgColor(
 ): void {
   const bottom = getCachedColor(bottomBgColor);
   const horizon = getCachedColor(horizonBgColor);
-  out.copy(bottom).lerp(horizon, 0.25);
+  out.copy(bottom).lerp(horizon, 0.85);
 }
 
 function updateSceneBackground(
@@ -157,13 +157,13 @@ function syncFittedShadowBox(
     .addScaledVector(scratchSunDir, w);
   target.updateMatrixWorld();
 
-  const lightDist = Math.max(36, halfExtent * 1.6);
+  const lightDist = Math.max(60, halfExtent * 2.0);
   light.position.copy(target.position).addScaledVector(scratchSunDir, lightDist);
   light.updateMatrixWorld();
 
   const shadowCam = light.shadow.camera;
   const near = 2;
-  const far = Math.max(72, halfExtent * 3.2);
+  const far = Math.max(120, halfExtent * 4.0);
   if (
     Math.abs(shadowCam.right - halfExtent) > 1e-4 ||
     Math.abs(shadowCam.left + halfExtent) > 1e-4 ||
@@ -287,7 +287,7 @@ export function SceneLighting({ ctx }: SceneLayerProps) {
       lighting.sunDir[1],
       lighting.sunDir[2],
     ).normalize();
-    const dist = Math.max(36, initialExtent * 1.6);
+    const dist = Math.max(60, initialExtent * 2.0);
     return [cx + dir.x * dist, dir.y * dist, cz + dir.z * dist];
   }, [cx, cz, initialExtent, lighting.sunDir]);
   const rimPos: [number, number, number] = [
@@ -327,7 +327,7 @@ export function SceneLighting({ ctx }: SceneLayerProps) {
         shadow-camera-top={initialExtent}
         shadow-camera-bottom={-initialExtent}
         shadow-camera-near={2}
-        shadow-camera-far={Math.max(72, initialExtent * 3.2)}
+        shadow-camera-far={Math.max(120, initialExtent * 4.0)}
       />
       <directionalLight
         position={rimPos}

@@ -1,5 +1,12 @@
 import * as THREE from 'three';
-import { MeshBasicNodeMaterial, type Node, type PassNode, type RenderPipeline } from 'three/webgpu';
+import {
+  MeshBasicNodeMaterial,
+  WebGPURenderer,
+  WGSLNodeBuilder,
+  type Node,
+  type PassNode,
+  type RenderPipeline,
+} from 'three/webgpu';
 import { output, vec4 } from 'three/tsl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SPECTATE_PITCH_DEG } from '../client/camera-math';
@@ -190,6 +197,49 @@ describe('TSL fog & cover uniform foundations', () => {
     applyFtdFog(mat, fog);
     expect(mat.outputNode).not.toBe(firstOutput);
     mat.dispose();
+  });
+
+  it('applyFtdFog computes distance in fragment without vFtdFogDist varying and writes expMask alpha on opaque materials only', () => {
+    const compileFogShader = (transparent: boolean) => {
+      const fog = createFogUniforms();
+      const mat = new MeshBasicNodeMaterial({ transparent, opacity: 0.5 });
+      applyFtdFog(mat, fog, vec4(0.4, 0.5, 0.6, 0.42));
+
+      const renderer = new WebGPURenderer({
+        canvas: { width: 1, height: 1, style: {} } as unknown as HTMLCanvasElement,
+      });
+      Reflect.set(renderer, '_bindings', { getSharedBindGroup: (g: unknown) => g });
+      Reflect.set(renderer, 'hasFeature', () => false);
+
+      const geo = new THREE.PlaneGeometry(2, 2);
+      const mesh = new THREE.Mesh(geo, mat);
+      const builder = new WGSLNodeBuilder(mesh, renderer) as unknown as {
+        camera: THREE.Camera;
+        scene: THREE.Scene;
+        build(): void;
+        readonly vertexShader: string;
+        readonly fragmentShader: string;
+      };
+      builder.camera = new THREE.PerspectiveCamera();
+      builder.scene = new THREE.Scene();
+      builder.build();
+      const result = { vertex: builder.vertexShader, fragment: builder.fragmentShader };
+      geo.dispose();
+      mat.dispose();
+      return result;
+    };
+
+    const opaque = compileFogShader(false);
+    const transp = compileFogShader(true);
+
+    expect(opaque.vertex).not.toContain('vFtdFogDist');
+    expect(transp.vertex).not.toContain('vFtdFogDist');
+    expect(opaque.fragment).toContain('vFtdFoggedOut');
+    // Opaque material writes fogged.w (expMask) into ScenePass alpha instead of base alpha 0.42.
+    expect(opaque.fragment).toContain('vFtdFoggedOut.w');
+    // Transparent material preserves base alpha instead of writing fogged.w.
+    expect(transp.fragment).toContain('0.42');
+    expect(transp.fragment).not.toContain('vFtdFoggedOut.w');
   });
 
   it('FtdStandardNodeMaterial stores preFogOutput and skipAutoInstanceColor cleanly', () => {

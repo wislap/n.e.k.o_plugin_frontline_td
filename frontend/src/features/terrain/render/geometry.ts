@@ -87,8 +87,14 @@ function computeWaterVertexOffsets(
   const isWater = (cx: number, cy: number): boolean => (waterMask[cy * width + cx] ?? 0) > 0.5;
   const isRamp = (cx: number, cy: number): boolean => (ramps[cy * width + cx] ?? 0) === 1;
 
+  const skipBorderBand = width > 4 && height > 4;
   for (let vy = 1; vy < height; vy++) {
     for (let vx = 1; vx < width; vx++) {
+      // On maps larger than 4x4, keep the outermost 1-cell border ring flat so
+      // perimeter water meets outskirts smoothly without a steep sky-reflecting bevel.
+      if (skipBorderBand && (vx <= 1 || vx >= width - 1 || vy <= 1 || vy >= height - 1)) {
+        continue;
+      }
       // Interior vertex shared by 4 cells: only recess when all 4 touching
       // cells are non-ramp water at the same height level so ramp geometry,
       // cliff seams, and buildable dry cells never sink.
