@@ -327,3 +327,16 @@ describe('stage global state ownership guard', () => {
     );
   });
 });
+
+describe('DynamicDrawUsage ban', () => {
+  it.each(['src/render/x.ts', 'src/features/capture/render/CaptureLayer.tsx'])(
+    'flags DynamicDrawUsage in %s',
+    async (filePath) => {
+      const ruleIds = await ruleIdsFor(
+        filePath,
+        'import * as THREE from "three";\nexport const u = (a: THREE.BufferAttribute) => a.setUsage(THREE.DynamicDrawUsage);\n',
+      );
+      expect(ruleIds).toContain('no-restricted-syntax');
+    },
+  );
+});

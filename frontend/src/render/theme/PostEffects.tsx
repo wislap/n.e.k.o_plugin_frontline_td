@@ -34,7 +34,6 @@ import {
 import { ao } from 'three/addons/tsl/display/GTAONode.js';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import { smaa } from 'three/addons/tsl/display/SMAANode.js';
-import { isCaptureMode } from '../../client/capture-mode';
 import { isBootPrewarmRenderGated, usePreloadStore } from '../../client/preload-store';
 import { useUiStore } from '../../client/ui-store';
 import { cameraTransitionState } from '../camera-transition';
@@ -51,7 +50,7 @@ import {
 } from '../composer-ref';
 import { isWebGPURenderer, type StageRenderer } from '../stage-renderer';
 import { deployPortal, type DeployPortalNode } from './deploy-portal-pass';
-import { isSoftwareRenderer } from './software-gl';
+import { getStageRenderCapabilities } from './software-gl';
 import { HUB_TONE_EXPOSURE, lockStageRendererNoToneMapping } from './stage-tone';
 import { VISUAL } from './visual';
 
@@ -347,20 +346,17 @@ export function PostEffects({
   // screenshot diffs cover every pass. Live interactive sessions skip
   // RenderPipeline + AA completely on software rasterizers to avoid
   // starving 4-vCPU CI runners.
-  const software = useMemo(
-    () => !isCaptureMode() && isSoftwareRenderer(stageRenderer),
-    [stageRenderer],
-  );
+  const caps = useMemo(() => getStageRenderCapabilities(stageRenderer), [stageRenderer]);
   const cost = useUiStore((s) => s.renderCost);
   const aaMode: StageAntialiasMode = cost.smaa ? 'smaa' : 'none';
 
   useEffect(() => {
-    if (software || !webgpu) {
+    if (!caps.postEffects || !webgpu) {
       setRenderPipeline(null, stageRenderer);
     }
-  }, [software, stageRenderer, webgpu]);
+  }, [caps.postEffects, stageRenderer, webgpu]);
 
-  if (software || !webgpu) {
+  if (!caps.postEffects || !webgpu) {
     return null;
   }
 

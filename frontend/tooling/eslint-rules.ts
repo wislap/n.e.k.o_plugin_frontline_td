@@ -102,6 +102,17 @@ const DOWNLOAD_BAN_SYNTAX = [
   },
 ];
 
+// WebGPURenderer r187 unconditionally re-uploads DynamicDrawUsage attributes
+// every frame, bypassing dirty-gates; rely on default StaticDrawUsage instead.
+const DYNAMIC_DRAW_USAGE_BAN_MESSAGE =
+  'Avoid DynamicDrawUsage in WebGPURenderer r187 (forces unconditional per-frame uploads); rely on default StaticDrawUsage and bump needsUpdate on change (ADR 0082).';
+const DYNAMIC_DRAW_USAGE_BAN_SYNTAX = [
+  {
+    selector: 'Identifier[name="DynamicDrawUsage"]',
+    message: DYNAMIC_DRAW_USAGE_BAN_MESSAGE,
+  },
+];
+
 // Mode UI is client-side: excluded from the purity zone but still under
 // the download/network bans (the bans re-include it via a negated ignore).
 const MODE_UI = 'src/modes/*/ui/**/*.{ts,tsx}';
@@ -149,7 +160,7 @@ export const downloadBanBlock: Linter.Config = {
     'no-eval': 'error',
     'no-new-func': 'error',
     'no-implied-eval': 'error',
-    'no-restricted-syntax': ['error', ...DOWNLOAD_BAN_SYNTAX],
+    'no-restricted-syntax': ['error', ...DOWNLOAD_BAN_SYNTAX, ...DYNAMIC_DRAW_USAGE_BAN_SYNTAX],
   },
 };
 
@@ -229,7 +240,12 @@ export const renderCullingBlock: Linter.Config = {
   files: ['src/**/*.tsx'],
   ignores: ['src/**/*.test.tsx', ...PURITY_ZONES, `!${MODE_UI}`],
   rules: {
-    'no-restricted-syntax': ['error', ...DOWNLOAD_BAN_SYNTAX, ...RENDER_CULLING_SYNTAX],
+    'no-restricted-syntax': [
+      'error',
+      ...DOWNLOAD_BAN_SYNTAX,
+      ...DYNAMIC_DRAW_USAGE_BAN_SYNTAX,
+      ...RENDER_CULLING_SYNTAX,
+    ],
   },
 };
 
@@ -258,7 +274,12 @@ export const renderStageOwnershipBlocks: readonly Linter.Config[] = [
     files: ['src/**/*.ts'],
     ignores: [...PURITY_ZONES, `!${MODE_UI}`, 'src/**/*.test.ts', ...STAGE_GLOBAL_WRITE_OWNERS],
     rules: {
-      'no-restricted-syntax': ['error', ...DOWNLOAD_BAN_SYNTAX, ...STAGE_GLOBAL_WRITE_SYNTAX],
+      'no-restricted-syntax': [
+        'error',
+        ...DOWNLOAD_BAN_SYNTAX,
+        ...DYNAMIC_DRAW_USAGE_BAN_SYNTAX,
+        ...STAGE_GLOBAL_WRITE_SYNTAX,
+      ],
     },
   },
   {
@@ -268,6 +289,7 @@ export const renderStageOwnershipBlocks: readonly Linter.Config[] = [
       'no-restricted-syntax': [
         'error',
         ...DOWNLOAD_BAN_SYNTAX,
+        ...DYNAMIC_DRAW_USAGE_BAN_SYNTAX,
         ...RENDER_CULLING_SYNTAX,
         ...STAGE_GLOBAL_WRITE_SYNTAX,
       ],

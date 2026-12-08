@@ -63,14 +63,10 @@ function allocateIndexedBuffer<K extends string>(
   for (const s of specs) {
     const arr = new Float32Array(vertCap * s.itemSize);
     rec[s.key] = arr;
-    const attr = new THREE.BufferAttribute(arr, s.itemSize);
-    attr.setUsage(THREE.StaticDrawUsage);
-    geo.setAttribute(s.attrName, attr);
+    geo.setAttribute(s.attrName, new THREE.BufferAttribute(arr, s.itemSize));
   }
   const idx = new Uint32Array(idxCap);
-  const idxAttr = new THREE.BufferAttribute(idx, 1);
-  idxAttr.setUsage(THREE.StaticDrawUsage);
-  geo.setIndex(idxAttr);
+  geo.setIndex(new THREE.BufferAttribute(idx, 1));
   ownedGeometries.add(geo);
   geo.setDrawRange(0, 0);
   geo.boundingSphere = new THREE.Sphere(DEFAULT_BOUNDING_CENTER.clone(), DEFAULT_BOUNDING_RADIUS);

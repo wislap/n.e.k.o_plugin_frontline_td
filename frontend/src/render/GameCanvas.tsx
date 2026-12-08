@@ -44,7 +44,7 @@ import {
 } from './stage-renderer';
 import { makeDispatch } from './input-dispatch';
 import { markStageBattleCompiled } from './stage-transition-state';
-import { isSoftwareRenderer, SceneLighting, ThemeBackground, VISUAL } from './theme/index';
+import { getStageRenderCapabilities, SceneLighting, ThemeBackground, VISUAL } from './theme/index';
 
 const MARKER_COLOR = VISUAL.markers.move;
 const lastSnapshotsByClient = new WeakMap<SimClient, SnapshotPair>();
@@ -376,7 +376,7 @@ export function BattleSceneContent({
 }: BattleSceneProps) {
   const gl = useThree((s) => s.gl);
   const mountedScene = useThree((s) => s.scene);
-  const software = useMemo(() => !isCaptureMode() && isSoftwareRenderer(gl), [gl]);
+  const caps = useMemo(() => getStageRenderCapabilities(gl), [gl]);
   const router = useIntentRouter();
   const pointerCancelRef = useRef<(() => void) | null>(null);
   const contextLostRef = useRef(contextLost);
@@ -516,7 +516,7 @@ export function BattleSceneContent({
     const abort = new AbortController();
     const raf1 = requestAnimationFrame(() => {
       if (abort.signal.aborted) return;
-      if (software) {
+      if (!caps.shaderPrewarm) {
         markStageBattleCompiled(matchKey);
         return;
       }
@@ -542,7 +542,7 @@ export function BattleSceneContent({
       prewarmCam.updateProjectionMatrix();
       prewarmCam.updateMatrixWorld();
       void prewarmBattleGroupAsync(gl, mountedScene, prewarmCam, {
-        software,
+        software: !caps.shaderPrewarm,
         signal: abort.signal,
       })
         .catch(() => {
@@ -568,7 +568,7 @@ export function BattleSceneContent({
     grid.width,
     grid.height,
     mountedScene,
-    software,
+    caps.shaderPrewarm,
     matchKey,
   ]);
 

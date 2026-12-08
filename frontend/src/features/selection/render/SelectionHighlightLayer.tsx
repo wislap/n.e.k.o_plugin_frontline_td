@@ -305,7 +305,6 @@ export function SelectionHighlightLayer({ ctx }: SceneLayerProps) {
   const ringGeo = useMemo(() => {
     const geo = new THREE.RingGeometry(0.8, 1, RING_SEGMENTS);
     const attr = new THREE.InstancedBufferAttribute(new Float32Array(circleCap), 1);
-    attr.setUsage(THREE.StaticDrawUsage);
     geo.setAttribute('aDash', attr);
     return geo;
   }, [circleCap]);

@@ -55,10 +55,36 @@ interface RendererErrorHub {
 }
 
 const compileQueueByRenderer = new WeakMap<WebGPURenderer, Promise<void>>();
+const precompilingCountByRenderer = new WeakMap<object, number>();
 const mergedContextCache = new WeakMap<object, WeakMap<object, WebGPURenderer['contextNode']>>();
 const lossHubByRenderer = new WeakMap<WebGPURenderer, RendererLossHub>();
 const errorHubByRenderer = new WeakMap<WebGPURenderer, RendererErrorHub>();
 const scratchSize = new THREE.Vector2();
+
+export function isRendererPrecompiling(renderer: unknown): boolean {
+  if (typeof renderer !== 'object' || renderer === null) {
+    return false;
+  }
+  return (precompilingCountByRenderer.get(renderer) ?? 0) > 0;
+}
+
+async function withPrecompileTracking(
+  renderer: WebGPURenderer,
+  fn: () => Promise<unknown>,
+): Promise<void> {
+  const prev = precompilingCountByRenderer.get(renderer) ?? 0;
+  precompilingCountByRenderer.set(renderer, prev + 1);
+  try {
+    await fn();
+  } finally {
+    const next = (precompilingCountByRenderer.get(renderer) ?? 1) - 1;
+    if (next <= 0) {
+      precompilingCountByRenderer.delete(renderer);
+    } else {
+      precompilingCountByRenderer.set(renderer, next);
+    }
+  }
+}
 
 function isObjectRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
@@ -200,7 +226,7 @@ async function runCompileWithPassNodeOnce(
   };
 
   if (passNode === null) {
-    await startCompile();
+    await withPrecompileTracking(renderer, startCompile);
     return;
   }
 
@@ -230,34 +256,36 @@ async function runCompileWithPassNodeOnce(
     }
   };
 
-  let compilePromise: Promise<unknown>;
-  try {
-    renderer.setRenderTarget(passNode.renderTarget);
-    if (typeof renderer.setMRT === 'function') {
-      const passMrt = typeof passNode.getMRT === 'function' ? passNode.getMRT() : null;
-      renderer.setMRT(passMrt);
+  await withPrecompileTracking(renderer, async () => {
+    let compilePromise: Promise<unknown>;
+    try {
+      renderer.setRenderTarget(passNode.renderTarget);
+      if (typeof renderer.setMRT === 'function') {
+        const passMrt = typeof passNode.getMRT === 'function' ? passNode.getMRT() : null;
+        renderer.setMRT(passMrt);
+      }
+      renderer.contextNode = resolvePassContextNode(renderer, passNode, prevContextNode);
+      compilePromise = startCompile();
+    } catch (err) {
+      restoreRtAndMrt();
+      renderer.contextNode = prevContextNode;
+      throw err;
     }
-    renderer.contextNode = resolvePassContextNode(renderer, passNode, prevContextNode);
-    compilePromise = startCompile();
-  } catch (err) {
-    restoreRtAndMrt();
-    renderer.contextNode = prevContextNode;
-    throw err;
-  }
 
-  // Three.js Renderer.compileAsync snapshots `_renderTarget` and `_mrt`
-  // synchronously before yielding; restore RT/MRT before awaiting so live frames
-  // running between yields never draw into passNode.renderTarget. Keep
-  // `contextNode` active until `compilePromise` settles (read during async
-  // RenderObject cache-key/NodeBuilder evaluation) and always restore in finally.
-  restoreRtAndMrt();
-
-  try {
-    await compilePromise;
-  } finally {
+    // Three.js Renderer.compileAsync snapshots `_renderTarget` and `_mrt`
+    // synchronously before yielding; restore RT/MRT before awaiting so live frames
+    // running between yields never draw into passNode.renderTarget. Keep
+    // `contextNode` active until `compilePromise` settles (read during async
+    // RenderObject cache-key/NodeBuilder evaluation) and always restore in finally.
     restoreRtAndMrt();
-    renderer.contextNode = prevContextNode;
-  }
+
+    try {
+      await compilePromise;
+    } finally {
+      restoreRtAndMrt();
+      renderer.contextNode = prevContextNode;
+    }
+  });
 }
 
 export function compileWithPassNodeAsync(
@@ -272,7 +300,7 @@ export function compileWithPassNodeAsync(
     return Promise.resolve();
   }
   // Serialize compileAsync per renderer so overlapping prewarms never clobber
-  // shared RT/MRT/contextNode state or Three.js's non-reentrant _precompilationState.
+  // shared RT/MRT/contextNode state or Three.js's non-reentrant precompile state.
   const prev = compileQueueByRenderer.get(renderer) ?? Promise.resolve();
   const next = prev
     .catch(() => {})
@@ -284,13 +312,8 @@ export function compileWithPassNodeAsync(
 }
 
 export function isRendererContextLost(renderer: StageRenderer): boolean {
-  if (isWebGPURenderer(renderer)) {
-    if ((renderer as unknown as { readonly _isDeviceLost?: unknown })._isDeviceLost === true) {
-      return true;
-    }
-    if (lossHubByRenderer.get(renderer)?.lost === true) {
-      return true;
-    }
+  if (isWebGPURenderer(renderer) && lossHubByRenderer.get(renderer)?.lost === true) {
+    return true;
   }
   const ctx = safeGetContext(renderer);
   if (isWebGLContextLike(ctx) && typeof ctx.isContextLost === 'function') {
@@ -365,7 +388,7 @@ export function subscribeRendererLoss(
           try {
             prevOnDeviceLost.call(renderer, info);
           } catch {
-            // Ensure renderer._isDeviceLost runs first without blocking stage listeners.
+            // Ensure previous onDeviceLost handler runs first without blocking stage listeners.
           }
         }
         const event: RendererDeviceLostEvent = {

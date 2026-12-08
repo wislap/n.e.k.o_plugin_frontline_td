@@ -7,11 +7,11 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
-import { isCaptureMode, renderNowMs } from '../../client/capture-mode';
+import { renderNowMs } from '../../client/capture-mode';
 import { useHubStageStore } from '../../client/hub-stage-store';
 import { useOverlayStore } from '../../client/overlay-store';
 import { usePreloadStore } from '../../client/preload-store';
-import { isSoftwareRenderer } from '../theme/software-gl';
+import { getStageRenderCapabilities } from '../theme/software-gl';
 import {
   freezeLightsShadowAutoUpdate,
   requestShadowRefresh,
@@ -117,7 +117,8 @@ export function HubCommandRoom({
   const cameraRef = useRef<THREE.Camera | null>(null);
   const dirLightRef = useRef<THREE.DirectionalLight | null>(null);
   const lastFrameSecRef = useRef<number | null>(null);
-  const software = useMemo(() => !isCaptureMode() && isSoftwareRenderer(gl), [gl]);
+  const caps = useMemo(() => getStageRenderCapabilities(gl), [gl]);
+  const software = caps.softwareFallback;
   const transitionKind = useHubStageStore((s) => s.transition.kind);
 
   const vista = useMemo(() => createOrbitalSpaceVista(software), [software]);
@@ -135,10 +136,10 @@ export function HubCommandRoom({
     () =>
       createProceduralBridgeShell(
         { hullHex: C.hull, accentHex: C.accent, hazardHex: C.hazard },
-        software,
+        !caps.bridgeReflections,
         furnitureMats,
       ),
-    [furnitureMats, software],
+    [caps.bridgeReflections, furnitureMats],
   );
   const warTableFallback = useMemo(
     () => buildWarTableFallbackChassis(furnitureMats.darkMetalMat, furnitureMats.hullMat, software),

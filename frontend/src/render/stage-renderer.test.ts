@@ -8,6 +8,7 @@ import {
   formatRendererError,
   hasTimestampQuerySupport,
   isRendererContextLost,
+  isRendererPrecompiling,
   isSoftwareRendererBackend,
   registerWebGPUAdapterInfo,
   setRendererTimestampTracking,
@@ -223,11 +224,13 @@ describe('compileWithPassNodeAsync serialization & visibility', () => {
     hiddenGroup.visible = false;
     const cam = new THREE.PerspectiveCamera();
 
+    expect(isRendererPrecompiling(renderer)).toBe(false);
     const p1 = compileWithPassNodeAsync(renderer, hiddenGroup, cam, null, passNode);
     const p2 = compileWithPassNodeAsync(renderer, hiddenGroup, cam, null, passNode);
 
     await Promise.resolve();
     await Promise.resolve();
+    expect(isRendererPrecompiling(renderer)).toBe(true);
     expect(order).toEqual(['start:1:vis=true']);
     // Hidden group was restored synchronously before await so it is never presented.
     expect(hiddenGroup.visible).toBe(false);
@@ -235,6 +238,7 @@ describe('compileWithPassNodeAsync serialization & visibility', () => {
     releaseFirst();
     await Promise.all([p1, p2]);
 
+    expect(isRendererPrecompiling(renderer)).toBe(false);
     expect(order).toEqual(['start:1:vis=true', 'end:1', 'start:2:vis=true', 'end:2']);
     expect(seenContexts[0]).toBe(seenContexts[1]);
     expect(renderer.contextNode).toBe(baseCtx);

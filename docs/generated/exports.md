@@ -954,8 +954,8 @@
 | 名称 | 种类 | 说明 |
 |---|---|---|
 | `applyStageToneMapping` | function |  |
+| `getStageRenderCapabilities` | function | Resolves consolidated per-stage capabilities for WebGPURenderer, WebGL contexts, or WebGPU adapter summaries. |
 | `HUB_SPACE_BG_HEX` | const |  |
-| `isSoftwareRenderer` | function | Accepts StageRenderer, WebGLRenderingContext, WebGL2RenderingContext, or WebGPUAdapterSummary. |
 | `PostEffects` | function |  |
 | `RenderVisual` | interface |  |
 | `SceneLighting` | function |  |
