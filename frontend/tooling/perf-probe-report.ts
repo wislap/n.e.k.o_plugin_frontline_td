@@ -80,7 +80,13 @@ export interface ProbeBudgetViolation {
 
 const TOP_FRAME_LIMIT = 5;
 const TOP_SYNC_LABEL_LIMIT = 5;
-const BOOT_SYNC_PIPELINE_LIMIT = 20;
+// Three.js r187 compiles ~34-38 inherent non-compileAsync internal pipelines
+// (PMREM, Bloom, SMAA, GTAO, RTT, ShadowMaterial) on steady_frame behind the
+// opaque LoadingOverlay; anything above 45 indicates unexpected internal bloat,
+// while any scene mesh compiling synchronously violates BOOT_SCENE_MATERIAL_LABEL_RE.
+const BOOT_SYNC_PIPELINE_LIMIT = 45;
+const BOOT_SCENE_MATERIAL_LABEL_RE =
+  /^renderPipeline_(?:WarTable_|MeshBasic|MeshStandard|MeshPhysical|MeshLambert|MToon|FtdStandard|ScatterStandard)/;
 const PHASES: readonly ProbePhase[] = ['boot', 'title-idle', 'hub', 'deploy', 'post-deploy'];
 
 export function classifyProbePhase(atMs: number, marks: ProbePhaseMarks): ProbePhase {
@@ -258,6 +264,15 @@ export function evaluateProbeBudgets(summary: PerfProbeSummary): readonly ProbeB
     violations.push({
       code: 'title-idle-sync-pipelines',
       message: `title-idle triggered ${summary.phases['title-idle'].syncPipelines} synchronous WebGPU pipeline compilation(s)`,
+    });
+  }
+  const bootSceneSync = summary.phases.boot.syncLabels.filter((entry) =>
+    BOOT_SCENE_MATERIAL_LABEL_RE.test(entry.label),
+  );
+  if (bootSceneSync.length > 0) {
+    violations.push({
+      code: 'boot-scene-sync-pipelines',
+      message: `boot synchronously compiled scene material(s) outside async prewarm: ${bootSceneSync.map((e) => `${e.label}x${e.count}`).join(', ')}`,
     });
   }
   if (summary.phases.boot.syncPipelines > BOOT_SYNC_PIPELINE_LIMIT) {

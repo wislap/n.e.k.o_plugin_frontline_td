@@ -155,14 +155,18 @@ describe('perf-probe CLI and aggregation helpers', () => {
       frames: [],
       shaderModules: [{ atMs: 900 }, { atMs: 1100 }, { atMs: 4200 }],
       pipelines: [
-        { atMs: 900, kind: 'sync', label: 'renderPipeline_PMREM_ggx' },
+        ...Array.from({ length: 37 }, (_, i) => ({
+          atMs: 900 + i,
+          kind: 'sync' as const,
+          label: i < 16 ? 'renderPipeline_Bloom_separable' : 'renderPipeline_PMREM_ggx',
+        })),
         { atMs: 1200, kind: 'async', label: 'renderPipeline_WarTable_HeroPBR' },
         { atMs: 2100, kind: 'async', label: 'renderPipeline_MToon' },
         { atMs: 4300, kind: 'async', label: 'renderPipeline_FtdStandardNodeMaterial' },
       ],
       warnings: [],
     });
-    expect(cleanWebGpu.phases.boot.syncPipelines).toBe(1);
+    expect(cleanWebGpu.phases.boot.syncPipelines).toBe(37);
     expect(cleanWebGpu.phases.boot.asyncPipelines).toBe(1);
     expect(cleanWebGpu.phases.boot.shaderModules).toBe(2);
     expect(cleanWebGpu.phases['title-idle'].syncPipelines).toBe(0);
@@ -180,7 +184,7 @@ describe('perf-probe CLI and aggregation helpers', () => {
       marks: { bootDoneMs: 5700, titleIdleDoneMs: 6900, deployClickMs: 8000, simAttachedMs: 10700 },
       frames: [],
       pipelines: [
-        ...Array.from({ length: 22 }, (_, i) => ({
+        ...Array.from({ length: 46 }, (_, i) => ({
           atMs: 1200 + i,
           kind: 'sync' as const,
           label: 'renderPipeline_MeshBasicNodeMaterial',
@@ -192,11 +196,12 @@ describe('perf-probe CLI and aggregation helpers', () => {
       warnings: [],
     });
     expect(regressed.phases.boot.topSyncLabels).toEqual([
-      { label: 'renderPipeline_MeshBasicNodeMaterial', count: 22 },
+      { label: 'renderPipeline_MeshBasicNodeMaterial', count: 46 },
     ]);
     const codes = evaluateProbeBudgets(regressed).map((v) => v.code);
     expect(codes).toEqual([
       'title-idle-sync-pipelines',
+      'boot-scene-sync-pipelines',
       'boot-sync-pipeline-storm',
       'deploy-wartable-recompile',
       'deploy-postprocess-recompile',
@@ -204,7 +209,7 @@ describe('perf-probe CLI and aggregation helpers', () => {
 
     const report = formatProbeReport([regressed]);
     expect(report).toContain('WebGPU(B/T/D)');
-    expect(report).toContain('22+0/1+0/2+0');
+    expect(report).toContain('46+0/1+0/2+0');
     expect(report).toContain('Top sync WebGPU pipelines by phase:');
     expect(report).toContain('Structural pipeline diagnostics:');
     expect(report).toContain('deploy-wartable-recompile');

@@ -56,6 +56,7 @@ function buildBattleSkyEnvScene(theme: RenderVisual): {
   );
 
   const mat = new MeshBasicNodeMaterial({
+    name: 'PMREM_BattleSkyEnv',
     side: THREE.BackSide,
     fog: false,
     colorNode: col,

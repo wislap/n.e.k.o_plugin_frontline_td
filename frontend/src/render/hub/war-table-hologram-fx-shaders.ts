@@ -32,12 +32,15 @@ import {
   vec3,
   vec4,
 } from 'three/tsl';
-import { MeshBasicNodeMaterial } from 'three/webgpu';
+import { MeshBasicNodeMaterial, NodeMaterialInstance, type Node } from 'three/webgpu';
 import {
   DIORAMA_BASE_Y,
   HOLO_CYAN,
   registerFloatUniforms,
   registerTextureUniforms,
+  registerUserDataFloats,
+  userDataColorRef,
+  userDataFloatRef,
 } from './war-table-hologram-shaders';
 
 export function createHoloWaterShaderMaterial(): MeshBasicNodeMaterial {
@@ -124,29 +127,21 @@ export function createHoloWaterShaderMaterial(): MeshBasicNodeMaterial {
   return mat;
 }
 
-export function createHoloPropShaderMaterial(
-  colorHex: string,
-  accentHex: string,
-  opacity = 0.92,
-  additive = false,
-): MeshBasicNodeMaterial {
+let holoPropColorNode: Node<'vec4'> | null = null;
+const holoPropPrototypes = new Map<string, MeshBasicNodeMaterial>();
+
+function getHoloPropColorNode(): Node<'vec4'> {
+  if (holoPropColorNode !== null) return holoPropColorNode;
   // positionWorld, normalView, and positionViewDirection automatically handle InstancedMesh.
-  const uTime = uniform(0);
-  const uReveal = uniform(1);
-  const uBaseColor = uniform(new THREE.Color(colorHex));
-  const uAccentColor = uniform(new THREE.Color(accentHex));
-  const uOpacity = uniform(opacity);
-  const uBaseWorldY = uniform(DIORAMA_BASE_Y);
+  const uTime = userDataFloatRef('uTime');
+  const uReveal = userDataFloatRef('uReveal');
+  const uBaseColor = userDataColorRef('uBaseColor');
+  const uAccentColor = userDataColorRef('uAccentColor');
+  const uOpacity = userDataFloatRef('uOpacity');
+  const baseWorldY = float(DIORAMA_BASE_Y);
 
-  const mat = new MeshBasicNodeMaterial({
-    transparent: true,
-    depthWrite: !additive,
-    blending: additive ? THREE.AdditiveBlending : THREE.NormalBlending,
-    fog: false,
-  });
-
-  mat.colorNode = Fn(() => {
-    const vRelY = positionWorld.y.sub(uBaseWorldY);
+  holoPropColorNode = Fn(() => {
+    const vRelY = positionWorld.y.sub(baseWorldY);
     const n = normalize(normalView);
     const v = normalize(positionViewDirection);
     const ndotv = clamp(abs(dot(n, v)), 0.0, 1.0);
@@ -174,13 +169,51 @@ export function createHoloPropShaderMaterial(
     Discard(uReveal.lessThan(0.999).and(vRelY.greaterThan(revealCut)));
     return vec4(col, alpha);
   })();
+  return holoPropColorNode;
+}
 
-  registerFloatUniforms(mat, { uTime, uReveal });
+function getHoloPropPrototype(additive: boolean, wireframe: boolean): MeshBasicNodeMaterial {
+  const key = `${additive ? 'add' : 'norm'}:${wireframe ? 'wire' : 'solid'}`;
+  const cached = holoPropPrototypes.get(key);
+  if (cached !== undefined) return cached;
+  const proto = new MeshBasicNodeMaterial({
+    transparent: true,
+    depthWrite: !additive,
+    blending: additive ? THREE.AdditiveBlending : THREE.NormalBlending,
+    wireframe,
+    fog: false,
+  });
+  proto.userData = {
+    uTime: 0,
+    uReveal: 1,
+    uBaseColor: new THREE.Color('#ffffff'),
+    uAccentColor: new THREE.Color('#ffffff'),
+    uOpacity: 0.92,
+  };
+  proto.colorNode = getHoloPropColorNode();
+  holoPropPrototypes.set(key, proto);
+  return proto;
+}
+
+export function createHoloPropShaderMaterial(
+  colorHex: string,
+  accentHex: string,
+  opacity = 0.92,
+  additive = false,
+  wireframe = false,
+): NodeMaterialInstance {
+  const mat = new NodeMaterialInstance(getHoloPropPrototype(additive, wireframe));
+  mat.userData['uTime'] = 0;
+  mat.userData['uReveal'] = 1;
+  mat.userData['uBaseColor'] = new THREE.Color(colorHex);
+  mat.userData['uAccentColor'] = new THREE.Color(accentHex);
+  mat.userData['uOpacity'] = opacity;
+  registerUserDataFloats(mat, ['uTime', 'uReveal']);
   return mat;
 }
 
-export function createHoloCrystalMaterial(colorHex: string, opacity = 0.9): MeshBasicNodeMaterial {
-  return createHoloPropShaderMaterial(colorHex, HOLO_CYAN, opacity, false);
+export function createHoloCrystalMaterial(colorHex: string, opacity = 0.9): NodeMaterialInstance {
+  return createHoloPropShaderMaterial(colorHex, HOLO_CYAN, opacity, false, false);
 }
 
 export function createScannerSheetMaterial(): MeshBasicNodeMaterial {
@@ -240,24 +273,28 @@ export function createShockwaveRingMaterial(colorHex: string): MeshBasicNodeMate
   return mat;
 }
 
-export function createFlowingArcMaterial(
-  colorHex: string,
-  speed: number,
-  dashDensity: number,
-): MeshBasicNodeMaterial {
-  const uTime = uniform(0);
-  const uColor = uniform(new THREE.Color(colorHex));
-  const uSpeed = uniform(speed);
-  const uDensity = uniform(dashDensity);
+let flowingArcPrototype: MeshBasicNodeMaterial | null = null;
 
-  const mat = new MeshBasicNodeMaterial({
+function getFlowingArcPrototype(): MeshBasicNodeMaterial {
+  if (flowingArcPrototype !== null) return flowingArcPrototype;
+  const uTime = userDataFloatRef('uTime');
+  const uColor = userDataColorRef('uColor');
+  const uSpeed = userDataFloatRef('uSpeed');
+  const uDensity = userDataFloatRef('uDensity');
+
+  const proto = new MeshBasicNodeMaterial({
     transparent: true,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
     fog: false,
   });
-
-  mat.colorNode = Fn(() => {
+  proto.userData = {
+    uTime: 0,
+    uColor: new THREE.Color('#ffffff'),
+    uSpeed: 1,
+    uDensity: 1,
+  };
+  proto.colorNode = Fn(() => {
     const vUv = uv();
     const phase = fract(vUv.x.mul(uDensity).sub(uTime.mul(uSpeed)));
     const dash = smoothstep(0.1, 0.24, phase).mul(float(1.0).sub(smoothstep(0.62, 0.78, phase)));
@@ -267,8 +304,21 @@ export function createFlowingArcMaterial(
     const lum = float(0.3).add(dash.mul(0.72)).add(headPulse.mul(0.95)).mul(endFade);
     return vec4(uColor.mul(lum), clamp(lum, 0.0, 0.96));
   })();
+  flowingArcPrototype = proto;
+  return proto;
+}
 
-  registerFloatUniforms(mat, { uTime, uSpeed, uDensity });
+export function createFlowingArcMaterial(
+  colorHex: string,
+  speed: number,
+  dashDensity: number,
+): NodeMaterialInstance {
+  const mat = new NodeMaterialInstance(getFlowingArcPrototype());
+  mat.userData['uTime'] = 0;
+  mat.userData['uColor'] = new THREE.Color(colorHex);
+  mat.userData['uSpeed'] = speed;
+  mat.userData['uDensity'] = dashDensity;
+  registerUserDataFloats(mat, ['uTime', 'uSpeed', 'uDensity']);
   return mat;
 }
 

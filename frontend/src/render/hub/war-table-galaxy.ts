@@ -4,6 +4,7 @@
 // raycastable vertical laser callout anchors.
 import * as THREE from 'three';
 import {
+  If,
   abs,
   atan,
   clamp,
@@ -27,7 +28,7 @@ import {
   varying,
   vec3,
 } from 'three/tsl';
-import { MeshBasicNodeMaterial, type Node } from 'three/webgpu';
+import { MeshBasicNodeMaterial, NodeMaterialInstance, type Node } from 'three/webgpu';
 import type { WarTableIntel, WarTablePlanetIntel } from '../../client/war-table-store';
 import type { ContentId } from '../../core/index';
 import { createFlowingArcMaterial } from './war-table-hologram-fx-shaders';
@@ -37,6 +38,7 @@ import {
   HOLO_MINT,
   HOLO_RENDER_ORDER,
   setUniformFloat,
+  userDataFloatRef,
 } from './war-table-hologram-shaders';
 import { WAR_TABLE_CENTER } from './room-layout';
 
@@ -55,7 +57,7 @@ interface StarCoreMaterialHandle {
 }
 
 interface PlanetHoloMaterialHandle {
-  readonly material: MeshBasicNodeMaterial;
+  readonly material: NodeMaterialInstance;
   setTime(timeSec: number): void;
   setActive(active: number): void;
   setStatus(status: number): void;
@@ -120,26 +122,41 @@ function createStarCoreMaterial(): StarCoreMaterialHandle {
   };
 }
 
-function createPlanetHoloMaterial(biome: WarTablePlanetIntel['biome']): PlanetHoloMaterialHandle {
-  const uTime = uniform(0);
-  const uActive = uniform(0);
-  const uStatus = uniform(0);
+let planetHoloPrototype: MeshBasicNodeMaterial | null = null;
+
+function getPlanetHoloPrototype(): MeshBasicNodeMaterial {
+  if (planetHoloPrototype !== null) return planetHoloPrototype;
+  const uTime = userDataFloatRef('uTime');
+  const uActive = userDataFloatRef('uActive');
+  const uStatus = userDataFloatRef('uStatus');
+  const uBiome = userDataFloatRef('uBiome');
   const uCyan = uniform(new THREE.Color(HOLO_CYAN));
   const uMint = uniform(new THREE.Color(HOLO_MINT));
   const uAmber = uniform(new THREE.Color(HOLO_AMBER));
 
-  const vLocal = varying(normalize(positionLocal), 'vGalaxyPlanetLocal');
-  const n = normalize(normalViewGeometry);
-  const v = normalize(positionViewDirection);
-  const ndotv = clamp(abs(dot(n, v)), 0.0, 1.0);
-  const fres = pow(float(1.0).sub(ndotv), 2.2);
-  const latBand = float(1.0).sub(smoothstep(0.0, 0.08, abs(fract(vLocal.y.mul(8.0)).sub(0.5))));
-  const scan = float(0.9).add(float(0.1).mul(sin(vLocal.y.mul(55.0).sub(uTime.mul(3.8)))));
+  const proto = new MeshBasicNodeMaterial({
+    transparent: true,
+    depthWrite: true,
+    fog: false,
+  });
+  proto.userData = {
+    uTime: 0,
+    uActive: 0,
+    uStatus: 0,
+    uBiome: 0,
+  };
+  proto.colorNode = Fn(() => {
+    const vLocal = varying(normalize(positionLocal), 'vGalaxyPlanetLocal');
+    const n = normalize(normalViewGeometry);
+    const v = normalize(positionViewDirection);
+    const ndotv = clamp(abs(dot(n, v)), 0.0, 1.0);
+    const fres = pow(float(1.0).sub(ndotv), 2.2);
+    const latBand = float(1.0).sub(smoothstep(0.0, 0.08, abs(fract(vLocal.y.mul(8.0)).sub(0.5))));
+    const scan = float(0.9).add(float(0.1).mul(sin(vLocal.y.mul(55.0).sub(uTime.mul(3.8)))));
 
-  const continents = noise3(vLocal.mul(3.8).add(vec3(BIOME_CODE[biome] * 2.7)));
-  let surf: Node<'vec3'>;
-  switch (biome) {
-    case 'outpost': {
+    const continents = noise3(vLocal.mul(3.8).add(vec3(uBiome.mul(2.7))));
+    const surf = vec3(0, 0, 0).toVar('planetSurf');
+    If(uBiome.lessThan(0.5), () => {
       const river = float(1.0).sub(
         smoothstep(0.04, 0.16, abs(vLocal.x.mul(0.7).add(vLocal.y.mul(0.65)))),
       );
@@ -148,68 +165,79 @@ function createPlanetHoloMaterial(biome: WarTablePlanetIntel['biome']): PlanetHo
         vec3(0.14, 0.58, 0.62),
         smoothstep(0.42, 0.68, continents),
       );
-      surf = mix(base, uCyan.mul(0.85), river.mul(0.75));
-      break;
-    }
-    case 'canyon': {
-      const rift = float(1.0).sub(
-        smoothstep(0.03, 0.14, abs(vLocal.y.add(sin(vLocal.x.mul(4.5)).mul(0.12)))),
-      );
-      const base = mix(
-        vec3(0.24, 0.13, 0.08),
-        vec3(0.56, 0.3, 0.14),
-        smoothstep(0.38, 0.72, continents),
-      );
-      surf = base.add(uAmber.mul(rift.mul(0.65)));
-      break;
-    }
-    case 'citadel': {
-      const grid = float(1.0).sub(
-        smoothstep(0.04, 0.12, abs(fract(atan(vLocal.z, vLocal.x).mul(3.82)).sub(0.5))),
-      );
-      const base = mix(
-        vec3(0.08, 0.19, 0.34),
-        vec3(0.18, 0.44, 0.64),
-        smoothstep(0.45, 0.68, continents),
-      );
-      surf = base.add(uCyan.mul(grid.mul(0.26)));
-      break;
-    }
-    case 'archipelago': {
-      const islands = smoothstep(0.56, 0.74, noise3(vLocal.mul(5.2).add(4.1)));
-      surf = mix(vec3(0.03, 0.13, 0.32), vec3(0.16, 0.64, 0.68), islands);
-      break;
-    }
-  }
+      surf.assign(mix(base, uCyan.mul(0.85), river.mul(0.75)));
+    })
+      .ElseIf(uBiome.lessThan(1.5), () => {
+        const rift = float(1.0).sub(
+          smoothstep(0.03, 0.14, abs(vLocal.y.add(sin(vLocal.x.mul(4.5)).mul(0.12)))),
+        );
+        const base = mix(
+          vec3(0.24, 0.13, 0.08),
+          vec3(0.56, 0.3, 0.14),
+          smoothstep(0.38, 0.72, continents),
+        );
+        surf.assign(base.add(uAmber.mul(rift.mul(0.65))));
+      })
+      .ElseIf(uBiome.lessThan(2.5), () => {
+        const grid = float(1.0).sub(
+          smoothstep(0.04, 0.12, abs(fract(atan(vLocal.z, vLocal.x).mul(3.82)).sub(0.5))),
+        );
+        const base = mix(
+          vec3(0.08, 0.19, 0.34),
+          vec3(0.18, 0.44, 0.64),
+          smoothstep(0.45, 0.68, continents),
+        );
+        surf.assign(base.add(uCyan.mul(grid.mul(0.26))));
+      })
+      .Else(() => {
+        const islands = smoothstep(0.56, 0.74, noise3(vLocal.mul(5.2).add(4.1)));
+        surf.assign(mix(vec3(0.03, 0.13, 0.32), vec3(0.16, 0.64, 0.68), islands));
+      });
 
-  const lit = float(0.52).add(float(0.48).mul(max(0.0, dot(n, normalize(vec3(0.55, 0.75, 0.4))))));
-  const rimTint = select(
-    uStatus.lessThan(0.5),
-    uMint,
-    select(uStatus.lessThan(1.5), uCyan, vec3(0.45, 0.58, 0.72)),
-  );
-  const muted = select(uStatus.greaterThan(1.5), float(0.58), float(1.0));
-  const rimTerm = rimTint.mul(fres.mul(float(0.68).add(uActive.mul(0.48))).add(latBand.mul(0.12)));
-  const alphaStatus = select(uStatus.greaterThan(2.5), float(0.72), float(0.96));
+    const lit = float(0.52).add(
+      float(0.48).mul(max(0.0, dot(n, normalize(vec3(0.55, 0.75, 0.4))))),
+    );
+    const rimTint = select(
+      uStatus.lessThan(0.5),
+      uMint,
+      select(uStatus.lessThan(1.5), uCyan, vec3(0.45, 0.58, 0.72)),
+    );
+    const muted = select(uStatus.greaterThan(1.5), float(0.58), float(1.0));
+    const rimTerm = rimTint.mul(
+      fres.mul(float(0.68).add(uActive.mul(0.48))).add(latBand.mul(0.12)),
+    );
+    return surf.mul(lit).mul(muted).add(rimTerm).mul(scan);
+  })();
+  proto.opacityNode = Fn(() => {
+    const n = normalize(normalViewGeometry);
+    const v = normalize(positionViewDirection);
+    const ndotv = clamp(abs(dot(n, v)), 0.0, 1.0);
+    const fres = pow(float(1.0).sub(ndotv), 2.2);
+    const alphaStatus = select(uStatus.greaterThan(2.5), float(0.72), float(0.96));
+    return clamp(float(0.82).add(fres.mul(0.18)).mul(alphaStatus), 0.0, 0.98);
+  })();
 
-  const material = new MeshBasicNodeMaterial({
-    transparent: true,
-    depthWrite: true,
-    fog: false,
-  });
-  material.colorNode = surf.mul(lit).mul(muted).add(rimTerm).mul(scan);
-  material.opacityNode = clamp(float(0.82).add(fres.mul(0.18)).mul(alphaStatus), 0.0, 0.98);
+  planetHoloPrototype = proto;
+  return proto;
+}
+
+function createPlanetHoloMaterial(biome: WarTablePlanetIntel['biome']): PlanetHoloMaterialHandle {
+  const material = new NodeMaterialInstance(getPlanetHoloPrototype());
+  material.userData['uTime'] = 0;
+  material.userData['uActive'] = 0;
+  material.userData['uStatus'] = 0;
+  material.userData['uBiome'] = BIOME_CODE[biome];
 
   return {
     material,
     setTime: (timeSec: number) => {
-      uTime.value = timeSec;
+      material.userData['uTime'] = timeSec;
     },
     setActive: (active: number) => {
-      uActive.value = active;
+      material.userData['uActive'] = active;
     },
     setStatus: (status: number) => {
-      uStatus.value = status;
+      material.userData['uStatus'] = status;
     },
   };
 }
