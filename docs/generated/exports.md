@@ -960,7 +960,7 @@
 | `RenderVisual` | interface |  |
 | `SceneLighting` | function |  |
 | `ThemeBackground` | function |  |
-| `VISUAL` | const | The approved field look (b8bd104) exactly: 'dim' fog film, strong distance haze, sunlit meadow, no grading. |
+| `VISUAL` | const | Calibrated for HDR AgX + environmentIntensity 0.95. |
 
 ## src/testing/index.ts
 

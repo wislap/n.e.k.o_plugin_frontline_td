@@ -38,7 +38,7 @@ describe('createScatterTransitionUniforms', () => {
   it('initializes scatter transition uniforms to visible 3D state', () => {
     const uniforms = createScatterTransitionUniforms();
     expect(uniforms.presence.value).toBe(1);
-    expect(uniforms.info2d.value).toBe(0);
+    expect('info2d' in uniforms).toBe(false);
   });
 });
 
@@ -291,6 +291,7 @@ describe('computeProps & applyScatter across surfaces', () => {
     for (let i = 0; i < normAttr.count; i++) {
       const len = Math.hypot(normAttr.getX(i), normAttr.getY(i), normAttr.getZ(i));
       expect(len).toBeCloseTo(1, 5);
+      expect(normAttr.getY(i)).toBeGreaterThanOrEqual(0.9);
       minC = Math.min(minC, colAttr.getX(i));
       maxC = Math.max(maxC, colAttr.getX(i));
     }
@@ -378,7 +379,7 @@ describe('computeProps & applyScatter across surfaces', () => {
 });
 
 describe('createGrassMaterial & TSL terrain/prop materials', () => {
-  it('binds shared uTime UniformNode and FtdStandardNodeMaterial hooks', () => {
+  it('binds shared uTime UniformNode, zero unlit emissive, and compiles instance-root wind sway WGSL', () => {
     const transition = createScatterTransitionUniforms();
     const { material: mat, uTime } = createGrassMaterial(
       '#7da85c',
@@ -387,23 +388,48 @@ describe('createGrassMaterial & TSL terrain/prop materials', () => {
     );
     expect(mat).toBeInstanceOf(FtdStandardNodeMaterial);
     expect(mat.positionNode).not.toBeNull();
-    expect(mat.emissiveNode).not.toBeNull();
-    expect(mat.preFogOutput).not.toBeNull();
+    expect(mat.emissiveIntensity).toBe(0);
+    expect(mat.emissiveNode).toBeNull();
+    expect(mat.preFogOutput).toBeNull();
     expect(mat.outputNode).not.toBeNull();
     expect(uTime.value).toBeTypeOf('number');
     expect(mat.userData['uTime']).toBeUndefined();
 
     uTime.value = 42.5;
     expect(uTime.value).toBe(42.5);
+
+    const renderer = new WebGPURenderer({
+      canvas: { width: 1, height: 1, style: {} } as unknown as HTMLCanvasElement,
+    });
+    Reflect.set(renderer, '_bindings', { getSharedBindGroup: (g: unknown) => g });
+    renderer.hasFeature = () => false;
+    const geo = createGrassGeometry();
+    const mesh = new THREE.InstancedMesh(geo, mat, 2);
+    mesh.setColorAt(0, new THREE.Color('#7da85c'));
+    const builder = new WGSLNodeBuilder(mesh, renderer) as unknown as {
+      camera: THREE.Camera;
+      scene: THREE.Scene;
+      build(): void;
+      readonly vertexShader: string;
+      readonly fragmentShader: string;
+    };
+    builder.camera = new THREE.PerspectiveCamera();
+    builder.scene = new THREE.Scene();
+    builder.build();
+    expect(builder.vertexShader).toContain('vec4<f32>( 0.0, 0.0, 0.0, 1.0 )');
+    expect(builder.vertexShader).toContain('2.31');
+    expect(builder.fragmentShader.length).toBeGreaterThan(0);
+
+    geo.dispose();
     mat.dispose();
   });
 
-  it('builds TSL prop materials with crystal roughness/metalness/emissive nodes for ore', () => {
+  it('builds TSL prop materials with PBR crystal roughness/metalness/emissive nodes for ore', () => {
     const transition = createScatterTransitionUniforms();
     const mats = createPropMaterials(propPalette(VISUAL), createFogUniforms(), transition);
     for (const key of ['stone', 'flower', 'ore', 'shrub'] as const) {
       expect(mats[key]).toBeInstanceOf(FtdStandardNodeMaterial);
-      expect(mats[key].preFogOutput).not.toBeNull();
+      expect(mats[key].preFogOutput).toBeNull();
       expect(mats[key].outputNode).not.toBeNull();
     }
     expect(mats.ore.roughnessNode).not.toBeNull();
@@ -415,7 +441,7 @@ describe('createGrassMaterial & TSL terrain/prop materials', () => {
     }
   });
 
-  it('builds themed terrain TSL material with preFogOutput and post-fog outputNode', () => {
+  it('builds themed terrain TSL material with normalNode, roughnessNode, preFogOutput, and post-fog outputNode', () => {
     const { material, uniforms } = createThemedTerrainMaterial(VISUAL, {
       heightMin: 0,
       heightMax: 3,
@@ -426,10 +452,15 @@ describe('createGrassMaterial & TSL terrain/prop materials', () => {
     });
     expect(material).toBeInstanceOf(FtdStandardNodeMaterial);
     expect(material.colorNode).not.toBeNull();
+    expect(material.normalNode).not.toBeNull();
+    expect(material.roughnessNode).not.toBeNull();
     expect(material.preFogOutput).not.toBeNull();
     expect(material.outputNode).not.toBeNull();
     expect(uniforms.materialize.value).toBe(1);
-    expect(uniforms.info2d.value).toBe(0);
+    expect(uniforms.uTime.value).toBe(0);
+    expect(uniforms.uTacticalBlend.value).toBe(0);
+    expect(uniforms.uTacticalGridOpacity.value).toBe(0);
+    expect(uniforms.uCursorGridStrength.value).toBe(0);
     material.dispose();
   });
 
@@ -448,6 +479,7 @@ describe('createGrassMaterial & TSL terrain/prop materials', () => {
       depositMap,
     });
     expect(material.roughnessNode).not.toBeNull();
+    expect(material.normalNode).not.toBeNull();
     expect(material.preFogOutput).not.toBeNull();
     expect(material.outputNode).not.toBeNull();
 
@@ -479,15 +511,17 @@ describe('createGrassMaterial & TSL terrain/prop materials', () => {
     depositMap.dispose();
   });
 
-  it('exposes distinct type/customProgramCacheKey, ore castShadowPositionNode, and pre-allocated instanceColor', () => {
+  it('exposes distinct type/customProgramCacheKey, decorative vs landmark presence, and pre-allocated instanceColor', () => {
     const transition = createScatterTransitionUniforms();
     const mats = createPropMaterials(propPalette(VISUAL), createFogUniforms(), transition);
 
     expect(FtdStandardNodeMaterial.type).toBe('FtdStandardNodeMaterial');
     expect(mats.ore.type).toBe('ScatterStandardNodeMaterial');
-    expect(mats.ore.customProgramCacheKey()).not.toBe(mats.stone.customProgramCacheKey());
-    expect(mats.ore.castShadowPositionNode).not.toBeNull();
-    expect(mats.stone.castShadowPositionNode).toBeNull();
+    expect(mats.ore.customProgramCacheKey()).not.toBe(mats.flower.customProgramCacheKey());
+    expect(mats.flower.customProgramCacheKey()).toContain('|preInst:1');
+    expect(mats.ore.customProgramCacheKey()).toContain('|preInst:0');
+    expect(mats.stone.customProgramCacheKey()).toContain('|preInst:0');
+    expect(mats.shrub.customProgramCacheKey()).toContain('|preInst:0');
 
     const group = new THREE.Group();
     const geo = new THREE.BoxGeometry(0.1, 0.1, 0.1);

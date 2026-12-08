@@ -139,8 +139,6 @@ export interface RenderVisual {
   // Horizon haze: scene-fog near/far in map-diagonal units.
   hazeNear: number;
   hazeFar: number;
-  // Tactical 2D info treatment (弱化显示); the debug toggle gates it further.
-  info2d: boolean;
   lighting: VisualLighting;
   terrain: VisualTerrain;
   post: VisualPost;
@@ -160,7 +158,6 @@ export const VISUAL: RenderVisual = {
   // the far fog merges into the horizon.
   hazeNear: 0.68,
   hazeFar: 1.75,
-  info2d: false,
   lighting: {
     // Hemisphere fill stays restrained — primary ambient + specular come from PMREM sky.
     hemiSky: '#b8d6f2',

@@ -2,7 +2,6 @@
 // scatter props, and slot-tinted instanced PBR materials.
 import * as THREE from 'three';
 import {
-  abs,
   cameraPosition,
   diffuseColor,
   dot,
@@ -10,13 +9,11 @@ import {
   float,
   floor,
   fract,
-  fwidth,
   Fn,
   length,
   materialColor,
   materialOpacity,
   max,
-  min,
   mix,
   output,
   positionWorld,
@@ -87,19 +84,6 @@ export const ftdValueNoise = Fn(([p]: [Node<'vec2'>]): Node<'float'> => {
   name: 'ftdValueNoise',
   type: 'float',
   inputs: [{ name: 'p', type: 'vec2' }],
-});
-
-/**
- * Anti-aliased cell-boundary line factor for world-space XZ coordinates:
- * ~1 on cell borders, 0 inside cells. `p` is in cells (scale before
- * calling for coarser grids).
- *
- * WGSL rule: evaluate outside any fragment-varying `If()` branches so
- * `fwidth(p)` stays in uniform control flow.
- */
-export const ftdGridLine = Fn(([p]: [Node<'vec2'>]): Node<'float'> => {
-  const c = abs(fract(p.sub(0.5)).sub(0.5)).div(max(fwidth(p), vec2(1e-4)));
-  return float(1).sub(min(min(c.x, c.y), 1));
 });
 
 // ── Fog of war & Rayleigh atmosphere ───────────────────────────────

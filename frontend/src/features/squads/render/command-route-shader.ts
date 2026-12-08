@@ -20,6 +20,7 @@ import {
   max,
   min,
   mix,
+  positionLocal,
   positionWorld,
   pow,
   select,
@@ -76,7 +77,7 @@ export function createCommandRibbonMaterial(): CommandRibbonShaderMaterial {
     const outAlpha = float(0.0).toVar();
 
     If(dashMode.greaterThan(3.5), () => {
-      // Mode 4: file lane -- thin hairline + rank dots spaced 2 s of march apart.
+      // Mode 4: file lane -- dark-cased hairline + rank dots spaced 2 s of march apart.
       // vUv.x is the shared spine arc, so dots of all files line up into ranks.
       const period = max(1.0, flowSpeed.mul(2.0));
       const ph = fract(vUv.x.sub(uMarchTime.mul(flowSpeed)).div(period));
@@ -85,15 +86,25 @@ export function createCommandRibbonMaterial(): CommandRibbonShaderMaterial {
       const dotLat = float(1.0).sub(smoothstep(0.7, 1.0, lat));
       const rankDot = dotLong.mul(dotLat);
       const hair = float(1.0).sub(smoothstep(0.18, 0.4, lat));
-      outCol.assign(mix(vColor, vec3(1.0), rankDot.mul(0.55)));
+      const coreMask = clamp(max(hair, rankDot), 0.0, 1.0);
+      const coreCol = mix(vColor, vec3(1.0), rankDot.mul(0.55));
+      const casingCol = vec3(0.02, 0.035, 0.055);
+      outCol.assign(mix(casingCol, coreCol, coreMask));
       outAlpha.assign(
-        clamp(baseAlpha.mul(outerMask).mul(hair.mul(0.42).add(rankDot.mul(0.95))), 0.0, 1.0),
+        clamp(
+          baseAlpha.mul(outerMask).mul(max(float(0.42), hair.mul(0.5).add(rankDot.mul(0.95)))),
+          0.0,
+          1.0,
+        ),
       );
     })
       .ElseIf(dashMode.greaterThan(2.5), () => {
-        // Mode 3: crisp luminous vanguard highlight stroke (minimal dark casing).
+        // Mode 3: crisp luminous vanguard highlight stroke with dark outer contrast framing.
         const spine = float(1.0).sub(smoothstep(0.0, 0.72, lat));
-        outCol.assign(mix(vColor, vec3(1.0), spine.mul(0.34)));
+        const coreMask = float(1.0).sub(smoothstep(0.56, 0.84, lat));
+        const coreCol = mix(vColor, vec3(1.0), spine.mul(0.34));
+        const casingCol = vec3(0.02, 0.035, 0.055);
+        outCol.assign(mix(casingCol, coreCol, coreMask));
         outAlpha.assign(
           clamp(baseAlpha.mul(outerMask).mul(float(0.65).add(spine.mul(0.45))), 0.0, 1.0),
         );
@@ -116,7 +127,7 @@ export function createCommandRibbonMaterial(): CommandRibbonShaderMaterial {
           vec3(1.0),
           spine.mul(0.24).add(packet.mul(0.52)).add(chev.mul(0.16)),
         );
-        const casingCol = mix(vec3(0.025, 0.04, 0.065), vColor.mul(0.22), 0.25);
+        const casingCol = mix(vec3(0.02, 0.035, 0.055), vColor.mul(0.22), 0.25);
 
         // Rewrite inverted smoothstep(0.62 + daa, 0.62 - daa, dPhase1) as 1 - smoothstep(0.62 - daa, 0.62 + daa, dPhase1)
         // for WGSL validation.
@@ -131,7 +142,11 @@ export function createCommandRibbonMaterial(): CommandRibbonShaderMaterial {
         );
         dashMask.lessThan(0.04).discard();
 
-        const casingAlpha = select(dashMode.greaterThan(1.5), float(0.0), baseAlpha.mul(0.72));
+        const casingAlpha = select(
+          dashMode.greaterThan(1.5),
+          baseAlpha.mul(0.58),
+          baseAlpha.mul(0.72),
+        );
         const coreAlpha = baseAlpha.mul(float(0.86).add(packet.mul(0.24)).add(chev.mul(0.1)));
         outCol.assign(mix(casingCol, coreCol, coreMask));
         outAlpha.assign(
@@ -148,6 +163,7 @@ export function createCommandRibbonMaterial(): CommandRibbonShaderMaterial {
     depthWrite: false,
     side: THREE.DoubleSide,
     fog: false,
+    positionNode: positionLocal.add(vec3(0, 0.025, 0)),
   });
   // Use outputNode (not fragmentNode) so DirectRenderPipeline.getOutput and
   // renderer.getMRT() stay active across WebGPU, WebGL2, and direct fallback.
@@ -175,8 +191,10 @@ export function createCommandHoloFillMaterial(): CommandTimeShaderMaterial {
         sin(positionWorld.x.add(positionWorld.z).mul(11.5).sub(uTime.mul(2.2))).mul(0.22),
       );
       const fresnel = smoothstep(0.5, 1.0, clamp(vEdge, 0.0, 1.0));
+      const outerBorder = smoothstep(0.84, 1.0, clamp(vEdge, 0.0, 1.0));
       const fwdGrad = float(0.42).add(smoothstep(-1.0, 1.0, vLocal.x).mul(0.58));
-      outCol.assign(mix(vColor, vec3(1.0), fresnel.mul(0.24)));
+      const holoCol = mix(vColor, vec3(1.0), fresnel.mul(0.24));
+      outCol.assign(mix(holoCol, vec3(0.02, 0.035, 0.055), outerBorder.mul(0.75)));
       outAlpha.assign(
         clamp(
           vOpacity
@@ -206,6 +224,7 @@ export function createCommandHoloFillMaterial(): CommandTimeShaderMaterial {
     depthWrite: false,
     side: THREE.DoubleSide,
     fog: false,
+    positionNode: positionLocal.add(vec3(0, 0.025, 0)),
   });
   mat.outputNode = outputNode;
 
@@ -246,6 +265,7 @@ export function createCommandPipMaterial(): MeshBasicNodeMaterial {
     depthWrite: false,
     side: THREE.DoubleSide,
     fog: false,
+    positionNode: positionLocal.add(vec3(0, 0.025, 0)),
   });
   mat.outputNode = outputNode;
   return mat;

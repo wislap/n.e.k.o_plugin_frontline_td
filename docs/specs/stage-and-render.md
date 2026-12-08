@@ -1,7 +1,7 @@
 # 常驻舞台、3D 轨道舰桥与 WebGPU/TSL 渲染现行规约（Living Spec）
 
 > 本文为 **现行规约（Living Spec）**：随代码与规则变化就地覆盖更新，不保留历史补丁堆叠。
-> 吸收归档 ADR：[0050](../adr/0050-tactical-sandbox-rendering-and-gpu-lifecycle.md)、[0051](../adr/0051-scene-culling-depth-precision-and-decal-stack.md)、[0079](../adr/0079-persistent-stage-deploy-portal-and-render-watchdog.md)、[0080](../adr/0080-orbital-bridge-vrm-glb-and-war-table-hologram.md)、[0082](../adr/0082-webgpu-tsl-render-pipeline-and-tooling-guardrails.md)。
+> 吸收归档 ADR：[0050](../adr/0050-tactical-sandbox-rendering-and-gpu-lifecycle.md)、[0051](../adr/0051-scene-culling-depth-precision-and-decal-stack.md)、[0079](../adr/0079-persistent-stage-deploy-portal-and-render-watchdog.md)、[0080](../adr/0080-orbital-bridge-vrm-glb-and-war-table-hologram.md)、[0082](../adr/0082-webgpu-tsl-render-pipeline-and-tooling-guardrails.md)、[0084](../adr/0084-unified-hdr-industrial-battle-rendering-and-denoised-topdown.md)。
 
 ## 1. 三层常驻单 Canvas 舞台与生命周期
 
@@ -22,15 +22,17 @@
 ## 3. WebGPU/TSL 渲染管线与双后端约定
 
 - **单一 `WebGPURenderer` 架构**：`stage-renderer*.ts`、`gpu-profiler.ts` 与 `gpu-instrument.ts` 仅面向 `WebGPURenderer`（覆盖原生 `WebGPUBackend` 与内置 `WebGLBackend` 回退，`?renderer=webgl` 可强制回退），已剪除不可达的旧独立 `THREE.WebGLRenderer` 运行时分支与零调用控制接口。后处理零第三方库，采用单目标原生 `RenderPipeline`：
-  `ScenePass → Battle-only GTAO → Bloom → 线性调色（Grade）→ pre-sRGB SMAA → DeployPortal（实例级 hasLocalSnapshot 守卫）→ outputColorTransform（共享 stage-tone.ts：Hub 用 AgX / Battle 用 Neutral + sRGB）`；软件光栅交互模式跳过整条管线。
+  `ScenePass → Battle-only 0.5× 12-sample GTAO → 9-tap 深度双边 AO 滤波 + 2nd-order Depth-Laplacian 折痕/轮廓（post-grade-and-crease.ts，循环变体名带索引后缀） → Bloom(1.15) → 统一 AgX + Oklab 感知曲线 → 后置 SMAA → 5-tap AMD CAS + IGN 抖动 → DeployPortal（实例级 hasLocalSnapshot 守卫）→ renderOutput(NoToneMapping + sRGB)`（共享 `stage-tone.ts`：Hub 与 Battle 统一 `AgXToneMapping`）；软件光栅交互模式跳过整条管线。
+- **HDR 天空 PMREM 与视锥阴影盒**：`battle-env.ts` 以无截断天顶渐变、Rayleigh 地平辉光与太阳方向 HDR 太阳圆盘 + Mie 散射瓣经 `generatePmremFromScene(..., 0.035)` 生成战场 IBL（`scene.environmentIntensity = 0.95`）；`SceneLighting` 移除 `THREE.Fog` 与旧 `info2d` 黑屏涂抹，每帧计算视锥自适应且在光空间按 `2048` 纹素步长对齐的正交阴影盒（迎风 14 格余量），随 `cameraTransitionState.blend` 平滑柔化阴影强度（`1 - blend * 0.68`）。
 - **Per-Renderer `WeakMap` 隔离与原子切换**：`composer-ref.ts`（pipeline/activeCamera）与 `camera-transition.ts` 状态按 renderer 存入 `WeakMap`，`<Canvas>` 重建自动隔离无跨实例泄漏；`HubSceneSetup`、`SceneLighting`、`PostEffects` 与 `CameraRig` 在 `useLayoutEffect` 中原子切换场景与初始相机；`StageRendererResourcesSync` 独立托管 per-renderer 激活与卸载清理（`disposeBattleSkyEnvTexture` + `disposeBattlePrewarmTargetScene`）。
-- **TSL `NodeMaterial` 契约**：
-  - `FtdStandardNodeMaterial` / `ScatterStandardNodeMaterial` 显式声明 `static get type()` 与 `customProgramCacheKey()` 防变体碰撞；含 `fwidth`/`dFdx`/`dFdy` 的节点提前 `.toVar()` 提至一致控制流，地形采样以 `.level(0)` 早退；
+- **TSL `NodeMaterial` 契约与工业 PBR 工厂**：
+  - `FtdStandardNodeMaterial` / `ScatterStandardNodeMaterial` 显式声明 `static get type()` 与 `customProgramCacheKey()` 防变体碰撞；建筑与单位统一通过 `slot-pbr-material.ts`（4 槽位 + `micro-detail-atlas.ts` 三平面微细节）共享建造，减少重复自定义材质类；含 `fwidth`/`dFdx`/`dFdy` 的节点提前 `.toVar()` 提至一致控制流，循环中 `.toConst()` 须具名去重，地形采样以 `.level(0)` 早退；
   - `compileWithPassNodeAsync` 使用 per-renderer `WeakMap` 串行队列，支持 `AbortSignal` / `beforeSyncCompile` / `afterSyncCompile`、拦截 `0×0` 尺寸并在 `await` 前同步归位 RT/MRT；`webgl-fallback` 跳过合成战场预热；
-  - 迷雾与物流覆盖层通过 `DataTexture` + uniform 折叠进地表着色器混合，卸载清零 `uFtdFogMap`；1×1 `DataTextureSlot` 占位纹理豁免逐实例释放。
+  - 战争迷雾采用 RG 双通道（`R = explored`、`G = visible`）`DataTexture` + 9-tap 圆形卷积核与 `FOG_OOB_FADE = 1.0` 外边界平滑，经 `applyFtdFog` 叠加世界高度 + 距离 Rayleigh 散射，卸载清零 `uFtdFogMap`；1×1 `DataTextureSlot` 占位纹理豁免逐实例释放。
+  - 3D 战术 FUI（`dash-ring.ts`、`LogisticsOverlay`、`command-route-shader.ts`）采用深蓝黑光学外框 + 亮芯 + 向内 `0.08` 羽化裙边确保高对比度。
 
 ## 4. GPU 生命周期、上传规范与已知特例
 
 - **缓冲区与裁剪**：脏门控缓冲在 WebGPU r187 下统一使用 `THREE.StaticDrawUsage`（禁用 `DynamicDrawUsage`），实例化图层经 `render/instanced-mesh.ts`（`commitInstancedMesh` / `ensureInstancedAttr`）按实际计数调用 `addUpdateRange` 上传；全图动态 `<instancedMesh>` / `<lineSegments>` 必须显式 `frustumCulled={false}` 并由 ESLint 守门；地表贴花集中引用 `render/overlay-elevation.ts`（`OVERLAY_Y` 间距 `>= 0.015`），斜坡实体一律传 `ramps`。
 - **统一释放与订阅**：命令式几何、材质、纹理、`LineBuffer`、`RTTNode`、PMREM 与 `ImageBitmap` 卸载/替换时必须 `.dispose()` / `.close()`；丢设备与渲染错误经 `stage-renderer-lifecycle.ts` 的 `WeakMap` 订阅中心统一托管（含 listener 异常隔离）。`GpuProfiler` 仅在调试面板打开时按需开启 `WebGPURenderer` `TimestampQuery`（`trackTimestamp`）。
-- **登记特例**：`features/construction/render/thumbnails.ts` 仅在首次进入建造模式时懒创建一次性同步离屏 `WebGLRenderer` 烘焙建筑静态图标并立即 `.dispose()` 灯光/画布 + `forceContextLoss()`（`app/` 注入以保持 `ui ↛ render`）。
+- **登记特例**：`features/construction/render/thumbnails.ts` 仅在首次进入建造模式时懒创建一次性同步离屏 `WebGLRenderer` 烘焙 4 槽位工业材质 + 底座的建筑静态图标（`AgXToneMapping`，`exposure = 1.08`）并立即 `.dispose()` 灯光/画布 + `forceContextLoss()`（`app/` 注入以保持 `ui ↛ render`）。

@@ -12,8 +12,6 @@ export interface CameraTransitionState {
   extraDist: number;
   // Current visual pitch in degrees (smoothly eased between 3D pitch and 90°).
   visualPitchDeg: number;
-  // Stage 1 transition shim for untouched Stage 2 layers (removed in Stage 3).
-  readonly info2d: number;
 }
 
 const DEFAULT_RENDERER_KEY: object = {};
@@ -25,7 +23,6 @@ function createInitialState(): CameraTransitionState {
     blend: 0,
     extraDist: 0,
     visualPitchDeg: SPECTATE_PITCH_DEG,
-    info2d: 0,
   };
 }
 
@@ -62,16 +59,12 @@ export const cameraTransitionState: CameraTransitionState = {
   set visualPitchDeg(value: number) {
     resolveTransitionState().visualPitchDeg = value;
   },
-  get info2d() {
-    return 0;
-  },
 };
 
 export function writeCameraTransitionState(
   blend: number,
   extraDist: number,
   visualPitchDeg: number,
-  _info2d?: number,
   rendererKey?: object | null,
 ): void {
   const state = resolveTransitionState(rendererKey);

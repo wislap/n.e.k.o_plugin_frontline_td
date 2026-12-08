@@ -52,12 +52,12 @@ describe('createDashRingMaterial', () => {
     expect(mat.uniforms.uDash.value).toBe(1);
     expect(mat.uniforms.uWidth.value).toBe(0.06);
     expect(mat.uniforms.uOpacity.value).toBe(0.55);
-    expect(mat.colorNode).toBe(mat.uniforms.uColor);
+    expect(mat.colorNode).not.toBeNull();
     expect(mat.opacityNode).not.toBeNull();
     mat.dispose();
   });
 
-  it('compiles distinct WGSL for instancedArc/instancedDash and hoists all derivatives before discard', () => {
+  it('compiles distinct WGSL for instancedArc/instancedDash, dark optical casing, and hoists all derivatives before discard', () => {
     const baseMat = createDashRingMaterial('#ffffff', { dash: 0 });
     const instMat = createDashRingMaterial('#ffffff', {
       dash: 0,
@@ -94,6 +94,10 @@ describe('createDashRingMaterial', () => {
       // Derivatives must not appear inside a conditional `if (` block either.
       const beforeFirstDerivEnd = body.slice(0, Math.max(...derivMatches.map((m) => m.index)));
       expect(beforeFirstDerivEnd).not.toMatch(/\bif\s*\(/);
+      // Dark optical casing color must be compiled into the fragment shader.
+      expect(body).toContain('0.02');
+      expect(body).toContain('0.035');
+      expect(body).toContain('0.055');
     }
 
     baseMat.dispose();

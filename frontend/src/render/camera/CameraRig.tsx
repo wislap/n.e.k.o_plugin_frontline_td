@@ -181,13 +181,7 @@ export function CameraRig({ ctx, panTracker }: SceneLayerProps & { panTracker: P
     activeCamera.current = initialCam;
     set({ camera: initialCam });
     syncActiveSceneCamera(initialCam, gl);
-    writeCameraTransitionState(
-      blendRef.current,
-      0,
-      initialTactical ? 90 : SPECTATE_PITCH_DEG,
-      0,
-      gl,
-    );
+    writeCameraTransitionState(blendRef.current, 0, initialTactical ? 90 : SPECTATE_PITCH_DEG, gl);
   }, [gl, set]);
 
   // Keep the perspective aspect in sync with the canvas size.
@@ -322,7 +316,7 @@ export function CameraRig({ ctx, panTracker }: SceneLayerProps & { panTracker: P
       applyOrthoPose(ortho, effOrthoH, aspect, s.x, s.y, s.centerY, effYaw);
       resetPerspFov(persp);
       syncPerspAspect(persp, aspect);
-      writeCameraTransitionState(1, 0, 90, 0, gl);
+      writeCameraTransitionState(1, 0, 90, gl);
       activate(ortho);
     } else if (blend <= 0) {
       const effDist = arrival?.active ? s.dist * arrival.distScale : s.dist;
@@ -334,7 +328,7 @@ export function CameraRig({ ctx, panTracker }: SceneLayerProps & { panTracker: P
       const clip = perspectiveClipPlanes(effDist, mapWidth, mapHeight);
       syncPerspProjection(persp, effFov, aspect, clip.near, clip.far);
       applyPerspOrbitalPose(persp, s.x, s.y, s.centerY, effDist, effYaw, effPitch);
-      writeCameraTransitionState(0, 0, effPitch, 0, gl);
+      writeCameraTransitionState(0, 0, effPitch, gl);
       activate(persp);
     } else {
       const baseDist = arrival?.active ? s.dist * arrival.distScale : s.dist;
@@ -353,7 +347,7 @@ export function CameraRig({ ctx, panTracker }: SceneLayerProps & { panTracker: P
       syncPerspProjection(persp, fov, aspect, clip.near, clip.far);
       applyPerspOrbitalPose(persp, s.x, s.y, s.centerY, dist, effYaw, pitch);
       const extraDist = Math.max(0, dist - baseDist);
-      writeCameraTransitionState(blend, extraDist, pitch, 0, gl);
+      writeCameraTransitionState(blend, extraDist, pitch, gl);
       activate(persp);
     }
   }, FRAME_PRIORITY.BATTLE_CAMERA);

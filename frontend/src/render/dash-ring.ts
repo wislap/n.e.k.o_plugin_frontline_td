@@ -1,14 +1,15 @@
 // Animated/static ground-ring TSL material (visual-slice item 6, M2B 1.2c):
-// supports plain meshes and InstancedMesh (automatic NodeMaterial instancing +
-// optional instanceColor, instancedArc via `attribute vec2 aArc`, and
-// instancedDash via `attribute float aDash`). The visible line keeps a constant
-// world-cell width (uWidth) regardless of ring radius.
+// 3-layer dark-cased tactical FUI: outer/inner dark optical casing framing a
+// crisp bright signal core plus a subtle inward 0.08 radial feather skirt so
+// rings keep 4.5:1+ contrast over both sunlit concrete and deep shadows.
+// Supports plain meshes and InstancedMesh (instanceColor, aArc, aDash).
 import * as THREE from 'three';
 import { MeshBasicNodeMaterial, type Node, type UniformNode } from 'three/webgpu';
 import {
   abs,
   atan,
   attribute,
+  clamp,
   cos,
   dFdx,
   dFdy,
@@ -28,6 +29,7 @@ import {
   sqrt,
   uniform,
   vec2,
+  vec3,
 } from 'three/tsl';
 
 export interface DashRingOptions {
@@ -51,6 +53,8 @@ export interface DashRingMaterial extends MeshBasicNodeMaterial {
 }
 
 const TAU = Math.PI * 2;
+const CASING_PAD_MIN = 0.02;
+const FEATHER_SKIRT_WIDTH = 0.08;
 
 export function createDashRingMaterial(color: string, options?: DashRingOptions): DashRingMaterial {
   const uColor = uniform(new THREE.Color(color));
@@ -67,10 +71,8 @@ export function createDashRingMaterial(color: string, options?: DashRingOptions)
   const vArc = useArc ? attribute('aArc', 'vec2').toVarying('vDashRingArc') : null;
   const vDash = useInstancedDash ? attribute('aDash', 'float').toVarying('vDashRingDash') : null;
 
-  const opacityNode = Fn(() => {
-    // Materialize every derivative (dFdx/dFdy/fwidth) via `.toVar()` in uniform
-    // control flow BEFORE any `discard()` or `select()` branch so WGSL never
-    // sinks derivatives into non-uniform blocks across 2x2 quad boundaries.
+  // Compute radial world-space distance & AA cleanly in uniform control flow.
+  const radialMetrics = () => {
     const dxW = dFdx(positionWorld).toVar();
     const dyW = dFdy(positionWorld).toVar();
     const dxP = dFdx(vPos).toVar();
@@ -81,6 +83,32 @@ export function createDashRingMaterial(color: string, options?: DashRingOptions)
 
     const edgeDist = float(1.0).sub(length(vPos)).mul(vScale).toVar();
     const aa = max(fwidth(edgeDist).mul(1.2), 0.01).toVar();
+    const outerPad = max(uWidth.mul(0.32), CASING_PAD_MIN);
+    const coreStart = outerPad;
+    const coreEnd = outerPad.add(uWidth);
+    const innerCasingEnd = coreEnd.add(outerPad);
+    const skirtEnd = coreEnd.add(FEATHER_SKIRT_WIDTH);
+    return { vScale, edgeDist, aa, coreStart, coreEnd, innerCasingEnd, skirtEnd };
+  };
+
+  const colorNode = Fn(() => {
+    const { edgeDist, aa, coreStart, coreEnd, skirtEnd } = radialMetrics();
+    const coreEnter = smoothstep(coreStart.sub(aa), coreStart.add(aa), edgeDist);
+    const coreExit = float(1.0).sub(smoothstep(coreEnd.sub(aa), coreEnd.add(aa), edgeDist));
+    const coreMask = coreEnter.mul(coreExit);
+    const skirtRamp = smoothstep(coreEnd.sub(aa), coreEnd.add(aa), edgeDist).mul(
+      float(1.0).sub(smoothstep(coreEnd, skirtEnd, edgeDist)),
+    );
+    const casingCol = vec3(0.02, 0.035, 0.055);
+    const signalMix = clamp(coreMask.add(skirtRamp.mul(0.85)), 0.0, 1.0);
+    return mix(casingCol, uColor.rgb, signalMix);
+  })();
+
+  const opacityNode = Fn(() => {
+    // Materialize every derivative (dFdx/dFdy/fwidth) via `.toVar()` in uniform
+    // control flow BEFORE any `discard()` or `select()` branch so WGSL never
+    // sinks derivatives into non-uniform blocks across 2x2 quad boundaries.
+    const { vScale, edgeDist, aa, coreStart, coreEnd, innerCasingEnd, skirtEnd } = radialMetrics();
 
     const ang = atan(vPos.y, vPos.x).div(TAU).add(0.5);
     const phase = fract(ang.mul(20.0).sub(uTime)).toVar();
@@ -111,7 +139,16 @@ export function createDashRingMaterial(color: string, options?: DashRingOptions)
       arcMaskNode = select(absSweep.lessThan(TAU - 1e-4), partialArcMask, float(1.0)).toVar();
     }
 
-    const band = float(1.0).sub(smoothstep(uWidth.mul(0.6), uWidth.add(aa), edgeDist));
+    const casingMask = float(1.0).sub(
+      smoothstep(innerCasingEnd.sub(aa), innerCasingEnd.add(aa), edgeDist),
+    );
+    const coreEnter = smoothstep(coreStart.sub(aa), coreStart.add(aa), edgeDist);
+    const coreExit = float(1.0).sub(smoothstep(coreEnd.sub(aa), coreEnd.add(aa), edgeDist));
+    const coreMask = coreEnter.mul(coreExit);
+    const skirtRamp = smoothstep(coreEnd.sub(aa), coreEnd.add(aa), edgeDist).mul(
+      float(1.0).sub(smoothstep(coreEnd, skirtEnd, edgeDist)),
+    );
+    const band = max(max(casingMask.mul(0.76), coreMask), skirtRamp.mul(0.22));
     band.lessThan(0.02).discard();
 
     if (absSweepNode !== null) {
@@ -139,7 +176,7 @@ export function createDashRingMaterial(color: string, options?: DashRingOptions)
     depthWrite: false,
     side: THREE.DoubleSide,
     fog: false,
-    colorNode: uColor,
+    colorNode,
     opacityNode,
   });
 

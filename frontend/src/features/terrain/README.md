@@ -15,8 +15,8 @@
 - `rules/index.ts`：`heightStepPassable`、`spiralOffsets`、单档 anchor 工具、共享只读
   `PassabilityGridView` 与走廊/直线/孔径/吸附纯函数原语（客户端与仿真共享）。
 - `render/index.ts`：`terrainSceneLayers`（ADR 0062 场景层注册：`TerrainMesh`
-  含 `buildOutskirtsGeometry` 界外裙边、静态地表/动态矿床 `DataTexture` 着色器合成
-  与 `ScatterLayer` 按地表视觉类型生成矿晶/岩石/灌木/草簇）、
+  含下凹水域盆地与 `buildOutskirtsGeometry` 界外裙边、岩层风化/坡道凸肋/水面毛细波纹与光标径向勘测网格，
+  `ScatterLayer` 按地表视觉类型生成矿晶/岩石/灌木/草簇并于俯视平滑淡出装饰草花）、
   `readTerrainHeights`（GameCanvas 经 `app/` 注入的高度读取）。
 - `ui/`：`terrainInspectorSubjects`（ADR 0062 检视器主题：`cell`/
   `cell_unexplored` 地形格检视）、`terrainMinimapRasters`（ADR 0062 小地图
@@ -42,4 +42,5 @@
   [ADR 0052](../../../../docs/adr/0052-terrain-clearance-tiers-and-smooth-flow-gradients.md)、
   [ADR 0062](../../../../docs/adr/0062-client-contribution-registry.md)、
   [ADR 0063](../../../../docs/adr/0063-field-visual-pipeline-hud-and-camera-evolution.md)、
-  [ADR 0075](../../../../docs/adr/0075-air-movement-layer-visuals-and-tactical-content-pack.md)。
+  [ADR 0075](../../../../docs/adr/0075-air-movement-layer-visuals-and-tactical-content-pack.md)、
+  [ADR 0084](../../../../docs/adr/0084-unified-hdr-industrial-battle-rendering-and-denoised-topdown.md)。

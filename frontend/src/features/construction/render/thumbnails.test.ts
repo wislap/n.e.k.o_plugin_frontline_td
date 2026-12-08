@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as THREE from 'three';
 import { loadContent } from '../../../content/index';
+import { VISUAL } from '../../../render/theme/index';
 import { STRUCTURE_SILHOUETTES } from '../content';
 
 const spyState = {
@@ -10,21 +12,50 @@ const spyState = {
   rendererForceContextLoss: vi.fn(),
   rendererSetSize: vi.fn(),
   rendererRender: vi.fn(),
+  lastToneMapping: null as number | null,
+  lastToneMappingExposure: null as number | null,
+  lastOutputColorSpace: null as string | null,
   materialDispose: vi.fn(),
+  boxGeoDispose: vi.fn(),
   geoDispose: vi.fn(),
   lightDispose: vi.fn(),
   sceneRemove: vi.fn(),
   meshScaleSet: vi.fn(),
+  meshPositionSet: vi.fn(),
   cameraLookAt: vi.fn(),
 };
 
 vi.mock('three', async (importOriginal) => {
   const actual = await importOriginal<typeof import('three')>();
   class MockWebGLRenderer {
+    private _toneMapping = 0;
+    private _toneMappingExposure = 1;
+    private _outputColorSpace = '';
     constructor() {
       if (spyState.throwInRenderer) {
         throw new Error('webgl context unavailable');
       }
+    }
+    get toneMapping() {
+      return this._toneMapping;
+    }
+    set toneMapping(v: number) {
+      this._toneMapping = v;
+      spyState.lastToneMapping = v;
+    }
+    get toneMappingExposure() {
+      return this._toneMappingExposure;
+    }
+    set toneMappingExposure(v: number) {
+      this._toneMappingExposure = v;
+      spyState.lastToneMappingExposure = v;
+    }
+    get outputColorSpace() {
+      return this._outputColorSpace;
+    }
+    set outputColorSpace(v: string) {
+      this._outputColorSpace = v;
+      spyState.lastOutputColorSpace = v;
     }
     domElement = { toDataURL: () => 'data:image/png;base64,mock' };
     setSize = spyState.rendererSetSize;
@@ -57,6 +88,9 @@ vi.mock('three', async (importOriginal) => {
   class MockMeshStandardMaterial {
     dispose = spyState.materialDispose;
   }
+  class MockBoxGeometry {
+    dispose = spyState.boxGeoDispose;
+  }
   class MockSphere {
     center = { x: 0, y: 0.5, z: 0 };
     radius = 1;
@@ -64,6 +98,7 @@ vi.mock('three', async (importOriginal) => {
   class MockMesh {
     geometry: unknown;
     scale = { set: spyState.meshScaleSet, setScalar: vi.fn() };
+    position = { set: spyState.meshPositionSet };
     constructor(geometry: unknown) {
       this.geometry = geometry;
     }
@@ -76,6 +111,7 @@ vi.mock('three', async (importOriginal) => {
     DirectionalLight: MockDirectionalLight,
     PerspectiveCamera: MockPerspectiveCamera,
     MeshStandardMaterial: MockMeshStandardMaterial,
+    BoxGeometry: MockBoxGeometry,
     Sphere: MockSphere,
     Mesh: MockMesh,
   };
@@ -84,15 +120,22 @@ vi.mock('three', async (importOriginal) => {
 vi.mock('./structure-geometries', async () => {
   const actual =
     await vi.importActual<typeof import('./structure-geometries')>('./structure-geometries');
-  const makeGeo = () => ({
-    computeBoundingBox: vi.fn(),
-    boundingBox: {
-      min: { x: -0.5, y: 0, z: -0.5 },
-      max: { x: 0.5, y: 1, z: 0.5 },
-      getBoundingSphere: vi.fn(),
-    },
-    dispose: spyState.geoDispose,
-  });
+  const makeGeo = () => {
+    const geo = {
+      hasAttribute: () => false,
+      getAttribute: () => ({ count: 0, getX: () => 0 }),
+      setAttribute: vi.fn(),
+      clone: () => makeGeo(),
+      computeBoundingBox: vi.fn(),
+      boundingBox: {
+        min: { x: -0.5, y: 0, z: -0.5 },
+        max: { x: 0.5, y: 1, z: 0.5 },
+        getBoundingSphere: vi.fn(),
+      },
+      dispose: spyState.geoDispose,
+    };
+    return geo;
+  };
   return {
     ...actual,
     createSilhouetteGeometries: () => {
@@ -109,7 +152,55 @@ vi.mock('./structure-geometries', async () => {
   };
 });
 
-const { renderStructureThumbnails } = await import('./thumbnails');
+const { bakeThumbnailSlotColors, renderStructureThumbnails } = await import('./thumbnails');
+
+describe('bakeThumbnailSlotColors', () => {
+  it('clones geometry and derives vertex colors for all 4 material slots', () => {
+    const src = new THREE.BufferGeometry();
+    src.setAttribute(
+      'position',
+      new THREE.BufferAttribute(new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1]), 3),
+    );
+    src.setAttribute('aSlot', new THREE.BufferAttribute(new Float32Array([0, 1, 2, 3]), 1));
+    src.setAttribute(
+      'color',
+      new THREE.BufferAttribute(
+        new Float32Array([0.8, 0.8, 0.8, 0.6, 0.6, 0.6, 1.0, 1.0, 1.0, 1.1, 1.1, 1.1]),
+        3,
+      ),
+    );
+
+    const baked = bakeThumbnailSlotColors(src);
+    expect(baked).not.toBe(src);
+    const col = baked.getAttribute('color');
+    const body = new THREE.Color(VISUAL.materials.structureBody);
+    const trim = new THREE.Color(VISUAL.materials.structureTrim);
+    const accent = new THREE.Color('#46b8ff');
+    const amber = new THREE.Color('#ffb347');
+
+    expect(col.getX(0)).toBeCloseTo(body.r * 0.8, 5);
+    expect(col.getY(0)).toBeCloseTo(body.g * 0.8, 5);
+    expect(col.getZ(0)).toBeCloseTo(body.b * 0.8, 5);
+
+    expect(col.getX(1)).toBeCloseTo(trim.r * 0.6, 5);
+    expect(col.getY(1)).toBeCloseTo(trim.g * 0.6, 5);
+    expect(col.getZ(1)).toBeCloseTo(trim.b * 0.6, 5);
+
+    expect(col.getX(2)).toBeCloseTo(accent.r, 5);
+    expect(col.getY(2)).toBeCloseTo(accent.g, 5);
+    expect(col.getZ(2)).toBeCloseTo(accent.b, 5);
+
+    expect(col.getX(3)).toBeCloseTo(amber.r, 5);
+    expect(col.getY(3)).toBeCloseTo(amber.g, 5);
+    expect(col.getZ(3)).toBeCloseTo(amber.b, 5);
+
+    // Original source color buffer stays unmodified.
+    expect(src.getAttribute('color').getX(2)).toBeCloseTo(1.0, 5);
+
+    src.dispose();
+    baked.dispose();
+  });
+});
 
 describe('renderStructureThumbnails', () => {
   const db = loadContent();
@@ -119,6 +210,9 @@ describe('renderStructureThumbnails', () => {
     spyState.throwInRenderer = false;
     spyState.throwInRender = false;
     spyState.throwInGeometries = false;
+    spyState.lastToneMapping = null;
+    spyState.lastToneMappingExposure = null;
+    spyState.lastOutputColorSpace = null;
     vi.clearAllMocks();
     vi.stubGlobal('document', {
       createElement: () => ({ width: 0, height: 0 }),
@@ -129,15 +223,21 @@ describe('renderStructureThumbnails', () => {
     vi.unstubAllGlobals();
   });
 
-  it('renders one thumbnail per buildable structure, scales lookAt by height scale, and disposes all GPU resources', () => {
+  it('renders with AgX tone mapping, plinth slab, scaled lookAt, and disposes all GPU resources', () => {
     const thumbs = renderStructureThumbnails(db);
     expect(thumbs.size).toBe(buildableCount);
     expect(spyState.rendererRender).toHaveBeenCalledTimes(buildableCount);
-    // Mesh + HemisphereLight + DirectionalLight removed and lights disposed.
-    expect(spyState.sceneRemove).toHaveBeenCalledTimes(3);
+    expect(spyState.lastToneMapping).toBe(THREE.AgXToneMapping);
+    expect(spyState.lastToneMappingExposure).toBeCloseTo(1.08, 5);
+    expect(spyState.lastOutputColorSpace).toBe(THREE.SRGBColorSpace);
+
+    // Structure mesh + plinth mesh + HemisphereLight + DirectionalLight removed.
+    expect(spyState.sceneRemove).toHaveBeenCalledTimes(4);
     expect(spyState.lightDispose).toHaveBeenCalledTimes(2);
-    expect(spyState.geoDispose).toHaveBeenCalledTimes(STRUCTURE_SILHOUETTES.length);
-    expect(spyState.materialDispose).toHaveBeenCalledTimes(1);
+    // Raw geometries + baked cloned geometries disposed.
+    expect(spyState.geoDispose).toHaveBeenCalledTimes(STRUCTURE_SILHOUETTES.length * 2);
+    expect(spyState.materialDispose).toHaveBeenCalledTimes(2);
+    expect(spyState.boxGeoDispose).toHaveBeenCalledTimes(1);
     expect(spyState.rendererDispose).toHaveBeenCalledTimes(1);
     expect(spyState.rendererForceContextLoss).toHaveBeenCalledTimes(1);
 
@@ -169,22 +269,24 @@ describe('renderStructureThumbnails', () => {
     spyState.throwInRender = true;
     const thumbs = renderStructureThumbnails(db);
     expect(thumbs.size).toBe(0);
-    expect(spyState.sceneRemove).toHaveBeenCalledTimes(3);
+    expect(spyState.sceneRemove).toHaveBeenCalledTimes(4);
     expect(spyState.lightDispose).toHaveBeenCalledTimes(2);
-    expect(spyState.geoDispose).toHaveBeenCalledTimes(STRUCTURE_SILHOUETTES.length);
-    expect(spyState.materialDispose).toHaveBeenCalledTimes(1);
+    expect(spyState.geoDispose).toHaveBeenCalledTimes(STRUCTURE_SILHOUETTES.length * 2);
+    expect(spyState.materialDispose).toHaveBeenCalledTimes(2);
+    expect(spyState.boxGeoDispose).toHaveBeenCalledTimes(1);
     expect(spyState.rendererDispose).toHaveBeenCalledTimes(1);
     expect(spyState.rendererForceContextLoss).toHaveBeenCalledTimes(1);
   });
 
-  it('returns an empty map and disposes material, lights, and renderer cleanly when geometry creation throws', () => {
+  it('returns an empty map and disposes materials, lights, and renderer cleanly when geometry creation throws', () => {
     spyState.throwInGeometries = true;
     const thumbs = renderStructureThumbnails(db);
     expect(thumbs.size).toBe(0);
     expect(spyState.sceneRemove).toHaveBeenCalledTimes(2);
     expect(spyState.lightDispose).toHaveBeenCalledTimes(2);
     expect(spyState.geoDispose).not.toHaveBeenCalled();
-    expect(spyState.materialDispose).toHaveBeenCalledTimes(1);
+    expect(spyState.materialDispose).toHaveBeenCalledTimes(2);
+    expect(spyState.boxGeoDispose).toHaveBeenCalledTimes(1);
     expect(spyState.rendererDispose).toHaveBeenCalledTimes(1);
     expect(spyState.rendererForceContextLoss).toHaveBeenCalledTimes(1);
   });

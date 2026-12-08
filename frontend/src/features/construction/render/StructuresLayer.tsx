@@ -14,6 +14,8 @@ import type { SceneLayerProps } from '../../../render/scene';
 import { VISUAL } from '../../../render/theme/index';
 import { useGpuResource } from '../../../render/use-gpu-resource';
 import { InstanceWriter } from '../../../render/instance-writer';
+import { visibleGroundHeight } from '../../../client/camera-math';
+import { useCameraStore } from '../../../client/camera-store';
 import { STRUCTURE_SILHOUETTES, type StructureSilhouette } from '../content';
 import { SalvageChannel, StructuresChannel } from '../protocol';
 import { createPadMaterial } from './pad-material';
@@ -59,14 +61,8 @@ const YAW_EPSILON = 1e-4;
 const DEMOLISH_BAR_BG_COLOR = VISUAL.materials.structureTrim;
 const DEMOLISH_BAR_FILL_COLOR = VISUAL.markers.danger;
 
-function setInfo2dUniforms(uniforms: readonly { value: number }[], value: number): void {
-  for (const u of uniforms) {
-    u.value = value;
-  }
-}
-
 export function StructuresLayer({ ctx }: SceneLayerProps) {
-  const { client, db, heights, isHostile } = ctx;
+  const { client, db, heights, isHostile, fog } = ctx;
   const { width: mapWidth, height: mapHeight, ramps } = ctx.map.grid;
   const [capacity, setCapacity] = useState(64);
   const theme = VISUAL;
@@ -91,14 +87,13 @@ export function StructuresLayer({ ctx }: SceneLayerProps) {
     {},
   );
 
-  const themed = useMemo(() => createThemedStructureMaterial(theme), [theme]);
-  useGpuResource(themed.material);
-  useGpuResource(themed.codes);
+  const themedMat = useMemo(() => createThemedStructureMaterial(theme, fog), [theme, fog]);
+  useGpuResource(themedMat);
 
-  // Foundation pads (field): graphite slab + emissive edge under each
+  // Foundation pads: machined slate-concrete plinth with steel curb under each
   // structure — what separates industry from nature.
-  const pad = useMemo(() => createPadMaterial(theme), [theme]);
-  useGpuResource(pad.material);
+  const padMat = useMemo(() => createPadMaterial(theme, fog), [theme, fog]);
+  useGpuResource(padMat);
 
   const gpuRef = useRef<StructureGpuAssets | null>(null);
   const silCountsRef = useRef<Record<StructureSilhouette, number> | null>(null);
@@ -178,20 +173,17 @@ export function StructuresLayer({ ctx }: SceneLayerProps) {
       return;
     }
 
-    const blend = cameraTransitionState.blend;
-    setInfo2dUniforms(
-      [themed.uniforms.info2d, pad.uniforms.info2d],
-      theme.info2d ? cameraTransitionState.info2d : 0,
-    );
-
     const structCache = structCacheRef.current;
     if (gpu.bevel !== structCache.bevel) {
       structCache.glyphOpacity = -1;
     }
-    const opacity = resolveGlyphOpacity(
-      blend >= 1 ? 'tactical' : 'spectate',
-      cameraTransitionState.visualPitchDeg,
+    const camState = useCameraStore.getState();
+    const visibleExtent = visibleGroundHeight(
+      camState.mode,
+      camState.zoom,
+      camState.pitchOffsetDeg,
     );
+    const opacity = resolveGlyphOpacity(cameraTransitionState.blend, visibleExtent);
     if (opacity !== structCache.glyphOpacity) {
       updateGlyphOpacity(gpu.glyphs, opacity);
       structCache.glyphOpacity = opacity;
@@ -327,8 +319,9 @@ export function StructuresLayer({ ctx }: SceneLayerProps) {
           visible={false}
           frustumCulled={false}
           castShadow
+          receiveShadow
         >
-          <primitive object={themed.material} attach={ATTACH_MATERIAL} />
+          <primitive object={themedMat} attach={ATTACH_MATERIAL} />
         </instancedMesh>
       ))}
       {ACTIVE_STRUCTURE_GLYPHS.map((g) => (
@@ -392,7 +385,7 @@ export function StructuresLayer({ ctx }: SceneLayerProps) {
         receiveShadow
       >
         <boxGeometry args={[1, 1, 1]} />
-        <primitive object={pad.material} attach={ATTACH_MATERIAL} />
+        <primitive object={padMat} attach={ATTACH_MATERIAL} />
       </instancedMesh>
       <instancedMesh
         key={`demolish-box-${capacity}`}

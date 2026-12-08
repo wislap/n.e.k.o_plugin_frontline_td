@@ -182,20 +182,20 @@ export function buildAoAndCreaseNode({
 
     // 2nd-order Depth-Laplacian on positive view distances:
     // lap < 0 => concave seam, lap > 0 => convex bevel ridge.
-    const lapDenom = max(abs(zC).mul(0.018), 0.06);
+    const lapDenom = max(abs(zC).mul(0.028), 0.14);
     const lap = zL.add(zR).add(zU).add(zD).sub(zC.mul(4.0)).div(lapDenom).toConst('postDepthLap');
     const maxBehind = max(max(zL, zR), max(zU, zD)).sub(zC).max(0.0);
     const sil = smoothstep(0.65, 1.85, maxBehind.div(max(abs(zC).mul(0.045), 0.25))).toConst(
       'postSilhouette',
     );
-    const concave = smoothstep(0.35, 1.6, lap.negate()).mul(sil.oneMinus());
-    const convex = smoothstep(0.35, 1.6, lap).mul(sil.oneMinus());
+    const concave = smoothstep(0.55, 1.9, lap.negate()).mul(sil.oneMinus());
+    const convex = smoothstep(0.55, 1.9, lap).mul(sil.oneMinus());
     const creaseStrength = distFade.mul(emissiveGuard).mul(uCreaseBlend).toConst('postCreaseStr');
 
     const seamFactor = float(1.0)
-      .sub(concave.mul(0.24).mul(creaseStrength))
+      .sub(concave.mul(0.2).mul(creaseStrength))
       .mul(float(1.0).add(convex.mul(0.11).mul(creaseStrength)))
-      .mul(float(1.0).sub(sil.mul(0.18).mul(creaseStrength)));
+      .mul(float(1.0).sub(sil.mul(0.14).mul(creaseStrength)));
 
     return vec4(litRgb.mul(seamFactor), col.a);
   })();

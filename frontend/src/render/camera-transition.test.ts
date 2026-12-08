@@ -135,13 +135,12 @@ describe('writeCameraTransitionState', () => {
 
   it('updates cameraTransitionState fields in place', () => {
     const stateRef = cameraTransitionState;
-    writeCameraTransitionState(0.65, 14.5, 76, 0.42);
+    writeCameraTransitionState(0.65, 14.5, 76);
 
     expect(cameraTransitionState).toBe(stateRef);
     expect(cameraTransitionState.blend).toBe(0.65);
     expect(cameraTransitionState.extraDist).toBe(14.5);
     expect(cameraTransitionState.visualPitchDeg).toBe(76);
-    expect(cameraTransitionState.info2d).toBe(0);
   });
 });
 

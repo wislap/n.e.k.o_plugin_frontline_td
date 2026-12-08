@@ -86,6 +86,17 @@ export function createGrassGeometry(): THREE.BufferGeometry {
   geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
   geo.setIndex(idx);
   geo.computeVertexNormals();
+  // Bend grass blade normals upward so thin double-sided blades catch sky/sun
+  // lighting evenly without dark backfaces.
+  const norm = geo.getAttribute('normal');
+  for (let i = 0; i < norm.count; i++) {
+    const nx = norm.getX(i) * 0.3;
+    const ny = 0.92;
+    const nz = norm.getZ(i) * 0.3;
+    const len = Math.hypot(nx, ny, nz);
+    norm.setXYZ(i, nx / len, ny / len, nz / len);
+  }
+  norm.needsUpdate = true;
   return geo;
 }
 

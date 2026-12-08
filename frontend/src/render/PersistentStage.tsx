@@ -199,7 +199,7 @@ function applyHubRendererState(
   const prevBackground = scene.background;
   scene.fog = hubFog;
   scene.background = new THREE.Color(HUB_SPACE_BG_HEX);
-  writeCameraTransitionState(0, 0, 46, 0, gl);
+  writeCameraTransitionState(0, 0, 46, gl);
   return () => {
     restoreShadowMap();
     scene.fog = prevFog;
@@ -310,7 +310,7 @@ function HubSceneSetup({ active }: { readonly active: boolean }) {
 
   useFrame(() => {
     if (active) {
-      writeCameraTransitionState(0, 0, 46, 0, gl);
+      writeCameraTransitionState(0, 0, 46, gl);
     }
   });
 

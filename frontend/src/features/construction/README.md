@@ -12,8 +12,8 @@
 - `rules/index.ts`：`checkFootprint`/`checkRange`、`FOOTPRINT_CODES`/`RANGE_CODES`、`makePlacementView`（迷雾安全占位且排除空中单位）/`evaluateFootprintCells`、
   取消分类与退款规则。
 - `content.ts`：结构基础字段、`BUILD_CATEGORIES`、`STRUCTURE_SILHOUETTES`/`STRUCTURE_GLYPHS`。
-- `render/index.ts`：`constructionSceneLayers`（底座、重建蓝图、HP、RoadWorks、Ghost 预览、拆除覆盖与爆环 `DemolishOverlayCache`）、
-  `createSilhouetteGeometries`/`disposeSilhouetteGeometries`、`renderStructureThumbnails`（同步离屏特例，ADR 0082）。
+- `render/index.ts`：`constructionSceneLayers`（共享 4 槽位工业 PBR 建筑与钢边混凝土底座、战略远景/俯视屋顶徽章、重建蓝图、HP、RoadWorks、Ghost 预览、拆除覆盖与爆环 `DemolishOverlayCache`）、
+  `createSilhouetteGeometries`/`disposeSilhouetteGeometries`、`renderStructureThumbnails`（同步离屏 `AgX` 4 槽位+底座烘焙特例，ADR 0082 / ADR 0084）。
 - `ui/index.tsx`：`createConstructionHudPanels`、`constructionInspectorSubjects`、`constructionCanvasIntents`、
   `usePausePlanStore`/`findPausedPlacementAt`、`subscribeGhostSync`（保留 3D 拆除悬停，ADR 0081）。
 - 导出全表见 [exports.md](../../../../docs/generated/exports.md) 与 [contracts.md](../../../../docs/generated/contracts.md)。
@@ -44,5 +44,6 @@
   [ADR 0074](../../../../docs/adr/0074-combat-elevation-domain-grants-and-kpi-telemetry.md)、
   [ADR 0075](../../../../docs/adr/0075-air-movement-layer-visuals-and-tactical-content-pack.md)、
   [ADR 0081](../../../../docs/adr/0081-sim-flow-rates-power-offline-fow-combat-and-p1-errata.md)、
-  [ADR 0082](../../../../docs/adr/0082-webgpu-tsl-render-pipeline-and-tooling-guardrails.md)。
+  [ADR 0082](../../../../docs/adr/0082-webgpu-tsl-render-pipeline-and-tooling-guardrails.md)、
+  [ADR 0084](../../../../docs/adr/0084-unified-hdr-industrial-battle-rendering-and-denoised-topdown.md)。
 - [architecture.md §6.10](../../../../docs/design/architecture.md#610-建造)。

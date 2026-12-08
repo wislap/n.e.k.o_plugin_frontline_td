@@ -1,13 +1,11 @@
-// Themed terrain material (visual-slice item 4): FtdStandardNodeMaterial so
-// the ground still receives light and shadow, with TSL nodes for the theme
-// height ramp, macro noise, grid lines, cliff-face recolor by slope, slope
-// darkening, map-edge occlusion, service-coverage tint, and blue cell-grid
-// overlay. One material per theme; callers dispose on change.
-// Optional haze-fade tint blends the out-of-bounds skirt into the
-// horizon; info2d dims the ground for the tactical info view.
+// Themed terrain material: FtdStandardNodeMaterial with triplanar micro-detail
+// grain, cliff stratification and crest weathering, engineered ramp tread ribs,
+// animated water capillary wave normals + sky reflection, subtle tactical blend,
+// and a cursor-centered radial holographic survey grid.
 import * as THREE from 'three';
 import {
   abs,
+  cameraViewMatrix,
   clamp,
   dot,
   exp,
@@ -25,6 +23,8 @@ import {
   normalLocal,
   output,
   positionWorld,
+  select,
+  sin,
   smoothstep,
   step,
   texture,
@@ -36,8 +36,11 @@ import {
 import type { Node, TextureNode, UniformNode } from 'three/webgpu';
 import { ftdCoverApply, type CoverUniforms } from '../../../render/cover-uniforms';
 import {
+  getTerrainMicroDetailTexture,
+  sampleTriplanarMicroDetail,
+} from '../../../render/micro-detail-atlas';
+import {
   applyFtdFog,
-  ftdGridLine,
   FtdStandardNodeMaterial,
   ftdValueNoise,
   type FogUniforms,
@@ -91,14 +94,16 @@ export interface ThemedTerrainParams {
   depositMap?: THREE.DataTexture | undefined;
 }
 
-// Shared mutable uniforms (mutated per frame by callers):
-// info2d is the tactical-info dim factor; gridOverlayOpacity drives the
-// blue 1x1 + 8x8 cell grid blended after scene fog; depositHighlight drives
-// the active deposit rim/fill pulse during requiresDeposit placement;
-// materialize sweeps the holographic materialization ring during deploy dive.
+// Shared mutable uniforms (mutated per frame by TerrainMesh):
+// uTime drives water capillary wave normals; uTacticalBlend softens top-down
+// readability subtly; uTacticalGridOpacity controls overhead survey lines;
+// uCursorGridOrigin/uCursorGridStrength drive the radial holographic build grid.
 export interface ThemedTerrainUniforms {
-  info2d: UniformNode<'float', number>;
-  gridOverlayOpacity: UniformNode<'float', number>;
+  uTime: UniformNode<'float', number>;
+  uTacticalBlend: UniformNode<'float', number>;
+  uTacticalGridOpacity: UniformNode<'float', number>;
+  uCursorGridOrigin: UniformNode<'vec2', THREE.Vector2>;
+  uCursorGridStrength: UniformNode<'float', number>;
   depositHighlight: UniformNode<'float', number>;
   materialize: UniformNode<'float', number>;
   materializeOrigin: UniformNode<'vec2', THREE.Vector2>;
@@ -157,8 +162,11 @@ export function createThemedTerrainMaterial(
 ): { material: FtdStandardNodeMaterial; uniforms: ThemedTerrainUniforms } {
   const t = theme.terrain;
   const uniforms: ThemedTerrainUniforms = {
-    info2d: uniform(0),
-    gridOverlayOpacity: uniform(0),
+    uTime: uniform(0),
+    uTacticalBlend: uniform(0),
+    uTacticalGridOpacity: uniform(0),
+    uCursorGridOrigin: uniform(new THREE.Vector2(params.mapWidth * 0.5, params.mapHeight * 0.5)),
+    uCursorGridStrength: uniform(0),
     depositHighlight: uniform(0),
     materialize: uniform(1),
     materializeOrigin: uniform(new THREE.Vector2(params.mapWidth * 0.5, params.mapHeight * 0.5)),
@@ -174,12 +182,10 @@ export function createThemedTerrainMaterial(
   const uCliffColor = uniform(new THREE.Color(t.cliffColor));
   const uCliffStart = uniform(t.cliffStart);
   const uCliffEnd = uniform(t.cliffEnd);
-  const uGridStrength = uniform(t.gridStrength);
   const uDirtColor = uniform(new THREE.Color(t.dirt ?? '#000000'));
   const uSlopeDarken = uniform(t.slopeDarken);
   const uEdgeOcc = uniform(t.edgeOcc);
   const uEdgeFade = uniform(t.edgeFadeDist);
-  const uInfo2DTint = uniform(new THREE.Vector3(0.2, 0.26, 0.22));
   const uHazeColor = uniform(new THREE.Color(haze?.color ?? '#000000'));
   const uHazeRange = uniform(new THREE.Vector2(haze?.start ?? 0, Math.max(haze?.end ?? 1, 0.001)));
   const uHRange = uniform(
@@ -190,14 +196,15 @@ export function createThemedTerrainMaterial(
   const uOreBedColor = uniform(new THREE.Color('#585548'));
   const uOreVeinColor = uniform(new THREE.Color('#b87828'));
   const uForestColor = uniform(new THREE.Color('#2c5628'));
-  const uWaterBankColor = uniform(new THREE.Color('#6d6850'));
-  const uShallowWaterColor = uniform(new THREE.Color('#38839c'));
-  const uDeepWaterColor = uniform(new THREE.Color('#194669'));
+  const uWaterBankColor = uniform(new THREE.Color('#4d4a3c'));
+  const uShallowWaterColor = uniform(new THREE.Color('#2a6f88'));
+  const uDeepWaterColor = uniform(new THREE.Color('#133954'));
   const uRockColor = uniform(new THREE.Color('#6c7278'));
   const uDepositHighlightColor = uniform(new THREE.Color(theme.markers.accent));
 
   const surfaceTexNode = texture(params.surfaceMap ?? EMPTY_SURFACE_TEX);
   const depositTexNode = texture(params.depositMap ?? EMPTY_DEPOSIT_TEX);
+  const microTexNode = texture(getTerrainMicroDetailTexture());
 
   const terP = positionWorld.xz;
   const vTerNormal = normalLocal
@@ -205,11 +212,29 @@ export function createThemedTerrainMaterial(
     .toVarying('vTerNormal')
     .normalize();
 
-  // Biome surface weights shared across colorNode, roughnessNode, and preFogOutput.
+  // Sample triplanar micro-detail and dual water wave normals in uniform control flow.
+  const micro = sampleTriplanarMicroDetail(microTexNode, positionWorld, vTerNormal, 0.48);
+  const wUv1 = terP
+    .mul(0.72)
+    .add(uniforms.uTime.mul(vec2(0.08, 0.05)))
+    .toVar('vTerWuv1');
+  const wUv2 = terP
+    .mul(1.18)
+    .add(uniforms.uTime.mul(vec2(-0.06, 0.07)))
+    .toVar('vTerWuv2');
+  const wS1 = microTexNode.sample(wUv1).xy.mul(2).sub(1).toVar('vTerWs1');
+  const wS2 = microTexNode.sample(wUv2).xy.mul(2).sub(1).toVar('vTerWs2');
+  const waterWaveOff = vec3(wS1.x.add(wS2.x).mul(0.11), 0, wS1.y.add(wS2.y).mul(0.11));
+
+  // Biome surface weights shared across colorNode, roughnessNode, normalNode, and preFogOutput.
   const surf = hasSurface ? surfaceTexNode.sample(terP.div(uMapSize)) : null;
   const dOutSurf = hasSurface ? terEdgeDist(terP, uMapSize) : float(0);
   const inBoundsSoft = hasSurface ? float(1).sub(smoothstep(0, 0.55, dOutSurf)) : float(0);
   const waterBounds = hasSurface ? float(1).sub(smoothstep(0, 2.2, dOutSurf)) : float(0);
+  const inBounds = step(0, terP.x)
+    .mul(step(terP.x, uMapSize.x))
+    .mul(step(0, terP.y))
+    .mul(step(terP.y, uMapSize.y));
   const surfJitter = hasSurface
     ? ftdValueNoise(terP.mul(1.35).add(23.1)).sub(0.5).mul(0.22)
     : float(0);
@@ -236,6 +261,31 @@ export function createThemedTerrainMaterial(
     : float(0);
   const anySurface = hasSurface ? max(max(waterW, oreApron), max(forestW, rockW)) : float(0);
 
+  // Terrain slope classification: cliffs (ny < 0.78) and dry 1-cell ramps (ny in [0.78, 0.94]).
+  const ny = clamp(vTerNormal.y, 0, 1);
+  const cliffW = float(1).sub(smoothstep(uCliffStart, uCliffEnd, ny));
+  const dryMask = float(1).sub(max(waterW, bankWet.mul(0.8)));
+  const rampBand = smoothstep(0.76, 0.82, ny).mul(float(1).sub(smoothstep(0.92, 0.96, ny)));
+  const rampW = rampBand.mul(dryMask).mul(inBounds);
+  const rampAlongX = abs(vTerNormal.x).greaterThan(abs(vTerNormal.z));
+  const rampAxisCoord = select(rampAlongX, terP.x, terP.y);
+  const rampCrossCoord = select(rampAlongX, terP.y, terP.x);
+  const ribPhase = fract(rampAxisCoord.mul(5.0));
+  const ribMask = smoothstep(0.22, 0.36, ribPhase).mul(
+    float(1).sub(smoothstep(0.64, 0.78, ribPhase)),
+  );
+  const ribWave = sin(ribPhase.mul(Math.PI * 2));
+  const rampCurb = smoothstep(0.41, 0.47, abs(fract(rampCrossCoord).sub(0.5)));
+
+  // Cliff stratification + per-tier crest weathering & base crevice darkening.
+  const strataY = sin(positionWorld.y.mul(18.0).add(micro.strata.mul(3.4)))
+    .mul(0.5)
+    .add(0.5);
+  const cliffBand = mix(micro.strata, strataY, 0.55);
+  const tierH = fract(clamp(positionWorld.y.sub(0.002), 0, 10).mul(2.0));
+  const creviceDark = float(1).sub(smoothstep(0.0, 0.22, tierH));
+  const crestLight = smoothstep(0.78, 0.98, tierH);
+
   const colorNode = Fn((): Node<'vec3'> => {
     const hNorm = clamp(positionWorld.y.sub(uHRange.x).div(uHRange.y.sub(uHRange.x)), 0, 1);
     const col = vec3(mix(uRampLow, uRampHigh, hNorm)).toVar();
@@ -259,9 +309,9 @@ export function createThemedTerrainMaterial(
         float(0.86).add(ftdValueNoise(terP.mul(0.85).add(5.7)).mul(0.24)),
       );
       col.assign(mix(col, forestCol, forestW));
-      col.assign(mix(col, uWaterBankColor, bankWet.mul(float(1).sub(waterW)).mul(0.55)));
+      col.assign(mix(col, uWaterBankColor, bankWet.mul(float(1).sub(waterW)).mul(0.78)));
       const shallowCol = uShallowWaterColor.mul(
-        float(0.88).add(ftdValueNoise(terP.mul(3.6).add(7.1)).mul(0.24)),
+        float(0.9).add(ftdValueNoise(terP.mul(3.6).add(7.1)).mul(0.2)),
       );
       const deepCol = uDeepWaterColor.mul(
         float(0.92).add(ftdValueNoise(terP.mul(1.4).add(31.4)).mul(0.16)),
@@ -285,31 +335,51 @@ export function createThemedTerrainMaterial(
       col.assign(mix(col, uDirtColor, dirtM.mul(0.65)));
     }
 
-    // Hoisted outside any branch so ftdGridLine's fwidth stays in uniform control flow.
-    const gline = ftdGridLine(terP);
-    col.mulAssign(float(1).sub(uGridStrength.mul(uniforms.info2d).mul(gline)));
+    // Engineered stone/steel anti-slip tread ribs along 1-cell ramps.
+    const rampDeck = mix(vec3(0.32, 0.35, 0.38), vec3(0.48, 0.52, 0.56), ribMask);
+    const rampCol = mix(rampDeck, vec3(0.22, 0.25, 0.28), rampCurb.mul(0.75));
+    col.assign(mix(col, rampCol, rampW.mul(0.88)));
 
-    const ny = clamp(vTerNormal.y, 0, 1);
-    col.assign(mix(uCliffColor, col, smoothstep(uCliffStart, uCliffEnd, ny)));
+    // Stratified cliff faces with sunlit crest weathering & base crevice darkening.
+    const cliffBase = uCliffColor
+      .mul(float(0.82).add(cliffBand.mul(0.32)))
+      .mul(float(1).sub(creviceDark.mul(0.28)));
+    const cliffCol = mix(cliffBase, vec3(0.64, 0.6, 0.54), crestLight.mul(0.26));
+    col.assign(mix(col, cliffCol, cliffW));
+
     col.mulAssign(float(1).sub(uSlopeDarken.mul(float(1).sub(ny))));
     const dEdge = min(min(terP.x, terP.y), min(uMapSize.x.sub(terP.x), uMapSize.y.sub(terP.y)));
     col.mulAssign(mix(float(1).sub(uEdgeOcc), 1, smoothstep(0, uEdgeFade, dEdge)));
 
     if (hasHaze) {
       const dOut = terEdgeDist(terP, uMapSize);
-      const skirtHaze = mix(uHazeColor, vec3(0.06, 0.08, 0.075), min(1, uniforms.info2d.mul(1.35)));
-      col.assign(mix(col, skirtHaze, smoothstep(uHazeRange.x, uHazeRange.y, dOut)));
+      col.assign(mix(col, uHazeColor, smoothstep(uHazeRange.x, uHazeRange.y, dOut)));
     }
     return col;
   })();
 
-  let roughnessNode: Node<'float'> | null = null;
-  if (hasSurface) {
-    const invInfo = float(1).sub(uniforms.info2d);
-    const r0 = mix(float(BASE_TERRAIN_ROUGHNESS), mix(0.26, 0.14, deepT), waterW.mul(invInfo));
-    const r1 = mix(r0, 0.92, oreApron.mul(invInfo));
-    roughnessNode = mix(r1, 0.88, oreW.mul(invInfo));
-  }
+  const baseLandRough = clamp(float(0.855).add(micro.roughnessDelta.mul(0.15)), 0.78, 0.93);
+  const rampRough = mix(0.72, 0.48, ribMask);
+  const landAndRampRough = mix(baseLandRough, rampRough, rampW);
+  const wetRough = hasSurface ? mix(landAndRampRough, 0.32, bankWet.mul(0.85)) : landAndRampRough;
+  const roughnessNode = hasSurface ? mix(wetRough, 0.07, waterW) : wetRough;
+
+  const normalNode = Fn(() => {
+    const landGrainScale = mix(float(0.28), float(0.72), cliffW).mul(float(1).sub(waterW));
+    const strataNormalOff = vec3(0, strataY.sub(0.5).mul(0.24).mul(cliffW), 0);
+    const rampNormalDir = select(
+      rampAlongX,
+      vec3(ribWave.mul(0.18).mul(rampW), 0, 0),
+      vec3(0, 0, ribWave.mul(0.18).mul(rampW)),
+    );
+    const worldPerturbed = vTerNormal
+      .add(micro.normalOffset.mul(landGrainScale))
+      .add(strataNormalOff)
+      .add(rampNormalDir)
+      .add(waterWaveOff.mul(waterW))
+      .normalize();
+    return worldPerturbed.transformNormalByViewMatrix(cameraViewMatrix);
+  })();
 
   // Pre-scene.fog post-lighting transforms (equivalent to #include <opaque_fragment>).
   const preFogOutput = (lit: Node<'vec4'>): Node<'vec4'> => {
@@ -318,43 +388,10 @@ export function createThemedTerrainMaterial(
     const fw = max(fwidth(terP).mul(1.6), vec2(0.03)).toVar();
     const col = vec3(lit.rgb).toVar();
 
-    If(uniforms.info2d.greaterThan(0.001), () => {
-      const grey = dot(col, vec3(0.299, 0.587, 0.114));
-      const tacCol = vec3(grey).mul(uInfo2DTint).toVar();
-      if (hasSurface) {
-        tacCol.assign(mix(tacCol, tacCol.mul(vec3(0.76, 0.92, 0.78)), forestW));
-        tacCol.assign(
-          mix(tacCol, mix(vec3(0.08, 0.19, 0.26), vec3(0.04, 0.1, 0.17), deepT), waterW),
-        );
-        tacCol.assign(mix(tacCol, vec3(grey.mul(0.3).add(0.035)), rockW));
-
-        // Early-out on non-ore pixels using explicit `.level(float(0))` (`textureSampleLevel`)
-        // to skip 5 neighbor/fog texture reads per pixel legally in WGSL.
-        const lod0 = float(0);
-        const tacCell = floor(terP);
-        const tacIn = step(0, terP.x)
-          .mul(step(terP.x, uMapSize.x))
-          .mul(step(0, terP.y))
-          .mul(step(terP.y, uMapSize.y));
-        const oreCell = step(
-          0.5,
-          surfaceTexNode.sample(tacCell.add(0.5).div(uMapSize)).level(lod0).r,
-        ).mul(tacIn);
-        If(oreCell.greaterThan(0.5), () => {
-          const oreFogG = params.fog.uFtdFogMap.node
-            .sample(tacCell.add(0.5).div(params.fog.uFtdFogMapSize))
-            .level(lod0).g;
-          const oreExplored = float(1).sub(smoothstep(0.6, 0.78, oreFogG));
-          const cf = fract(terP);
-          const tacRim = buildSampledCellRim(surfaceTexNode, tacCell, cf, fw, uMapSize);
-          const hatch = smoothstep(0.38, 0.5, abs(fract(terP.x.add(terP.y).mul(1.5)).sub(0.5)));
-          const tacOreFill = mix(vec3(0.145, 0.12, 0.072), vec3(0.195, 0.158, 0.085), hatch);
-          const tacOreCol = mix(tacOreFill, vec3(0.68, 0.48, 0.13), tacRim.mul(0.88));
-          tacCol.assign(mix(tacCol, tacOreCol, oreExplored));
-        });
-      }
-      col.assign(mix(col, tacCol, uniforms.info2d));
-    });
+    // Subtle <= 8% top-down contrast/saturation soften without darkening terrain.
+    const tacLuma = dot(col, vec3(0.2126, 0.7152, 0.0722));
+    const softCol = mix(col, mix(vec3(tacLuma), vec3(0.45), 0.14), 0.08);
+    col.assign(mix(col, softCol, clamp(uniforms.uTacticalBlend, 0, 1)));
 
     col.assign(ftdCoverApply(col, terP, params.cover));
 
@@ -373,10 +410,10 @@ export function createThemedTerrainMaterial(
         If(depCell.greaterThan(0.5), () => {
           const dcf = fract(terP);
           const depRim = buildSampledCellRim(depositTexNode, depCellCoord, dcf, fw, uMapSize);
-          const fogG = params.fog.uFtdFogMap.node
+          const fogR = params.fog.uFtdFogMap.node
             .sample(terP.div(params.fog.uFtdFogMapSize))
-            .level(lod0).g;
-          const exploredMask = float(1).sub(smoothstep(0.6, 0.78, fogG));
+            .level(lod0).r;
+          const exploredMask = smoothstep(0.25, 0.5, fogR);
           const depAlpha = max(0.16, depRim.mul(0.9))
             .mul(exploredMask)
             .mul(uniforms.depositHighlight);
@@ -393,34 +430,88 @@ export function createThemedTerrainMaterial(
     metalness: 0,
     colorNode,
     roughnessNode,
+    normalNode,
     preFogOutput,
     cacheKeyTag: `terrain:s${hasSurface ? 1 : 0}:d${hasDeposit ? 1 : 0}:r${hasDirt ? 1 : 0}:h${hasHaze ? 1 : 0}`,
   });
 
   // Post-scene.fog, pre-ftdFogApply overlays (equivalent to #include <fog_fragment>).
   const postSceneFog = Fn((): Node<'vec4'> => {
-    // Materialize via `.toVar()` outside If() blocks to keep fwidth unconditionally uniform.
-    const cellLine = ftdGridLine(terP).toVar();
-    const secLine = ftdGridLine(terP.div(8)).toVar();
-    const col = vec3(output.rgb).toVar();
+    // Materialize via `.toVar()` outside If() blocks to keep fwidth/sampling unconditionally uniform.
+    const cellFw = max(fwidth(terP), vec2(1e-4)).toVar('vPostCellFw');
+    const secFw = max(fwidth(terP.div(8)), vec2(1e-4)).toVar('vPostSecFw');
+    const cellDist = abs(fract(terP.sub(0.5)).sub(0.5))
+      .div(cellFw)
+      .toVar('vPostCellDist');
+    const secDist = abs(fract(terP.div(8).sub(0.5)).sub(0.5))
+      .div(secFw)
+      .toVar('vPostSecDist');
+    const cellLine = float(1)
+      .sub(min(min(cellDist.x, cellDist.y), 1))
+      .toVar('vPostCellLine');
+    const secLine = float(1)
+      .sub(min(min(secDist.x, secDist.y), 1))
+      .toVar('vPostSecLine');
+    const cellCase = float(1)
+      .sub(smoothstep(0.85, 2.35, min(cellDist.x, cellDist.y)))
+      .toVar('vPostCellCase');
+    const secCase = float(1)
+      .sub(smoothstep(0.85, 2.35, min(secDist.x, secDist.y)))
+      .toVar('vPostSecCase');
+    const gridFogR = params.fog.uFtdFogMap.node
+      .sample(terP.div(params.fog.uFtdFogMapSize))
+      .level(float(0))
+      .r.toVar('vPostFogR');
+    const col = vec3(output.rgb).toVar('vPostCol');
 
-    If(uniforms.gridOverlayOpacity.greaterThan(0), () => {
-      const inBounds = step(0, terP.x)
-        .mul(step(terP.x, uMapSize.x))
-        .mul(step(0, terP.y))
-        .mul(step(terP.y, uMapSize.y));
-      const flatMask = smoothstep(0.35, 0.75, vTerNormal.y);
-      // Hide grid lines inside unexplored fog while keeping visible & explored cells readable.
-      const gridFogG = params.fog.uFtdFogMap.node.sample(terP.div(params.fog.uFtdFogMapSize)).g;
-      const gridFogVis = float(1).sub(smoothstep(0.55, 0.8, gridFogG));
-      const gridAlpha = clamp(
-        max(cellLine.mul(0.65), secLine.mul(1.15)).mul(flatMask).mul(uniforms.gridOverlayOpacity),
+    const gridInBounds = step(0, terP.x)
+      .mul(step(terP.x, uMapSize.x))
+      .mul(step(0, terP.y))
+      .mul(step(terP.y, uMapSize.y))
+      .toVar('vPostInBounds');
+    const flatMask = smoothstep(0.35, 0.75, vTerNormal.y).toVar('vPostFlatMask');
+    const gridFogVis = smoothstep(0.2, 0.45, gridFogR).toVar('vPostGridVis');
+
+    If(uniforms.uTacticalGridOpacity.greaterThan(0.001), () => {
+      const tacMask = gridInBounds.mul(flatMask).mul(gridFogVis);
+      const tacCaseAlpha = clamp(
+        max(cellCase.mul(0.5), secCase.mul(0.85)).mul(uniforms.uTacticalGridOpacity).mul(0.65),
         0,
         1,
-      )
-        .mul(inBounds)
-        .mul(gridFogVis);
-      col.assign(mix(col, vec3(0.55, 0.78, 0.96), gridAlpha));
+      ).mul(tacMask);
+      const tacCoreAlpha = clamp(
+        max(cellLine.mul(0.65), secLine.mul(1.15)).mul(uniforms.uTacticalGridOpacity),
+        0,
+        1,
+      ).mul(tacMask);
+      col.assign(mix(col, vec3(0.02, 0.035, 0.055), tacCaseAlpha));
+      col.assign(mix(col, vec3(0.55, 0.78, 0.96), tacCoreAlpha));
+    });
+
+    If(uniforms.uCursorGridStrength.greaterThan(0.001), () => {
+      const cursorDist = length(terP.sub(uniforms.uCursorGridOrigin));
+      const rNorm = cursorDist.div(13.5);
+      const gaussFade = exp(rNorm.mul(rNorm).mul(-3.2)).mul(
+        float(1).sub(smoothstep(10.5, 13.5, cursorDist)),
+      );
+      const cursorMask = gridInBounds
+        .mul(flatMask)
+        .mul(gridFogVis)
+        .mul(gaussFade)
+        .mul(uniforms.uCursorGridStrength);
+      const cCaseAlpha = clamp(
+        max(cellCase.mul(0.68), secCase.mul(0.95)).mul(cursorMask).mul(0.72),
+        0,
+        1,
+      );
+      const cCoreAlpha = clamp(
+        max(cellLine.mul(0.75), secLine.mul(1.1)).mul(cursorMask).mul(0.86),
+        0,
+        1,
+      );
+      const cCoreCol = mix(vec3(0.42, 0.86, 1.0), vec3(0.68, 0.96, 1.0), secLine);
+      col.assign(mix(col, vec3(0.02, 0.035, 0.055), cCaseAlpha));
+      col.assign(mix(col, cCoreCol, cCoreAlpha));
     });
 
     If(uniforms.materialize.lessThan(0.999), () => {

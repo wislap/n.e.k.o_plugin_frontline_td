@@ -171,19 +171,19 @@ export function sampleTriplanarMicroDetail(
   norm3: Node<'vec3'>,
   scale: Node<'float'> | number,
 ): TriplanarMicroDetailSample {
-  const scaledPos = pos3.mul(scale).toVar('vMicroPos');
+  const scaledPos = pos3.mul(scale).toVar();
   const absN = abs(normalize(norm3));
   const wRaw = pow(max(absN.sub(0.2), vec3(0.001)), vec3(3.0));
   const wSum = max(wRaw.x.add(wRaw.y).add(wRaw.z), 1e-4);
-  const w = wRaw.div(wSum).toVar('vMicroWeights');
+  const w = wRaw.div(wSum).toVar();
 
-  const uvX = scaledPos.zy.toVar('vMicroUvX');
-  const uvY = scaledPos.xz.toVar('vMicroUvY');
-  const uvZ = scaledPos.xy.toVar('vMicroUvZ');
+  const uvX = scaledPos.zy.toVar();
+  const uvY = scaledPos.xz.toVar();
+  const uvZ = scaledPos.xy.toVar();
 
-  const sx = texNode.sample(uvX).toVar('vMicroSx');
-  const sy = texNode.sample(uvY).toVar('vMicroSy');
-  const sz = texNode.sample(uvZ).toVar('vMicroSz');
+  const sx = texNode.sample(uvX).toVar();
+  const sy = texNode.sample(uvY).toVar();
+  const sz = texNode.sample(uvZ).toVar();
 
   const nx = sx.xy.mul(2).sub(1);
   const ny = sy.xy.mul(2).sub(1);
@@ -193,10 +193,10 @@ export function sampleTriplanarMicroDetail(
   const dy = vec3(ny.x, 0, ny.y);
   const dz = vec3(nz.x, nz.y, 0);
 
-  const normalOffset = dx.mul(w.x).add(dy.mul(w.y)).add(dz.mul(w.z)).toVar('vMicroNormalOff');
+  const normalOffset = dx.mul(w.x).add(dy.mul(w.y)).add(dz.mul(w.z)).toVar();
   const roughnessAvg = sx.z.mul(w.x).add(sy.z.mul(w.y)).add(sz.z.mul(w.z));
-  const roughnessDelta = roughnessAvg.sub(0.5).toVar('vMicroRoughDelta');
-  const strata = sx.w.mul(w.x).add(sy.w.mul(w.y)).add(sz.w.mul(w.z)).toVar('vMicroStrata');
+  const roughnessDelta = roughnessAvg.sub(0.5).toVar();
+  const strata = sx.w.mul(w.x).add(sy.w.mul(w.y)).add(sz.w.mul(w.z)).toVar();
 
   return { normalOffset, roughnessDelta, strata };
 }

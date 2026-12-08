@@ -1,15 +1,18 @@
-// Remembered-structure overlay (M5 batch D): dim translucent boxes at
-// the last-seen positions from the 'frontline_td:vision.memory' channel.
+// Remembered-structure overlay (M5 batch D): dim translucent hologram boxes
+// at the last-seen positions from the 'frontline_td:vision.memory' channel.
 // Height/footprint come directly from the content db — the same geometry
 // rules the live StructuresLayer uses.
 import { useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
+import { float } from 'three/tsl';
 import type { SceneLayerProps } from '../../../render/scene';
+import { createHoloMaterial } from '../../../render/holo-material';
+import { applyFtdFog } from '../../../render/shaders';
 import { terrainY } from '../../../client/world';
 import { commitInstancedMesh } from '../../../render/instanced-mesh';
 import { InstanceWriter } from '../../../render/instance-writer';
-import { markBuilt } from '../../../render/use-gpu-resource';
+import { markBuilt, useGpuResource } from '../../../render/use-gpu-resource';
 import {
   STATE_BLUEPRINT,
   STATE_RUIN,
@@ -19,17 +22,26 @@ import {
 import { VisionMemoryChannel } from '../protocol';
 import { readChannel } from '../../../core/index';
 
-const MEMORY_COLOR = '#5a6478';
-const MEMORY_OPACITY = 0.35;
+const ATTACH_MATERIAL = 'material';
+const MEMORY_COLOR = '#6c84a2';
+const MEMORY_OPACITY = 0.26;
 const CAP = 4096;
 
 export function MemoryLayer({ ctx }: SceneLayerProps) {
-  const { client, db, heights } = ctx;
+  const { client, db, heights, fog } = ctx;
   const { width: mapWidth, height: mapHeight, ramps } = ctx.map.grid;
   const meshRef = useRef<THREE.InstancedMesh>(null);
   const builtFor = useRef<ArrayLike<number> | null>(null);
   const builtForHeights = useRef<ArrayLike<number> | null>(null);
   const writer = useMemo(() => new InstanceWriter(), []);
+
+  const holoMat = useMemo(() => {
+    const mat = createHoloMaterial(MEMORY_COLOR, MEMORY_COLOR);
+    mat.opacityNode = float(MEMORY_OPACITY);
+    applyFtdFog(mat, fog);
+    return mat;
+  }, [fog]);
+  useGpuResource(holoMat);
 
   useFrame(() => {
     const mesh = meshRef.current;
@@ -89,12 +101,7 @@ export function MemoryLayer({ ctx }: SceneLayerProps) {
       frustumCulled={false}
     >
       <boxGeometry args={[1, 1, 1]} />
-      <meshLambertMaterial
-        color={MEMORY_COLOR}
-        transparent
-        opacity={MEMORY_OPACITY}
-        depthWrite={false}
-      />
+      <primitive object={holoMat} attach={ATTACH_MATERIAL} />
     </instancedMesh>
   );
 }

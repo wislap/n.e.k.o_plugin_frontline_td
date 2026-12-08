@@ -69,17 +69,69 @@ function writeQuad(
   cursor.i += 6;
 }
 
+const WATER_BASIN_RECESS = -0.16;
+
+function computeWaterVertexOffsets(
+  width: number,
+  height: number,
+  heights: ArrayLike<number>,
+  ramps: ArrayLike<number>,
+  waterMask: ArrayLike<number> | undefined,
+): Float32Array | null {
+  if (waterMask === undefined || width <= 1 || height <= 1) {
+    return null;
+  }
+  const vxCount = width + 1;
+  const vyCount = height + 1;
+  const offsets = new Float32Array(vxCount * vyCount);
+  const isWater = (cx: number, cy: number): boolean => (waterMask[cy * width + cx] ?? 0) > 0.5;
+  const isRamp = (cx: number, cy: number): boolean => (ramps[cy * width + cx] ?? 0) === 1;
+
+  for (let vy = 1; vy < height; vy++) {
+    for (let vx = 1; vx < width; vx++) {
+      // Interior vertex shared by 4 cells: only recess when all 4 touching
+      // cells are non-ramp water at the same height level so ramp geometry,
+      // cliff seams, and buildable dry cells never sink.
+      const c00 = (vy - 1) * width + (vx - 1);
+      const c10 = (vy - 1) * width + vx;
+      const c01 = vy * width + (vx - 1);
+      const c11 = vy * width + vx;
+      const h0 = heights[c00] ?? 0;
+      if ((heights[c10] ?? 0) !== h0 || (heights[c01] ?? 0) !== h0 || (heights[c11] ?? 0) !== h0) {
+        continue;
+      }
+      if (isRamp(vx - 1, vy - 1) || isRamp(vx, vy - 1) || isRamp(vx - 1, vy) || isRamp(vx, vy)) {
+        continue;
+      }
+      const waterCount =
+        (isWater(vx - 1, vy - 1) ? 1 : 0) +
+        (isWater(vx, vy - 1) ? 1 : 0) +
+        (isWater(vx - 1, vy) ? 1 : 0) +
+        (isWater(vx, vy) ? 1 : 0);
+      if (waterCount === 4) {
+        offsets[vy * vxCount + vx] = WATER_BASIN_RECESS;
+      }
+    }
+  }
+  return offsets;
+}
+
 export function buildTerrainGeometry(
   width: number,
   height: number,
   heights: ArrayLike<number>,
   ramps: ArrayLike<number>,
+  waterMask?: ArrayLike<number>,
 ): TerrainGeometryData {
   // Up to 1 top/ramp quad + 4 cliff quads per cell.
   const maxQuads = width * height * 5;
   const positions = new Float32Array(maxQuads * 4 * 3);
   const indices = new Uint32Array(maxQuads * 6);
   const cursor: QuadCursor = { v: 0, i: 0 };
+  const waterOffsets = computeWaterVertexOffsets(width, height, heights, ramps, waterMask);
+  const vStride = width + 1;
+  const vertexOffset = (vx: number, vy: number): number =>
+    waterOffsets === null ? 0 : (waterOffsets[vy * vStride + vx] ?? 0);
 
   const pushQuad = (corners: QuadCorners): void => {
     writeQuad(positions, indices, cursor, corners);
@@ -158,11 +210,15 @@ export function buildTerrainGeometry(
           );
         }
       } else {
+        const yNW = h + vertexOffset(cx, cy);
+        const ySW = h + vertexOffset(cx, cy + 1);
+        const ySE = h + vertexOffset(cx + 1, cy + 1);
+        const yNE = h + vertexOffset(cx + 1, cy);
         pushQuad([
-          [cx, h, cy],
-          [cx, h, cy + 1],
-          [cx + 1, h, cy + 1],
-          [cx + 1, h, cy],
+          [cx, yNW, cy],
+          [cx, ySW, cy + 1],
+          [cx + 1, ySE, cy + 1],
+          [cx + 1, yNE, cy],
         ]);
       }
 

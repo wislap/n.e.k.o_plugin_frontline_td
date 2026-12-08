@@ -22,7 +22,7 @@ export function UnitHpBars({ ctx }: SceneLayerProps) {
       if (units === null) {
         return;
       }
-      const airHoverY = airHoverOffset(cameraTransitionState.info2d);
+      const airHoverY = airHoverOffset(cameraTransitionState.blend);
       for (let i = 0; i < units.handles.length; i++) {
         const bp = units.hpBp[i] ?? 10000;
         if (bp >= 10000) {

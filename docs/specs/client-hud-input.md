@@ -1,7 +1,7 @@
 # 客户端交互、HUD、系统菜单与输入现行规约（Living Spec）
 
 > 本文为 **现行规约（Living Spec）**：随代码与规则变化就地覆盖更新，不保留历史补丁堆叠。
-> 吸收归档 ADR：[0028](../adr/0028-rendering-camera-picking.md)、[0048](../adr/0048-interaction-modes-and-inspector-contract.md)、[0049](../adr/0049-hud-design-system-and-layout.md)、[0060](../adr/0060-orbital-3d-camera-ray-anchored-controls-and-volume-picking.md)、[0063](../adr/0063-field-visual-pipeline-hud-and-camera-evolution.md)、[0070](../adr/0070-system-pause-menu-overlay-stack-and-preferences.md)、[0072](../adr/0072-construction-hud-preview-and-draft-inspection.md)、[0073](../adr/0073-command-waypoints-trajectory-and-motion-prediction.md)；相关契约见 [ADR 0032](../adr/0032-host-display-autopause.md)（自动暂停）、[ADR 0062](../adr/0062-client-contribution-registry.md)（贡献点装配）与 [ADR 0069](../adr/0069-construction-lifecycle-pause-plan-rebuild-and-capture.md)（建造生命周期）。
+> 吸收归档 ADR：[0028](../adr/0028-rendering-camera-picking.md)、[0048](../adr/0048-interaction-modes-and-inspector-contract.md)、[0049](../adr/0049-hud-design-system-and-layout.md)、[0060](../adr/0060-orbital-3d-camera-ray-anchored-controls-and-volume-picking.md)、[0063](../adr/0063-field-visual-pipeline-hud-and-camera-evolution.md)、[0070](../adr/0070-system-pause-menu-overlay-stack-and-preferences.md)、[0072](../adr/0072-construction-hud-preview-and-draft-inspection.md)、[0073](../adr/0073-command-waypoints-trajectory-and-motion-prediction.md)、[0084](../adr/0084-unified-hdr-industrial-battle-rendering-and-denoised-topdown.md)；相关契约见 [ADR 0032](../adr/0032-host-display-autopause.md)（自动暂停）、[ADR 0062](../adr/0062-client-contribution-registry.md)（贡献点装配）与 [ADR 0069](../adr/0069-construction-lifecycle-pause-plan-rebuild-and-capture.md)（建造生命周期）。
 
 ## 1. 客户端三域存储与订阅契约
 
@@ -17,7 +17,7 @@
 - **双域隔离与 FUI 原语**：局外指挥中心使用深空 FUI 主题（`TitleOverlay` / `HubOverlay` / `WarTableFocusHud` / `HubModalShell`），共享翼板/状态点/徽章/危险栏/焦点环原语通过 CSS Modules `composes` 收口于 `ui/hub/HubShared.module.css` 并为 War Table 全部交互控件补齐 `:focus-visible`；局内使用晴野固定信号黄无框胶囊 HUD（`HudShell` 8 槽位 + `RightRail` + 默认收起的 `KeyGuideRail`），原语与 Token 收口于 `src/ui/kit/` 与 `src/ui/styles/`。
 - **模式快捷交互**：
   - `F1` 指挥：`1–9` 选队、`Ctrl+1–9` 编队；右键推进、`Ctrl+右键` 驻守、`Shift+右键` / `Ctrl+Shift+右键` 追加路径点（上限 8 步）；`CommandOrderLayer` 通过统一 `CommandGroupSubject` 管线（`command-order-emit.ts` / `command-order-geometry.ts`）渲染小队、散兵与悬停预览（单调前向游标防折返吞段、同 `goalId` 分簇防撞键、格心归一化与部分选中准确预览）。
-  - `F2` 建造：`1–9` 直选当前分类内建筑槽位，`bottomLeft` 的 `BuildPreviewPanel` 展示经当前阵营修饰求值后的造价与规格（悬停优先于已选工具）；默认自动切换 2D 视角（可锁定）。
+  - `F2` 建造：`1–9` 直选当前分类内建筑槽位，`bottomLeft` 的 `BuildPreviewPanel` 展示经当前阵营修饰求值后的造价与规格（悬停优先于已选工具）；默认自动切换去噪 3D 正交俯视（可锁定），激活建造/道路/拆除工具时在地形光标处显现 `r = 13.5` 径向勘测网格。
   - `F3` 物流：`R` 进道路工具，默认自动切换 2D 并开启物流覆盖层；`StockPanel` 将模拟侧无状态稳态 `LogisticsNetwork` 流率与客户端 5 秒（100 tick）滑动窗口突发消费聚合器（`features/logistics/ui/burst-rates.ts` 消费 `LogisticsBurstConsumedEvent`）叠加展示。
 
 ## 3. 主动暂停规划、系统菜单与叠加层栈
@@ -32,5 +32,5 @@
 ## 4. 单一真源输入、镜头与纯 Node UI 测试
 
 - **输入与三槽位改键**：按键/鼠标 → 意图 → 命令。`input/keymap.ts` 为唯一真源（含 `WASD`/方向键/`Q`/`E` 镜头键、完整纳入冲突检测与原子 Swap 的 `build.category.1..9`，以及舰桥 `HUB_INTERACT_CHORD`）；`?` 跨键盘布局回退检查改绑后的镜头键，下游 `canvas-intents.ts` 补齐工具/模式守卫防止拖拽中途切模式误执行。
-- **镜头与三维拾取**：R2 全向 3D 轨道阻尼镜头，射线锚定平移/缩放与三维包围体优先拾取（`CanvasInputEnv.info2d` 注入连续 `cameraTransitionState.info2d`，3D 模式下禁止空军被地面 2D 回落幽灵拾取）；`Tab` 触发 3D↔2D Dolly-Zoom 过渡，中远视距锁定基准高度水平滑翔，近距特写贴合平滑高程。
+- **镜头与三维拾取**：R2 全向 3D 轨道阻尼镜头，射线锚定平移/缩放与三维包围体优先拾取（`CanvasInputEnv.tacticalBlend` 注入连续 `cameraTransitionState.blend`，3D 模式下禁止空军被地面 2D 回落幽灵拾取；已移除旧 `info2d` 皮肤分支与偏好项）；`Tab` 触发 3D↔2D Dolly-Zoom 过渡，中远视距锁定基准高度水平滑翔，近距特写贴合平滑高程。
 - **纯 Node UI 测试纪律**：单元测试运行于纯 Node（不引入 `jsdom`/`happy-dom`，严禁 `vi.mock('react')` 替身），状态控制器抽离为纯 `.ts` 单测，静态结构用 `renderToStaticMarkup`，真实 DOM 与双后端交互交由 `frontend/e2e/` 7 套件验证。

@@ -174,3 +174,67 @@ describe('terrain buffer sizing & outskirts geometry', () => {
     expect(skirt.positions.length % 3).toBe(0);
   });
 });
+
+describe('recessed water basin geometry', () => {
+  it('recesses interior water vertices by -0.16, slopes shoreline banks, and never sinks dry or ramp cells', () => {
+    // 6x5 grid:
+    // - 3x3 water pool at x=1..3, y=1..3 (shallow at x=1, deep at x=2..3)
+    // - height 1 plateau at (4,2) with east-facing ramp at (3,2) marked water in mask to verify ramp protection
+    const width = 6;
+    const height = 5;
+    const heights = new Uint8Array(width * height);
+    const ramps = new Uint8Array(width * height);
+    const waterMask = new Float32Array(width * height);
+
+    for (let y = 1; y <= 3; y++) {
+      for (let x = 1; x <= 3; x++) {
+        waterMask[y * width + x] = x === 1 ? 136 / 255 : 1;
+      }
+    }
+    // Place a plateau & ramp adjacent to water: (4,2) height 1, (3,2) ramp.
+    heights[2 * width + 4] = 1;
+    ramps[2 * width + 3] = 1;
+
+    const geo = buildTerrainGeometry(width, height, heights, ramps, waterMask);
+
+    // Every triangle must still have upward/horizontal normal (never inverted).
+    for (let t = 0; t < geo.indices.length / 3; t++) {
+      expect(triNormal(geo.positions, geo.indices, t).y).toBeGreaterThanOrEqual(-1e-6);
+    }
+
+    // Inspect vertex Y values grouped by (x, z)
+    const minYAt = (vx: number, vz: number): number => {
+      let minY = Infinity;
+      for (let i = 0; i < geo.positions.length; i += 3) {
+        if (
+          Math.abs((geo.positions[i] ?? 0) - vx) < 1e-5 &&
+          Math.abs((geo.positions[i + 2] ?? 0) - vz) < 1e-5
+        ) {
+          minY = Math.min(minY, geo.positions[i + 1] ?? 0);
+        }
+      }
+      return minY;
+    };
+
+    // Vertex (2, 2) touches (1,1), (2,1), (1,2), (2,2) — all water and non-ramp -> recessed -0.16!
+    expect(minYAt(2, 2)).toBeCloseTo(-0.16, 5);
+    // Vertex (2, 3) touches (1,2), (2,2), (1,3), (2,3) — all water and non-ramp -> recessed -0.16!
+    expect(minYAt(2, 3)).toBeCloseTo(-0.16, 5);
+    // Vertex (3, 2) touches ramp cell (3,2) -> MUST NOT sink!
+    expect(minYAt(3, 2)).toBeCloseTo(0, 5);
+    // Vertex (3, 3) touches ramp cell (3,2) -> MUST NOT sink!
+    expect(minYAt(3, 3)).toBeCloseTo(0, 5);
+    // Vertex (1, 1) touches dry land (0,0), (1,0), (0,1) -> MUST NOT sink!
+    expect(minYAt(1, 1)).toBeCloseTo(0, 5);
+    // Cell (1, 1) is a shoreline water cell: NW=(1,1) at 0, SE=(2,2) at -0.16 -> sloped bank!
+    const cell11Start = (1 * width + 1) * 4 * 3;
+    const ys = [
+      geo.positions[cell11Start + 1] ?? 0,
+      geo.positions[cell11Start + 4] ?? 0,
+      geo.positions[cell11Start + 7] ?? 0,
+      geo.positions[cell11Start + 10] ?? 0,
+    ];
+    expect(Math.max(...ys)).toBeCloseTo(0, 5);
+    expect(Math.min(...ys)).toBeCloseTo(-0.16, 5);
+  });
+});

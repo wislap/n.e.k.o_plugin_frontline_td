@@ -1,51 +1,49 @@
-// Foundation pad material (visual-languages, field): a graphite slab with
-// an emissive edge trim. One instanced unit box scaled per structure
-// footprint; the edge distance is recovered from the instance scale so
-// the trim stays a constant world-space width regardless of footprint.
+// Grounded industrial plinth pad material: machined slate-concrete deck,
+// beveled outer steel curb, recessed expansion joint seam, 4 corner anchor
+// bolts, and micro-roughness from the industrial detail atlas.
 import * as THREE from 'three';
 import {
   abs,
+  clamp,
   float,
   Fn,
+  fwidth,
   length,
-  materialColor,
   max,
   min,
   mix,
+  normalWorld,
   positionGeometry,
+  positionWorld,
   referenceAttribute,
   smoothstep,
   step,
+  texture,
   uniform,
   vec2,
   vec4,
 } from 'three/tsl';
 import { MeshStandardNodeMaterial, type Node, type NodeBuilder } from 'three/webgpu';
+import {
+  getIndustrialMicroDetailTexture,
+  sampleTriplanarMicroDetail,
+} from '../../../render/micro-detail-atlas';
+import { applyFtdFog, type FogUniforms } from '../../../render/shaders';
 import type { RenderVisual } from '../../../render/theme/index';
 
-export interface PadUniforms {
-  info2d: { value: number };
-}
+const CURB_WIDTH = 0.08;
+const CURB_BEVEL_START = 0.052;
+const SEAM_INSET = 0.14;
+const BOLT_INSET = 0.044;
 
-const padRimFactor = Fn(([local, scale]: [Node<'vec3'>, Node<'vec2'>]): Node<'float'> => {
-  const edgeDist = float(0.5)
-    .sub(max(abs(local.x), abs(local.z)))
-    .mul(min(scale.x, scale.y));
-  const topFace = step(0.4, local.y);
-  return float(1)
-    .sub(smoothstep(0.02, 0.09, edgeDist))
-    .mul(topFace);
-});
-
-export function createPadMaterial(theme: RenderVisual): {
-  material: MeshStandardNodeMaterial;
-  uniforms: PadUniforms;
-} {
+export function createPadMaterial(
+  theme: RenderVisual,
+  fog?: FogUniforms,
+): MeshStandardNodeMaterial {
   const pad = theme.pad;
+  const uDeck = uniform(new THREE.Color(pad.color));
   const uEdge = uniform(new THREE.Color(pad.edge));
-  const uEmissiveBoost = uniform(pad.emissiveBoost);
-  const uInfo2D = uniform(0);
-  const uniforms: PadUniforms = { info2d: uInfo2D };
+  const microTexNode = texture(getIndustrialMicroDetailTexture());
 
   const vLocal = positionGeometry.toVarying('vPadLocal');
   const vScale = Fn((builder: NodeBuilder) => {
@@ -60,16 +58,64 @@ export function createPadMaterial(theme: RenderVisual): {
     return vec2(1, 1);
   })().toVarying('vPadScale');
 
-  const rim = padRimFactor(vLocal, vScale);
-  const baseWithRim = mix(materialColor.rgb, uEdge, rim.mul(0.85));
+  // Evaluate edge distances and derivatives in uniform control flow for WGSL.
+  const edgeDist = float(0.5).sub(abs(vLocal.xz)).mul(vScale).toVar('vPadEdgeDist');
+  const minEdge = min(edgeDist.x, edgeDist.y).toVar('vPadMinEdge');
+  const fw = max(fwidth(minEdge), float(1e-4)).toVar('vPadFw');
+  const topFace = step(0.4, vLocal.y).toVar('vPadTop');
+
+  const topCurb = float(1)
+    .sub(smoothstep(float(CURB_BEVEL_START), float(CURB_WIDTH).add(fw), minEdge))
+    .mul(topFace);
+  const steelMask = clamp(topCurb.add(float(1).sub(topFace)), 0, 1).toVar('vPadSteel');
+
+  // Subtle chamfer highlight along the inner lip of the steel curb.
+  const curbLip = smoothstep(float(CURB_BEVEL_START - 0.015), float(CURB_BEVEL_START), minEdge)
+    .mul(float(1).sub(smoothstep(float(CURB_WIDTH), float(CURB_WIDTH + 0.015).add(fw), minEdge)))
+    .mul(topFace);
+
+  // Recessed expansion joint seam inside the perimeter on the concrete deck.
+  const seamDist = abs(minEdge.sub(SEAM_INSET)).toVar('vPadSeamDist');
+  const groove = float(1)
+    .sub(smoothstep(float(0.008), float(0.022).add(fw), seamDist))
+    .mul(topFace)
+    .toVar('vPadGroove');
+
+  // Four symmetric corner anchor bolt dots near the steel curb corners.
+  const boltDist = length(edgeDist.sub(vec2(BOLT_INSET, BOLT_INSET))).toVar('vPadBoltDist');
+  const boltMask = float(1)
+    .sub(smoothstep(float(0.012), float(0.022).add(fw), boltDist))
+    .mul(topFace)
+    .toVar('vPadBolt');
+
+  const deckAndCurb = mix(uDeck, uEdge, steelMask);
+  const withBevel = deckAndCurb.mul(float(1).add(curbLip.mul(0.14)));
+  const withSeam = withBevel.mul(float(1).sub(groove.mul(0.28)));
+  const colorNode = withSeam.mul(float(1).sub(boltMask.mul(0.32)));
+
+  const micro = sampleTriplanarMicroDetail(microTexNode, positionWorld, normalWorld, 2.4);
+  const baseRoughness = mix(float(pad.roughness), float(0.42), steelMask);
+  const roughnessNode = clamp(
+    baseRoughness.add(micro.roughnessDelta.mul(0.16)).add(groove.mul(0.16)),
+    0.15,
+    0.96,
+  );
+  const metalnessNode = mix(float(pad.metalness), float(0.72), steelMask);
 
   const mat = new MeshStandardNodeMaterial({
     color: pad.color,
     roughness: pad.roughness,
     metalness: pad.metalness,
     envMapIntensity: pad.envMapIntensity,
+    colorNode,
+    roughnessNode,
+    metalnessNode,
+    emissiveNode: null,
   });
-  mat.colorNode = mix(baseWithRim, baseWithRim.mul(0.6), uInfo2D);
-  mat.emissiveNode = uEdge.mul(rim).mul(uEmissiveBoost);
-  return { material: mat, uniforms };
+
+  if (fog !== undefined) {
+    applyFtdFog(mat, fog);
+  }
+
+  return mat;
 }

@@ -11,8 +11,8 @@
   `unitVisionParts`/`structureVisionParts`（工地虽挂 `Vision` 但重算跳过 `UnderConstruction`，废墟/蓝图不挂视野）。
 - `rules/`：`isCellVisible`、`hostileExcluders`。
 - `ui/`：`visionInspectorSubjects`、`visionMinimapRasters`/`visionMinimapMarks`。
-- `render/`：`visionSceneLayers`（`FogOfWar` 上传 `vision.state` 至 RGBA `DataTexture` 并同步共享 `FogUniforms`，地表/道路 TSL 材质经 `render/shaders.ts` 的
-  `applyFtdFog` 在线性工作空间混合迷雾；`MemoryLayer` 绘制记忆结构暗框；ADR 0062 / ADR 0063 / ADR 0082）。导出全表见 [exports.md](../../../../docs/generated/exports.md) 与
+- `render/`：`visionSceneLayers`（`FogOfWar` 将 `vision.state` 写入 RG 双通道 `DataTexture` 并同步共享 `FogUniforms`，地表/道路/单位/建筑 TSL 材质经 `render/shaders.ts` 的
+  `applyFtdFog` 在线性空间执行 9-tap 单调迷雾与高度 Rayleigh 散射；`MemoryLayer` 使用 `createHoloMaterial` 绘制冷蓝记忆全息轮廓；ADR 0062 / ADR 0082 / ADR 0084）。导出全表见 [exports.md](../../../../docs/generated/exports.md) 与
   [contracts.md](../../../../docs/generated/contracts.md)。
 
 ## 拥有的组件
@@ -35,4 +35,5 @@
   [ADR 0067](../../../../docs/adr/0067-global-stat-curves-modifier-and-unlock-domains.md)、
   [ADR 0074](../../../../docs/adr/0074-combat-elevation-domain-grants-and-kpi-telemetry.md)、
   [ADR 0081](../../../../docs/adr/0081-sim-flow-rates-power-offline-fow-combat-and-p1-errata.md)、
-  [ADR 0082](../../../../docs/adr/0082-webgpu-tsl-render-pipeline-and-tooling-guardrails.md)。
+  [ADR 0082](../../../../docs/adr/0082-webgpu-tsl-render-pipeline-and-tooling-guardrails.md)、
+  [ADR 0084](../../../../docs/adr/0084-unified-hdr-industrial-battle-rendering-and-denoised-topdown.md)。

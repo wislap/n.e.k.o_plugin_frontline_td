@@ -43,8 +43,7 @@ interface UnitsCache {
   prev: Snapshot | null;
   alpha: number;
   selected: ReadonlySet<number> | null;
-  info2d: number;
-  info2dOn: boolean;
+  blend: number;
   localFaction: number | null;
   heights: ArrayLike<number> | null;
   capacity: number;
@@ -63,8 +62,7 @@ function makeUnitsCache(): UnitsCache {
     prev: null,
     alpha: -1,
     selected: null,
-    info2d: -1,
-    info2dOn: false,
+    blend: -1,
     localFaction: null,
     heights: null,
     capacity: 0,
@@ -76,10 +74,6 @@ function makeUnitsCache(): UnitsCache {
     shadowCount: 0,
     epipCount: 0,
   };
-}
-
-function setInfo2dUniform(u: { value: number }, value: number): void {
-  u.value = value;
 }
 
 function syncOpacity(mesh: THREE.InstancedMesh, opacity: number): void {
@@ -98,8 +92,6 @@ function updateUnitsFrame(
   droneGeo: THREE.BufferGeometry,
   dimAttrRef: { current: THREE.InstancedBufferAttribute | null },
   dimAttrDroneRef: { current: THREE.InstancedBufferAttribute | null },
-  infoUniform: { value: number },
-  info2dEnabled: boolean,
   pair: SnapshotPair,
   interp: ChannelPositionInterpolator<DenseUnits>,
   radii: readonly number[],
@@ -124,12 +116,10 @@ function updateUnitsFrame(
     fill: 1,
   });
 
-  const info2d = info2dEnabled ? cameraTransitionState.info2d : 0;
-  setInfo2dUniform(infoUniform, info2d);
-  syncOpacity(ring, 0.5 * (1 - info2d));
-  syncOpacity(shadowDisc, 0.32 * (1 - info2d));
-  const info2dOn = info2d >= 0.98;
-  const airHoverY = airHoverOffset(info2d);
+  const blend = cameraTransitionState.blend;
+  syncOpacity(ring, 0.5 * (1 - blend * 0.4));
+  syncOpacity(shadowDisc, 0.32 * (1 - blend * 0.65));
+  const airHoverY = airHoverOffset(blend);
 
   const latest = interp.update(pair);
   if (latest === null) {
@@ -146,7 +136,7 @@ function updateUnitsFrame(
     cache.latest = null;
     cache.prev = null;
     cache.alpha = -1;
-    cache.info2d = -1;
+    cache.blend = -1;
     cache.groundCount = 0;
     cache.airCount = 0;
     cache.ringCount = 0;
@@ -199,8 +189,7 @@ function updateUnitsFrame(
     cache.prev = pair.previous;
     cache.alpha = 1;
     cache.selected = selected;
-    cache.info2d = info2d;
-    cache.info2dOn = info2dOn;
+    cache.blend = blend;
     cache.localFaction = localFaction;
     cache.heights = heights;
     cache.capacity = capacity;
@@ -221,8 +210,7 @@ function updateUnitsFrame(
     cache.alpha === 1 &&
     alpha === 1 &&
     cache.selected === selected &&
-    cache.info2d === info2d &&
-    cache.info2dOn === info2dOn &&
+    cache.blend === blend &&
     cache.localFaction === localFaction &&
     cache.heights === heights &&
     cache.capacity === capacity &&
@@ -279,7 +267,7 @@ function updateUnitsFrame(
     if (selected.has(handle)) {
       color.multiplyScalar(SELECTED_BRIGHTEN);
       dim = Math.min(SELECTED_BRIGHTEN, dim * SELECTED_BRIGHTEN);
-      if (rings < capacity && !info2dOn) {
+      if (rings < capacity) {
         const ringScale = radius * RING_SCALE_THEMED;
         writer.setFlat(ring, rings, x, groundY + OVERLAY_Y.unitRing, y, ringScale, ringScale);
         rings += 1;
@@ -299,7 +287,7 @@ function updateUnitsFrame(
       droneMesh.setColorAt(airs, color);
       dimAttrDrone.setX(airs, dim);
       airs += 1;
-      if (shadows < capacity && !info2dOn) {
+      if (shadows < capacity) {
         const sScale = radius * SHADOW_RING_SCALE;
         writer.setFlat(shadowDisc, shadows, x, groundY + OVERLAY_Y.airShadow, y, sScale, sScale);
         shadows += 1;
@@ -324,8 +312,7 @@ function updateUnitsFrame(
   cache.prev = pair.previous;
   cache.alpha = alpha;
   cache.selected = selected;
-  cache.info2d = info2d;
-  cache.info2dOn = info2dOn;
+  cache.blend = blend;
   cache.localFaction = localFaction;
   cache.heights = heights;
   cache.capacity = capacity;
@@ -339,7 +326,7 @@ function updateUnitsFrame(
 }
 
 export function UnitsLayer({ ctx }: SceneLayerProps) {
-  const { client, db, heights } = ctx;
+  const { client, db, heights, fog } = ctx;
   const { width: mapWidth, height: mapHeight, ramps } = ctx.map.grid;
   const radii = useMemo(() => db.units.list.map((u) => u.radius), [db]);
   const scales = useMemo(() => db.units.list.map((u) => u.visual.scale), [db]);
@@ -364,8 +351,8 @@ export function UnitsLayer({ ctx }: SceneLayerProps) {
   useGpuResource(robotGeo);
   const droneGeo = useMemo(() => buildDroneGeometry(theme.geometry.bevel), [theme.geometry.bevel]);
   useGpuResource(droneGeo);
-  const unitMat = useMemo(() => createThemedUnitMaterial(theme), [theme]);
-  useGpuResource(unitMat.material);
+  const unitMat = useMemo(() => createThemedUnitMaterial(theme, fog), [theme, fog]);
+  useGpuResource(unitMat);
 
   useFrame(() => {
     const mesh = meshRef.current;
@@ -392,8 +379,6 @@ export function UnitsLayer({ ctx }: SceneLayerProps) {
       droneGeo,
       dimAttrRef,
       dimAttrDroneRef,
-      unitMat.uniforms.info2d,
-      theme.info2d,
       client.snapshots(),
       interp.current,
       radii,
@@ -422,8 +407,9 @@ export function UnitsLayer({ ctx }: SceneLayerProps) {
         visible={false}
         frustumCulled={false}
         castShadow
+        receiveShadow
       >
-        <primitive object={unitMat.material} attach={ATTACH_MATERIAL} />
+        <primitive object={unitMat} attach={ATTACH_MATERIAL} />
       </instancedMesh>
       <instancedMesh
         key={`drones-${capacity}`}
@@ -432,8 +418,9 @@ export function UnitsLayer({ ctx }: SceneLayerProps) {
         visible={false}
         frustumCulled={false}
         castShadow
+        receiveShadow
       >
-        <primitive object={unitMat.material} attach={ATTACH_MATERIAL} />
+        <primitive object={unitMat} attach={ATTACH_MATERIAL} />
       </instancedMesh>
       <instancedMesh
         key={`shadow-${capacity}`}

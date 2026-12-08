@@ -53,7 +53,7 @@
 | [0038](../adr/0038-outposts-ruins-capture-exclusion.md) | 据点、废墟、占领与禁建区 | 已采纳；部分被 0069 取代（占领系统补齐开局中立废墟、可配置重建起始血量 `rebuildStartHpBp` 与可选重建成本比例 `rebuildCostBp`）、部分被 0074 取代（空中单位不参与据点占领，`canCapture` 排除空域单位） | 已实现 | wislap | M5 | 2026-11-18 |
 | [0039](../adr/0039-vision-fog-of-war.md) | 视野与战争迷雾 | 已采纳；部分被 0063 取代、部分被 0067 取代（视野半径由静态固定值扩展为经 `VisionRange` 对数曲线动态求值）、部分被 0069 取代（修正客户端绕过迷雾读取全局占地的泄露；`supply_depot` 视野半径由 8 提升至 10 对齐服务半径）、部分被 0074 取代（视野计算加入高地视野半径加成与停电设施视野封顶，详见 ADR 0081） | 已实现 | wislap | M5 | 2026-11-18 |
 | [0074](../adr/0074-combat-elevation-domain-grants-and-kpi-telemetry.md) | 正交战斗原语、高地与空地空间域、运营建筑阵营授予及无雾泄 KPI 遥测 | 已采纳；部分被 0081 取代（勘误 `0074` 正文与实现偏差的 `weaponSchema`/公式/扫描细节；补录 `combat.fire` 与 `squads/engage` 战争迷雾门控、`PowerOffline` 竣工即刻同步与离线设施视野硬封顶 `2`、`grants.ts` `capture_fog` 同步与默认 `visibility: 'faction'`、以及 `0078` 超时平局遥测口径注记） | 已实现 | wislap | Milestone A 底层正交原语底座 | 2026-12-04 |
-| [0075](../adr/0075-air-movement-layer-visuals-and-tactical-content-pack.md) | 数据驱动空中移动层、空军与多投送弹道渲染及基础战术内容扩充 | 已采纳；部分被 0076 取代 | 已实现 | wislap | Milestone B 空中移动层与局内战术扩充 | 2026-12-04 |
+| [0075](../adr/0075-air-movement-layer-visuals-and-tactical-content-pack.md) | 数据驱动空中移动层、空军与多投送弹道渲染及基础战术内容扩充 | 已采纳；部分被 0076 取代、部分被 0084 取代（空中投影/拾取与建筑屋顶徽章平滑切换统一读取 `cameraTransitionState.blend`，不再以 `info2d` 布尔/标量门控视觉语义） | 已实现 | wislap | Milestone B 空中移动层与局内战术扩充 | 2026-12-04 |
 | [0081](../adr/0081-sim-flow-rates-power-offline-fow-combat-and-p1-errata.md) | 模拟侧经济流率、正交断电组件、迷雾战斗门控与 Phase 1 勘误 | 已采纳 | 已实现 | wislap | 模拟底座收口与 Phase 1 勘误 | 2026-12-06 |
 
 ### 地形
@@ -92,6 +92,7 @@
 | 编号 | 标题 | 状态 | 实现 | 决策者 | 批次 | 日期 |
 |---|---|---|---|---|---|---|
 | [0016](../adr/0016-i18n-strategy.md) | 多语言策略 | 已采纳 | 已实现 | wislap | M0 架构基线 | 2026-11-14 |
+| [0084](../adr/0084-unified-hdr-industrial-battle-rendering-and-denoised-topdown.md) | 统一 HDR 工业战场渲染、去噪正交俯视与单调双通道战争迷雾 | 已采纳 | 已实现 | wislap | 统一 HDR 工业战场视觉与去噪俯视重构 | 2026-12-08 |
 
 ## 已归档 / 已取代 / 已废弃
 
@@ -115,7 +116,7 @@
 | [0058](../adr/0058-real-map-locomotion-hardening-and-squad-cleanup.md) | 实图寻路硬化、混编净空统一与走廊及状态收口 | 已归档（见 [docs/specs/locomotion.md](../specs/locomotion.md)）；部分被 0059 取代 | 已实现 | wislap | P4 寻路与运动实图硬化与收口 | 2026-11-21 |
 | [0059](../adr/0059-damped-aperture-locomotion-mixed-cohesion-and-surround-arcs.md) | 阻尼速度惯性、混编统一流域、空间孔径缩列与弧形包抄 | 已归档（见 [docs/specs/locomotion.md](../specs/locomotion.md)） | 已实现 | wislap | P5 寻路与集群运动融合重构 | 2026-11-21 |
 | [0060](../adr/0060-orbital-3d-camera-ray-anchored-controls-and-volume-picking.md) | 全 3D 自由轨道沙盘镜头、射线锚定操控与三维实体拾取 | 已归档（见 [docs/specs/client-hud-input.md](../specs/client-hud-input.md)）；部分被 0062 取代（三维拾取拆分为 client/picking.ts 与 features/selection/ui/pick-ray.ts）、部分被 0063 取代 | 已实现 | wislap | R2 全 3D 自由轨道镜头与三维交互 | 2026-11-21 |
-| [0063](../adr/0063-field-visual-pipeline-hud-and-camera-evolution.md) | 晴野（Field）视觉管线、8 槽位胶囊 HUD、Dolly-Zoom 镜头与客户端契约收口 | 已归档（见 [docs/specs/client-hud-input.md](../specs/client-hud-input.md)）；部分被 0070 取代、部分被 0079 取代、部分被 0082 取代 | 已实现 | wislap | 视觉与前端架构收口 | 2026-11-28 |
+| [0063](../adr/0063-field-visual-pipeline-hud-and-camera-evolution.md) | 晴野（Field）视觉管线、8 槽位胶囊 HUD、Dolly-Zoom 镜头与客户端契约收口 | 已归档（见 [docs/specs/client-hud-input.md](../specs/client-hud-input.md)）；部分被 0070 取代、部分被 0079 取代、部分被 0082 取代、部分被 0084 取代（废弃 `info2d` 暗黑涂鸦皮肤与双视角多套质感，改为 `cameraTransitionState.blend` 驱动连续去噪正交俯视；升级单色雾效与发光基地底座为 RG 双通道单调迷雾与机加工混凝土底座） | 已实现 | wislap | 视觉与前端架构收口 | 2026-11-28 |
 | [0065](../adr/0065-third-review-remediation-and-agent-guardrails.md) | 第三轮外部评审整改与 Agent 防误判护栏 | 已取代（见 0083）；部分被 0082 取代 | 已实现 | wislap | 治理 | 2026-11-28 |
 | [0070](../adr/0070-system-pause-menu-overlay-stack-and-preferences.md) | 系统暂停菜单、模态叠加层栈、统一偏好设置与三槽位可改键 | 已归档（见 [docs/specs/client-hud-input.md](../specs/client-hud-input.md)）；部分被 0071 取代、部分被 0080 取代 | 已实现 | wislap | 前端与体验深化 | 2026-12-01 |
 | [0071](../adr/0071-meta-foundation-hub-lifecycle-and-local-saves.md) | 局外指挥中心底座、应用双态生命周期与本地分槽存档 | 已归档（见 [docs/specs/meta-and-saves.md](../specs/meta-and-saves.md)）；部分被 0074 取代（`MatchSummaryChannel` 扩充无雾泄 KPI 遥测字段：`powerOutEntityTicks`、`interceptedCycles`、`peakUnitsAlive`、`capturesByTag`）、部分被 0076 取代、部分被 0078 取代、部分被 0079 取代、部分被 0080 取代 | 已实现 | wislap | 局外指挥中心与存档底座 | 2026-12-03 |
@@ -126,7 +127,7 @@
 | [0078](../adr/0078-multi-sector-balance-eval-and-kpi-calibration.md) | 多星区平衡对拍扩展与单位 / KPI 数值校准 | 已归档（见 [docs/specs/meta-and-saves.md](../specs/meta-and-saves.md)） | 已实现 | wislap | Milestone E 多星区平衡对拍与数值校准 | 2026-12-05 |
 | [0079](../adr/0079-persistent-stage-deploy-portal-and-render-watchdog.md) | 三层常驻单 Canvas 舞台、全息部署传送门与渲染看门狗 | 已归档（见 [docs/specs/stage-and-render.md](../specs/stage-and-render.md)）；部分被 0082 取代 | 已实现 | wislap | 三层舞台与常驻渲染底座 | 2026-12-06 |
 | [0080](../adr/0080-orbital-bridge-vrm-glb-and-war-table-hologram.md) | 低轨指挥舰桥、VRM 角色管线、程序化 GLB 与 3D 全息战术沙盘 | 已归档（见 [docs/specs/stage-and-render.md](../specs/stage-and-render.md)） | 已实现 | wislap | 轨道舰桥与 3D 指挥中心 | 2026-12-06 |
-| [0082](../adr/0082-webgpu-tsl-render-pipeline-and-tooling-guardrails.md) | WebGPU/TSL 原生渲染管线、双后端生命周期与工程门禁加固 | 已归档（见 [docs/specs/stage-and-render.md](../specs/stage-and-render.md)） | 已实现 | wislap | WebGPU/TSL 渲染迁移与门禁加固 | 2026-12-06 |
+| [0082](../adr/0082-webgpu-tsl-render-pipeline-and-tooling-guardrails.md) | WebGPU/TSL 原生渲染管线、双后端生命周期与工程门禁加固 | 已归档（见 [docs/specs/stage-and-render.md](../specs/stage-and-render.md)）；部分被 0084 取代（战场与舰桥统一采用 `AgXToneMapping` + Oklab 感知整形、相机视锥自适应世界纹素对齐阴影盒、程序化 Rayleigh/Mie 天空 PMREM、共享 4 槽位工业 PBR 工厂与三层暗边 3D FUI） | 已实现 | wislap | WebGPU/TSL 渲染迁移与门禁加固 | 2026-12-06 |
 
 ## 批次时间线
 
@@ -288,3 +289,6 @@
 
 ### 治理减负与活规约体系（2026-12-07）
 - [0083 现行规约层、历史 ADR 归档、去形式主义与 Rust 式门禁引导](../adr/0083-living-specs-adr-archival-and-ratchet-guidance.md)
+
+### 统一 HDR 工业战场视觉与去噪俯视重构（2026-12-08）
+- [0084 统一 HDR 工业战场渲染、去噪正交俯视与单调双通道战争迷雾](../adr/0084-unified-hdr-industrial-battle-rendering-and-denoised-topdown.md)

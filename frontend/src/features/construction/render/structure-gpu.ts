@@ -154,20 +154,29 @@ export function bindGpuToMeshes(
   return true;
 }
 
-export function resolveGlyphOpacity(mode: 'spectate' | 'tactical', pitchDeg: number): number {
-  if (mode === 'tactical') {
-    return 0.94;
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
+  return t * t * (3 - 2 * t);
+}
+
+export function resolveGlyphOpacity(tacticalBlend: number, visibleExtent: number): number {
+  const blend = Math.max(0, Math.min(1, tacticalBlend));
+  if (blend < 0.35 && visibleExtent <= 56) {
+    return 0;
   }
-  const t = Math.max(0, Math.min(1, (pitchDeg - 26) / (70 - 26)));
-  return 0.45 + t * (0.72 - 0.45);
+  const zoomFade = smoothstep(56, 84, visibleExtent) * 0.72;
+  const tacticalFade = smoothstep(0.35, 1, blend) * 0.78;
+  return Math.max(zoomFade, tacticalFade);
 }
 
 export function updateGlyphOpacity(
   glyphs: Record<ActiveGlyph, GlyphMaterialEntry>,
   opacity: number,
 ): void {
+  const visible = opacity > 0.001;
   for (const g of ACTIVE_STRUCTURE_GLYPHS) {
     glyphs[g].material.opacity = opacity;
+    glyphs[g].material.visible = visible;
   }
 }
 

@@ -100,15 +100,15 @@ export function createSlotPbrMaterial(
       abs(vLocalN.y).greaterThan(0.5),
       vLocal.xz,
       select(abs(vLocalN.x).greaterThan(0.5), vLocal.zy, vLocal.xy),
-    ).toVar('vSlotSeamP');
+    ).toVar();
     const cellCoord = seamP.mul(seamScale).sub(0.5);
     const seamDist = abs(fract(cellCoord).sub(0.5));
     const sw = max(fwidth(seamP), vec2(1e-4, 1e-4));
     const sg = seamDist.div(sw.mul(seamScale));
     const seamMask = float(1)
       .sub(min(min(sg.x, sg.y), 1))
-      .toVar('vSlotSeamMask');
-    const groove = smoothstep(0, 0.05, min(seamDist.x, seamDist.y)).toVar('vSlotSeamGroove');
+      .toVar();
+    const groove = smoothstep(0, 0.05, min(seamDist.x, seamDist.y)).toVar();
     return { seamMask, groove };
   };
 

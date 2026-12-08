@@ -6,7 +6,18 @@
 import { useEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
-import { attribute, float, Fn, fract, select, uniform } from 'three/tsl';
+import {
+  attribute,
+  clamp,
+  float,
+  Fn,
+  fract,
+  select,
+  smoothstep,
+  uniform,
+  mix,
+  vec3,
+} from 'three/tsl';
 import { LineBasicNodeMaterial, type UniformNode } from 'three/webgpu';
 import { useInspectorStore } from '../../../client/inspector-store';
 import { useInteractionStore } from '../../../client/interaction-store';
@@ -47,8 +58,8 @@ const LINK_WARN_COLOR = new THREE.Color(VISUAL.markers.warn);
 const MAX_LINK_VERTS = 8192;
 const RING_CAP = 64;
 const RING_SEGMENTS = 48;
-const LINK_LIFT = OVERLAY_Y.logisticsLink;
-const RING_LIFT = OVERLAY_Y.logisticsRing;
+const LINK_LIFT = Math.max(OVERLAY_Y.logisticsLink, 0.125);
+const RING_LIFT = Math.max(OVERLAY_Y.logisticsRing, 0.135);
 // Matches SelectionHighlightLayer's cap on selected structure range/service rings.
 const SELECTION_HIGHLIGHT_CIRCLE_CAP = 8;
 
@@ -100,15 +111,23 @@ export interface LogisticsLinkMaterial extends LineBasicNodeMaterial {
 export function createLogisticsLinkMaterial(): LogisticsLinkMaterial {
   const uTime = uniform(0);
   const vDist = attribute('lineDistance', 'float').toVarying('vLogisticsLinkDist');
+  const vColor = attribute('color', 'vec3').toVarying('vLogisticsLinkColor');
   const mat = new LineBasicNodeMaterial({
     vertexColors: true,
     transparent: true,
     opacity: 0.9,
     depthWrite: false,
   }) as LogisticsLinkMaterial;
+  mat.colorNode = Fn(() => {
+    const phase = fract(vDist.sub(uTime.mul(LINK_FLOW_SPEED)).div(LINK_FLOW_PERIOD));
+    const coreIn = smoothstep(0.02, 0.08, phase);
+    const coreOut = float(1).sub(smoothstep(0.42, 0.48, phase));
+    const pulseCore = clamp(coreIn.mul(coreOut), 0, 1);
+    return mix(vec3(0.02, 0.035, 0.055), vColor, pulseCore);
+  })();
   mat.opacityNode = Fn(() => {
     const phase = fract(vDist.sub(uTime.mul(LINK_FLOW_SPEED)).div(LINK_FLOW_PERIOD));
-    return select(phase.lessThanEqual(0.5), float(0.9), float(0));
+    return select(phase.lessThanEqual(0.5), float(0.92), float(0.42));
   })();
   Object.defineProperty(mat, 'uniforms', {
     value: { uTime },
@@ -565,7 +584,7 @@ export function LogisticsOverlay({ ctx }: SceneLayerProps) {
         visible={false}
         frustumCulled={false}
       >
-        <ringGeometry args={[0.95, 1, RING_SEGMENTS]} />
+        <ringGeometry args={[0.85, 1, RING_SEGMENTS]} />
         <primitive object={ringDashMat} attach={ATTACH_MATERIAL} />
       </instancedMesh>
     </group>

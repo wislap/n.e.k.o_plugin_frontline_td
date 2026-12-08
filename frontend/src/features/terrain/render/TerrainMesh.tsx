@@ -1,13 +1,13 @@
 // Merged static terrain mesh (M2 C2): built once from the first snapshot's
 // height layer; disposed on unmount. Themed worlds also get an
 // out-of-bounds noise-hill skirt (never pickable) and shared uniforms
-// for tactical info dim, blue cell-grid overlay, and logistics cover.
+// for cursor-centered survey grid, tactical blend, water waves, and logistics cover.
 import { useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
-import { visibleGroundHeight } from '../../../client/camera-math';
 import { renderNowMs } from '../../../client/capture-mode';
 import { useCameraStore } from '../../../client/camera-store';
+import { cursorState } from '../../../client/cursor';
 import { useInteractionStore } from '../../../client/interaction-store';
 import { HEIGHT_STEP } from '../../../client/world';
 import type { ContentDb } from '../../../content/index';
@@ -32,25 +32,24 @@ import {
   type ThemedTerrainUniforms,
 } from './themed-material';
 
-function updateGridOverlayUniform(uniforms: ThemedTerrainUniforms | null): void {
+function updateTerrainDynamicUniforms(uniforms: ThemedTerrainUniforms | null): void {
   if (uniforms === null) {
     return;
   }
-  const cam = useCameraStore.getState();
-  const mode = useInteractionStore.getState().mode;
-  const extent = visibleGroundHeight(cam.mode, cam.zoom, cam.pitchOffsetDeg);
-  const specOpacity = extent < 16 ? 0.03 : extent > 70 ? 0.04 : 0.09;
-  const tacOpacity = extent > 85 ? 0.11 : 0.24;
-  const gridBlend = mode !== 'command' ? 1 : cameraTransitionState.blend;
-  uniforms.gridOverlayOpacity.value = specOpacity + (tacOpacity - specOpacity) * gridBlend;
-}
+  const blend = cameraTransitionState.blend;
+  const { mode, tool } = useInteractionStore.getState();
+  uniforms.uTime.value = renderNowMs() / 1000;
+  uniforms.uTacticalBlend.value = blend;
+  uniforms.uTacticalGridOpacity.value = blend * (mode !== 'command' ? 0.14 : 0.04);
 
-// Tactical info view (弱化显示): reads shared cameraTransitionState.info2d.
-function updateInfoUniform(uniforms: ThemedTerrainUniforms | null, themeInfo: boolean): void {
-  if (uniforms === null) {
-    return;
+  const cursorTool = tool.kind === 'place' || tool.kind === 'road' || tool.kind === 'demolish';
+  const ground = cursorState.ground();
+  if (cursorTool && ground.valid) {
+    uniforms.uCursorGridOrigin.value.set(ground.x, ground.y);
+    uniforms.uCursorGridStrength.value = 1;
+  } else {
+    uniforms.uCursorGridStrength.value = 0;
   }
-  uniforms.info2d.value = themeInfo ? cameraTransitionState.info2d : 0;
 }
 
 function updateMaterializeUniform(
@@ -120,12 +119,25 @@ export function TerrainMesh({ ctx }: SceneLayerProps) {
   const heights = readLayer(snapshot, TERRAIN_HEIGHT_LAYER_ID);
   const surfaces = readLayer(snapshot, TERRAIN_SURFACE_LAYER_ID) ?? map.grid.surfaces;
 
+  const surfaceRgba = useMemo(
+    () => buildSurfaceRgba(surfaces, width, height, db),
+    [surfaces, width, height, db],
+  );
+  const waterMask = useMemo(() => {
+    const cells = width * height;
+    const mask = new Float32Array(cells);
+    for (let i = 0; i < cells; i++) {
+      mask[i] = (surfaceRgba[i * 4 + 1] ?? 0) / 255;
+    }
+    return mask;
+  }, [surfaceRgba, width, height]);
+
   const data = useMemo(() => {
     if (heights === null) {
       return null;
     }
-    return buildTerrainGeometry(width, height, heights, ramps);
-  }, [heights, width, height, ramps]);
+    return buildTerrainGeometry(width, height, heights, ramps, waterMask);
+  }, [heights, width, height, ramps, waterMask]);
 
   const geometry = useMemo(() => {
     if (data === null) {
@@ -160,8 +172,8 @@ export function TerrainMesh({ ctx }: SceneLayerProps) {
   useGpuResource(outskirtsGeometry);
 
   const surfaceTex = useMemo(
-    () => createRgbaSurfaceTexture(buildSurfaceRgba(surfaces, width, height, db), width, height),
-    [surfaces, width, height, db],
+    () => createRgbaSurfaceTexture(surfaceRgba, width, height),
+    [surfaceRgba, width, height],
   );
   useGpuResource(surfaceTex);
 
@@ -199,8 +211,7 @@ export function TerrainMesh({ ctx }: SceneLayerProps) {
 
   useFrame(() => {
     const uniforms = themed?.uniforms ?? null;
-    updateGridOverlayUniform(uniforms);
-    updateInfoUniform(uniforms, theme.info2d);
+    updateTerrainDynamicUniforms(uniforms);
     updateMaterializeUniform(uniforms, materializeOriginLockedRef);
     updateDepositHighlightUniform(
       uniforms,
@@ -222,6 +233,7 @@ export function TerrainMesh({ ctx }: SceneLayerProps) {
         ref={meshRef}
         geometry={geometry}
         frustumCulled={false}
+        castShadow
         receiveShadow
         {...(themed !== null ? { material: themed.material } : {})}
       />

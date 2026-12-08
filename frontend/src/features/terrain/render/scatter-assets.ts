@@ -3,23 +3,17 @@
 // per-theme prop palettes and the per-frame instanced-matrix writer.
 import * as THREE from 'three';
 import {
-  cameraPosition,
-  clamp,
   cos,
   diffuseColor,
-  dot,
   float,
   Fn,
-  instancedMesh,
   materialEmissive,
   max,
   mix,
-  normalWorldGeometry,
-  normalize,
+  modelWorldMatrix,
   positionGeometry,
   positionLocal,
-  positionWorld,
-  pow,
+  referenceAttribute,
   sin,
   smoothstep,
   uniform,
@@ -62,11 +56,25 @@ const FLOWER_COLORS = ['#f4f2e8', '#ffd94d', '#e8ecf4', '#d7e8ff'] as const;
 const MAX_MEADOW_PROPS = 64000;
 // Unexplored cells hide props entirely; explored cells keep full CPU color
 // so `ftdFogApply` dims them uniformly with the terrain without double-darkening.
-const GRASS_EMISSIVE_INTENSITY = 0.24;
+const GRASS_EMISSIVE_INTENSITY = 0;
 const GRASS_PALETTE_MIX = 1 / 3;
 // Meadow grass is culled by distance from the camera focus so dense
 // fields stay cheap; tactical landmarks (ore, stones, shrubs) stay visible everywhere.
 const MEADOW_VIEW_DIST = 85;
+
+function clumpValueNoise(x: number, y: number, salt: number): number {
+  const ix = Math.floor(x);
+  const iy = Math.floor(y);
+  const fx = x - ix;
+  const fy = y - iy;
+  const sx = fx * fx * (3 - 2 * fx);
+  const sy = fy * fy * (3 - 2 * fy);
+  const a = cellHash(ix, iy, salt) * U32;
+  const b = cellHash(ix + 1, iy, salt) * U32;
+  const c = cellHash(ix, iy + 1, salt) * U32;
+  const d = cellHash(ix + 1, iy + 1, salt) * U32;
+  return a + (b - a) * sx + (c - a) * sy + (a - b - c + d) * sx * sy;
+}
 
 export interface MeadowTint {
   rampLow: THREE.Color;
@@ -101,11 +109,11 @@ export function ensureScatterInstanceColors(group: THREE.Group | null): void {
   if (group === null) {
     return;
   }
-  for (const child of group.children) {
+  group.traverse((child) => {
     if (isInstancedMeshNode(child) && child.name.startsWith(SCATTER_MESH_PREFIX)) {
       ensureScatterInstanceColor(child);
     }
-  }
+  });
 }
 
 export interface ApplyScatterOptions {
@@ -353,7 +361,8 @@ export function computeProps(
           }
         }
         if (empty.grass.length < MAX_MEADOW_PROPS) {
-          const tufts = 2 + Math.floor(h3 * 3);
+          const clump = clumpValueNoise(x * 0.14, y * 0.14, 401);
+          const tufts = clump < 0.24 ? 1 : 2 + Math.floor(h3 * 3);
           for (let ti = 0; ti < tufts && empty.grass.length < MAX_MEADOW_PROPS; ti++) {
             const jx = cellHash(x, y, 21 + ti) * U32;
             const jz = cellHash(x, y, 41 + ti) * U32;
@@ -364,7 +373,7 @@ export function computeProps(
               cell,
               rotY: jr * Math.PI * 2,
               lean: (cellHash(x, y, 81 + ti) * U32 - 0.5) * 0.22,
-              scale: 0.75 + jx * 0.5,
+              scale: 0.7 + clump * 0.25 + jx * 0.45,
               tint: (0.85 + jr * 0.3) * 0.78,
               yOffset: 0.02,
             });
@@ -381,24 +390,31 @@ export function computeProps(
       const scale = 0.7 + h4 * 0.6;
       if (empty.grass.length < MAX_MEADOW_PROPS) {
         if (bucket < 0.8) {
-          const tufts = 3 + Math.floor(h2 * 3);
-          for (let ti = 0; ti < tufts; ti++) {
-            if (empty.grass.length >= MAX_MEADOW_PROPS) {
-              break;
+          // 2D low-frequency clumping noise creates natural tufts and open clearings.
+          const clump =
+            clumpValueNoise(x * 0.14, y * 0.14, 401) * 0.68 +
+            clumpValueNoise(x * 0.31 + 17.3, y * 0.31 + 9.7, 409) * 0.32;
+          if (clump >= 0.28) {
+            const clumpFactor = (clump - 0.28) / 0.72;
+            const tufts = 1 + Math.floor((1 + clumpFactor * 3) * (0.65 + h2 * 0.7));
+            for (let ti = 0; ti < tufts; ti++) {
+              if (empty.grass.length >= MAX_MEADOW_PROPS) {
+                break;
+              }
+              const jx = cellHash(x, y, 21 + ti) * U32;
+              const jz = cellHash(x, y, 41 + ti) * U32;
+              const jr = cellHash(x, y, 61 + ti) * U32;
+              empty.grass.push({
+                x: x + 0.12 + jx * 0.76,
+                z: y + 0.12 + jz * 0.76,
+                cell,
+                rotY: jr * Math.PI * 2,
+                lean: (cellHash(x, y, 81 + ti) * U32 - 0.5) * 0.22,
+                scale: (0.72 + clumpFactor * 0.48) * (0.78 + jx * 0.42),
+                tint: 0.85 + jr * 0.3,
+                yOffset: 0.02,
+              });
             }
-            const jx = cellHash(x, y, 21 + ti) * U32;
-            const jz = cellHash(x, y, 41 + ti) * U32;
-            const jr = cellHash(x, y, 61 + ti) * U32;
-            empty.grass.push({
-              x: x + 0.12 + jx * 0.76,
-              z: y + 0.12 + jz * 0.76,
-              cell,
-              rotY: jr * Math.PI * 2,
-              lean: (cellHash(x, y, 81 + ti) * U32 - 0.5) * 0.22,
-              scale: 0.75 + jx * 0.55,
-              tint: 0.85 + jr * 0.3,
-              yOffset: 0.02,
-            });
           }
         } else if (bucket < 0.92) {
           empty.stone.push({ x: px, z: pz, cell, rotY, lean: 0, scale, tint, yOffset: 0.1 });
@@ -450,13 +466,11 @@ export function propPalette(theme: RenderVisual): PropPalette {
 
 export interface ScatterTransitionUniforms {
   presence: UniformNode<'float', number>;
-  info2d: UniformNode<'float', number>;
 }
 
 export function createScatterTransitionUniforms(): ScatterTransitionUniforms {
   return {
     presence: uniform(1),
-    info2d: uniform(0),
   };
 }
 
@@ -510,49 +524,34 @@ function makeShrinkSinkPrePosition(
   };
 }
 
-/**
- * Mirrors `preInstancePositionNode` for WebGPU shadow passes (`ShadowNode` reads
- * `castShadowPositionNode` after `instancedMesh()` and bypasses `setupPosition()`).
- */
-function makeShrinkSinkShadowPosition(
-  presence: UniformNode<'float', number>,
-  sink: UniformNode<'float', number>,
-): Node<'vec3'> {
-  return Fn((_: [], builder: NodeBuilder): Node<'vec3'> => {
-    const p = positionGeometry.mul(presence).toVar();
-    p.y.subAssign(float(1).sub(presence).mul(sink));
-    positionLocal.assign(p);
-    const obj = builder.object;
-    if (isInstancedMeshNode(obj)) {
-      instancedMesh(obj);
-    }
-    return positionLocal;
-  })();
-}
-
-function applyScatterInfo2d(col: Node<'vec3'>, info2d: UniformNode<'float', number>): Node<'vec3'> {
-  const grey = dot(col, vec3(0.299, 0.587, 0.114));
-  return mix(col, vec3(grey).mul(vec3(0.2, 0.26, 0.22)), info2d);
-}
-
-// Meadow grass material: vertex-colored tapered blades with a wind-sway
-// vertex displacement keyed on world position; returns the shared `uTime`
-// uniform directly so per-frame updates never race lazy compile.
+// Meadow grass material: vertex-colored tapered blades with wind-sway phase
+// derived from each instance's world root position so blades sway uniformly
+// without per-vertex corkscrewing; returns `uTime` directly.
 export function createGrassMaterial(
-  tint: string,
+  _tint: string,
   fog: FogUniforms,
   transition: ScatterTransitionUniforms = createScatterTransitionUniforms(),
 ): GrassMaterialResult {
   const uTime = uniform(renderNowMs() / 1000);
   const uSink = uniform(0.03);
-  const swayPh = positionLocal.x.mul(2.31).add(positionLocal.z.mul(1.73));
-  const swayW = smoothstep(0.05, 0.25, positionGeometry.y)
-    .mul(transition.presence)
-    .mul(transition.presence);
-  const swayX = sin(uTime.mul(1.9).add(swayPh)).mul(0.07).mul(swayW);
-  const swayZ = cos(uTime.mul(1.35).add(swayPh.mul(1.7)))
-    .mul(0.05)
-    .mul(swayW);
+  const swayPositionNode = Fn((builder: NodeBuilder) => {
+    const rootXZ = isInstancedMeshNode(builder.object)
+      ? modelWorldMatrix.mul(
+          (referenceAttribute('instanceMatrix', 'mat4') as unknown as Node<'mat4'>).mul(
+            vec4(0, 0, 0, 1),
+          ),
+        ).xz
+      : modelWorldMatrix.mul(vec4(0, 0, 0, 1)).xz;
+    const swayPh = rootXZ.x.mul(2.31).add(rootXZ.y.mul(1.73));
+    const swayW = smoothstep(0.05, 0.25, positionGeometry.y)
+      .mul(transition.presence)
+      .mul(transition.presence);
+    const swayX = sin(uTime.mul(1.9).add(swayPh)).mul(0.07).mul(swayW);
+    const swayZ = cos(uTime.mul(1.35).add(swayPh.mul(1.7)))
+      .mul(0.05)
+      .mul(swayW);
+    return positionLocal.add(vec3(swayX, 0, swayZ));
+  })();
 
   const mat = new ScatterStandardNodeMaterial({
     // White base: the per-instance color carries the terrain-matched
@@ -561,14 +560,9 @@ export function createGrassMaterial(
     vertexColors: true,
     roughness: 1,
     side: THREE.DoubleSide,
-    // Slight self-illumination keeps the backlit side of thin blades
-    // from reading as black spikes against the bright terrain.
-    emissive: tint,
     emissiveIntensity: GRASS_EMISSIVE_INTENSITY,
     preInstancePositionNode: makeShrinkSinkPrePosition(transition.presence, uSink),
-    positionNode: positionLocal.add(vec3(swayX, 0, swayZ)),
-    emissiveNode: materialEmissive.mul(transition.presence),
-    preFogOutput: (lit) => vec4(applyScatterInfo2d(lit.rgb, transition.info2d), lit.a),
+    positionNode: swayPositionNode,
     cacheKeyTag: 'scatter-grass',
   });
   applyFtdFog(mat, fog);
@@ -583,12 +577,13 @@ interface PropMatSpec {
   emissive?: string;
   emissiveIntensity?: number;
   sink: number;
+  decorative?: boolean;
   crystalShader?: boolean;
-  castShadow?: boolean;
 }
 
 // Solid prop materials (stone/flower/ore/shrub) as owned objects; callers
-// dispose the map's values.
+// dispose the map's values. Only decorative props (flower) shrink/sink into the
+// ground during tactical transitions; landmarks (stone/ore/shrub) stay full-scale.
 export function createPropMaterials(
   palette: PropPalette,
   fog: FogUniforms,
@@ -606,50 +601,21 @@ export function createPropMaterials(
         )
       : null;
 
-    const preFogOutput = (lit: Node<'vec4'>): Node<'vec4'> => {
-      if (ftdCrystal === null) {
-        return vec4(applyScatterInfo2d(lit.rgb, transition.info2d), lit.a);
-      }
-      const oreN = normalize(normalWorldGeometry);
-      const oreV = normalize(cameraPosition.sub(positionWorld));
-      const oreL = normalize(vec3(-0.55, 0.6, -0.42));
-      const oreH = normalize(oreL.add(oreV));
-      const facetLit = clamp(dot(oreN, oreL).mul(0.5).add(0.5), 0, 1);
-      const invInfo = float(1).sub(transition.info2d);
-      const facetMul = mix(1, float(0.78).add(facetLit.mul(0.44)), ftdCrystal.mul(invInfo));
-      const oreSpec = pow(max(dot(oreN, oreH), 1e-5), 26);
-      const oreFres = pow(max(float(1).sub(clamp(dot(oreN, oreV), 0, 1)), 1e-5), 2.5);
-      const boost = oreSpec
-        .mul(vec3(1, 0.97, 0.88))
-        .mul(0.56)
-        .add(oreFres.mul(vec3(1, 0.86, 0.52)).mul(0.32))
-        .mul(ftdCrystal)
-        .mul(transition.presence)
-        .mul(invInfo);
-      const shaded = lit.rgb.mul(facetMul).add(boost);
-      return vec4(applyScatterInfo2d(shaded, transition.info2d), lit.a);
-    };
-
     const uSink = uniform(spec.sink);
     const mat = new ScatterStandardNodeMaterial({
       roughness: spec.roughness,
       metalness: spec.metalness ?? 0,
       vertexColors: spec.vertexColors === true,
-      preInstancePositionNode: makeShrinkSinkPrePosition(transition.presence, uSink),
-      castShadowPositionNode:
-        spec.castShadow === true ? makeShrinkSinkShadowPosition(transition.presence, uSink) : null,
-      roughnessNode: ftdCrystal !== null ? mix(0.9, 0.15, ftdCrystal) : null,
+      preInstancePositionNode:
+        spec.decorative === true ? makeShrinkSinkPrePosition(transition.presence, uSink) : null,
+      roughnessNode: ftdCrystal !== null ? mix(0.88, 0.14, ftdCrystal) : null,
       metalnessNode: ftdCrystal !== null ? mix(0.02, 0.14, ftdCrystal) : null,
       emissiveNode:
         ftdCrystal !== null
-          ? materialEmissive
-              .mul(transition.presence)
-              .mul(ftdCrystal)
-              .mul(smoothstep(0.2, 0.65, diffuseColor.r))
+          ? materialEmissive.mul(ftdCrystal).mul(smoothstep(0.2, 0.65, diffuseColor.r))
           : spec.emissive !== undefined
-            ? materialEmissive.mul(transition.presence)
+            ? materialEmissive
             : null,
-      preFogOutput,
       cacheKeyTag: isCrystal ? 'scatter-ore-crystal' : 'scatter-basic',
     });
     if (spec.color !== undefined) {
@@ -664,17 +630,16 @@ export function createPropMaterials(
   };
   return {
     stone: mk({ color: palette.stone, roughness: 1, sink: 0.12 }),
-    flower: mk({ roughness: 0.8, sink: 0.04 }),
+    flower: mk({ roughness: 0.8, sink: 0.04, decorative: true }),
     ore: mk({
       color: '#ffffff',
       vertexColors: true,
-      roughness: 0.9,
+      roughness: 0.88,
       metalness: 0.14,
       emissive: '#945c18',
       emissiveIntensity: 0.2,
       sink: 0.14,
       crystalShader: true,
-      castShadow: true,
     }),
     shrub: mk({ color: palette.shrub, roughness: 0.92, sink: 0.14 }),
   };

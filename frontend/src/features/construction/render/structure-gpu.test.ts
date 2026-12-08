@@ -68,10 +68,15 @@ describe('structure-gpu buffer commits', () => {
     expect(attr.version).toBe(ver0 + 1);
   });
 
-  it('resolves glyph opacity across tactical and spectate pitch angles', () => {
-    expect(resolveGlyphOpacity('tactical', 30)).toBeCloseTo(0.94, 4);
-    expect(resolveGlyphOpacity('spectate', 20)).toBeCloseTo(0.45, 4);
-    expect(resolveGlyphOpacity('spectate', 70)).toBeCloseTo(0.72, 4);
+  it('hides roof glyph badges in close/mid 3D views and fades them in at strategic zoom-out or tactical blend', () => {
+    expect(resolveGlyphOpacity(0, 28)).toBe(0);
+    expect(resolveGlyphOpacity(0.34, 56)).toBe(0);
+    expect(resolveGlyphOpacity(0, 70)).toBeCloseTo(0.36, 4);
+    expect(resolveGlyphOpacity(0, 84)).toBeCloseTo(0.72, 4);
+    expect(resolveGlyphOpacity(0, 100)).toBeCloseTo(0.72, 4);
+    expect(resolveGlyphOpacity(1, 28)).toBeCloseTo(0.78, 4);
+    expect(resolveGlyphOpacity(0.675, 28)).toBeCloseTo(0.39, 4);
+    expect(resolveGlyphOpacity(1, 84)).toBeCloseTo(0.78, 4);
   });
 
   it('fits foundation pads inside logical footprints and aligns blueprint/waiting X/Z scale', () => {

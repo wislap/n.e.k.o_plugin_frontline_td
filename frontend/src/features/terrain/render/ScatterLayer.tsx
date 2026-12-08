@@ -45,23 +45,21 @@ const ATTACH_MATERIAL = 'material';
 const NO_RAYCAST: THREE.Object3D['raycast'] = () => {};
 const SCATTER_FADE_END_BLEND = 0.78;
 const ALL_PROP_KINDS: readonly PropKind[] = ['grass', 'flower', 'stone', 'ore', 'shrub'];
+const LANDMARK_PROP_KINDS: readonly PropKind[] = ['stone', 'ore', 'shrub'];
 const MEADOW_PROP_KINDS: readonly PropKind[] = ['grass', 'flower'];
 const FLOWER_ONLY_KINDS: readonly PropKind[] = ['flower'];
 const GRASS_ONLY_KINDS: readonly PropKind[] = ['grass'];
 
 function updateScatterTransition(
   uniforms: ScatterTransitionUniforms,
-  group: THREE.Group | null,
-  themeInfo: boolean,
+  meadowGroup: THREE.Group | null,
 ): boolean {
-  const info = themeInfo ? cameraTransitionState.info2d : 0;
-  uniforms.info2d.value = info;
-  const t = Math.max(0, Math.min(1, info / SCATTER_FADE_END_BLEND));
+  const t = Math.max(0, Math.min(1, cameraTransitionState.blend / SCATTER_FADE_END_BLEND));
   const presence = 1 - t * t * (3 - 2 * t);
   uniforms.presence.value = presence;
   const visible = presence > 0.001;
-  if (group !== null) {
-    group.visible = visible;
+  if (meadowGroup !== null) {
+    meadowGroup.visible = visible;
   }
   return visible;
 }
@@ -75,6 +73,7 @@ export function ScatterLayer({ ctx }: SceneLayerProps) {
   const showGrass = useUiStore((s) => s.renderCost.scatter);
   const effectiveShowGrass = showGrass && !software;
   const groupRef = useRef<THREE.Group>(null);
+  const meadowGroupRef = useRef<THREE.Group>(null);
   const writerRef = useRef(new InstanceWriter());
   const colorRef = useRef(new THREE.Color());
   const occupiedRef = useRef<Uint8Array | null>(null);
@@ -135,11 +134,9 @@ export function ScatterLayer({ ctx }: SceneLayerProps) {
     if (latest === null) {
       return;
     }
-    // The tactical info view drops props after smoothly shrinking and
-    // darkening them into the ground — zero hard snap during transitions.
-    if (!updateScatterTransition(scatterTransition, groupRef.current, theme.info2d)) {
-      return;
-    }
+    // Fade ONLY decorative grass & flowers smoothly into the ground as
+    // cameraTransitionState.blend goes 0 -> 0.78; landmarks stay visible.
+    const meadowVisible = updateScatterTransition(scatterTransition, meadowGroupRef.current);
     const structures = readChannel(latest, StructuresChannel) ?? undefined;
     const salvage = readChannel(latest, SalvageChannel) ?? undefined;
     const roadworks = readChannel(latest, RoadWorksChannel) ?? undefined;
@@ -163,8 +160,8 @@ export function ScatterLayer({ ctx }: SceneLayerProps) {
     const camDirty = watched[5] !== camQ;
     const grassDirty = watched[7] !== grassDensity || watched[8] !== effectiveShowGrass;
 
-    if (!worldDirty && !camDirty && !grassDirty) {
-      if (grassTimeRef.current !== null) {
+    if (!worldDirty && (!meadowVisible || (!camDirty && !grassDirty))) {
+      if (meadowVisible && grassTimeRef.current !== null) {
         grassTimeRef.current.value = renderNowMs() / 1000;
       }
       return;
@@ -236,7 +233,9 @@ export function ScatterLayer({ ctx }: SceneLayerProps) {
       return;
     }
     const kinds = worldDirty
-      ? ALL_PROP_KINDS
+      ? meadowVisible
+        ? ALL_PROP_KINDS
+        : LANDMARK_PROP_KINDS
       : camDirty
         ? effectiveShowGrass
           ? MEADOW_PROP_KINDS
@@ -258,7 +257,7 @@ export function ScatterLayer({ ctx }: SceneLayerProps) {
       camCenter.y,
       { ramps: grid.ramps, kinds },
     );
-    if (grassTimeRef.current !== null) {
+    if (meadowVisible && grassTimeRef.current !== null) {
       grassTimeRef.current.value = renderNowMs() / 1000;
     }
   });
@@ -267,63 +266,63 @@ export function ScatterLayer({ ctx }: SceneLayerProps) {
 
   return (
     <group ref={groupRef}>
-      {
-        <>
-          {effectiveShowGrass && (
-            <instancedMesh
-              name={`${SCATTER_MESH_PREFIX}grass`}
-              raycast={NO_RAYCAST}
-              args={[undefined, undefined, cap('grass')]}
-              frustumCulled={false}
-              visible={false}
-              geometry={grassGeo}
-            >
-              <primitive object={grassMat} attach={ATTACH_MATERIAL} />
-            </instancedMesh>
-          )}
+      <group ref={meadowGroupRef}>
+        {effectiveShowGrass && (
           <instancedMesh
-            name={`${SCATTER_MESH_PREFIX}stone`}
+            name={`${SCATTER_MESH_PREFIX}grass`}
             raycast={NO_RAYCAST}
-            args={[undefined, undefined, cap('stone')]}
+            args={[undefined, undefined, cap('grass')]}
             frustumCulled={false}
             visible={false}
             receiveShadow
-            geometry={stoneGeo}
-            material={propMats.stone}
-          />
-          <instancedMesh
-            name={`${SCATTER_MESH_PREFIX}flower`}
-            raycast={NO_RAYCAST}
-            args={[undefined, undefined, cap('flower')]}
-            frustumCulled={false}
-            visible={false}
-            material={propMats.flower}
+            geometry={grassGeo}
           >
-            <octahedronGeometry args={[0.07, 0]} />
+            <primitive object={grassMat} attach={ATTACH_MATERIAL} />
           </instancedMesh>
-          <instancedMesh
-            name={`${SCATTER_MESH_PREFIX}ore`}
-            raycast={NO_RAYCAST}
-            args={[undefined, undefined, cap('ore')]}
-            frustumCulled={false}
-            visible={false}
-            castShadow
-            receiveShadow
-            geometry={oreGeo}
-            material={propMats.ore}
-          />
-          <instancedMesh
-            name={`${SCATTER_MESH_PREFIX}shrub`}
-            raycast={NO_RAYCAST}
-            args={[undefined, undefined, cap('shrub')]}
-            frustumCulled={false}
-            visible={false}
-            receiveShadow
-            geometry={shrubGeo}
-            material={propMats.shrub}
-          />
-        </>
-      }
+        )}
+        <instancedMesh
+          name={`${SCATTER_MESH_PREFIX}flower`}
+          raycast={NO_RAYCAST}
+          args={[undefined, undefined, cap('flower')]}
+          frustumCulled={false}
+          visible={false}
+          receiveShadow
+          material={propMats.flower}
+        >
+          <octahedronGeometry args={[0.07, 0]} />
+        </instancedMesh>
+      </group>
+      <instancedMesh
+        name={`${SCATTER_MESH_PREFIX}stone`}
+        raycast={NO_RAYCAST}
+        args={[undefined, undefined, cap('stone')]}
+        frustumCulled={false}
+        visible={false}
+        receiveShadow
+        geometry={stoneGeo}
+        material={propMats.stone}
+      />
+      <instancedMesh
+        name={`${SCATTER_MESH_PREFIX}ore`}
+        raycast={NO_RAYCAST}
+        args={[undefined, undefined, cap('ore')]}
+        frustumCulled={false}
+        visible={false}
+        castShadow
+        receiveShadow
+        geometry={oreGeo}
+        material={propMats.ore}
+      />
+      <instancedMesh
+        name={`${SCATTER_MESH_PREFIX}shrub`}
+        raycast={NO_RAYCAST}
+        args={[undefined, undefined, cap('shrub')]}
+        frustumCulled={false}
+        visible={false}
+        receiveShadow
+        geometry={shrubGeo}
+        material={propMats.shrub}
+      />
     </group>
   );
 }
