@@ -55,9 +55,6 @@ export interface UiState {
   minimapOpen: boolean;
   // Grass/meadow scatter density multiplier (debug panel, themed themes).
   grassDensity: number;
-  // Tactical 2D info treatment (弱化显示): dims terrain/structures while
-  // the camera is in the tactical view so markers pop (debug panel).
-  info2d: boolean;
   // Debug panel "Render cost" group (dev only).
   renderCost: RenderCostToggles;
   renderStats: RenderStats | null;
@@ -72,7 +69,6 @@ export interface UiState {
   toggleKeymapHelp(): void;
   toggleMinimap(): void;
   setGrassDensity: (density: number) => void;
-  setInfo2d: (on: boolean) => void;
   setRenderCost: (patch: Partial<RenderCostToggles>) => void;
   setRenderStats: (stats: RenderStats | null) => void;
   setGpuStats: (stats: GpuStats | null) => void;
@@ -82,8 +78,8 @@ export interface UiState {
 }
 
 // Match-transient HUD toggles & dev renderer telemetry reset on every match
-// lifecycle boundary; user graphics preferences (grassDensity, info2d,
-// renderCost) belong to the App/User preference domain managed by preferences.ts.
+// lifecycle boundary; user graphics preferences (grassDensity, renderCost)
+// belong to the App/User preference domain managed by preferences.ts.
 function initialMatchTransientState() {
   return {
     debugPanelOpen: false,
@@ -102,7 +98,6 @@ function initialMatchTransientState() {
 export const useUiStore = create<UiState>((set) => ({
   ...initialMatchTransientState(),
   grassDensity: 1,
-  info2d: true,
   renderCost: { n8ao: true, bloom: true, smaa: true, shadows: true, scatter: true, dprCap: 0 },
   toggleDebugPanel: () => {
     set((state) => ({ debugPanelOpen: !state.debugPanelOpen }));
@@ -118,9 +113,6 @@ export const useUiStore = create<UiState>((set) => ({
   },
   setGrassDensity: (grassDensity) => {
     set({ grassDensity });
-  },
-  setInfo2d: (info2d) => {
-    set({ info2d });
   },
   setRenderCost: (patch) => {
     set((state) => ({ renderCost: { ...state.renderCost, ...patch } }));
@@ -145,8 +137,8 @@ export const useUiStore = create<UiState>((set) => ({
       return { hiddenSceneLayers: next };
     });
   },
-  // Reset per-match HUD toggles and renderer telemetry; grassDensity, info2d,
-  // and renderCost intentionally persist across match restarts as user preferences.
+  // Reset per-match HUD toggles and renderer telemetry; grassDensity and
+  // renderCost intentionally persist across match restarts as user preferences.
   reset: () => {
     set(initialMatchTransientState());
   },

@@ -189,7 +189,7 @@ export function BeamsLayer({ ctx }: SceneLayerProps) {
     }
     wasEmptyRef.current = false;
 
-    const airHoverY = airHoverOffset(cameraTransitionState.info2d);
+    const airHoverY = airHoverOffset(cameraTransitionState.blend);
     const hasHoming = homingTargets.size > 0;
     const alpha = hasHoming ? interpAlpha(wallNow, pair.receivedAt, pair.intervalMs) : 1;
     const rc = renderCacheRef.current;

@@ -8,7 +8,6 @@ import * as THREE from 'three';
 import { useCameraStore } from '../../client/camera-store';
 import { isCaptureMode } from '../../client/capture-mode';
 import { useHubStageStore } from '../../client/hub-stage-store';
-import { useUiStore } from '../../client/ui-store';
 import type { PanTracker } from '../../input/pan';
 import type { SceneLayerProps } from '../scene';
 import {
@@ -160,9 +159,6 @@ export function CameraRig({ ctx, panTracker }: SceneLayerProps & { panTracker: P
   const transition = useRef<Transition | null>(null);
   const lastMode = useRef<'spectate' | 'tactical'>(useCameraStore.getState().mode);
   const blendRef = useRef<number>(useCameraStore.getState().mode === 'tactical' ? 1 : 0);
-  const info2dRef = useRef<number>(
-    useCameraStore.getState().mode === 'tactical' && useUiStore.getState().info2d ? 1 : 0,
-  );
   const activeCamera = useRef<THREE.Camera | null>(null);
   const smoothed = useRef<SmoothedState>({
     initialized: false,
@@ -179,9 +175,7 @@ export function CameraRig({ ctx, panTracker }: SceneLayerProps & { panTracker: P
   useLayoutEffect(() => {
     const { persp, ortho } = getSceneCameras(gl);
     const initialTactical = useCameraStore.getState().mode === 'tactical';
-    const initialInfo2d = initialTactical && useUiStore.getState().info2d ? 1 : 0;
     blendRef.current = initialTactical ? 1 : 0;
-    info2dRef.current = initialInfo2d;
     lastMode.current = initialTactical ? 'tactical' : 'spectate';
     const initialCam = initialTactical ? ortho : persp;
     activeCamera.current = initialCam;
@@ -191,7 +185,7 @@ export function CameraRig({ ctx, panTracker }: SceneLayerProps & { panTracker: P
       blendRef.current,
       0,
       initialTactical ? 90 : SPECTATE_PITCH_DEG,
-      initialInfo2d,
+      0,
       gl,
     );
   }, [gl, set]);
@@ -212,7 +206,6 @@ export function CameraRig({ ctx, panTracker }: SceneLayerProps & { panTracker: P
     const cam = useCameraStore.getState();
     const aspect = size.height > 0 ? size.width / size.height : 16 / 9;
     const dt = Math.min(0.05, Math.max(0, delta));
-    const wasInitialized = s.initialized;
 
     const activate = (camera: THREE.PerspectiveCamera | THREE.OrthographicCamera): void => {
       if (activeCamera.current !== camera) {
@@ -319,18 +312,6 @@ export function CameraRig({ ctx, panTracker }: SceneLayerProps & { panTracker: P
     }
     blendRef.current = blend;
 
-    const desiredInfo2d = useUiStore.getState().info2d ? blend : 0;
-    let info2d = info2dRef.current;
-    if (!wasInitialized || (blend > 0 && blend < 1)) {
-      info2d = desiredInfo2d;
-    } else {
-      info2d += (desiredInfo2d - info2d) * Math.min(1, dt * 8);
-      if (Math.abs(info2d - desiredInfo2d) < 0.005) {
-        info2d = desiredInfo2d;
-      }
-    }
-    info2dRef.current = info2d;
-
     const inDeployDive =
       !isCaptureMode() && useHubStageStore.getState().transition.kind === 'deploy-dive';
     const arrival = inDeployDive ? computeDeployArrivalOffsets(stageDiveState.progress) : null;
@@ -341,7 +322,7 @@ export function CameraRig({ ctx, panTracker }: SceneLayerProps & { panTracker: P
       applyOrthoPose(ortho, effOrthoH, aspect, s.x, s.y, s.centerY, effYaw);
       resetPerspFov(persp);
       syncPerspAspect(persp, aspect);
-      writeCameraTransitionState(1, 0, 90, info2d, gl);
+      writeCameraTransitionState(1, 0, 90, 0, gl);
       activate(ortho);
     } else if (blend <= 0) {
       const effDist = arrival?.active ? s.dist * arrival.distScale : s.dist;
@@ -353,7 +334,7 @@ export function CameraRig({ ctx, panTracker }: SceneLayerProps & { panTracker: P
       const clip = perspectiveClipPlanes(effDist, mapWidth, mapHeight);
       syncPerspProjection(persp, effFov, aspect, clip.near, clip.far);
       applyPerspOrbitalPose(persp, s.x, s.y, s.centerY, effDist, effYaw, effPitch);
-      writeCameraTransitionState(0, 0, effPitch, info2d, gl);
+      writeCameraTransitionState(0, 0, effPitch, 0, gl);
       activate(persp);
     } else {
       const baseDist = arrival?.active ? s.dist * arrival.distScale : s.dist;
@@ -372,7 +353,7 @@ export function CameraRig({ ctx, panTracker }: SceneLayerProps & { panTracker: P
       syncPerspProjection(persp, fov, aspect, clip.near, clip.far);
       applyPerspOrbitalPose(persp, s.x, s.y, s.centerY, dist, effYaw, pitch);
       const extraDist = Math.max(0, dist - baseDist);
-      writeCameraTransitionState(blend, extraDist, pitch, info2d, gl);
+      writeCameraTransitionState(blend, extraDist, pitch, 0, gl);
       activate(persp);
     }
   }, FRAME_PRIORITY.BATTLE_CAMERA);

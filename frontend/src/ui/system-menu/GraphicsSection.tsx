@@ -46,9 +46,9 @@ const SCATTER_TOGGLE: EffectSpec = {
 
 export function GraphicsSection() {
   const { t } = useTranslation();
-  const { renderCost, grassDensity, info2d } = usePersistedGraphicsPreferences();
+  const { renderCost, grassDensity } = usePersistedGraphicsPreferences();
 
-  const preset = detectGraphicsPreset({ renderCost, grassDensity, info2d });
+  const preset = detectGraphicsPreset({ renderCost, grassDensity });
   const dprValue = String(renderCost.dprCap) as '0' | '1.5' | '1';
   const presetItems: SegmentedOption<GraphicsPresetId>[] = [
     { value: 'low', label: t('settings.graphics.preset_low') },

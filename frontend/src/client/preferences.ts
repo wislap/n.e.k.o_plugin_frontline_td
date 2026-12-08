@@ -24,13 +24,11 @@ export type GraphicsPresetId = 'low' | 'medium' | 'high' | 'custom';
 export interface GraphicsPreferences {
   readonly renderCost: Readonly<RenderCostToggles>;
   readonly grassDensity: number;
-  readonly info2d: boolean;
 }
 
 export interface GraphicsDebugOverrides {
   readonly renderCost?: Partial<RenderCostToggles>;
   readonly grassDensity?: number;
-  readonly info2d?: boolean;
 }
 
 export interface UserPreferencesV1 {
@@ -54,7 +52,6 @@ export const GRAPHICS_PRESETS: Readonly<
       dprCap: 1,
     },
     grassDensity: 0,
-    info2d: true,
   },
   medium: {
     renderCost: {
@@ -66,7 +63,6 @@ export const GRAPHICS_PRESETS: Readonly<
       dprCap: 1.5,
     },
     grassDensity: 0.6,
-    info2d: true,
   },
   high: {
     renderCost: {
@@ -78,7 +74,6 @@ export const GRAPHICS_PRESETS: Readonly<
       dprCap: 0,
     },
     grassDensity: 1,
-    info2d: true,
   },
 };
 
@@ -133,7 +128,6 @@ function sanitizeGraphicsPreferences(raw: unknown): GraphicsPreferences {
       dprCap: sanitizeDprCap(rc['dprCap'], d.dprCap),
     },
     grassDensity: sanitizeGrassDensity(raw['grassDensity'], DEFAULT_GRAPHICS.grassDensity),
-    info2d: typeof raw['info2d'] === 'boolean' ? raw['info2d'] : DEFAULT_GRAPHICS.info2d,
   };
 }
 
@@ -214,7 +208,6 @@ function computeEffectiveGraphics(
   return {
     renderCost: { ...persisted.renderCost, ...override.renderCost },
     grassDensity: override.grassDensity ?? persisted.grassDensity,
-    info2d: override.info2d ?? persisted.info2d,
   };
 }
 
@@ -223,14 +216,12 @@ function applyEffectiveGraphicsToUiStore(): void {
   const ui = useUiStore.getState();
   ui.setRenderCost(effective.renderCost);
   ui.setGrassDensity(effective.grassDensity);
-  ui.setInfo2d(effective.info2d);
 }
 
 function clearDebugOverrideFields(fields: {
   readonly renderCostKeys?: readonly (keyof RenderCostToggles)[];
   readonly allRenderCost?: boolean;
   readonly grassDensity?: boolean;
-  readonly info2d?: boolean;
 }): void {
   let nextRenderCost = debugGraphicsOverride.renderCost;
   if (fields.allRenderCost === true) {
@@ -243,11 +234,9 @@ function clearDebugOverrideFields(fields: {
     nextRenderCost = Object.keys(copy).length > 0 ? copy : undefined;
   }
   const nextGrass = fields.grassDensity === true ? undefined : debugGraphicsOverride.grassDensity;
-  const nextInfo2d = fields.info2d === true ? undefined : debugGraphicsOverride.info2d;
   debugGraphicsOverride = {
     ...(nextRenderCost !== undefined ? { renderCost: nextRenderCost } : {}),
     ...(nextGrass !== undefined ? { grassDensity: nextGrass } : {}),
-    ...(nextInfo2d !== undefined ? { info2d: nextInfo2d } : {}),
   };
 }
 
@@ -271,11 +260,9 @@ export function patchDebugGraphicsOverride(patch: GraphicsDebugOverrides): void 
     patch.grassDensity !== undefined
       ? sanitizeGrassDensity(patch.grassDensity, currentPrefs.graphics.grassDensity)
       : prev.grassDensity;
-  const nextInfo2d = patch.info2d !== undefined ? patch.info2d : prev.info2d;
   debugGraphicsOverride = {
     ...(nextRenderCost !== undefined ? { renderCost: nextRenderCost } : {}),
     ...(nextGrass !== undefined ? { grassDensity: nextGrass } : {}),
-    ...(nextInfo2d !== undefined ? { info2d: nextInfo2d } : {}),
   };
   applyEffectiveGraphicsToUiStore();
 }
@@ -480,7 +467,6 @@ function commitGraphicsPreference(graphics: GraphicsPreferences): void {
 export function patchGraphicsPreference(patch: {
   readonly renderCost?: Partial<RenderCostToggles>;
   readonly grassDensity?: number;
-  readonly info2d?: boolean;
 }): void {
   const prev = currentPrefs.graphics;
   const renderCostKeys =
@@ -492,33 +478,27 @@ export function patchGraphicsPreference(patch: {
   clearDebugOverrideFields({
     ...(renderCostKeys !== undefined ? { renderCostKeys } : {}),
     ...(patch.grassDensity !== undefined ? { grassDensity: true } : {}),
-    ...(patch.info2d !== undefined ? { info2d: true } : {}),
   });
   commitGraphicsPreference({
     renderCost: { ...prev.renderCost, ...patch.renderCost },
     grassDensity: patch.grassDensity ?? prev.grassDensity,
-    info2d: patch.info2d ?? prev.info2d,
   });
 }
 
 export function applyGraphicsPreset(preset: Exclude<GraphicsPresetId, 'custom'>): void {
   const base = GRAPHICS_PRESETS[preset];
-  const prev = currentPrefs.graphics;
   clearDebugOverrideFields({ allRenderCost: true, grassDensity: true });
   commitGraphicsPreference({
     renderCost: { ...base.renderCost },
     grassDensity: base.grassDensity,
-    info2d: prev.info2d,
   });
 }
 
 export function resetGraphicsPreferences(): void {
-  const prev = currentPrefs.graphics;
   clearDebugOverrideFields({ allRenderCost: true, grassDensity: true });
   commitGraphicsPreference({
     renderCost: { ...DEFAULT_GRAPHICS.renderCost },
     grassDensity: DEFAULT_GRAPHICS.grassDensity,
-    info2d: prev.info2d,
   });
 }
 

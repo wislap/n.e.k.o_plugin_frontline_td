@@ -50,7 +50,7 @@ describe('resetClientState', () => {
         totalMs: 4.2,
         labels: [{ label: 'terrain', ms: 1.5, calls: 4 }],
       });
-      useUiStore.getState().setInfo2d(false);
+      useUiStore.getState().setRenderCost({ bloom: false });
       useUiStore.getState().setSceneLayerHidden('terrain', true);
       useUiStore.getState().setGrassDensity(0.5);
       useUiStore.getState().toggleLogisticsOverlay();
@@ -60,7 +60,7 @@ describe('resetClientState', () => {
       expect(useUiStore.getState().gpuPerObject).toBe(true);
       expect(useUiStore.getState().renderStats).not.toBeNull();
       expect(useUiStore.getState().gpuStats).not.toBeNull();
-      expect(useUiStore.getState().info2d).toBe(false);
+      expect(useUiStore.getState().renderCost.bloom).toBe(false);
       expect(useUiStore.getState().hiddenSceneLayers.has('terrain')).toBe(true);
       expect(useUiStore.getState().keymapHelpOpen).toBe(true);
       expect(useUiStore.getState().minimapOpen).toBe(false);
@@ -89,8 +89,8 @@ describe('resetClientState', () => {
       expect(ui.gpuPerObject).toBe(false);
       expect(ui.renderStats).toBeNull();
       expect(ui.gpuStats).toBeNull();
-      // Persisted user preferences (info2d, grassDensity) survive match restarts.
-      expect(ui.info2d).toBe(false);
+      // Persisted user preferences (renderCost, grassDensity) survive match restarts.
+      expect(ui.renderCost.bloom).toBe(false);
       expect(ui.hiddenSceneLayers.size).toBe(0);
       expect(ui.grassDensity).toBe(0.5);
       expect(ui.logisticsOverlay).toBe(false);

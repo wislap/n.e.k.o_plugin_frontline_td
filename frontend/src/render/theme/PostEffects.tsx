@@ -1,11 +1,13 @@
 // Native Three.js TSL RenderPipeline:
 //   ScenePass (single-target color + depth; shares pipeline variants with ReflectorNode)
-//   -> Depth-only GTAONode (half-res, Battle-only & perspective-only, linear emissive protection)
-//   -> BloomNode (HDR linear threshold >= 1.05, optional)
-//   -> Linear color grade (middle-gray 0.18 power-pivot contrast + saturation)
-//   -> SMAANode anti-aliasing (optional; post-GTAO/Bloom/Grade, pre-sRGB per r187 SMAANode contract)
+//   -> Depth-only GTAONode (1/2 res, 12 samples, Battle-only & perspective-only)
+//   -> 9-tap Depth-Bilateral AO Filter + 2nd-order Depth-Laplacian Crease & Silhouette Pass
+//   -> BloomNode (HDR linear threshold >= 1.15, optional)
+//   -> Unified AgX Tone Mapping + Perceptual Oklab Shaper
+//   -> SMAANode anti-aliasing (post-tonemap LDR, optional)
+//   -> 5-tap AMD CAS micro-sharpening + IGN +-0.5/255 dither
 //   -> DeployPortalNode (mid-dive dual-buffer transition)
-//   -> RenderPipeline.outputColorTransform (AgX/Neutral tone mapping + sRGB output)
+//   -> renderOutput(..., NoToneMapping, SRGBColorSpace)
 //
 // Software rasterizers (SwiftShader/llvmpipe) in interactive sessions skip the
 // post pipeline so R3F renders directly without starving 4-vCPU CI runners;
@@ -14,23 +16,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { RenderPipeline, type Node, type WebGPURenderer } from 'three/webgpu';
-import {
-  agxToneMapping,
-  dot,
-  float,
-  Fn,
-  If,
-  mix,
-  neutralToneMapping,
-  pass,
-  renderOutput,
-  saturation,
-  screenUV,
-  smoothstep,
-  uniform,
-  vec3,
-  vec4,
-} from 'three/tsl';
+import { pass, renderOutput, uniform, vec4 } from 'three/tsl';
 import { ao } from 'three/addons/tsl/display/GTAONode.js';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import { smaa } from 'three/addons/tsl/display/SMAANode.js';
@@ -51,12 +37,19 @@ import {
 } from '../composer-ref';
 import { isWebGPURenderer, type StageRenderer } from '../stage-renderer';
 import { deployPortal, type DeployPortalNode } from './deploy-portal-pass';
+import {
+  buildAgxOklabShaperNode,
+  buildAoAndCreaseNode,
+  buildCasAndIgnDitherNode,
+} from './post-grade-and-crease';
 import { isSoftwareRenderer } from './software-gl';
 import { HUB_TONE_EXPOSURE, lockStageRendererNoToneMapping } from './stage-tone';
 import { VISUAL } from './visual';
 
 const HUB_CONTRAST = 1.06;
 const HUB_SATURATION = 1.08;
+const HUB_CAS_STRENGTH = 0.08;
+const BATTLE_CAS_STRENGTH = 0.22;
 
 interface PipelineBundle {
   readonly handle: StagePipelineHandle;
@@ -93,6 +86,18 @@ function disposeOwnedRttNode(node: unknown): void {
   }
 }
 
+function computeTopDownSettledBlend(blend: number, hubActive: boolean): number {
+  if (hubActive) return 0;
+  return Math.max(0, Math.min(1, (blend - 0.85) / 0.15));
+}
+
+function readCameraNearFar(camera: THREE.Camera): { near: number; far: number; isOrtho: number } {
+  const isOrtho = camera instanceof THREE.OrthographicCamera ? 1 : 0;
+  const near = 'near' in camera && typeof camera.near === 'number' ? camera.near : 0.1;
+  const far = 'far' in camera && typeof camera.far === 'number' ? camera.far : 500;
+  return { near, far, isOrtho };
+}
+
 function createStagePipelineBundle(
   renderer: WebGPURenderer,
   initialScene: THREE.Scene,
@@ -104,32 +109,45 @@ function createStagePipelineBundle(
 ): PipelineBundle {
   const { post } = VISUAL;
   const initialCamera = activeSceneCameraRef.current ?? cameras.persp;
+  const initialCamInfo = readCameraNearFar(initialCamera);
   const initialAoActive = aoEnabled && !initialHubActive && cameraTransitionState.blend < 1;
+  const sizeScratch = new THREE.Vector2();
+  renderer.getDrawingBufferSize(sizeScratch);
 
+  const uInvResolution = uniform(
+    new THREE.Vector2(1 / Math.max(1, sizeScratch.x), 1 / Math.max(1, sizeScratch.y)),
+  );
+  const uCamNear = uniform(initialCamInfo.near);
+  const uCamFar = uniform(initialCamInfo.far);
+  const uIsOrtho = uniform(initialCamInfo.isOrtho);
   const uAoBlend = uniform(initialAoActive ? 1 : 0);
+  const uCreaseBlend = uniform(initialHubActive ? 0 : 1);
   const uBloomStrength = uniform(post.bloomIntensity);
   const uBloomRadius = uniform(post.bloomRadius);
   const uBloomThreshold = uniform(post.bloomThreshold);
   const uContrast = uniform(initialHubActive ? HUB_CONTRAST : post.contrast);
   const uSaturation = uniform(initialHubActive ? HUB_SATURATION : post.saturation);
-  const uHubTone = uniform(initialHubActive ? 1 : 0);
+  const uTopDownBlend = uniform(
+    computeTopDownSettledBlend(cameraTransitionState.blend, initialHubActive),
+  );
   const uExposure = uniform(initialHubActive ? HUB_TONE_EXPOSURE : post.exposure);
+  const uCasStrength = uniform(initialHubActive ? HUB_CAS_STRENGTH : BATTLE_CAS_STRENGTH);
 
   const state = { aoActive: initialAoActive, aoWarmed: false };
 
   const scenePass = pass(initialScene, initialCamera);
+  const sceneDepth = scenePass.getTextureNode('depth');
 
   let aoPass: ReturnType<typeof ao> | null = null;
   if (aoEnabled) {
-    const sceneDepth = scenePass.getTextureNode('depth');
     const gtao = ao(sceneDepth, sceneDepth, cameras.persp);
     // @types/three types ao's normalNode as non-null even though GTAONode reconstructs
     // normals from depth when normalNode === null; clear before setup() builds the shader.
     Reflect.set(gtao, 'normalNode', null);
-    gtao.resolutionScale = 0.6;
+    gtao.resolutionScale = 0.5;
     gtao.radius.value = post.aoRadius;
     gtao.scale.value = post.aoIntensity;
-    gtao.samples.value = 8;
+    gtao.samples.value = 12;
     gtao.useTemporalFiltering = false;
     const origAoUpdate = gtao.updateBefore.bind(gtao);
     gtao.updateBefore = (frame) => {
@@ -143,60 +161,64 @@ function createStagePipelineBundle(
   }
 
   const sceneColor = scenePass.getTextureNode('output');
-
-  let aoLitNode: Node<'vec4'> = sceneColor;
-  if (aoPass !== null) {
-    const aoSample = aoPass.getTextureNode().sample(screenUV).r;
-    const luma = dot(sceneColor.rgb, vec3(0.2126, 0.7152, 0.0722));
-    const emissiveGuard = smoothstep(1.35, 2.5, luma).oneMinus();
-    const effectiveAo = mix(float(1.0), aoSample, uAoBlend.mul(emissiveGuard));
-    aoLitNode = vec4(sceneColor.rgb.mul(effectiveAo), sceneColor.a);
-  }
+  const aoAndCreaseNode = buildAoAndCreaseNode({
+    sceneColor,
+    sceneDepth,
+    aoTexNode: aoPass !== null ? aoPass.getTextureNode() : null,
+    uInvResolution,
+    uCamNear,
+    uCamFar,
+    uIsOrtho,
+    uAoBlend,
+    uCreaseBlend,
+  });
 
   let bloomPass: ReturnType<typeof bloom> | null = null;
-  let litNode: Node<'vec4'> = aoLitNode;
+  let litNode: Node<'vec4'> = aoAndCreaseNode;
   if (bloomEnabled) {
-    bloomPass = bloom(aoLitNode, uBloomStrength, uBloomRadius, uBloomThreshold);
+    bloomPass = bloom(aoAndCreaseNode, uBloomStrength, uBloomRadius, uBloomThreshold);
     bloomPass.smoothWidth.value = 0.12;
-    litNode = vec4(aoLitNode.rgb.add(bloomPass.rgb), aoLitNode.a);
+    litNode = vec4(aoAndCreaseNode.rgb.add(bloomPass.rgb), aoAndCreaseNode.a);
   }
 
-  // Middle-gray (0.18) power-pivot contrast in linear HDR preserves dark shadowed
-  // values cleanly without clipping low-luminance surfaces to zero.
-  const contrastedRgb = litNode.rgb.max(1e-5).div(0.18).pow(uContrast).mul(0.18);
-  const gradedNode = vec4(saturation(contrastedRgb, uSaturation).max(0.0), litNode.a);
+  const tonedShapedNode = buildAgxOklabShaperNode({
+    hdrInput: litNode,
+    uExposure,
+    uContrast,
+    uSaturation,
+    uTopDownBlend,
+  });
 
-  // SMAANode runs after GTAO -> Bloom -> Grade so silhouette edges align with
-  // depth-based AO and contrast-lifted midtones clear SMAA_THRESHOLD (0.1), while
-  // still preceding RenderPipeline.outputColorTransform (AgX + sRGB) per r187 contract.
+  // SMAANode runs post-tonemap in LDR space so edge detection aligns cleanly
+  // with AgX/Oklab contrast without false HDR bloom triggers.
   let smaaPass: ReturnType<typeof smaa> | null = null;
-  let postAaNode: Node<'vec4'> = gradedNode;
+  let postAaNode: Node<'vec4'> = tonedShapedNode;
   if (aaMode === 'smaa') {
-    smaaPass = smaa(gradedNode);
+    smaaPass = smaa(tonedShapedNode);
     postAaNode = smaaPass.getTextureNode();
   }
 
-  const portalNode = deployPortal(postAaNode);
-
-  // Switch AgX (Hub) <-> Neutral (Battle) via uniform inside TSL instead of mutating
-  // renderer.toneMapping, so RenderPipeline._updateContext() never invalidates and
-  // recompiles all post-process pipelines on world transitions.
-  const tonedOutput = Fn(() => {
-    const out = vec3(0.0, 0.0, 0.0).toVar('stageToneRgb');
-    If(uHubTone.greaterThan(0.5), () => {
-      out.assign(agxToneMapping(portalNode.rgb, uExposure));
-    }).Else(() => {
-      out.assign(neutralToneMapping(portalNode.rgb, uExposure));
-    });
-    return vec4(out, portalNode.a);
-  })();
-  const outputNode = renderOutput(tonedOutput, THREE.NoToneMapping, THREE.SRGBColorSpace);
+  const casResult = buildCasAndIgnDitherNode(postAaNode, uCasStrength, uInvResolution);
+  const portalNode = deployPortal(casResult.node);
+  const outputNode = renderOutput(portalNode, THREE.NoToneMapping, THREE.SRGBColorSpace);
   lockStageRendererNoToneMapping(renderer);
   const pipeline = new RenderPipeline(renderer, outputNode);
   pipeline.outputColorTransform = false;
 
   const passCount =
-    1 + (aoPass !== null ? 1 : 0) + (aaMode !== 'none' ? 1 : 0) + (bloomPass !== null ? 1 : 0) + 1;
+    1 +
+    (aoPass !== null ? 1 : 0) +
+    (bloomPass !== null ? 1 : 0) +
+    (aaMode !== 'none' ? 1 : 0) +
+    (casResult.ownedRttNode !== null ? 1 : 0) +
+    1;
+
+  const syncCameraUniforms = (camera: THREE.Camera): void => {
+    const info = readCameraNearFar(camera);
+    uCamNear.value = info.near;
+    uCamFar.value = info.far;
+    uIsOrtho.value = info.isOrtho;
+  };
 
   const handle: StagePipelineHandle = {
     pipeline,
@@ -204,6 +226,7 @@ function createStagePipelineBundle(
     passCount,
     setCamera(camera) {
       scenePass.camera = camera;
+      syncCameraUniforms(camera);
     },
     setScene(nextScene) {
       if (scenePass.scene !== nextScene) {
@@ -215,8 +238,11 @@ function createStagePipelineBundle(
     },
     dispose() {
       portalNode.dispose();
+      if (casResult.ownedRttNode !== null) {
+        disposeOwnedRttNode(casResult.ownedRttNode);
+      }
       if (smaaPass !== null) {
-        // smaa(gradedNode) allocates an internal RTTNode via convertToTexture() that
+        // smaa(tonedShapedNode) allocates an internal RTTNode via convertToTexture() that
         // SMAANode.dispose() does not free; release it explicitly (ADR 0050).
         disposeOwnedRttNode(smaaPass.textureNode);
         smaaPass.dispose();
@@ -232,6 +258,16 @@ function createStagePipelineBundle(
     handle,
     portalNode,
     syncFrameState(blend, hubActive) {
+      renderer.getDrawingBufferSize(sizeScratch);
+      const invW = 1 / Math.max(1, sizeScratch.x);
+      const invH = 1 / Math.max(1, sizeScratch.y);
+      if (
+        Math.abs(uInvResolution.value.x - invW) > 1e-7 ||
+        Math.abs(uInvResolution.value.y - invH) > 1e-7
+      ) {
+        uInvResolution.value.set(invW, invH);
+      }
+      syncCameraUniforms(scenePass.camera);
       // Disable GTAO in the dark Orbital Bridge Hub (Decision 6A): Hub lighting is
       // studio-baked + directional, and disabling GTAO eliminates facial darkening
       // on VRM avatars while skipping the half-res depth AO pass on every Hub frame.
@@ -241,6 +277,10 @@ function createStagePipelineBundle(
       if (Math.abs(uAoBlend.value - targetBlend) > 1e-4) {
         uAoBlend.value = targetBlend;
       }
+      const targetCrease = hubActive ? 0 : 1;
+      if (uCreaseBlend.value !== targetCrease) {
+        uCreaseBlend.value = targetCrease;
+      }
       const targetContrast = hubActive ? HUB_CONTRAST : post.contrast;
       const targetSaturation = hubActive ? HUB_SATURATION : post.saturation;
       if (Math.abs(uContrast.value - targetContrast) > 1e-4) {
@@ -249,13 +289,17 @@ function createStagePipelineBundle(
       if (Math.abs(uSaturation.value - targetSaturation) > 1e-4) {
         uSaturation.value = targetSaturation;
       }
-      const targetHubTone = hubActive ? 1 : 0;
-      if (uHubTone.value !== targetHubTone) {
-        uHubTone.value = targetHubTone;
+      const targetTopDown = computeTopDownSettledBlend(blend, hubActive);
+      if (Math.abs(uTopDownBlend.value - targetTopDown) > 1e-4) {
+        uTopDownBlend.value = targetTopDown;
       }
       const targetExposure = hubActive ? HUB_TONE_EXPOSURE : post.exposure;
       if (Math.abs(uExposure.value - targetExposure) > 1e-4) {
         uExposure.value = targetExposure;
+      }
+      const targetCas = hubActive ? HUB_CAS_STRENGTH : BATTLE_CAS_STRENGTH;
+      if (Math.abs(uCasStrength.value - targetCas) > 1e-4) {
+        uCasStrength.value = targetCas;
       }
     },
   };

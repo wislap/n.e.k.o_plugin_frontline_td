@@ -98,7 +98,7 @@ export function makeDispatch(
     rayAt,
     groundAt,
     project,
-    info2d: () => cameraTransitionState.info2d,
+    tacticalBlend: () => cameraTransitionState.blend,
   };
 
   return (intent: Intent): void => {

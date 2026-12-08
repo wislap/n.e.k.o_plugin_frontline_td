@@ -321,7 +321,7 @@ test('Pause Hub confirm drawer keeps title anchored with 0px jump and Controls t
   expect(failures).toEqual([]);
 });
 
-test('Restart confirmation resets the match while preserving toggled info2d preference across restart and reload', async ({
+test('Restart confirmation resets the match while preserving toggled Bloom preference across restart and reload', async ({
   page,
 }) => {
   const failures = collectFailures(page);
@@ -333,11 +333,12 @@ test('Restart confirmation resets the match while preserving toggled info2d pref
 
   await page.getByTestId('system-menu-trigger').click();
   await page.getByRole('button', { name: '系统设置' }).click();
+  await page.getByRole('tab', { name: '画面与性能' }).click();
 
-  const info2dSwitch = page.getByRole('switch', { name: '2D 信息视图' });
-  await expect(info2dSwitch).toHaveAttribute('aria-checked', 'true');
-  await info2dSwitch.click();
-  await expect(info2dSwitch).toHaveAttribute('aria-checked', 'false');
+  const bloomSwitch = page.getByRole('switch', { name: '泛光 · Bloom' });
+  await expect(bloomSwitch).toHaveAttribute('aria-checked', 'true');
+  await bloomSwitch.click();
+  await expect(bloomSwitch).toHaveAttribute('aria-checked', 'false');
 
   // Return to Pause Hub and confirm Restart.
   await page.keyboard.press('Escape');
@@ -356,15 +357,16 @@ test('Restart confirmation resets the match while preserving toggled info2d pref
     )
     .toBeGreaterThan(0);
 
-  // Verify info2d stayed off after Restart.
+  // Verify Bloom stayed off after Restart.
   await page.getByTestId('system-menu-trigger').click();
   await page.getByRole('button', { name: '系统设置' }).click();
-  await expect(page.getByRole('switch', { name: '2D 信息视图' })).toHaveAttribute(
+  await page.getByRole('tab', { name: '画面与性能' }).click();
+  await expect(page.getByRole('switch', { name: '泛光 · Bloom' })).toHaveAttribute(
     'aria-checked',
     'false',
   );
 
-  // Reload and verify info2d stayed persisted.
+  // Reload and verify Bloom stayed persisted.
   await page.reload();
   await deployFromHub(page);
   await expect
@@ -377,7 +379,8 @@ test('Restart confirmation resets the match while preserving toggled info2d pref
 
   await page.getByTestId('system-menu-trigger').click();
   await page.getByRole('button', { name: '系统设置' }).click();
-  await expect(page.getByRole('switch', { name: '2D 信息视图' })).toHaveAttribute(
+  await page.getByRole('tab', { name: '画面与性能' }).click();
+  await expect(page.getByRole('switch', { name: '泛光 · Bloom' })).toHaveAttribute(
     'aria-checked',
     'false',
   );

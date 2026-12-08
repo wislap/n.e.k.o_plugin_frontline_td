@@ -27,7 +27,6 @@ const { useOverlayStore } = await import('../../client/overlay-store');
 const { applyBootstrapPreferences, patchDebugGraphicsOverride, patchGraphicsPreference } =
   await import('../../client/preferences');
 const { resetClientState } = await import('../../client/session');
-const { useUiStore } = await import('../../client/ui-store');
 const { HudShell } = await import('../HudShell');
 const { SystemMenu } = await import('./SystemMenu');
 
@@ -37,7 +36,6 @@ describe('SystemMenu markup', () => {
     resetClientState();
     useKeybindingStore.getState().resetAll();
     applyBootstrapPreferences(null, { writePrefs: () => Promise.resolve() });
-    useUiStore.setState({ info2d: true });
   });
 
   it('marks HudShell inert and aria-hidden only while receded behind an overlay', () => {
@@ -82,22 +80,7 @@ describe('SystemMenu markup', () => {
     expect(generalHtml).toContain('aria-controls="settings-tabpanel"');
     expect(generalHtml).toContain('role="radiogroup"');
     expect(generalHtml).toContain('role="radio"');
-    expect(generalHtml).toContain('role="switch"');
-    // General reset button starts disabled while info2d matches default.
-    expect(generalHtml).toMatch(/resetTextBtn[^"]*" disabled=""/);
-
-    // DebugPanel overrides info2d=false must NOT leak into GeneralSection persisted state.
-    patchDebugGraphicsOverride({ info2d: false });
-    const debugOnlyGeneralHtml = renderToStaticMarkup(
-      <SystemMenu onRestart={vi.fn()} mapName="proto_01" />,
-    );
-    expect(debugOnlyGeneralHtml).toMatch(/resetTextBtn[^"]*" disabled=""/);
-
-    patchGraphicsPreference({ info2d: false });
-    const dirtyGeneralHtml = renderToStaticMarkup(
-      <SystemMenu onRestart={vi.fn()} mapName="proto_01" />,
-    );
-    expect(dirtyGeneralHtml).not.toMatch(/resetTextBtn[^"]*" disabled=""/);
+    expect(generalHtml).not.toContain('role="switch"');
 
     useOverlayStore.getState().openSettings('graphics');
     const graphicsHtml = renderToStaticMarkup(
@@ -108,6 +91,20 @@ describe('SystemMenu markup', () => {
     expect(graphicsHtml).toContain('role="switch"');
     expect(graphicsHtml).toContain('type="range"');
     expect(graphicsHtml).toContain('aria-valuetext="');
+    expect(graphicsHtml).not.toContain('dirtyDot');
+
+    // DebugPanel overrides must NOT leak into GraphicsSection persisted dirty indicators.
+    patchDebugGraphicsOverride({ renderCost: { bloom: false } });
+    const debugOnlyGraphicsHtml = renderToStaticMarkup(
+      <SystemMenu onRestart={vi.fn()} mapName="proto_01" />,
+    );
+    expect(debugOnlyGraphicsHtml).not.toContain('dirtyDot');
+
+    patchGraphicsPreference({ renderCost: { bloom: false } });
+    const dirtyGraphicsHtml = renderToStaticMarkup(
+      <SystemMenu onRestart={vi.fn()} mapName="proto_01" />,
+    );
+    expect(dirtyGraphicsHtml).toContain('dirtyDot');
 
     useOverlayStore.getState().openSettings('controls');
     const controlsHtml = renderToStaticMarkup(

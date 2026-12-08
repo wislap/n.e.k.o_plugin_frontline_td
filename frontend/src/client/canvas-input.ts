@@ -16,8 +16,8 @@ export interface CanvasInputEnv {
   rayAt(sx: number, sy: number): Ray;
   groundAt(sx: number, sy: number): { x: number; y: number } | null;
   project(x: number, y: number, elevOffset?: number): { x: number; y: number; inFront: boolean };
-  /** Live continuous 3D↔2D info transition factor (`cameraTransitionState.info2d`). */
-  info2d?(): number;
+  /** Live continuous 3D↔2D geometric transition factor (`cameraTransitionState.blend`). */
+  tacticalBlend?(): number;
 }
 
 export interface CanvasIntentHandlerDef<K extends Intent['kind'] = Intent['kind']> {

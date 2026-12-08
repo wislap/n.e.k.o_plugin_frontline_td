@@ -4,11 +4,11 @@
 export const HEIGHT_STEP = 0.5;
 
 // Single source of truth for air-domain unit hover altitude above terrainY in
-// 3D spectate view; compresses toward the ground plane as info2d approaches 1.
+// 3D spectate view; compresses toward the ground plane as tacticalBlend approaches 1.
 export const AIR_HOVER_Y = 2.6;
 
-export function airHoverOffset(info2d: number): number {
-  return AIR_HOVER_Y * (1 - info2d * 0.85);
+export function airHoverOffset(tacticalBlend: number): number {
+  return AIR_HOVER_Y * (1 - tacticalBlend * 0.85);
 }
 
 export interface ScenePoint {

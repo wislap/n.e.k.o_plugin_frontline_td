@@ -2,13 +2,7 @@
 // with clean self-explanatory labels and zero redundant subtitles.
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import {
-  DEFAULT_GRAPHICS,
-  patchGraphicsPreference,
-  setLanguagePreference,
-  usePersistedGraphicsPreferences,
-  type SupportedLanguage,
-} from '../../client/preferences';
+import { setLanguagePreference, type SupportedLanguage } from '../../client/preferences';
 import {
   displayState,
   exitDisplayMode,
@@ -18,12 +12,11 @@ import {
   type DisplayState,
 } from '../../host/display';
 import { useToastStore } from '../toast-store';
-import { FieldSegmented, FieldSwitch, SettingsHeader, type SegmentedOption } from './MenuControls';
+import { FieldSegmented, SettingsHeader, type SegmentedOption } from './MenuControls';
 import styles from './MenuControls.module.css';
 
 export function GeneralSection() {
   const { t, i18n } = useTranslation();
-  const { info2d } = usePersistedGraphicsPreferences();
   const [display, setDisplay] = useState<DisplayState>(() => displayState());
 
   useEffect(() => {
@@ -41,7 +34,6 @@ export function GeneralSection() {
   }, []);
 
   const currentLang: SupportedLanguage = i18n.language.startsWith('en') ? 'en' : 'zh-CN';
-  const isGeneralDirty = info2d !== DEFAULT_GRAPHICS.info2d;
   const focusSupported = display.supportedModes.includes('focus');
   const fullscreenSupported = display.supportedModes.includes('fullscreen');
   const anyDisplaySupported = focusSupported || fullscreenSupported;
@@ -82,21 +74,7 @@ export function GeneralSection() {
 
   return (
     <div className={styles['sectionList']}>
-      <SettingsHeader
-        title={t('settings.general.title')}
-        actions={
-          <button
-            type="button"
-            className={styles['resetTextBtn']}
-            disabled={!isGeneralDirty}
-            onClick={() => {
-              patchGraphicsPreference({ info2d: DEFAULT_GRAPHICS.info2d });
-            }}
-          >
-            {t('settings.reset_section')}
-          </button>
-        }
-      />
+      <SettingsHeader title={t('settings.general.title')} />
 
       <div className={styles['groupCard']}>
         <div className={styles['settingRow']}>
@@ -128,26 +106,6 @@ export function GeneralSection() {
               value={display.mode}
               items={displayItems}
               onChange={switchDisplay}
-            />
-          </div>
-        </div>
-
-        <div className={styles['settingRow']}>
-          <div className={styles['settingInfo']}>
-            <span className={styles['settingLabelWrap']}>
-              {info2d !== DEFAULT_GRAPHICS.info2d && (
-                <span className={styles['dirtyDot']} aria-hidden="true" />
-              )}
-              <span className={styles['settingLabel']}>{t('dev.info2d')}</span>
-            </span>
-          </div>
-          <div className={styles['settingControl']}>
-            <FieldSwitch
-              checked={info2d}
-              ariaLabel={t('dev.info2d')}
-              onChange={(next) => {
-                patchGraphicsPreference({ info2d: next });
-              }}
             />
           </div>
         </div>

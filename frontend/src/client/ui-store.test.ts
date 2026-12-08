@@ -7,7 +7,6 @@ describe('useUiStore', () => {
   beforeEach(() => {
     useUiStore.setState({
       grassDensity: 1,
-      info2d: true,
       renderCost: { n8ao: true, bloom: true, smaa: true, shadows: true, scatter: true, dprCap: 0 },
     });
     useUiStore.getState().reset();
@@ -44,7 +43,6 @@ describe('useUiStore', () => {
 
     // User graphics preferences belong to the persistent App/User domain.
     store.setGrassDensity(0.25);
-    store.setInfo2d(false);
     store.setRenderCost({ bloom: false, dprCap: 1.5 });
 
     store.reset();
@@ -61,7 +59,6 @@ describe('useUiStore', () => {
 
     // Persisted preferences survive match reset untouched.
     expect(after.grassDensity).toBe(0.25);
-    expect(after.info2d).toBe(false);
     expect(after.renderCost).toEqual({
       n8ao: true,
       bloom: false,

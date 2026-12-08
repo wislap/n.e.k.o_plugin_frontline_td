@@ -8,7 +8,6 @@ import { useInspectorStore } from '../../../client/inspector-store';
 import { useInteractionStore } from '../../../client/interaction-store';
 import { useSelectionStore } from '../../../client/selection-store';
 import type { SimClient } from '../../../client/sim-client';
-import { useUiStore } from '../../../client/ui-store';
 import { AIR_HOVER_Y, airHoverOffset } from '../../../client/world';
 import {
   RoadWorksChannel,
@@ -525,7 +524,7 @@ describe('3D ray-volume picking', () => {
       ),
     ).toEqual({ ownHandle: null, subject: { kind: 'hostile_unit', handle: 302 } });
 
-    // Same 3D high ray misses when info2d = 1 compresses hover altitude toward the ground.
+    // Same 3D high ray misses when tacticalBlend = 1 compresses hover altitude toward the ground.
     expect(
       pickSubjectByRay(
         db,
@@ -544,7 +543,7 @@ describe('3D ray-volume picking', () => {
       ),
     ).toEqual({ ownHandle: null, subject: { kind: 'cell', x: 20, y: 14 } });
 
-    // A ray aimed at the compressed info2d=1 altitude hits the drone.
+    // A ray aimed at the compressed tacticalBlend=1 altitude hits the drone.
     const compressedRay = {
       origin: { x: 20, y: airHoverOffset(1) + 2.8, z: 25 },
       dir: { x: 0, y: -2.5, z: -5 },
@@ -619,7 +618,6 @@ describe('3D ray-volume picking', () => {
     useInspectorStore.getState().unpin();
     useInteractionStore.getState().setMode('command');
     useCameraStore.getState().reset();
-    useUiStore.getState().setInfo2d(true);
 
     // Drag marquee over elevated drone screen Y (~42), excluding ground Y (~94).
     selectBoxHandler.handle(
@@ -633,7 +631,7 @@ describe('3D ray-volume picking', () => {
       { x: 12, elevOffset: 0.3 },
     ]);
 
-    // In tactical 2D with info2d enabled, air unit projection uses compressed airHoverOffset(1).
+    // In tactical 2D mode, air unit projection uses compressed airHoverOffset(1).
     projectedOffsets.length = 0;
     useCameraStore.getState().setMode('tactical', false);
     selectBoxHandler.handle(
@@ -651,7 +649,7 @@ describe('3D ray-volume picking', () => {
     useSelectionStore.getState().clear();
   });
 
-  it('picks air units above tall structure roofs in 2D tactical view (info2d = 1)', () => {
+  it('picks air units above tall structure roofs in 2D tactical view (tacticalBlend = 1)', () => {
     const baseKind = db.structures.byId('frontline_td:main_base');
     const droneKind = db.units.byId('frontline_td:interceptor_drone');
     if (baseKind === undefined || droneKind === undefined) {
@@ -758,7 +756,7 @@ describe('3D ray-volume picking', () => {
     expect(kindMap1.get(801)).toBe(drone.index);
   });
 
-  it('uses continuous env.info2d() during 3D<->2D camera transitions for select.box', () => {
+  it('uses continuous env.tacticalBlend() during 3D<->2D camera transitions for select.box', () => {
     const drone = db.units.byId('frontline_td:interceptor_drone');
     if (drone === undefined) {
       throw new Error('air unit missing');
@@ -797,14 +795,13 @@ describe('3D ray-volume picking', () => {
       heights: new Uint8Array(MAP_DIMS.width * MAP_DIMS.height),
       rayAt: () => ({ origin: { x: 0, y: 10, z: 0 }, dir: { x: 0, y: -1, z: 0 } }),
       groundAt: () => null,
-      info2d: () => 0.45,
+      tacticalBlend: () => 0.45,
       project: (x, y, elevOffset = 0) => {
         projectedElevs.push(elevOffset);
         return { x: x * 10, y: y * 10, inFront: true };
       },
     };
     useInteractionStore.getState().setMode('command');
-    useUiStore.getState().setInfo2d(true);
     useCameraStore.getState().reset();
     selectBoxHandler.handle(
       { kind: 'select.box', x0: 0, y0: 0, x1: 200, y1: 200, additive: false },

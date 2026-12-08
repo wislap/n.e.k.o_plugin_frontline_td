@@ -12,8 +12,8 @@ export interface CameraTransitionState {
   extraDist: number;
   // Current visual pitch in degrees (smoothly eased between 3D pitch and 90°).
   visualPitchDeg: number;
-  // Tactical info 2D factor shared by terrain, scatter, background, structures, and units.
-  info2d: number;
+  // Stage 1 transition shim for untouched Stage 2 layers (removed in Stage 3).
+  readonly info2d: number;
 }
 
 const DEFAULT_RENDERER_KEY: object = {};
@@ -63,10 +63,7 @@ export const cameraTransitionState: CameraTransitionState = {
     resolveTransitionState().visualPitchDeg = value;
   },
   get info2d() {
-    return resolveTransitionState().info2d;
-  },
-  set info2d(value: number) {
-    resolveTransitionState().info2d = value;
+    return 0;
   },
 };
 
@@ -74,12 +71,11 @@ export function writeCameraTransitionState(
   blend: number,
   extraDist: number,
   visualPitchDeg: number,
-  info2d = 0,
+  _info2d?: number,
   rendererKey?: object | null,
 ): void {
   const state = resolveTransitionState(rendererKey);
   state.blend = blend;
   state.extraDist = extraDist;
   state.visualPitchDeg = visualPitchDeg;
-  state.info2d = info2d;
 }

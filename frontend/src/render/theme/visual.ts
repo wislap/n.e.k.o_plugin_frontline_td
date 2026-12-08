@@ -1,10 +1,7 @@
-// The game's single visual look (merged language): stylized PBR daylight —
-// PMREM environment from the procedural sky, soft shadows,
-// lush grass + flowers, graphite foundation pads with emissive trim,
-// procedural seams/stripes/printed codes, glowing road tracks, dark 'dim'
-// fog film hazed toward the sky.
-// Pure data consumed by the render layer (lighting, terrain shader,
-// background, fog, post, materials, geometry). No registry, no ids.
+// The game's single visual look: stylized industrial PBR daylight calibrated
+// for HDR AgX tone mapping — crisp PMREM environment from procedural Rayleigh/Mie
+// sky, camera-fitted texel-snapped shadows, temperate olive terrain, graphite pads,
+// and Oklab perceptual finishing. Pure data consumed by the render layer.
 import {
   CANONICAL_DANGER_RED,
   CANONICAL_MOVE_MARKER,
@@ -75,6 +72,9 @@ interface VisualMaterials {
   emissiveBoost: number;
   roughness: number;
   metalness: number;
+  // Per-material-slot [body, trim, accent, emissive] PBR roughness/metalness.
+  slotRoughness: readonly [number, number, number, number];
+  slotMetalness: readonly [number, number, number, number];
   // Procedural surface detail (0 = off): panel seams, hazard stripes on
   // accent trim, printed-code decal on top faces.
   detail: number;
@@ -152,67 +152,65 @@ export interface RenderVisual {
   pad: VisualPad;
 }
 
-// The approved field look (b8bd104) exactly: 'dim' fog film, strong
-// distance haze, sunlit meadow, no grading.
+// Calibrated for HDR AgX + environmentIntensity 0.95.
 export const VISUAL: RenderVisual = {
   accent: '#FFE600',
-  fogColor: '#3d453a',
+  fogColor: '#485868',
   // Distance haze starts inside the playfield at overview distance —
-  // the far fog merges into the horizon (b8bd104 near/far).
+  // the far fog merges into the horizon.
   hazeNear: 0.68,
   hazeFar: 1.75,
-  info2d: true,
+  info2d: false,
   lighting: {
-    // Hemisphere is dimmed — most ambient comes from the PMREM sky.
-    hemiSky: '#bcd8ee',
-    hemiGround: '#5f7f4d',
-    hemiIntensity: 0.34,
-    sunColor: '#fff0d0',
-    sunIntensity: 2.3,
-    sunDir: [-0.55, 0.6, -0.42],
-    rimColor: '#cfe4f0',
-    rimIntensity: 0.22,
-    rimDir: [0.55, 0.32, 0.6],
+    // Hemisphere fill stays restrained — primary ambient + specular come from PMREM sky.
+    hemiSky: '#b8d6f2',
+    hemiGround: '#3d4852',
+    hemiIntensity: 0.28,
+    sunColor: '#fff3dc',
+    sunIntensity: 3.1,
+    sunDir: [-0.52, 0.68, 0.48],
+    rimColor: '#bcdaf2',
+    rimIntensity: 0.32,
+    rimDir: [0.58, 0.36, -0.52],
     shadow: true,
   },
   terrain: {
-    // Meadow ramp: sunlit spring valley green → warm plateau grass, dirt on cliffs.
-    rampLow: '#5e8c45',
-    rampHigh: '#95bc6a',
-    cliffColor: '#a99e88',
-    cliffStart: 0.55,
-    cliffEnd: 0.82,
-    // Grid is an information layer — drawn only in the info2d view.
+    // Temperate alpine-olive ramp calibrated for HDR AgX (avoids toxic yellow-green).
+    rampLow: '#4a6741',
+    rampHigh: '#789158',
+    cliffColor: '#847e74',
+    cliffStart: 0.52,
+    cliffEnd: 0.8,
     gridStrength: 0.07,
-    dirt: '#8d8368',
-    slopeDarken: 0.2,
-    edgeOcc: 0.1,
+    dirt: '#7c735e',
+    slopeDarken: 0.22,
+    edgeOcc: 0.12,
     edgeFadeDist: 14,
     // Wide hill ring so max zoom-out always sees land fading into haze.
-    skirtCells: 30,
+    skirtCells: 34,
   },
   post: {
-    aoIntensity: 1.65,
-    aoRadius: 0.65,
-    bloomIntensity: 0.3,
-    bloomThreshold: 1.02,
-    bloomRadius: 0.35,
-    exposure: 1.02,
-    contrast: 1.1,
-    saturation: 1.16,
+    aoIntensity: 1.35,
+    aoRadius: 0.6,
+    bloomIntensity: 0.28,
+    bloomThreshold: 1.15,
+    bloomRadius: 0.32,
+    exposure: 1.08,
+    contrast: 1.06,
+    saturation: 1.08,
   },
   materials: {
-    // Painted plates read as ~0.8 albedo off-white with NoToneMapping — below
-    // the clip point so sun highlights keep tonal variation.
-    unitBody: '#d8d9d1',
-    unitTrim: '#25282a',
-    structureBody: '#d9dad2',
-    structureTrim: '#26292c',
+    unitBody: '#dcded6',
+    unitTrim: '#282d33',
+    structureBody: '#dedfd8',
+    structureTrim: '#2b3036',
     unitEmissive: 'faction',
-    structureEmissive: '#ff9a2a',
-    emissiveBoost: 1.2,
-    roughness: 0.55,
-    metalness: 0.08,
+    structureEmissive: '#ff9d2e',
+    emissiveBoost: 2.4,
+    roughness: 0.36,
+    metalness: 0.06,
+    slotRoughness: [0.34, 0.4, 0.38, 0.22],
+    slotMetalness: [0.05, 0.78, 0.14, 0.0],
     detail: 1,
   },
   markers: {
@@ -235,23 +233,23 @@ export const VISUAL: RenderVisual = {
   },
   scatter: { density: 0.55 },
   background: {
-    top: '#a9ccec',
-    horizon: '#eef3ec',
-    bottom: '#a8b49a',
-    platform: '#92ad72',
+    top: '#6fa4d8',
+    horizon: '#dce7ef',
+    bottom: '#2c3540',
+    platform: '#6b7d63',
     platformFadeStart: 0.5,
     platformFadeEnd: 1.05,
-    haze: '#e4ecdf',
+    haze: '#d4e1ea',
   },
   geometry: { bevel: 0.04 },
   pad: {
-    color: '#26292c',
-    edge: '#ff9a2a',
-    roughness: 0.55,
-    metalness: 0.25,
+    color: '#32373d',
+    edge: '#4b535c',
+    roughness: 0.68,
+    metalness: 0.22,
     envMapIntensity: 1,
     margin: -0.02,
     height: 0.12,
-    emissiveBoost: 1.6,
+    emissiveBoost: 0,
   },
 };

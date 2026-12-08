@@ -26,19 +26,19 @@ import { VISUAL } from './visual';
 import type { RenderVisual } from './visual';
 
 export const DOME_RADIUS = 380;
-export const TACTICAL_BG = '#0c0f11';
 
-interface TransitionUniforms {
-  readonly uInfo2D: UniformNode<'float', number>;
+interface DomeUniforms {
   readonly uMaterialize: UniformNode<'float', number>;
 }
 
 interface DomeMaterial extends MeshBasicNodeMaterial {
-  readonly uniforms: TransitionUniforms;
+  readonly uniforms: DomeUniforms;
 }
 
 interface PlatformMaterial extends MeshBasicNodeMaterial {
-  readonly uniforms: TransitionUniforms & {
+  readonly uniforms: {
+    readonly uMaterialize: UniformNode<'float', number>;
+    readonly uBlend: UniformNode<'float', number>;
     readonly uCenter: UniformNode<'vec2', THREE.Vector2>;
     readonly uRadius: UniformNode<'float', number>;
   };
@@ -49,9 +49,7 @@ function buildDomeMaterial(theme: RenderVisual): DomeMaterial {
   const uTop = uniform(new THREE.Color(bg.top));
   const uHorizon = uniform(new THREE.Color(bg.horizon));
   const uBottom = uniform(new THREE.Color(bg.bottom));
-  const uTacticalBg = uniform(new THREE.Color(TACTICAL_BG));
   const uHoloBg = uniform(new THREE.Color(HUB_SPACE_BG_HEX));
-  const uInfo2D = uniform(0);
   const uMaterialize = uniform(1);
 
   const vDir = normalize(positionGeometry).toVarying('vDomeDir');
@@ -60,8 +58,7 @@ function buildDomeMaterial(theme: RenderVisual): DomeMaterial {
   // wide gaussian horizon glow.
   const baseCol = mix(uBottom, uTop, smoothstep(-0.55, 0.8, h));
   const horizonCol = mix(baseCol, uHorizon, exp(h.mul(h).negate().mul(5.0)).mul(0.42));
-  const tacticalCol = mix(horizonCol, uTacticalBg, uInfo2D);
-  const colorNode = mix(uHoloBg, tacticalCol, smoothstep(0.18, 0.82, uMaterialize));
+  const colorNode = mix(uHoloBg, horizonCol, smoothstep(0.18, 0.82, uMaterialize));
 
   const mat = new MeshBasicNodeMaterial({
     side: THREE.BackSide,
@@ -70,7 +67,7 @@ function buildDomeMaterial(theme: RenderVisual): DomeMaterial {
     colorNode,
   });
 
-  return Object.assign(mat, { uniforms: { uInfo2D, uMaterialize } });
+  return Object.assign(mat, { uniforms: { uMaterialize } });
 }
 
 function buildPlatformMaterial(
@@ -86,9 +83,8 @@ function buildPlatformMaterial(
   const uRadius = uniform(1);
   const uMapSize = uniform(new THREE.Vector2(mapWidth, mapHeight));
   const uSkirtCells = uniform(theme.terrain.skirtCells);
-  const uTacticalBg = uniform(new THREE.Color(TACTICAL_BG));
   const uHoloBg = uniform(new THREE.Color(HUB_SPACE_BG_HEX));
-  const uInfo2D = uniform(0);
+  const uBlend = uniform(0);
   const uMaterialize = uniform(1);
 
   // The outskirts skirt mesh covers the whole ring within uSkirtCells
@@ -101,8 +97,9 @@ function buildPlatformMaterial(
   );
   const d = length(positionWorld.xz.sub(uCenter)).div(uRadius);
   const alpha = float(1.0).sub(smoothstep(uFadeStart, uFadeEnd, d));
-  const baseCol = mix(uColor, uTacticalBg, uInfo2D);
-  const colorNode = mix(uHoloBg, baseCol, smoothstep(0.18, 0.82, uMaterialize));
+  // Gentle <=8% calm shift in tactical top-down, preserving full daylight presence.
+  const calmCol = mix(uColor, uColor.mul(0.92), uBlend);
+  const colorNode = mix(uHoloBg, calmCol, smoothstep(0.18, 0.82, uMaterialize));
 
   const mat = new MeshBasicNodeMaterial({
     transparent: true,
@@ -110,24 +107,18 @@ function buildPlatformMaterial(
     fog: false,
     maskNode: distOutside.greaterThanEqual(uSkirtCells),
     colorNode,
-    opacityNode: alpha.mul(float(1.0).sub(uInfo2D)),
+    opacityNode: alpha,
   });
 
   return Object.assign(mat, {
-    uniforms: { uInfo2D, uMaterialize, uCenter, uRadius },
+    uniforms: { uMaterialize, uBlend, uCenter, uRadius },
   });
 }
 
-function syncBackgroundTransition(
-  domeMat: DomeMaterial,
-  platformMat: PlatformMaterial,
-  themeInfo: boolean,
-): void {
-  const info = themeInfo ? cameraTransitionState.info2d : 0;
-  domeMat.uniforms.uInfo2D.value = info;
-  platformMat.uniforms.uInfo2D.value = info;
+function syncBackgroundTransition(domeMat: DomeMaterial, platformMat: PlatformMaterial): void {
   domeMat.uniforms.uMaterialize.value = stageMaterializeState.value;
   platformMat.uniforms.uMaterialize.value = stageMaterializeState.value;
+  platformMat.uniforms.uBlend.value = cameraTransitionState.blend;
 }
 
 export function ThemeBackground({ ctx }: SceneLayerProps) {
@@ -159,7 +150,7 @@ export function ThemeBackground({ ctx }: SceneLayerProps) {
   // outside the map-centered sphere and the void showed through.
   useFrame(({ camera }) => {
     domeRef.current?.position.copy(camera.position);
-    syncBackgroundTransition(dome.mat, platform.mat, theme.info2d);
+    syncBackgroundTransition(dome.mat, platform.mat);
   });
 
   useGpuResource(dome);

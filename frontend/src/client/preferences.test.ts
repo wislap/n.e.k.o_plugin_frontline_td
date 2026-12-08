@@ -80,7 +80,6 @@ describe('preferences', () => {
     expect(cleaned.graphics).toEqual({
       renderCost: { ...DEFAULT_GRAPHICS.renderCost, n8ao: false, dprCap: 0 },
       grassDensity: 1,
-      info2d: false,
     });
     expect(cleaned.keybindings).toEqual({ 'global.pause': [{ code: 'KeyP' }] });
   });
@@ -103,15 +102,14 @@ describe('preferences', () => {
       detectGraphicsPreset({
         renderCost: useUiStore.getState().renderCost,
         grassDensity: useUiStore.getState().grassDensity,
-        info2d: useUiStore.getState().info2d,
       }),
     ).toBe('custom');
     expect(sink.saved.length).toBe(2);
   });
 
-  it('preserves info2d across useUiStore.reset() while resetting per-match UI flags', () => {
+  it('preserves persisted graphics preferences across useUiStore.reset() while resetting per-match UI flags', () => {
     applyBootstrapPreferences(null, memoryPrefsSink());
-    patchGraphicsPreference({ info2d: false, grassDensity: 0.4, renderCost: { bloom: false } });
+    patchGraphicsPreference({ grassDensity: 0.4, renderCost: { bloom: false } });
     useUiStore.getState().toggleDebugPanel();
     useUiStore.getState().toggleLogisticsOverlay();
     useUiStore.getState().toggleKeymapHelp();
@@ -120,7 +118,6 @@ describe('preferences', () => {
     useUiStore.getState().reset();
 
     const ui = useUiStore.getState();
-    expect(ui.info2d).toBe(false);
     expect(ui.grassDensity).toBe(0.4);
     expect(ui.renderCost.bloom).toBe(false);
     expect(ui.debugPanelOpen).toBe(false);
@@ -129,12 +126,10 @@ describe('preferences', () => {
     expect(ui.minimapOpen).toBe(true);
   });
 
-  it('preserves info2d when resetting Graphics preferences', async () => {
+  it('resets Graphics preferences to defaults cleanly', async () => {
     const sink = memoryPrefsSink();
     applyBootstrapPreferences(null, sink);
-    patchGraphicsPreference({ info2d: false });
     applyGraphicsPreset('low');
-    expect(useUiStore.getState().info2d).toBe(false);
     expect(useUiStore.getState().grassDensity).toBe(0);
 
     resetGraphicsPreferences();
@@ -143,12 +138,10 @@ describe('preferences', () => {
     const ui = useUiStore.getState();
     expect(ui.renderCost).toEqual(DEFAULT_GRAPHICS.renderCost);
     expect(ui.grassDensity).toBe(DEFAULT_GRAPHICS.grassDensity);
-    expect(ui.info2d).toBe(false);
     expect(sink.saved.at(-1)).toMatchObject({
       graphics: {
         renderCost: DEFAULT_GRAPHICS.renderCost,
         grassDensity: DEFAULT_GRAPHICS.grassDensity,
-        info2d: false,
       },
     });
   });
@@ -161,7 +154,6 @@ describe('preferences', () => {
         graphics: {
           renderCost: { ...GRAPHICS_PRESETS.high.renderCost },
           grassDensity: 1,
-          info2d: true,
         },
       },
       sink,
@@ -171,29 +163,27 @@ describe('preferences', () => {
     useUiStore.getState().setRenderCost({ n8ao: false, bloom: false, shadows: false });
     useUiStore.getState().setGrassDensity(0.15);
 
-    // User toggles an unrelated preference (info2d): saved renderCost & grassDensity stay at persisted values.
-    patchGraphicsPreference({ info2d: false });
+    // User toggles an unrelated preference (smaa): transient DebugPanel mutations do NOT leak into saved prefs.
+    patchGraphicsPreference({ renderCost: { smaa: false } });
     await flushPreferencesWrite();
 
     expect(sink.saved.at(-1)).toEqual({
       schemaVersion: 1,
       graphics: {
-        renderCost: GRAPHICS_PRESETS.high.renderCost,
+        renderCost: { ...GRAPHICS_PRESETS.high.renderCost, smaa: false },
         grassDensity: 1,
-        info2d: false,
       },
       keybindings: {},
     });
 
-    // Transient DebugPanel toggle to info2d does not leak when applying a graphics preset or resetting.
-    useUiStore.getState().setInfo2d(true);
+    // Transient DebugPanel grassDensity mutation does not leak when applying a graphics preset.
+    useUiStore.getState().setGrassDensity(0.2);
     applyGraphicsPreset('medium');
     await flushPreferencesWrite();
     expect(sink.saved.at(-1)).toMatchObject({
       graphics: {
         renderCost: GRAPHICS_PRESETS.medium.renderCost,
         grassDensity: GRAPHICS_PRESETS.medium.grassDensity,
-        info2d: false,
       },
     });
   });
@@ -228,14 +218,15 @@ describe('preferences', () => {
       },
     });
 
-    // DebugPanel overrides info2d=false; applying a Graphics preset resets renderCost/grassDensity
-    // overrides but preserves the unrelated info2d debug override.
-    patchDebugGraphicsOverride({ info2d: false, grassDensity: 0.2 });
-    applyGraphicsPreset('medium');
-    expect(useUiStore.getState().renderCost).toEqual(GRAPHICS_PRESETS.medium.renderCost);
-    expect(useUiStore.getState().grassDensity).toBe(GRAPHICS_PRESETS.medium.grassDensity);
-    expect(useUiStore.getState().info2d).toBe(false);
-    expect(getPersistedGraphicsPreferences().info2d).toBe(true);
+    // DebugPanel overrides grassDensity=0.2 and renderCost.bloom=false; patching an unrelated
+    // renderCost key clears only that key's override while preserving other debug overrides.
+    patchDebugGraphicsOverride({ renderCost: { bloom: false }, grassDensity: 0.2 });
+    patchGraphicsPreference({ renderCost: { smaa: false } });
+    expect(useUiStore.getState().renderCost.bloom).toBe(false);
+    expect(useUiStore.getState().renderCost.smaa).toBe(false);
+    expect(useUiStore.getState().grassDensity).toBe(0.2);
+    expect(getPersistedGraphicsPreferences().grassDensity).toBe(1);
+    expect(getPersistedGraphicsPreferences().renderCost.bloom).toBe(true);
   });
 
   it('routes VRM avatar preference through SaveStorage and migrates legacy localStorage once', async () => {
@@ -323,7 +314,7 @@ describe('preferences', () => {
     const blockedSave = createLocalSaveStorage();
     const blockedBoot = await blockedSave.bootstrap();
     expect(() => applyBootstrapPreferences(blockedBoot.prefs, blockedSave)).not.toThrow();
-    patchGraphicsPreference({ info2d: false });
+    patchGraphicsPreference({ grassDensity: 0.5 });
     await expect(flushPreferencesWrite()).resolves.toBeUndefined();
 
     const throwingStorage: Storage = {
@@ -341,7 +332,7 @@ describe('preferences', () => {
     const quotaSave = createLocalSaveStorage({ storage: throwingStorage });
     const quotaBoot = await quotaSave.bootstrap();
     expect(() => applyBootstrapPreferences(quotaBoot.prefs, quotaSave)).not.toThrow();
-    patchGraphicsPreference({ info2d: false });
+    patchGraphicsPreference({ grassDensity: 0.5 });
     await expect(flushPreferencesWrite()).resolves.toBeUndefined();
   });
 
@@ -369,7 +360,7 @@ describe('preferences', () => {
     );
 
     expect(hydrated.language).toBe('en');
-    expect(useUiStore.getState().info2d).toBe(false);
+    expect(useUiStore.getState().renderCost.n8ao).toBe(false);
     expect(useUiStore.getState().grassDensity).toBe(0.5);
     expect(onKeybindings).toHaveBeenCalledWith({ 'global.pause': [{ code: 'KeyP' }] });
 
@@ -378,7 +369,7 @@ describe('preferences', () => {
     await flushPreferencesWrite();
     expect(written).toHaveLength(1);
     expect(written[0]).toMatchObject({
-      graphics: { grassDensity: 0.25, info2d: false },
+      graphics: { grassDensity: 0.25 },
     });
 
     // Rejections from SaveStorage.writePrefs must be swallowed without unhandledRejection.
@@ -583,7 +574,7 @@ describe('preferences', () => {
     ).toBe(false);
     expect(onKeybindings).toHaveBeenCalledWith({});
     prefsMod.applyGraphicsPreset('low');
-    prefsMod.patchGraphicsPreference({ info2d: false });
+    prefsMod.patchGraphicsPreference({ grassDensity: 0.5 });
     prefsMod.resetGraphicsPreferences();
     prefsMod.setLanguagePreference('en');
     prefsMod.setKeybindingsPreference({ 'global.pause': [{ code: 'KeyP' }] });

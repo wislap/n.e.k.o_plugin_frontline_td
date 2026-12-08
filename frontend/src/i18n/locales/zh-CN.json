@@ -33,7 +33,6 @@
     "pause": "暂停",
     "resume": "继续",
     "grass_density": "草密度",
-    "info2d": "2D 信息视图",
     "frame_ms": "帧耗时 ms",
     "draw_calls": "Draw calls",
     "triangles": "三角形数",

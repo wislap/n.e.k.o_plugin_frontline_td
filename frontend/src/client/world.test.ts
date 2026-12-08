@@ -63,7 +63,7 @@ describe('world mapping', () => {
     expect(sAfter - sBefore).toBeLessThan(0.05);
   });
 
-  it('computes air hover altitude from AIR_HOVER_Y across 3D and 2D info2d factors', () => {
+  it('computes air hover altitude from AIR_HOVER_Y across 3D and 2D tacticalBlend factors', () => {
     expect(AIR_HOVER_Y).toBe(2.6);
     expect(airHoverOffset(0)).toBeCloseTo(2.6, 6);
     expect(airHoverOffset(0.5)).toBeCloseTo(2.6 * 0.575, 6);

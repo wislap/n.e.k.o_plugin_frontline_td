@@ -31,7 +31,6 @@ export function DebugPanel({
   const stats = useRuntimeStore((state) => state.stats);
   const error = useRuntimeStore((state) => state.error);
   const grassDensity = useUiStore((state) => state.grassDensity);
-  const info2d = useUiStore((state) => state.info2d);
   const renderCost = useUiStore((state) => state.renderCost);
   const renderStats = useUiStore((state) => state.renderStats);
   const gpuStats = useUiStore((state) => state.gpuStats);
@@ -280,17 +279,6 @@ export function DebugPanel({
           value={Math.round(grassDensity * 100)}
           onChange={(e) => {
             patchDebugGraphicsOverride({ grassDensity: Number(e.target.value) / 100 });
-          }}
-        />
-      </div>
-
-      <div className={styles['row']}>
-        <span className={styles['label']}>{t('dev.info2d')}</span>
-        <input
-          type="checkbox"
-          checked={info2d}
-          onChange={(e) => {
-            patchDebugGraphicsOverride({ info2d: e.target.checked });
           }}
         />
       </div>

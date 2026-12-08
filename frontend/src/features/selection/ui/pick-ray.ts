@@ -69,10 +69,10 @@ export function pickSubjectByRay(
   radius = 0.6,
   pausedPlacements?: readonly PausedPlacement[],
   ramps?: ArrayLike<number>,
-  info2d = 0,
+  tacticalBlend = 0,
 ): PickResult {
   const nRay = normalizeRay(ray);
-  const airHoverY = airHoverOffset(info2d);
+  const airHoverY = airHoverOffset(tacticalBlend);
   const unitKindByHandle = resolveUnitKindMap(snapshot);
   if (nRay !== null) {
     const maxT = groundMaxT(nRay, groundHit, heights, mapDims, heightStep, ramps);
@@ -116,10 +116,10 @@ export function pickSubjectByRay(
       }
     }
 
-    // In 2D tactical view (info2d > 0.3), airHoverOffset compresses below tall
+    // In 2D tactical view (tacticalBlend > 0.3), airHoverOffset compresses below tall
     // structure roofs (0.39 vs 1.2-1.9); never let structure roofs occlude an
     // air unit flying over them under an orthographic top-down pick ray.
-    const airWinsOverRoof = bestIsAirUnit && info2d > 0.3;
+    const airWinsOverRoof = bestIsAirUnit && tacticalBlend > 0.3;
 
     const structures = readChannel(snapshot, StructuresChannel);
     if (structures !== null && !airWinsOverRoof) {

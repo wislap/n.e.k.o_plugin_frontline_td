@@ -1,9 +1,11 @@
-// Scene lighting + renderer setup: hemisphere fill, shadow-casting sun
-// fitted to the map bounds, rim light, PMREM sky
-// environment. GPU/state changes are applied in effects.
+// Scene lighting + renderer setup: hemisphere fill, camera-fitted texel-snapped
+// shadow-casting sun, rim light, and PMREM sky environment.
+// GPU/state changes are applied in effects and per-frame hooks.
 import { useLayoutEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
+import { visibleGroundHeight } from '../../client/camera-math';
+import { useCameraStore } from '../../client/camera-store';
 import { isCaptureMode } from '../../client/capture-mode';
 import { useUiStore } from '../../client/ui-store';
 import { cameraTransitionState } from '../camera-transition';
@@ -17,13 +19,33 @@ import type { SceneLayerProps } from '../scene';
 import { getBattleSkyEnvTexture } from './battle-env';
 import { isSoftwareRenderer } from './software-gl';
 import { HUB_SPACE_BG_HEX } from './stage-tone';
-import { TACTICAL_BG } from './ThemeBackground';
 import { VISUAL } from './visual';
 import type { RenderVisual } from './visual';
 
 const SHADOW_MAP_SIZE = 2048;
-const SHADOW_MARGIN = 1.15;
+const SHADOW_MIN_HALF_EXTENT = 18;
+const SHADOW_MAX_DIAG_RATIO = 0.62;
+const SHADOW_UPWIND_CASTER_MARGIN = 14;
+const SHADOW_TACTICAL_SOFTEN = 0.68;
 const MAX_PMREM_ENV_RETRIES = 60;
+
+// Module-scope scratch vectors for zero-allocation per-frame shadow texel snapping.
+const WORLD_UP = new THREE.Vector3(0, 1, 0);
+const scratchSunDir = new THREE.Vector3();
+const scratchLightRight = new THREE.Vector3();
+const scratchLightUp = new THREE.Vector3();
+const scratchFocus = new THREE.Vector3();
+let holoVoidColor: THREE.Color | null = null;
+const cachedHexColors = new Map<string, THREE.Color>();
+
+function getCachedColor(hex: string): THREE.Color {
+  let color = cachedHexColors.get(hex);
+  if (color === undefined) {
+    color = new THREE.Color(hex);
+    cachedHexColors.set(hex, color);
+  }
+  return color;
+}
 
 // Renderer/scene mutations live in module-scope helpers: the react-compiler
 // lint treats hook-derived objects as immutable, so the writes happen inside
@@ -42,33 +64,11 @@ function applyPmremEnvironment(
   const prev = scene.environment;
   const prevIntensity = scene.environmentIntensity;
   scene.environment = envTex;
-  scene.environmentIntensity = 0.5;
+  scene.environmentIntensity = 0.95;
   return () => {
     scene.environment = prev;
     scene.environmentIntensity = prevIntensity;
   };
-}
-
-// Per-frame haze gate: the horizon fog is a 3D-spectate effect. At
-// tactical height the whole map sits inside the fog range and washes out
-// to paper, so near/far are pushed out of range and fog color dims toward
-// dark tactical slate as blend approaches 1. During Dolly-Zoom, +extraDist
-// cancels the telephoto pullback so fog never washes out mid-transition.
-// Module-scope so the react-compiler immutability rule does not track the
-// hook-derived scene/renderer.
-const TACTICAL_SCENE_FOG_HEX = '#141a18';
-let tacticalSceneFogColor: THREE.Color | null = null;
-let tacticalSceneBgColor: THREE.Color | null = null;
-let holoVoidColor: THREE.Color | null = null;
-const cachedHexColors = new Map<string, THREE.Color>();
-
-function getCachedColor(hex: string): THREE.Color {
-  let color = cachedHexColors.get(hex);
-  if (color === undefined) {
-    color = new THREE.Color(hex);
-    cachedHexColors.set(hex, color);
-  }
-  return color;
 }
 
 function dawnMixFactor(materialize: number): number {
@@ -76,47 +76,109 @@ function dawnMixFactor(materialize: number): number {
   return t * t * (3 - 2 * t);
 }
 
-function updateSceneFog(
-  scene: THREE.Scene,
-  blend: number,
-  extraDist: number,
-  diag: number,
-  nearF: number,
-  farF: number,
-  hazeColor: string,
+function resolveDaylightBgColor(
   bottomBgColor: string,
-  info2dActive: boolean,
-  info2d: number,
+  horizonBgColor: string,
+  out: THREE.Color,
 ): void {
-  const voidCol = (holoVoidColor ??= new THREE.Color(HUB_SPACE_BG_HEX));
-  const dawn = dawnMixFactor(stageMaterializeState.value);
+  const bottom = getCachedColor(bottomBgColor);
+  const horizon = getCachedColor(horizonBgColor);
+  out.copy(bottom).lerp(horizon, 0.25);
+}
+
+function updateSceneBackground(
+  scene: THREE.Scene,
+  bottomBgColor: string,
+  horizonBgColor: string,
+): void {
+  if (scene.fog !== null) {
+    scene.fog = null;
+  }
   if (scene.background instanceof THREE.Color) {
-    const baseBg = getCachedColor(bottomBgColor);
-    const tacticalBg = (tacticalSceneBgColor ??= new THREE.Color(TACTICAL_BG));
-    scene.background.copy(baseBg).lerp(tacticalBg, info2dActive ? info2d : 0);
+    resolveDaylightBgColor(bottomBgColor, horizonBgColor, scene.background);
+    const dawn = dawnMixFactor(stageMaterializeState.value);
     if (dawn < 0.999) {
+      const voidCol = (holoVoidColor ??= new THREE.Color(HUB_SPACE_BG_HEX));
       scene.background.lerp(voidCol, 1 - dawn);
     }
   }
-  const fog = scene.fog;
-  if (fog === null || !(fog instanceof THREE.Fog)) {
+}
+
+function computeFittedShadowHalfExtent(diag: number, aspect: number): number {
+  const camState = useCameraStore.getState();
+  const visibleH = visibleGroundHeight(camState.mode, camState.zoom, camState.pitchOffsetDeg);
+  const visibleHalf = visibleH * Math.max(1, aspect) * 0.5;
+  const clamped = Math.min(
+    diag * SHADOW_MAX_DIAG_RATIO,
+    Math.max(SHADOW_MIN_HALF_EXTENT, visibleHalf),
+  );
+  return clamped + SHADOW_UPWIND_CASTER_MARGIN;
+}
+
+function syncFittedShadowBox(
+  light: THREE.DirectionalLight | null,
+  target: THREE.Object3D,
+  sunDir: readonly [number, number, number],
+  mapWidth: number,
+  mapHeight: number,
+  diag: number,
+  aspect: number,
+): void {
+  if (light === null) {
     return;
   }
-  const inv = 1 / Math.max(0.02, 1 - blend);
-  const near = diag * nearF * inv + extraDist;
-  const far = diag * farF * inv + extraDist;
-  if (Math.abs(fog.near - near) > 1e-3 || Math.abs(fog.far - far) > 1e-3) {
-    fog.near = near;
-    fog.far = far;
+  const camState = useCameraStore.getState();
+  const focusX = Math.min(mapWidth, Math.max(0, camState.center.x));
+  const focusZ = Math.min(mapHeight, Math.max(0, camState.center.y));
+  const halfExtent = computeFittedShadowHalfExtent(diag, aspect);
+  const texelSize = (halfExtent * 2) / SHADOW_MAP_SIZE;
+
+  // Orthonormal light-view basis matching Three.js Matrix4.lookAt(eye, target, WORLD_UP).
+  scratchSunDir.set(sunDir[0], sunDir[1], sunDir[2]).normalize();
+  scratchLightRight.crossVectors(WORLD_UP, scratchSunDir);
+  if (scratchLightRight.lengthSq() < 1e-6) {
+    scratchLightRight.set(1, 0, 0);
+  } else {
+    scratchLightRight.normalize();
   }
-  if (hazeColor !== '') {
-    const colorBlend = info2dActive ? Math.min(1, blend * 1.6) : 0;
-    const base = getCachedColor(hazeColor);
-    const tactical = (tacticalSceneFogColor ??= new THREE.Color(TACTICAL_SCENE_FOG_HEX));
-    fog.color.copy(base).lerp(tactical, colorBlend);
-    if (dawn < 0.999) {
-      fog.color.lerp(voidCol, 1 - dawn);
-    }
+  scratchLightUp.crossVectors(scratchSunDir, scratchLightRight).normalize();
+
+  scratchFocus.set(focusX, 0, focusZ);
+  const u = scratchFocus.dot(scratchLightRight);
+  const v = scratchFocus.dot(scratchLightUp);
+  const w = scratchFocus.dot(scratchSunDir);
+  const uSnapped = Math.round(u / texelSize) * texelSize;
+  const vSnapped = Math.round(v / texelSize) * texelSize;
+
+  target.position
+    .set(0, 0, 0)
+    .addScaledVector(scratchLightRight, uSnapped)
+    .addScaledVector(scratchLightUp, vSnapped)
+    .addScaledVector(scratchSunDir, w);
+  target.updateMatrixWorld();
+
+  const lightDist = Math.max(36, halfExtent * 1.6);
+  light.position.copy(target.position).addScaledVector(scratchSunDir, lightDist);
+  light.updateMatrixWorld();
+
+  const shadowCam = light.shadow.camera;
+  const near = 2;
+  const far = Math.max(72, halfExtent * 3.2);
+  if (
+    Math.abs(shadowCam.right - halfExtent) > 1e-4 ||
+    Math.abs(shadowCam.left + halfExtent) > 1e-4 ||
+    Math.abs(shadowCam.top - halfExtent) > 1e-4 ||
+    Math.abs(shadowCam.bottom + halfExtent) > 1e-4 ||
+    Math.abs(shadowCam.near - near) > 1e-4 ||
+    Math.abs(shadowCam.far - far) > 1e-4
+  ) {
+    shadowCam.left = -halfExtent;
+    shadowCam.right = halfExtent;
+    shadowCam.top = halfExtent;
+    shadowCam.bottom = -halfExtent;
+    shadowCam.near = near;
+    shadowCam.far = far;
+    shadowCam.updateProjectionMatrix();
   }
 }
 
@@ -129,41 +191,29 @@ function syncShadowTransition(
   if (light === null) {
     return;
   }
-  const targetInt = shadowsOn ? 1 - blend : 0;
+  const targetInt = shadowsOn ? 1 - blend * SHADOW_TACTICAL_SOFTEN : 0;
   if (Math.abs(light.shadow.intensity - targetInt) > 1e-4) {
     light.shadow.intensity = targetInt;
   }
-  const auto = shadowsOn && (blend < 1 || light.shadow.map === null);
-  if (light.shadow.autoUpdate !== auto) {
-    setLightsShadowRefresh([light], { autoUpdate: auto, needsUpdate: auto });
-    if (auto) {
+  if (light.shadow.autoUpdate !== shadowsOn) {
+    setLightsShadowRefresh([light], { autoUpdate: shadowsOn, needsUpdate: shadowsOn });
+    if (shadowsOn) {
       requestShadowRefresh(gl, [light]);
     }
   }
 }
 
-function applySceneBackground(
-  scene: THREE.Scene,
-  haze: string,
-  bottomBg: string,
-  extent: number,
-): () => void {
+function applySceneBackground(scene: THREE.Scene, bottomBg: string, horizonBg: string): () => void {
   const prev = scene.background;
   const prevFog = scene.fog;
   const dawn = dawnMixFactor(stageMaterializeState.value);
-  const voidCol = new THREE.Color(HUB_SPACE_BG_HEX);
-  const bgColor = new THREE.Color(bottomBg);
+  const bgColor = new THREE.Color();
+  resolveDaylightBgColor(bottomBg, horizonBg, bgColor);
   if (dawn < 0.999) {
-    bgColor.lerp(voidCol, 1 - dawn);
+    bgColor.lerp(new THREE.Color(HUB_SPACE_BG_HEX), 1 - dawn);
   }
   scene.background = bgColor;
-  if (haze !== '') {
-    const fogColor = new THREE.Color(haze);
-    if (dawn < 0.999) {
-      fogColor.lerp(voidCol, 1 - dawn);
-    }
-    scene.fog = new THREE.Fog(fogColor, extent * 0.9, extent * 2.6);
-  }
+  scene.fog = null;
   return () => {
     scene.background = prev;
     scene.fog = prevFog;
@@ -175,6 +225,7 @@ export function SceneLighting({ ctx }: SceneLayerProps) {
   const theme = VISUAL;
   const gl = useThree((s) => s.gl);
   const scene = useThree((s) => s.scene);
+  const size = useThree((s) => s.size);
   const { lighting } = theme;
   // Debug-panel render-cost toggle: drops the sun's shadow pass.
   const shadows = useUiStore((s) => s.renderCost.shadows);
@@ -213,64 +264,70 @@ export function SceneLighting({ ctx }: SceneLayerProps) {
   }, [gl, scene, theme, software]);
 
   const diag = Math.hypot(mapWidth, mapHeight);
+  const aspect = size.height > 0 ? size.width / size.height : 16 / 9;
 
   useLayoutEffect(() => {
-    return applySceneBackground(scene, theme.background.haze, theme.background.bottom, diag * 0.5);
-  }, [scene, theme.background.haze, theme.background.bottom, diag]);
+    return applySceneBackground(scene, theme.background.bottom, theme.background.horizon);
+  }, [scene, theme.background.bottom, theme.background.horizon]);
 
-  // Sync fog range, fog tint, and directional shadow intensity/autoUpdate with
-  // the per-frame camera transition state without toggling castShadow.
-  useFrame(() => {
-    updateSceneFog(
-      scene,
-      cameraTransitionState.blend,
-      cameraTransitionState.extraDist,
-      diag,
-      theme.hazeNear,
-      theme.hazeFar,
-      theme.background.haze,
-      theme.background.bottom,
-      theme.info2d && useUiStore.getState().info2d,
-      cameraTransitionState.info2d,
-    );
-    syncShadowTransition(gl, sunRef.current, effectiveShadows, cameraTransitionState.blend);
-  });
+  // The light target must live in the scene graph for its matrix to update.
+  const target = useMemo(() => new THREE.Object3D(), []);
   const cx = mapWidth / 2;
   const cz = mapHeight / 2;
-  const sunPos: [number, number, number] = [
-    cx + lighting.sunDir[0] * diag,
-    lighting.sunDir[1] * diag,
-    cz + lighting.sunDir[2] * diag,
-  ];
+  const initialTargetPos = useMemo((): [number, number, number] => [cx, 0, cz], [cx, cz]);
+  const initialExtent = useMemo(
+    () =>
+      Math.min(diag * SHADOW_MAX_DIAG_RATIO, Math.max(SHADOW_MIN_HALF_EXTENT, 26)) +
+      SHADOW_UPWIND_CASTER_MARGIN,
+    [diag],
+  );
+  const initialSunPos = useMemo((): [number, number, number] => {
+    const dir = new THREE.Vector3(
+      lighting.sunDir[0],
+      lighting.sunDir[1],
+      lighting.sunDir[2],
+    ).normalize();
+    const dist = Math.max(36, initialExtent * 1.6);
+    return [cx + dir.x * dist, dir.y * dist, cz + dir.z * dist];
+  }, [cx, cz, initialExtent, lighting.sunDir]);
   const rimPos: [number, number, number] = [
     cx + lighting.rimDir[0] * diag,
     lighting.rimDir[1] * diag,
     cz + lighting.rimDir[2] * diag,
   ];
-  const extent = (diag / 2) * SHADOW_MARGIN;
-  // The light target must live in the scene graph for its matrix to update.
-  const target = useMemo(() => new THREE.Object3D(), []);
+
+  useLayoutEffect(() => {
+    syncFittedShadowBox(sunRef.current, target, lighting.sunDir, mapWidth, mapHeight, diag, aspect);
+  }, [target, lighting.sunDir, mapWidth, mapHeight, diag, aspect]);
+
+  // Sync background, fitted texel-snapped shadow box, and directional shadow
+  // intensity/autoUpdate with the per-frame camera state.
+  useFrame(() => {
+    updateSceneBackground(scene, theme.background.bottom, theme.background.horizon);
+    syncFittedShadowBox(sunRef.current, target, lighting.sunDir, mapWidth, mapHeight, diag, aspect);
+    syncShadowTransition(gl, sunRef.current, effectiveShadows, cameraTransitionState.blend);
+  });
 
   return (
     <group>
-      <primitive object={target} position={[cx, 0, cz]} />
+      <primitive object={target} position={initialTargetPos} />
       <hemisphereLight args={[lighting.hemiSky, lighting.hemiGround, lighting.hemiIntensity]} />
       <directionalLight
         ref={sunRef}
-        position={sunPos}
+        position={initialSunPos}
         intensity={lighting.sunIntensity}
         color={lighting.sunColor}
         castShadow={effectiveShadows}
         target={target}
         shadow-mapSize={[SHADOW_MAP_SIZE, SHADOW_MAP_SIZE]}
-        shadow-bias={-0.0004}
-        shadow-normalBias={0.012}
-        shadow-camera-left={-extent}
-        shadow-camera-right={extent}
-        shadow-camera-top={extent}
-        shadow-camera-bottom={-extent}
-        shadow-camera-near={1}
-        shadow-camera-far={diag * 3}
+        shadow-bias={-0.0002}
+        shadow-normalBias={0.014}
+        shadow-camera-left={-initialExtent}
+        shadow-camera-right={initialExtent}
+        shadow-camera-top={initialExtent}
+        shadow-camera-bottom={-initialExtent}
+        shadow-camera-near={2}
+        shadow-camera-far={Math.max(72, initialExtent * 3.2)}
       />
       <directionalLight
         position={rimPos}

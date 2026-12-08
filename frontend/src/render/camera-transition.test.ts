@@ -141,7 +141,7 @@ describe('writeCameraTransitionState', () => {
     expect(cameraTransitionState.blend).toBe(0.65);
     expect(cameraTransitionState.extraDist).toBe(14.5);
     expect(cameraTransitionState.visualPitchDeg).toBe(76);
-    expect(cameraTransitionState.info2d).toBe(0.42);
+    expect(cameraTransitionState.info2d).toBe(0);
   });
 });
 

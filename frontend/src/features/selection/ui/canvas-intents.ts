@@ -11,7 +11,6 @@ import { useInteractionStore } from '../../../client/interaction-store';
 import { useRuntimeStore } from '../../../client/runtime-store';
 import { useSelectionStore } from '../../../client/selection-store';
 import type { SimClient, SnapshotPair } from '../../../client/sim-client';
-import { useUiStore } from '../../../client/ui-store';
 import {
   defineCanvasIntentHandler,
   type CanvasInputEnv,
@@ -92,12 +91,9 @@ function getInterpolatedUnits(
   return unitMap;
 }
 
-function selectionInfo2d(env: CanvasInputEnv): number {
-  if (!useUiStore.getState().info2d) {
-    return 0;
-  }
-  if (env.info2d !== undefined) {
-    return env.info2d();
+function selectionTacticalBlend(env: CanvasInputEnv): number {
+  if (env.tacticalBlend !== undefined) {
+    return env.tacticalBlend();
   }
   return useCameraStore.getState().mode === 'tactical' ? 1 : 0;
 }
@@ -130,7 +126,7 @@ const cursorMove = defineCanvasIntentHandler({
       CLICK_RADIUS_CELLS,
       pausedPlacements,
       ramps,
-      selectionInfo2d(env),
+      selectionTacticalBlend(env),
     );
     useInspectorStore.getState().setHovered(picked.subject);
 
@@ -201,7 +197,7 @@ const selectClick = defineCanvasIntentHandler({
       CLICK_RADIUS_CELLS,
       pausedPlacements,
       ramps,
-      selectionInfo2d(env),
+      selectionTacticalBlend(env),
     );
     if (picked.subject === null) {
       if (!intent.additive) {
@@ -258,7 +254,7 @@ const selectBox = defineCanvasIntentHandler({
 
     if (mode !== 'build') {
       const unitKindByHandle = resolveUnitKindMap(latest);
-      const airHoverY = airHoverOffset(selectionInfo2d(env));
+      const airHoverY = airHoverOffset(selectionTacticalBlend(env));
       for (const [handle, u] of units) {
         if (u.faction !== observer) {
           continue;
