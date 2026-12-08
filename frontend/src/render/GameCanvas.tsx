@@ -10,7 +10,6 @@ import {
   SPECTATE_FOV_DEG,
   SPECTATE_PITCH_DEG,
   orbitalCameraPose,
-  orthoClipPlanes,
   perspectiveClipPlanes,
 } from '../client/camera-math';
 import { isCaptureMode, renderNowMs } from '../client/capture-mode';
@@ -30,20 +29,13 @@ import type { PanTracker } from '../input/pan';
 import { installPointer } from '../input/pointer';
 import { prewarmBattleGroupAsync } from './battle-prewarm';
 import { CameraRig } from './camera/CameraRig';
-import {
-  FRAME_PRIORITY,
-  activeSceneCameraRef,
-  getSceneCameras,
-  renderPipelineRef,
-} from './composer-ref';
+import { FRAME_PRIORITY, activeSceneCameraRef, getSceneCameras } from './composer-ref';
 import { installGpuInstrumentation, type GpuInstrumentation } from './gpu-instrument';
 import { createCoverUniforms } from './cover-uniforms';
 import { OVERLAY_Y } from './overlay-elevation';
 import type { SceneContext, SceneLayerDef } from './scene';
 import { createFogUniforms } from './shaders';
 import {
-  compileWithPassNodeAsync,
-  getRendererBackendKind,
   getRendererDeviceLabel,
   isWebGPURenderer,
   readRendererPerfSnapshot,
@@ -385,7 +377,6 @@ export function BattleSceneContent({
   const gl = useThree((s) => s.gl);
   const mountedScene = useThree((s) => s.scene);
   const software = useMemo(() => !isCaptureMode() && isSoftwareRenderer(gl), [gl]);
-  const battleGroupRef = useRef<THREE.Group>(null);
   const router = useIntentRouter();
   const pointerCancelRef = useRef<(() => void) | null>(null);
   const contextLostRef = useRef(contextLost);
@@ -581,77 +572,10 @@ export function BattleSceneContent({
     matchKey,
   ]);
 
-  // After Battle settles in 3D spectate mode, prewarm the orthographic camera variant in
-  // the background on native WebGPU so pressing Tab to enter 2D tactical mode is hitch-free.
-  useEffect(() => {
-    if (
-      !ready ||
-      !visible ||
-      software ||
-      contextLost ||
-      isCaptureMode() ||
-      activeLayerCount < layers.length ||
-      !isWebGPURenderer(gl) ||
-      getRendererBackendKind(gl) !== 'webgpu'
-    ) {
-      return;
-    }
-    const group = battleGroupRef.current;
-    if (group === null) return;
-    const abort = new AbortController();
-    const timer = window.setTimeout(() => {
-      if (abort.signal.aborted) return;
-      const { persp, ortho } = getSceneCameras(gl);
-      // Ensure ortho has a valid top-down frustum covering the map if CameraRig
-      // has not entered 2D tactical mode yet.
-      if (ortho.position.y < 1) {
-        const aspect = persp.aspect > 0 ? persp.aspect : 16 / 9;
-        const h = Math.max(grid.height, grid.width / aspect);
-        const clip = orthoClipPlanes(200);
-        ortho.left = (-h * aspect) / 2;
-        ortho.right = (h * aspect) / 2;
-        ortho.top = h / 2;
-        ortho.bottom = -h / 2;
-        ortho.near = clip.near;
-        ortho.far = Math.max(clip.far, 400);
-        ortho.position.set(grid.width * 0.5, 200, grid.height * 0.5);
-        ortho.rotation.set(-Math.PI / 2, 0, 0);
-        ortho.updateProjectionMatrix();
-        ortho.updateMatrixWorld();
-      }
-      void compileWithPassNodeAsync(
-        gl,
-        group,
-        ortho,
-        mountedScene,
-        renderPipelineRef.current?.scenePass ?? null,
-        { signal: abort.signal },
-      ).catch(() => {
-        // Background ortho prewarm failure is non-fatal (e.g. device loss or unmount).
-      });
-    }, 450);
-    return () => {
-      abort.abort();
-      window.clearTimeout(timer);
-    };
-  }, [
-    ready,
-    visible,
-    software,
-    contextLost,
-    activeLayerCount,
-    layers.length,
-    gl,
-    grid.width,
-    grid.height,
-    mountedScene,
-    matchKey,
-  ]);
-
   return (
     <>
       {ready && <SceneLighting ctx={ctx} />}
-      <group ref={battleGroupRef}>
+      <group>
         {ready && <ThemeBackground ctx={ctx} />}
         {ready && (
           <>

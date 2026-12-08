@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { context, mrt, output, velocity } from 'three/tsl';
 import type { MRTNode, PassNode, RenderPipeline, WebGPURenderer } from 'three/webgpu';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { isBootPrewarmRenderGated, usePreloadStore } from '../client/preload-store';
 import { prewarmBattleGroupAsync } from './battle-prewarm';
 import { setRenderPipeline } from './composer-ref';
 import { prewarmHubSceneAsync } from './hub/hub-prewarm';
@@ -63,6 +64,29 @@ function makeContractRenderer(onCompile?: (scene: THREE.Object3D) => Promise<voi
 describe('stage prewarm cross-module invariants', () => {
   afterEach(() => {
     setRenderPipeline(null);
+    usePreloadStore.getState().reset();
+  });
+
+  it('gates live PostEffects frames throughout boot asset/VRM/shader prewarm until hub_shaders finishes', () => {
+    const store = usePreloadStore.getState();
+    const sid = store.beginBoot(false);
+    expect(isBootPrewarmRenderGated(usePreloadStore.getState())).toBe(true);
+
+    store.completeTask('storage', false, sid);
+    store.completeTask('bridge_scene', false, sid);
+    store.completeTask('war_table_glb', false, sid);
+    store.completeTask('holo_props_glb', false, sid);
+    expect(isBootPrewarmRenderGated(usePreloadStore.getState())).toBe(true);
+
+    store.completeTask('vrm_avatar', false, sid);
+    expect(isBootPrewarmRenderGated(usePreloadStore.getState())).toBe(true);
+
+    store.completeTask('hub_shaders', false, sid);
+    expect(isBootPrewarmRenderGated(usePreloadStore.getState())).toBe(false);
+
+    store.completeTask('steady_frame', false, sid);
+    store.finishExit(sid);
+    expect(isBootPrewarmRenderGated(usePreloadStore.getState())).toBe(false);
   });
 
   it('restores RT/MRT before awaiting compileAsync and always restores contextNode on reject', async () => {

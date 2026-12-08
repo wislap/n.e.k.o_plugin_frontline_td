@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { areBootAssetsReady, usePreloadStore } from './preload-store';
+import { areBootAssetsReady, isBootPrewarmRenderGated, usePreloadStore } from './preload-store';
 
 describe('usePreloadStore', () => {
   beforeEach(() => {
@@ -15,6 +15,7 @@ describe('usePreloadStore', () => {
     expect(state.progress).toBe(0);
     expect(state.activeStageKey).toBe('loading.stage.storage');
     expect(areBootAssetsReady(state.tasks)).toBe(false);
+    expect(isBootPrewarmRenderGated(state)).toBe(true);
 
     usePreloadStore.getState().setTaskProgress('war_table_glb', 0.5, sid);
     expect(usePreloadStore.getState().progress).toBeCloseTo(0.1, 5);
@@ -31,24 +32,30 @@ describe('usePreloadStore', () => {
 
     usePreloadStore.getState().completeTask('holo_props_glb', false, sid);
     state = usePreloadStore.getState();
-    expect(areBootAssetsReady(state.tasks)).toBe(true);
+    expect(areBootAssetsReady(state.tasks)).toBe(false);
     expect(state.progress).toBeCloseTo(0.6, 5);
     expect(state.tasks['vrm_avatar']?.status).toBe('active');
+    expect(isBootPrewarmRenderGated(state)).toBe(true);
 
     usePreloadStore.getState().completeTask('vrm_avatar', true, sid);
     state = usePreloadStore.getState();
+    expect(areBootAssetsReady(state.tasks)).toBe(true);
     expect(state.tasks['vrm_avatar']?.status).toBe('degraded');
     expect(state.tasks['hub_shaders']?.status).toBe('active');
     expect(state.progress).toBeCloseTo(0.8, 5);
     expect(state.activeStageKey).toBe('loading.stage.hub_shaders');
+    expect(isBootPrewarmRenderGated(state)).toBe(true);
 
     usePreloadStore.getState().completeTask('hub_shaders', false, sid);
-    expect(usePreloadStore.getState().activeStageKey).toBe('loading.stage.steady_frame');
+    state = usePreloadStore.getState();
+    expect(state.activeStageKey).toBe('loading.stage.steady_frame');
+    expect(isBootPrewarmRenderGated(state)).toBe(false);
 
     usePreloadStore.getState().completeTask('steady_frame', false, sid);
     state = usePreloadStore.getState();
     expect(state.progress).toBe(1);
     expect(state.phase).toBe('exiting');
+    expect(isBootPrewarmRenderGated(state)).toBe(false);
 
     // Stale completion after exiting is ignored.
     usePreloadStore.getState().setTaskProgress('war_table_glb', 0.1, sid);
@@ -57,6 +64,7 @@ describe('usePreloadStore', () => {
     usePreloadStore.getState().finishExit(sid);
     expect(usePreloadStore.getState().phase).toBe('idle');
     expect(usePreloadStore.getState().mode).toBeNull();
+    expect(isBootPrewarmRenderGated(usePreloadStore.getState())).toBe(false);
   });
 
   it('ignores stale boot sessions and supports forceComplete failsafe', () => {
