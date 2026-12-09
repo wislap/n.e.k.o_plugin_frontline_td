@@ -8,8 +8,8 @@
 ## 公开接口
 - `sim/index.ts`：`createMovementModule(terrain, pathing)`；
   `MoveCommand`；`moverComponents`（部件工厂，经 `app/` 注入）、
-  `MoveSpeed`（自 `protocol.ts` 兼容重导出）；组件
-  `Position` / `Mover` / `MoveTarget`。
+  `effectiveMoveSpeed`、`MoveSpeed`（自 `protocol.ts` 兼容重导出）；组件
+  `Position` / `Mover` / `MoveTarget` / `FormationGuide`。
 - `protocol.ts`：`MoveSpeed`（整数 milli-cells/s，`1000 = 1 cell/s`，`max: 20_000`，
   `tanh` 饱和响应曲线，ADR 0067）；`MoveCommand`（`append` 最多 8 路径点）与
   `MoveOrdersChannel`；`MoveIntent`（可带显式 `slots`）/`StopIntent`/
@@ -21,11 +21,11 @@
   与 [contracts.md](../../../../docs/generated/contracts.md)。
 
 ## 拥有的组件
-- `Position` / `MoveTarget` / `Velocity` / `FormationGuide` /
-  `RouteFollow`：仅本模块写；后三个为内部组件。
+- `Position` / `MoveTarget` / `FormationGuide` / `Velocity` /
+  `RouteFollow`：仅本模块写；后两个为内部组件。
 - `Mover`：spawn 烘入，`ownComponent` 声明归属、无字段写者
   （ADR 0047）。
-- 状态键 `frontline_td:movement.routes`（走廊链与阻挡持有集合）。
+- 状态键 `frontline_td:movement.routes`（走廊链、阻挡持有集合与可选散兵路径点队列）。
 
 ## 不变量
 - movement 相位固定顺序：intents → steer → separate → integrate；
@@ -44,15 +44,12 @@
 - 热路径零堆分配；遵守纯度区规则（无随机、时间与超越函数）。
 
 ## 对应设计
+- [locomotion.md](../../../../docs/specs/locomotion.md)（迎风 Eikonal 寻路、孔径走廊与集群阻尼运动现行规约）、
+  [client-hud-input.md](../../../../docs/specs/client-hud-input.md)（路径点上限与运动预测）。
 - [architecture.md §6.8](../../../../docs/design/architecture.md#68-地形模型)
   （流场与移动结算）。
 - [ADR 0010](../../../../docs/adr/0010-terrain-model-sector-flowfields.md)、
   [ADR 0013](../../../../docs/adr/0013-modifier-pipeline.md)、
   [ADR 0047](../../../../docs/adr/0047-component-ownership-manifest.md)、
-  [ADR 0052](../../../../docs/adr/0052-terrain-clearance-tiers-and-smooth-flow-gradients.md)、
-  [ADR 0053](../../../../docs/adr/0053-damped-asymmetric-avoidance-arrival-hysteresis-and-wall-margins.md)、
-  [ADR 0056](../../../../docs/adr/0056-watershed-proof-corridor-chains-command-snap-and-rear-yielding.md)、
-  [ADR 0059](../../../../docs/adr/0059-damped-aperture-locomotion-mixed-cohesion-and-surround-arcs.md)、
   [ADR 0067](../../../../docs/adr/0067-global-stat-curves-modifier-and-unlock-domains.md)、
-  [ADR 0073](../../../../docs/adr/0073-command-waypoints-trajectory-and-motion-prediction.md)、
   [ADR 0075](../../../../docs/adr/0075-air-movement-layer-visuals-and-tactical-content-pack.md)。

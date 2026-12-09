@@ -9,12 +9,12 @@
   - **App/Host 域**：持久偏好（`client/preferences.ts` 托管，与 `DebugPanel` 临时 `debugGraphicsOverride` 分层隔离，设置页改单项仅清对应覆写）与不可关闭顶层 `'context-lost'` 叠加层；
   - **Hub 域**：`useHubStageStore`（纯数据 store，`useStationOverlaySync` 归位 `ui/hub/useStationOverlaySync.ts`）、`useWarTableStore` 与 `'hub-*'` 弹窗；
   - **Match 域**：`interactionStore`（一级模式 `command`/`build`/`logistics` 与互斥二级工具，拆除确认按需订阅选区无导入期副作用）、`selectionStore`（仅己方可控实体）、`inspectorStore`（`hovered` / `pinned`）、`cameraStore`、`uiStore` 单局遥测瞬态（`renderStats`/`gpuStats`）及对局弹窗（`'pause'`/`'settings'`/`'end-screen'`），由 `client/session.ts` 的 `resetClientState()` 调用 `resetMatchOverlays()` 统一重置而不误伤 App/Hub 状态。
-- **零轮询快照与事件流订阅**：逐 tick 实体状态绝不进 React/Zustand（渲染在 `useFrame` 直接读快照缓冲）；`sim-client.ts` 钳制 `MAX_INTERP_INTERVAL_MS = 250` 防止暂停恢复漂移，并提供 O(1) 快路径与顺序切片的 `eventsSince(cursor)`。UI 面板（`StockPanel`/`RoadPanel`/`SquadPanel`/检视器）在收起或非激活态门控卸载快照订阅，小地图经 `MinimapContribution.subscribe` 响应暂停态 `Ctrl+Z` 变更。
+- **零轮询快照与事件流订阅**：逐 tick 实体状态绝不进 React/Zustand（渲染在 `useFrame` 直接读快照缓冲）；`sim-client.ts` 钳制 `MAX_INTERP_INTERVAL_MS = 250` 防止暂停恢复漂移，并提供 O(1) 快路径与顺序切片的 `eventsSince(cursor)`。UI 面板（`StockPanel`/`RoadPanel`/`SquadPanel`/检视器）在收起或非激活态门控卸载快照订阅，小地图经 `MinimapRasterDef.subscribe` / `MinimapMarkDef.subscribe` 响应暂停态 `Ctrl+Z` 变更。
 - **贡献点装配**：场景层、HUD 面板、检视器主体、小地图贡献与画布意图由各功能声明并在 `src/app/` 统一装配；客户端壳层严禁导入 `features/*`。
 
 ## 2. 双视觉域、8 槽位 HUD 与模式流
 
-- **双域隔离与 FUI 原语**：局外指挥中心使用深空 FUI 主题（`TitleOverlay` / `HubOverlay` / `WarTableFocusHud` / `HubModalShell`），共享翼板/状态点/徽章/危险栏/焦点环原语通过 CSS Modules `composes` 收口于 `ui/hub/HubShared.module.css` 并为 War Table 全部交互控件补齐 `:focus-visible`；局内使用晴野固定信号黄无框胶囊 HUD（`HudShell` 8 槽位 + `RightRail` + 默认收起的 `KeyGuideRail`），原语与 Token 收口于 `src/ui/kit/` 与 `src/ui/styles/`。
+- **双域隔离与 FUI 原语**：局外指挥中心使用深空 FUI 主题（`TitleOverlay` / `HubOverlay` / `WarTableFocusHud` / `HubModalShell`），共享翼板/状态点/徽章/危险栏/焦点环原语通过 CSS Modules `composes` 收口于 `ui/hub/HubShared.module.css` 并为 War Table 全部交互控件补齐 `:focus-visible`；局内使用晴野固定信号黄无框胶囊 HUD（`HudShell` 8 槽位 + `RightRail` + 默认收起的 `KeyGuideRail`，`RightRail` / `SegmentedTabs` / `StockPanel` 启用 `--surface-hud-scrim` 暗色磨砂衬底与世界文字投影保障强云光下可读性），原语与 Token 收口于 `src/ui/kit/` 与 `src/ui/styles/`。
 - **模式快捷交互**：
   - `F1` 指挥：`1–9` 选队、`Ctrl+1–9` 编队；右键推进、`Ctrl+右键` 驻守、`Shift+右键` / `Ctrl+Shift+右键` 追加路径点（上限 8 步）；`CommandOrderLayer` 通过统一 `CommandGroupSubject` 管线（`command-order-emit.ts` / `command-order-geometry.ts`）渲染小队、散兵与悬停预览（单调前向游标防折返吞段、同 `goalId` 分簇防撞键、格心归一化与部分选中准确预览）。
   - `F2` 建造：`1–9` 直选当前分类内建筑槽位，`bottomLeft` 的 `BuildPreviewPanel` 展示经当前阵营修饰求值后的造价与规格（悬停优先于已选工具）；默认自动切换去噪 3D 正交俯视（可锁定），激活建造/道路/拆除工具时在地形光标处显现 `r = 13.5` 径向勘测网格。
@@ -32,5 +32,5 @@
 ## 4. 单一真源输入、镜头与纯 Node UI 测试
 
 - **输入与三槽位改键**：按键/鼠标 → 意图 → 命令。`input/keymap.ts` 为唯一真源（含 `WASD`/方向键/`Q`/`E` 镜头键、完整纳入冲突检测与原子 Swap 的 `build.category.1..9`，以及舰桥 `HUB_INTERACT_CHORD`）；`?` 跨键盘布局回退检查改绑后的镜头键，下游 `canvas-intents.ts` 补齐工具/模式守卫防止拖拽中途切模式误执行。
-- **镜头与三维拾取**：R2 全向 3D 轨道阻尼镜头，射线锚定平移/缩放与三维包围体优先拾取（`CanvasInputEnv.tacticalBlend` 注入连续 `cameraTransitionState.blend`，3D 模式下禁止空军被地面 2D 回落幽灵拾取；已移除旧 `info2d` 皮肤分支与偏好项）；`Tab` 触发 3D↔2D Dolly-Zoom 过渡，中远视距锁定基准高度水平滑翔，近距特写贴合平滑高程。
+- **镜头与三维拾取**：R2 全向 3D 轨道阻尼镜头（观战最低仰角放宽至 `SPECTATE_MIN_PITCH_DEG = 13°`），射线锚定平移/缩放与三维包围体优先拾取（`CanvasInputEnv.tacticalBlend` 注入连续 `cameraTransitionState.blend`，3D 模式下禁止空军被地面 2D 回落幽灵拾取；已移除旧 `info2d` 皮肤分支与偏好项）；`Tab` 触发 3D↔2D Dolly-Zoom 过渡，中远视距锁定基准高度水平滑翔，近距特写贴合平滑高程。
 - **纯 Node UI 测试纪律**：单元测试运行于纯 Node（不引入 `jsdom`/`happy-dom`，严禁 `vi.mock('react')` 替身），状态控制器抽离为纯 `.ts` 单测，静态结构用 `renderToStaticMarkup`，真实 DOM 与双后端交互交由 `frontend/e2e/` 7 套件验证。

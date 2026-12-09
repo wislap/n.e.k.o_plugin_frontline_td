@@ -19,7 +19,8 @@
 - 系统每 tick 运行于 `construction` 阶段，排除 `UnderConstruction`（查询同时带 `Faction`/`Producer`/`InWorld`/`CargoStore`，ADR 0040）。
 - 生产步进由 `ctx.stat(ProductionSpeed, id, MILLI)` 驱动；`ProductionSpeed <= 0` 时不耗料也不推进。
 - 无输入配方不耗货即可持续运转；有输入配方须输入足额且输出 export 槽有余量才开工（先发 `ConsumeIntent` 扣料再推进）。
-- 单位配方开工与扣料前先经 `ctx.isUnlocked(faction, unitKind.requiresUnlock)` 门控，未解锁时汇报 `'locked'`（ADR 0067）。
+- 单位配方开工与扣料前先经 `ctx.isUnlocked(faction, unitKind.requiresUnlock)` 门控；多单位轮换表 `unitOutput` 经
+  `pickUnlockedUnit` 跳过未解锁项，仅全表未解锁时汇报 `'locked'`（ADR 0067）。
 - 货物完工发 `DepositIntent` 于下拍 `logistics.resolve` 入账；单位完工发 `SpawnIntent` 于同拍 `capture_fog` 由 units 生成并推进 `cycle`。
 
 ## 对应设计
@@ -28,7 +29,7 @@
   [ADR 0030](../../../../docs/adr/0030-logistics-implementation.md)、
   [ADR 0035](../../../../docs/adr/0035-assault-mode-director-victory.md)、
   [ADR 0040](../../../../docs/adr/0040-entity-id-reuse-component-reads.md)、
-  [ADR 0048](../../../../docs/adr/0048-interaction-modes-and-inspector-contract.md)、
   [ADR 0062](../../../../docs/adr/0062-client-contribution-registry.md)、
   [ADR 0067](../../../../docs/adr/0067-global-stat-curves-modifier-and-unlock-domains.md)、
   [ADR 0081](../../../../docs/adr/0081-sim-flow-rates-power-offline-fow-combat-and-p1-errata.md)。
+- [client-hud-input.md](../../../../docs/specs/client-hud-input.md)（检视器契约与暂停规划交互）。

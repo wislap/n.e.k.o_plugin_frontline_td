@@ -8,7 +8,7 @@
 - `sim/index.ts`：`createCaptureModule(db, options?)`，`options.visible` 注入 `VisibilityQuery`（占领点圆心对观察者不可见时隐藏）；`options.canCapture`
   注入占领资格钩子（`app/` 绑定地面域检查以排除空中单位，ADR 0074）；`captureRuinParts`（经 `app/` 注入 construction 的 `ruinParts`）。
 - `protocol.ts`：`CaptureSpeed`（`linear` 曲线，ADR 0067）；`CapturePointsChannel`；`CaptureCompleted` 事件（可见性 `all`）。
-- `content.ts`：结构的 `capture` 档案 schema（半径、占领秒数 `time` 与重建秒数 `rebuildTime`——装载时换算为 tick，可选 `rebuildStartHpBp` 默认 5000、`rebuildCostBp` 默认 0）。导出全表见
+- `content.ts`：结构的 `capture` 档案 schema（半径、占领秒数 `seconds` 与重建秒数 `rebuildSeconds`——装载时换算为 tick，可选 `rebuildStartHpBp` 默认 5000、`rebuildCostBp` 默认 0）。导出全表见
   [exports.md](../../../../docs/generated/exports.md) 与 [contracts.md](../../../../docs/generated/contracts.md)。
 - `render/`：`captureSceneLayers`（CaptureLayer：占领点半径环，ADR 0062）。
 - `ui/`：`captureInspectorSubjects`、`captureMinimapMarks`。
@@ -28,7 +28,7 @@
 ## 对应设计
 - [ADR 0038](../../../../docs/adr/0038-outposts-ruins-capture-exclusion.md)（据点、废墟、占领与禁建区）。
 - [ADR 0039](../../../../docs/adr/0039-vision-fog-of-war.md)（观察者过滤注入 `options.visible`）。
-- [ADR 0043](../../../../docs/adr/0043-review-remediation.md)（跨模块共享用部件工厂注入，不互 import 内部）。
+- [ADR 0008](../../../../docs/adr/0008-module-collaboration.md)（跨模块共享用部件工厂注入，不互 import 内部）。
 - [ADR 0062](../../../../docs/adr/0062-client-contribution-registry.md)（场景层、检视器与小地图贡献）。
 - [ADR 0067](../../../../docs/adr/0067-global-stat-curves-modifier-and-unlock-domains.md)（全局数值管线与按结构标签缩放的 `CaptureSpeed`）。
 - [ADR 0069](../../../../docs/adr/0069-construction-lifecycle-pause-plan-rebuild-and-capture.md)（开局中立废墟、可配置重建起始血量与成本比例）。
