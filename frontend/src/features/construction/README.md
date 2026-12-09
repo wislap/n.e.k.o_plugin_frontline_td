@@ -12,7 +12,8 @@
 - `rules/index.ts`：`checkFootprint`/`checkRange`、`FOOTPRINT_CODES`/`RANGE_CODES`、`makePlacementView`（迷雾安全占位且排除空中单位）/`evaluateFootprintCells`、
   取消分类与退款规则。
 - `content.ts`：结构基础字段、`BUILD_CATEGORIES`、`STRUCTURE_SILHOUETTES`/`STRUCTURE_GLYPHS`。
-- `render/index.ts`：`constructionSceneLayers`（共享 4 槽位工业 PBR 建筑与钢边混凝土底座、战略远景/俯视屋顶徽章、重建蓝图、HP、RoadWorks、Ghost 预览、拆除覆盖与爆环 `DemolishOverlayCache`）、
+- `render/index.ts`：`constructionSceneLayers`（4 槽位风化 PBR 建筑、钢边混凝土底座及共享碎石接地裙边、
+  战略屋顶徽章、蓝图、HP、RoadWorks、Ghost、拆除覆盖与爆环 `DemolishOverlayCache`）、
   `createSilhouetteGeometries`/`disposeSilhouetteGeometries`、`renderStructureThumbnails`（同步离屏 `AgX` 4 槽位+底座烘焙特例，ADR 0082 / ADR 0084）。
 - `ui/index.tsx`：`createConstructionHudPanels`、`constructionInspectorSubjects`、`constructionCanvasIntents`、
   `usePausePlanStore`/`findPausedPlacementAt`、`subscribeGhostSync`（保留 3D 拆除悬停，ADR 0081）。

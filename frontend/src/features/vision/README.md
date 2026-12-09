@@ -11,8 +11,10 @@
   `unitVisionParts`/`structureVisionParts`（工地虽挂 `Vision` 但重算跳过 `UnderConstruction`，废墟/蓝图不挂视野）。
 - `rules/`：`isCellVisible`、`hostileExcluders`。
 - `ui/`：`visionInspectorSubjects`、`visionMinimapRasters`/`visionMinimapMarks`。
-- `render/`：`visionSceneLayers`（`FogOfWar` 将 `vision.state` 写入 RG 双通道 `DataTexture` 并同步共享 `FogUniforms`，地表/道路/单位/建筑 TSL 材质经 `render/shaders.ts` 的
-  `applyFtdFog` 在线性空间执行 9-tap 单调迷雾与高度 Rayleigh 散射；`MemoryLayer` 使用 `createHoloMaterial` 绘制冷蓝记忆全息轮廓；ADR 0062 / ADR 0082 / ADR 0084）。导出全表见 [exports.md](../../../../docs/generated/exports.md) 与
+- `render/`：`visionSceneLayers`（`FogOfWar` 将 `vision.state` 写入 RGBA 双模 `DataTexture`
+  `R` 4 遍/`G` 2 遍平滑供 3D，`B/A` 二值供 2D 并同步共享 `FogUniforms`，在 3D 观战绘制 `CLOUD_PAD = 120`
+  立体积云云海并经 `applyFtdFog` 执行云下封色、9-tap 迷雾与 Rayleigh 散射；`MemoryLayer` 于
+  `'beauty'` 通道绘制冷蓝记忆全息轮廓；ADR 0062 / ADR 0082 / ADR 0084）。导出全表见 [exports.md](../../../../docs/generated/exports.md) 与
   [contracts.md](../../../../docs/generated/contracts.md)。
 
 ## 拥有的组件

@@ -15,9 +15,9 @@
 - `rules/index.ts`：`heightStepPassable`、`spiralOffsets`、单档 anchor 工具、共享只读
   `PassabilityGridView` 与走廊/直线/孔径/吸附纯函数原语（客户端与仿真共享）。
 - `render/index.ts`：`terrainSceneLayers`（ADR 0062 场景层注册：`TerrainMesh`
-  含下凹水域盆地与 `buildOutskirtsGeometry` 界外裙边、岩层风化/坡道凸肋/水面毛细波纹与光标径向勘测网格，
-  `ScatterLayer` 按地表视觉类型生成矿晶/岩石/灌木/草簇并于俯视平滑淡出装饰草花）、
-  `readTerrainHeights`（GameCanvas 经 `app/` 注入的高度读取）。
+  含 5 层高度混合 PBR、`4×` 超采样生物群系/SDF、焊接斜角崖壁与 `4×4` 河床、物理 TSL 水面、
+  `340m` 界外裙边与勘测网格，`ScatterLayer` 生成矿晶/岩石/次表面透射草木并淡出装饰草花）、
+  `readTerrainHeights`（GameCanvas 读取高度）、`warmTerrainPbrAtlas`（启动预热 PBR 图集）。
 - `ui/`：`terrainInspectorSubjects`（ADR 0062 检视器主题：`cell`/
   `cell_unexplored` 地形格检视）、`terrainMinimapRasters`（ADR 0062 小地图
   栅格：基础地形着色）。
