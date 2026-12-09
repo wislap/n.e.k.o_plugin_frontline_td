@@ -1,9 +1,11 @@
+import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import { loadContent } from '../../../content/index';
 import {
   buildDepositMask,
   buildSupersampledBiomeMaps,
   buildSurfaceRgba,
+  createRampMaskTexture,
   resolveRequiredDepositCargo,
 } from './surface-texture';
 
@@ -122,5 +124,38 @@ describe('surface-texture', () => {
     }
     expect(cornerMax).toBeLessThan(0.65);
     expect(forestAt(75.5, 44.0)).toBeGreaterThan(0.35);
+
+    canyonMaps.biomeTex.dispose();
+    canyonMaps.geoFieldTex.dispose();
+    protoMaps.biomeTex.dispose();
+    protoMaps.geoFieldTex.dispose();
+  });
+
+  it('builds nearest-filtered RedFormat ramp mask and 4x supersampled biome/geoField textures', () => {
+    const ramps = new Uint8Array([0, 1, 0, 1]);
+    const rampTex = createRampMaskTexture(ramps, 2, 2);
+    expect(rampTex.format).toBe(THREE.RedFormat);
+    expect(rampTex.magFilter).toBe(THREE.NearestFilter);
+    expect(rampTex.minFilter).toBe(THREE.NearestFilter);
+    expect(Array.from(rampTex.image.data as Uint8Array)).toEqual([0, 255, 0, 255]);
+    rampTex.dispose();
+
+    const maps = buildSupersampledBiomeMaps(
+      map.grid.surfaces,
+      map.grid.heights,
+      map.grid.ramps,
+      map.grid.width,
+      map.grid.height,
+      db,
+    );
+    expect(maps.superWidth).toBe(map.grid.width * 4);
+    expect(maps.superHeight).toBe(map.grid.height * 4);
+    expect(maps.biomeTex.image.width).toBe(map.grid.width * 4);
+    expect(maps.biomeTex.image.height).toBe(map.grid.height * 4);
+    expect((maps.geoFieldTex.image.data as Uint8Array).length).toBe(
+      map.grid.width * 4 * (map.grid.height * 4) * 4,
+    );
+    maps.biomeTex.dispose();
+    maps.geoFieldTex.dispose();
   });
 });

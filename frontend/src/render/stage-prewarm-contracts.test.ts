@@ -169,6 +169,53 @@ describe('stage prewarm cross-module invariants', () => {
     passRt.dispose();
   });
 
+  it('prewarms all stage pass targets returned by getPrewarmPassNodes() in order (scenePass + normalPre)', async () => {
+    const order: string[] = [];
+    const sceneRt = new THREE.RenderTarget(8, 8);
+    const normalRt = new THREE.RenderTarget(4, 4);
+    const sceneMrt = mrt({ output });
+    const normalMrt = mrt({ output });
+    const scenePass = {
+      camera: new THREE.PerspectiveCamera(),
+      renderTarget: sceneRt,
+      options: {},
+      contextNode: null,
+      getMRT: () => sceneMrt,
+      setSize: vi.fn(),
+    } as unknown as PassNode;
+    const normalPre = {
+      camera: new THREE.PerspectiveCamera(),
+      renderTarget: normalRt,
+      options: {},
+      contextNode: context({ ftdNormalPre: true }),
+      getMRT: () => normalMrt,
+      setSize: vi.fn(),
+    } as unknown as PassNode;
+
+    const mock = makeContractRenderer(() => {
+      const rt = mock.getActiveRt();
+      order.push(rt === sceneRt ? 'scenePass' : rt === normalRt ? 'normalPre' : 'other');
+      return Promise.resolve();
+    });
+
+    setRenderPipeline({
+      pipeline: {} as unknown as RenderPipeline,
+      scenePass,
+      passCount: 3,
+      setCamera: vi.fn(),
+      setScene: vi.fn(),
+      getPrewarmTargets: () => [scenePass, normalPre],
+    });
+
+    await prewarmBattleGroupAsync(mock.gl, new THREE.Scene(), new THREE.PerspectiveCamera(), {
+      software: false,
+    });
+
+    expect(order).toEqual(['scenePass', 'normalPre']);
+    sceneRt.dispose();
+    normalRt.dispose();
+  });
+
   it('reveals only named hidden WarTable subtrees synchronously and restores before await settles', async () => {
     const deferred = makeDeferred();
     let warTableVisibleDuringCompile = false;

@@ -461,14 +461,13 @@ describe('createGrassMaterial & TSL terrain/prop materials', () => {
     expect(material.preFogOutput).not.toBeNull();
     expect(material.outputNode).not.toBeNull();
     expect(uniforms.materialize.value).toBe(1);
-    expect(uniforms.uTime.value).toBe(0);
     expect(uniforms.uTacticalBlend.value).toBe(0);
     expect(uniforms.uTacticalGridOpacity.value).toBe(0);
     expect(uniforms.uCursorGridStrength.value).toBe(0);
     material.dispose();
   });
 
-  it('builds themed terrain TSL material with surfaceMap, depositMap, and hazeFade', () => {
+  it('builds themed terrain TSL material with surfaceMap and depositMap', () => {
     const surfaceMap = new THREE.DataTexture(new Uint8Array(4 * 4), 2, 2);
     const depositMap = new THREE.DataTexture(new Uint8Array(4), 2, 2, THREE.RedFormat);
     const { material } = createThemedTerrainMaterial(VISUAL, {
@@ -476,7 +475,6 @@ describe('createGrassMaterial & TSL terrain/prop materials', () => {
       heightMax: 3,
       mapWidth: 2,
       mapHeight: 2,
-      hazeFade: { color: '#112233', start: 2, end: 10 },
       fog: createFogUniforms(),
       cover: createCoverUniforms(),
       surfaceMap,
@@ -515,9 +513,11 @@ describe('createGrassMaterial & TSL terrain/prop materials', () => {
     depositMap.dispose();
   });
 
-  it('exposes distinct type/customProgramCacheKey, decorative vs landmark presence, and pre-allocated instanceColor', () => {
+  it('exposes distinct type/customProgramCacheKey, decorative vs landmark presence, SSS keys, and pre-allocated instanceColor', () => {
     const transition = createScatterTransitionUniforms();
-    const mats = createPropMaterials(propPalette(VISUAL), createFogUniforms(), transition);
+    const fog = createFogUniforms();
+    const { material: grassMat } = createGrassMaterial('#7da85c', fog, transition);
+    const mats = createPropMaterials(propPalette(VISUAL), fog, transition);
 
     expect(FtdStandardNodeMaterial.type).toBe('FtdStandardNodeMaterial');
     expect(mats.ore.type).toBe('ScatterStandardNodeMaterial');
@@ -526,6 +526,11 @@ describe('createGrassMaterial & TSL terrain/prop materials', () => {
     expect(mats.ore.customProgramCacheKey()).toContain('|preInst:0');
     expect(mats.stone.customProgramCacheKey()).toContain('|preInst:0');
     expect(mats.shrub.customProgramCacheKey()).toContain('|preInst:0');
+    expect(grassMat.customProgramCacheKey()).toContain('|sss:1');
+    expect(mats.shrub.customProgramCacheKey()).toContain('|sss:1');
+    expect(mats.stone.customProgramCacheKey()).toContain('|sss:0');
+    expect(mats.flower.customProgramCacheKey()).toContain('|sss:0');
+    expect(mats.ore.customProgramCacheKey()).toContain('|sss:0');
 
     const group = new THREE.Group();
     const geo = new THREE.BoxGeometry(0.1, 0.1, 0.1);
@@ -538,6 +543,7 @@ describe('createGrassMaterial & TSL terrain/prop materials', () => {
     expect(oreMesh.instanceColor?.count).toBe(4);
 
     geo.dispose();
+    grassMat.dispose();
     for (const mat of Object.values(mats)) {
       mat.dispose();
     }
