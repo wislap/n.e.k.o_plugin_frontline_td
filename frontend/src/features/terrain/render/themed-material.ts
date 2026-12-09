@@ -96,6 +96,8 @@ export interface ThemedTerrainParams {
   surfaceMap?: THREE.DataTexture | undefined;
   // 8x-supersampled geometric crest/talus SDF (R=gradX, G=crestBevel, B=talus, A=gradZ).
   geoFieldMap?: THREE.DataTexture | undefined;
+  // Exact per-cell ramp mask so cliff bevels never trigger ramp tread shading.
+  rampMap?: THREE.DataTexture | undefined;
   // Dynamic RedFormat deposit mask uploaded when placing requiresDeposit structures.
   depositMap?: THREE.DataTexture | undefined;
 }
@@ -173,6 +175,7 @@ export function createThemedTerrainMaterial(
   };
   const hasSurface = params.surfaceMap !== undefined;
   const hasGeoField = params.geoFieldMap !== undefined;
+  const hasRampMap = params.rampMap !== undefined;
   const hasDeposit = params.depositMap !== undefined;
   const hasDirt = t.dirt !== undefined;
 
@@ -193,6 +196,7 @@ export function createThemedTerrainMaterial(
 
   const surfaceTexNode = texture(params.surfaceMap ?? EMPTY_SURFACE_TEX);
   const geoFieldTexNode = texture(params.geoFieldMap ?? EMPTY_GEO_TEX);
+  const rampTexNode = texture(params.rampMap ?? EMPTY_DEPOSIT_TEX);
   const depositTexNode = texture(params.depositMap ?? EMPTY_DEPOSIT_TEX);
 
   const { albedoArray, nrhArray } = getTerrainPbrArrays();
@@ -297,13 +301,16 @@ export function createThemedTerrainMaterial(
 
   // Slope, ramp, plateau crest bevel & cliff-foot talus.
   const ny = clamp(vTerNormal.y, 0, 1);
+  const dryMask = float(1).sub(max(waterBedMask, bankWet.mul(0.75)));
+  const rampCellMask = hasRampMap
+    ? step(0.5, rampTexNode.sample(surfUv).level(float(0)).r)
+    : smoothstep(0.84, 0.87, ny).mul(float(1).sub(smoothstep(0.92, 0.96, ny)));
+  const rampBand = smoothstep(0.78, 0.84, ny).mul(float(1).sub(smoothstep(0.94, 0.98, ny)));
+  const rampW = rampCellMask.mul(rampBand).mul(dryMask).mul(inBounds).toVar('tRampW');
   const cliffW = float(1)
     .sub(smoothstep(uCliffStart, uCliffEnd, ny))
+    .mul(float(1).sub(rampW))
     .toVar('tCliffW');
-  const dryMask = float(1).sub(max(waterBedMask, bankWet.mul(0.75)));
-  // Ramps have slope 0.5/1.0 -> ny ~= 0.894; keep 45-deg cliff bevels (ny ~= 0.71) out of rampBand.
-  const rampBand = smoothstep(0.84, 0.87, ny).mul(float(1).sub(smoothstep(0.92, 0.96, ny)));
-  const rampW = rampBand.mul(dryMask).mul(inBounds).toVar('tRampW');
   const rampAlongX = abs(vTerNormal.x).greaterThan(abs(vTerNormal.z));
   const rampAxisCoord = select(rampAlongX, terP.x, terP.y);
   const rampCrossCoord = select(rampAlongX, terP.y, terP.x);
@@ -542,7 +549,7 @@ export function createThemedTerrainMaterial(
     roughnessNode,
     normalNode,
     preFogOutput,
-    cacheKeyTag: `terrain-pbr-v2:s${hasSurface ? 1 : 0}:g${hasGeoField ? 1 : 0}:d${hasDeposit ? 1 : 0}:r${hasDirt ? 1 : 0}`,
+    cacheKeyTag: `terrain-pbr-v3:s${hasSurface ? 1 : 0}:g${hasGeoField ? 1 : 0}:rm${hasRampMap ? 1 : 0}:d${hasDeposit ? 1 : 0}:r${hasDirt ? 1 : 0}`,
   });
 
   const postSceneFog = Fn((): Node<'vec4'> => {

@@ -166,7 +166,7 @@ export function createSlotPbrMaterial(
     }
 
     // Prevent gunmetal trim / dark crevices from crushing into pitch black.
-    base = max(base, vec3(0.038).mul(bodyOrTrim));
+    base = max(base, vec3(0.048).mul(bodyOrTrim));
 
     // Slot 3 machined housing bezel + recessed emitter grill so emitters read as
     // detailed hardware vents rather than flat pastel orange stickers.
@@ -175,16 +175,16 @@ export function createSlotPbrMaterial(
       vLocal.xz,
       select(abs(vLocalN.x).greaterThan(0.5), vLocal.zy, vLocal.xy),
     );
-    const emitterBezel = smoothstep(0.14, 0.5, length(fwidth(normalView))).mul(s3);
-    const louverBar = smoothstep(0.14, 0.25, abs(fract(emitterSeam.x.mul(16.0)).sub(0.5)));
-    const louverRib = smoothstep(0.1, 0.2, abs(fract(emitterSeam.y.mul(8.0)).sub(0.5)));
+    const emitterBezel = smoothstep(0.12, 0.45, length(fwidth(normalView))).mul(s3);
+    const louverBar = smoothstep(0.16, 0.27, abs(fract(emitterSeam.x.mul(22.0)).sub(0.5)));
+    const louverRib = smoothstep(0.12, 0.22, abs(fract(emitterSeam.y.mul(12.0)).sub(0.5)));
     const emitterHousing = clamp(
-      float(1).sub(louverBar.mul(0.72).add(0.28).mul(louverRib.mul(0.58).add(0.42))),
+      float(1).sub(louverBar.mul(0.84).add(0.16).mul(louverRib.mul(0.68).add(0.32))),
       0.0,
       1.0,
     );
-    const s3Frame = max(emitterBezel.mul(0.9), emitterHousing.mul(0.75)).mul(s3);
-    base = mix(base, uTrim.mul(0.58), s3Frame);
+    const s3Frame = max(emitterBezel.mul(0.92), emitterHousing.mul(0.85)).mul(s3);
+    base = mix(base, uTrim.mul(0.45), s3Frame);
 
     const litColor = base.mul(mix(vSlotDim.y, float(1), s2));
     return vec4(litColor, 1);
@@ -294,15 +294,15 @@ export function createSlotPbrMaterial(
       vLocal.xz,
       select(abs(vLocalN.x).greaterThan(0.5), vLocal.zy, vLocal.xy),
     );
-    const bezel = smoothstep(0.14, 0.5, length(fwidth(normalView)));
-    const louverBar = smoothstep(0.14, 0.25, abs(fract(emitterSeam.x.mul(16.0)).sub(0.5)));
-    const louverRib = smoothstep(0.1, 0.2, abs(fract(emitterSeam.y.mul(8.0)).sub(0.5)));
+    const bezel = smoothstep(0.12, 0.45, length(fwidth(normalView)));
+    const louverBar = smoothstep(0.16, 0.27, abs(fract(emitterSeam.x.mul(22.0)).sub(0.5)));
+    const louverRib = smoothstep(0.12, 0.22, abs(fract(emitterSeam.y.mul(12.0)).sub(0.5)));
     const cellGlow = clamp(
-      louverBar.mul(0.74).add(0.26).mul(louverRib.mul(0.6).add(0.4)),
-      0.18,
+      louverBar.mul(0.84).add(0.16).mul(louverRib.mul(0.68).add(0.32)),
+      0.05,
       1.0,
     );
-    const emitterPattern = mix(cellGlow, float(0.06), bezel.mul(0.88));
+    const emitterPattern = mix(cellGlow, float(0.04), bezel.mul(0.92));
     return emis.mul(step(2.5, vSlotDim.x)).mul(uEmissiveBoost).mul(vSlotDim.y).mul(emitterPattern);
   })();
 

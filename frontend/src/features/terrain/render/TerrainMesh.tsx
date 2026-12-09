@@ -24,6 +24,7 @@ import {
   buildDepositMask,
   buildSupersampledBiomeMaps,
   buildSurfaceRgba,
+  createRampMaskTexture,
   createRedDepositTexture,
   resolveRequiredDepositCargo,
 } from './surface-texture';
@@ -273,6 +274,11 @@ export function TerrainMesh({ ctx }: SceneLayerProps) {
 
   const depositTex = useMemo(() => createRedDepositTexture(width, height), [width, height]);
   useGpuResource(depositTex);
+  const rampTex = useMemo(
+    () => createRampMaskTexture(ramps, width, height),
+    [ramps, width, height],
+  );
+  useGpuResource(rampTex);
 
   // The same material instance serves the outskirts skirt mesh (in-bounds
   // cells see dOut = 0 so the haze fade is a no-op there).
@@ -298,9 +304,10 @@ export function TerrainMesh({ ctx }: SceneLayerProps) {
       cover,
       surfaceMap: superMaps.biomeTex,
       geoFieldMap: superMaps.geoFieldTex,
+      rampMap: rampTex,
       depositMap: depositTex,
     });
-  }, [hasHeights, superMaps, theme, width, height, fog, cover, depositTex]);
+  }, [hasHeights, superMaps, theme, width, height, fog, cover, rampTex, depositTex]);
 
   useGpuResource(themed?.material);
 

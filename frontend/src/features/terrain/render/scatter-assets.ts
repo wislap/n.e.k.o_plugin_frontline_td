@@ -400,10 +400,10 @@ export function computeProps(
         let warpScore = fNeighbors * 0.2 + groveNoise * 0.65;
         if (grid.height >= 4 && grid.width >= 4) {
           const sx = Math.round(
-            x + (clumpValueNoise(x * 0.11 + 71.2, y * 0.11 + 19.8, 761) - 0.5) * 4.2,
+            x + (clumpValueNoise(x * 0.09 + 71.2, y * 0.09 + 19.8, 761) - 0.5) * 5.6,
           );
           const sy = Math.round(
-            y + (clumpValueNoise(x * 0.11 + 33.5, y * 0.11 + 61.4, 773) - 0.5) * 4.2,
+            y + (clumpValueNoise(x * 0.09 + 33.5, y * 0.09 + 61.4, 773) - 0.5) * 5.6,
           );
           let warpSum = 0;
           for (let oy = -1; oy <= 1; oy++) {

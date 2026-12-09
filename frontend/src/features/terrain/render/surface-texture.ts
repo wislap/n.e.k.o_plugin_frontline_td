@@ -75,6 +75,26 @@ export function createRedDepositTexture(width: number, height: number): THREE.Da
   return tex;
 }
 
+export function createRampMaskTexture(
+  ramps: ArrayLike<number>,
+  width: number,
+  height: number,
+): THREE.DataTexture {
+  const data = new Uint8Array(width * height);
+  for (let i = 0; i < data.length; i++) {
+    data[i] = (ramps[i] ?? 0) === 1 ? 255 : 0;
+  }
+  const tex = new THREE.DataTexture(data, width, height, THREE.RedFormat, THREE.UnsignedByteType);
+  tex.magFilter = THREE.NearestFilter;
+  tex.minFilter = THREE.NearestFilter;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.generateMipmaps = false;
+  tex.unpackAlignment = 1;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 const BIOME_SUPERSAMPLE = 4;
 
 function hash2d(ix: number, iy: number, seed: number): number {
@@ -264,10 +284,10 @@ export function buildSupersampledBiomeMaps(
       const oreVal = sampleBilinear(oreSrc, sw, sh, fx * 0.65 + sx * 0.35, fy * 0.65 + sy * 0.35);
       const rockVal = sampleBilinear(rockSrc, sw, sh, fx * 1.2 - sx * 0.2, fy * 1.2 - sy * 0.2);
       // Broad two-scale organic meander on forest groves so 10x10 blocks dissolve into natural clearings.
-      const fMacroX = (fbm2d(wx * 0.11 + 71.2, wy * 0.11 + 19.8, 761) - 0.5) * 4.4;
-      const fMacroY = (fbm2d(wx * 0.11 + 33.5, wy * 0.11 + 61.4, 773) - 0.5) * 4.4;
-      const fDetailX = (valueNoise2d(wx * 0.42 + 7.9, wy * 0.42 + 41.2, 787) - 0.5) * 1.4;
-      const fDetailY = (valueNoise2d(wx * 0.42 + 53.1, wy * 0.42 + 13.4, 797) - 0.5) * 1.4;
+      const fMacroX = (fbm2d(wx * 0.09 + 71.2, wy * 0.09 + 19.8, 761) - 0.5) * 6.0;
+      const fMacroY = (fbm2d(wx * 0.09 + 33.5, wy * 0.09 + 61.4, 773) - 0.5) * 6.0;
+      const fDetailX = (valueNoise2d(wx * 0.36 + 7.9, wy * 0.36 + 41.2, 787) - 0.5) * 1.8;
+      const fDetailY = (valueNoise2d(wx * 0.36 + 53.1, wy * 0.36 + 13.4, 797) - 0.5) * 1.8;
       const forestVal = sampleBilinear(
         forestSrc,
         sw,

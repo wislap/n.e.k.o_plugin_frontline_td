@@ -23,7 +23,6 @@ import {
   positionWorld,
   pow,
   roughness,
-  sin,
   smoothstep,
   texture,
   uniform,
@@ -70,9 +69,11 @@ export function createDataTextureSlot(placeholder: THREE.DataTexture): DataTextu
   };
 }
 
-/** Deterministic 2D hash → [0, 1). Named WGSL function via setLayout to avoid inlining bloat. */
+/** Sine-free deterministic 2D hash -> [0, 1) (safe across ANGLE/D3D11 WebGL2 and WebGPU). */
 export const ftdHash = Fn(([p]: [Node<'vec2'>]): Node<'float'> => {
-  return fract(sin(dot(p, vec2(127.1, 311.7))).mul(43758.5453));
+  const p3 = fract(vec3(p.x, p.y, p.x).mul(0.1031)).toVar('hP3');
+  p3.addAssign(dot(p3, vec3(p3.y, p3.z, p3.x).add(33.33)));
+  return fract(p3.x.add(p3.y).mul(p3.z));
 }).setLayout({
   name: 'ftdHash',
   type: 'float',

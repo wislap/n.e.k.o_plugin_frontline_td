@@ -56,11 +56,11 @@ function createRoadMaterial(
   fog: FogUniforms,
   cover: CoverUniforms,
 ): FtdStandardNodeMaterial {
-  const uAsphalt = uniform(new THREE.Color('#474f59'));
-  const uTread = uniform(new THREE.Color('#383f47'));
-  const uCurb = uniform(new THREE.Color('#636d79'));
+  const uAsphalt = uniform(new THREE.Color('#4b535e'));
+  const uTread = uniform(new THREE.Color('#3d444d'));
+  const uCurb = uniform(new THREE.Color('#697380'));
   const uCenterMark = uniform(new THREE.Color('#8e846a'));
-  const uPip = uniform(new THREE.Color('#c87d2e'));
+  const uPip = uniform(new THREE.Color('#b87630'));
   const microTexNode = texture(getIndustrialMicroDetailTexture());
 
   const vUv = uv().toVarying('vRoadUv');
@@ -154,18 +154,18 @@ function createRoadMaterial(
 
   const outerShoulder = max(
     float(1)
-      .sub(smoothstep(0.0, 0.022, dN))
+      .sub(smoothstep(0.0, 0.036, dN))
       .mul(float(1).sub(connN)),
     max(
       float(1)
-        .sub(smoothstep(0.0, 0.022, dS))
+        .sub(smoothstep(0.0, 0.036, dS))
         .mul(float(1).sub(connS)),
       max(
         float(1)
-          .sub(smoothstep(0.0, 0.022, dW))
+          .sub(smoothstep(0.0, 0.036, dW))
           .mul(float(1).sub(connW)),
         float(1)
-          .sub(smoothstep(0.0, 0.022, dE))
+          .sub(smoothstep(0.0, 0.036, dE))
           .mul(float(1).sub(connE)),
       ),
     ),
@@ -179,8 +179,8 @@ function createRoadMaterial(
     const bed = mix(uAsphalt, uTread, treadMask).mul(grit);
     const marked = mix(bed, uCenterMark, centerMask.mul(0.42));
     const curbed = mix(marked, uCurb, curbMask);
-    const shouldered = curbed.mul(float(1).sub(outerShoulder.mul(0.45)));
-    return mix(shouldered, uPip, pipMask.mul(0.7));
+    const shouldered = curbed.mul(float(1).sub(outerShoulder.mul(0.22)));
+    return mix(shouldered, uPip, pipMask.mul(0.65));
   })();
 
   const roughnessNode = clamp(
@@ -195,12 +195,15 @@ function createRoadMaterial(
     const perturbed = normalWorld.add(micro.normalOffset.mul(0.14)).normalize();
     return perturbed.transformNormalByViewMatrix(cameraViewMatrix);
   })();
-  const aoNode = float(1).sub(outerShoulder.mul(0.32));
-  const emissiveNode = uPip.mul(pipMask).mul(0.42);
+  const aoNode = float(1).sub(outerShoulder.mul(0.18));
+  const emissiveNode = uPip.mul(pipMask).mul(0.16);
 
   const mat = new FtdStandardNodeMaterial({
     roughness: 0.68,
     metalness: 0.08,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
     colorNode,
     roughnessNode,
     metalnessNode,
@@ -208,7 +211,7 @@ function createRoadMaterial(
     aoNode,
     emissiveNode,
     preFogOutput: (lit) => vec4(ftdCoverApply(lit.rgb, positionWorld.xz, cover), lit.a),
-    cacheKeyTag: 'road-connected-pbr-v2',
+    cacheKeyTag: 'road-connected-pbr-v3',
   });
   applyFtdFog(mat, fog);
   return mat;
@@ -243,8 +246,8 @@ function rebuildRoadInstances(
         const dyZ = ch.sw - ch.nw;
         const rz = dyX !== 0 ? Math.atan(dyX) : 0;
         const rx = dyZ !== 0 ? -Math.atan(dyZ) : 0;
-        const sx = dyX !== 0 ? Math.hypot(1, dyX) : 1;
-        const sz = dyZ !== 0 ? Math.hypot(1, dyZ) : 1;
+        const sx = dyX !== 0 ? Math.hypot(1, dyX) + 0.025 : 1;
+        const sz = dyZ !== 0 ? Math.hypot(1, dyZ) + 0.025 : 1;
         writer.setEuler(mesh, count, x + 0.5, midY, y + 0.5, rx, 0, rz, sx, 1, sz);
       } else {
         writer.set(mesh, count, x + 0.5, ch.nw + LIFT, y + 0.5, 1, 1, 1);

@@ -21,7 +21,7 @@ import {
 import { type Node, type NodeBuilder } from 'three/webgpu';
 import { applyFtdFog, ftdValueNoise, FtdStandardNodeMaterial, type FogUniforms } from './shaders';
 
-export const DEFAULT_SKIRT_MARGIN = 0.88;
+export const DEFAULT_SKIRT_MARGIN = 0.72;
 
 export interface GroundSkirtOptions {
   readonly margin?: number;
@@ -58,26 +58,26 @@ export function createGroundSkirtMaterial(
   const warpN = ftdValueNoise(positionWorld.xz.mul(2.7)).toVar('skWarp');
   const pebbleN = ftdValueNoise(positionWorld.xz.mul(10.5)).toVar('skPebble');
   const gritN = ftdValueNoise(positionWorld.xz.mul(24.0)).toVar('skGrit');
-  const effDist = outsideDist.sub(warpN.sub(0.5).mul(0.26)).toVar('skEffD');
+  const effDist = outsideDist.sub(warpN.sub(0.5).mul(0.22)).toVar('skEffD');
 
-  // Linear-space compacted dark basalt gravel & damp earth so skirts ground pads cleanly.
-  const innerGravel = vec3(0.048, 0.046, 0.043);
-  const outerDirt = vec3(0.068, 0.06, 0.044);
+  // Linear-space dark compacted basalt gravel & earthy soil matching terrain PBR (no black soot stain).
+  const innerGravel = vec3(0.105, 0.099, 0.092);
+  const outerDirt = vec3(0.165, 0.145, 0.108);
   const contactShade = mix(
-    float(0.38),
+    float(0.45),
     float(1.0),
-    smoothstep(float(0.0), float(0.24), outsideDist),
+    smoothstep(float(0.0), float(0.14), outsideDist),
   );
-  const speckle = float(0.8).add(pebbleN.mul(0.24)).add(gritN.mul(0.14));
-  const colorNode = mix(innerGravel, outerDirt, smoothstep(float(0.08), float(0.62), effDist))
+  const speckle = float(0.84).add(pebbleN.mul(0.22)).add(gritN.mul(0.12));
+  const colorNode = mix(innerGravel, outerDirt, smoothstep(float(0.06), float(0.48), effDist))
     .mul(speckle)
     .mul(contactShade);
   const roughnessNode = clamp(float(0.92).sub(pebbleN.mul(0.12)).add(gritN.mul(0.06)), 0.72, 0.96);
   const opacityNode = clamp(
-    float(1.0).sub(smoothstep(float(0.04), float(margin - 0.08), effDist)),
+    float(1.0).sub(smoothstep(float(0.04), float(margin - 0.06), effDist)),
     0.0,
     1.0,
-  ).mul(0.92);
+  ).mul(0.88);
 
   const mat = new FtdStandardNodeMaterial({
     roughness: 0.9,

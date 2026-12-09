@@ -32,7 +32,7 @@ const RIG_X = 19.0;
 const RIG_Z = 57.2;
 const PLINTH_W = 4.2;
 const PLINTH_D = 1.0;
-const SKIRT_MARGIN = 0.65;
+const SKIRT_MARGIN = 0.36;
 const SKIRT_W = PLINTH_W + SKIRT_MARGIN * 2;
 const SKIRT_D = PLINTH_D + SKIRT_MARGIN * 2;
 

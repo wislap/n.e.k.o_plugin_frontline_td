@@ -1,9 +1,9 @@
 // Fog-of-war state texture owner + sculpted 3D cumulus cloud-sea canopy:
 //   - Uploads per-observer vision layer into an RGBA DataTexture (R/G smoothed for
 //     3D atmospheric penumbra, B/A crisp single-cell binary for 2D tactical grid).
-//   - Renders a terrain-hugging, vertex-displaced, directionally-lit 3D cloud-sea
-//     canopy over unexplored regions in 3D spectate mode (zero parallax double-halo),
-//     fading cleanly in 2D tactical.
+//   - Renders a terrain-hugging, vertex-displaced, directionally-lit 3D cumulus
+//     cloud-sea canopy extending seamlessly to the horizon in 3D spectate mode
+//     (zero rectangular map-border cutoff, zero parallax double-halo), fading cleanly in 2D tactical.
 import { useEffect, useMemo, useRef, type ReactElement } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
@@ -147,10 +147,26 @@ function clearFogUniforms(uniforms: FogUniforms): void {
   uniforms.uFtdFogMap.value = null;
 }
 
-const CLOUD_PAD = 16;
-const CLOUD_SEG_X = 160;
-const CLOUD_SEG_Z = 112;
+const CLOUD_PAD = 120;
+const CLOUD_INNER_STEP = 0.85;
 const CLOUD_GRASS_CLEARANCE = 0.46;
+
+function buildProgressiveAxis(span: number, pad: number, innerStep: number): number[] {
+  const outDist: number[] = [2, 5, 9, 15, 23, 34, 48, 66, 88, pad];
+  const coords: number[] = [];
+  for (let i = outDist.length - 1; i >= 0; i--) {
+    const d = outDist[i] ?? pad;
+    if (d <= pad) coords.push(-d);
+  }
+  const steps = Math.max(8, Math.round(span / innerStep));
+  for (let i = 0; i <= steps; i++) {
+    coords.push((i / steps) * span);
+  }
+  for (const d of outDist) {
+    if (d <= pad) coords.push(span + d);
+  }
+  return coords;
+}
 
 function smoothstepCpu(edge0: number, edge1: number, x: number): number {
   const t = Math.min(1, Math.max(0, (x - edge0) / (edge1 - edge0)));
@@ -199,10 +215,10 @@ function updateCloudLiftAttribute(
     const dOutZ = wz < 0 ? -wz : wz > mapHeight ? wz - mapHeight : 0;
     const dOut = Math.hypot(dOutX, dOutZ);
     const inMapExp = 1 - smoothstepCpu(0, 4.5, dOut);
-    const arenaMask = 1 - smoothstepCpu(0.5, 10.0, dOut);
+    const horizonFlatten = 1 - smoothstepCpu(70, 118, dOut);
     const rawExp = sampleExpBilinear(expField, mapWidth, mapHeight, wx, wz) * inMapExp;
     const expMask = smoothstepCpu(0.12, 0.88, rawExp);
-    const unexpCore = (1 - expMask) * arenaMask;
+    const unexpCore = (1 - expMask) * horizonFlatten;
     liftAttr.setX(i, smoothstepCpu(0.02, 0.55, unexpCore));
   }
   liftAttr.needsUpdate = true;
@@ -214,136 +230,145 @@ function buildCloudBaseGeometry(
   heights: ArrayLike<number>,
   ramps: ArrayLike<number>,
 ): THREE.BufferGeometry {
-  const planeW = mapWidth + CLOUD_PAD * 2;
-  const planeH = mapHeight + CLOUD_PAD * 2;
-  const geo = new THREE.PlaneGeometry(planeW, planeH, CLOUD_SEG_X, CLOUD_SEG_Z);
-  geo.rotateX(-Math.PI / 2);
-  const pos = geo.getAttribute('position');
+  const xs = buildProgressiveAxis(mapWidth, CLOUD_PAD, CLOUD_INNER_STEP);
+  const zs = buildProgressiveAxis(mapHeight, CLOUD_PAD, CLOUD_INNER_STEP);
+  const nx = xs.length;
+  const nz = zs.length;
+  const positions = new Float32Array(nx * nz * 3);
+  const indices: number[] = [];
   const cx = mapWidth * 0.5;
   const cz = mapHeight * 0.5;
-  for (let i = 0; i < pos.count; i++) {
-    const wx = pos.getX(i) + cx;
-    const wz = pos.getZ(i) + cz;
-    const sampleAt = (ox: number, oz: number): number => {
-      const sx = Math.min(mapWidth - 0.01, Math.max(0.01, wx + ox));
-      const sz = Math.min(mapHeight - 0.01, Math.max(0.01, wz + oz));
-      return terrainY(heights, mapWidth, mapHeight, sx, sz, ramps);
-    };
-    const dOutX = wx < 0 ? -wx : wx > mapWidth ? wx - mapWidth : 0;
-    const dOutZ = wz < 0 ? -wz : wz > mapHeight ? wz - mapHeight : 0;
-    const dOut = Math.max(dOutX, dOutZ);
-    const outHillClearance = dOut > 0 ? Math.min(1, dOut / 4) * 1.15 : 0;
-    const h00 = sampleAt(0, 0);
-    const hL = sampleAt(-0.9, 0);
-    const hR = sampleAt(0.9, 0);
-    const hU = sampleAt(0, -0.9);
-    const hD = sampleAt(0, 0.9);
-    const hAvg = (h00 * 2 + hL + hR + hU + hD) / 6;
-    const hMax = Math.max(h00, hL, hR, hU, hD);
-    // Clear tallest grass blades (~0.32m) and riverbanks so clutter never pokes through fog.
-    pos.setY(i, hMax * 0.72 + hAvg * 0.28 + outHillClearance + CLOUD_GRASS_CLEARANCE);
+
+  const sampleAt = (wx: number, wz: number): number => {
+    const sx = Math.min(mapWidth - 0.01, Math.max(0.01, wx));
+    const sz = Math.min(mapHeight - 0.01, Math.max(0.01, wz));
+    return terrainY(heights, mapWidth, mapHeight, sx, sz, ramps);
+  };
+
+  for (let iz = 0; iz < nz; iz++) {
+    const wz = zs[iz] ?? 0;
+    for (let ix = 0; ix < nx; ix++) {
+      const wx = xs[ix] ?? 0;
+      const dOutX = wx < 0 ? -wx : wx > mapWidth ? wx - mapWidth : 0;
+      const dOutZ = wz < 0 ? -wz : wz > mapHeight ? wz - mapHeight : 0;
+      const dOut = Math.hypot(dOutX, dOutZ);
+      const outHillClearance = dOut > 0 ? Math.min(2.6, dOut * 0.12) : 0;
+      const h00 = sampleAt(wx, wz);
+      const hL = sampleAt(wx - 0.9, wz);
+      const hR = sampleAt(wx + 0.9, wz);
+      const hU = sampleAt(wx, wz - 0.9);
+      const hD = sampleAt(wx, wz + 0.9);
+      const hAvg = (h00 * 2 + hL + hR + hU + hD) / 6;
+      const hMax = Math.max(h00, hL, hR, hU, hD);
+      const vIdx = (iz * nx + ix) * 3;
+      positions[vIdx] = wx - cx;
+      positions[vIdx + 1] = hMax * 0.72 + hAvg * 0.28 + outHillClearance + CLOUD_GRASS_CLEARANCE;
+      positions[vIdx + 2] = wz - cz;
+    }
   }
-  pos.needsUpdate = true;
-  geo.setAttribute('aCloudLift', new THREE.BufferAttribute(new Float32Array(pos.count), 1));
+
+  for (let iz = 0; iz < nz - 1; iz++) {
+    for (let ix = 0; ix < nx - 1; ix++) {
+      const a = iz * nx + ix;
+      const b = (iz + 1) * nx + ix;
+      const c = (iz + 1) * nx + (ix + 1);
+      const d = iz * nx + (ix + 1);
+      indices.push(a, b, c, a, c, d);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setIndex(indices);
+  geo.setAttribute('aCloudLift', new THREE.BufferAttribute(new Float32Array(nx * nz), 1));
   return geo;
 }
 
 function createSpatialFogCloudMaterial(uniforms: FogUniforms) {
   const uTime = uniform(renderNowMs() / 1000);
-  const driftA = uTime.mul(vec2(0.18, 0.11));
-  const driftB = uTime.mul(vec2(-0.11, 0.15));
+  const driftA = uTime.mul(vec2(0.16, 0.1));
+  const driftB = uTime.mul(vec2(-0.1, 0.14));
 
   const evalCloudField = (xz: Node<'vec2'>) => {
-    const warpX = ftdValueNoise(xz.mul(0.055).add(driftA)).sub(0.5).mul(4.2);
-    const warpZ = ftdValueNoise(xz.mul(0.055).add(vec2(19.4, 7.1)).add(driftB))
+    const warpX = ftdValueNoise(xz.mul(0.036).add(driftA)).sub(0.5).mul(6.8);
+    const warpZ = ftdValueNoise(xz.mul(0.036).add(vec2(19.4, 7.1)).add(driftB))
       .sub(0.5)
-      .mul(4.2);
+      .mul(6.8);
     const p = xz.add(vec2(warpX, warpZ));
-    // Multi-octave billowing cumulus height [0..1]
-    const n1 = ftdValueNoise(p.mul(0.065).add(driftA.mul(0.75)));
-    const n2 = ftdValueNoise(p.mul(0.14).add(driftB));
-    const n3 = ftdValueNoise(p.mul(0.32).add(driftA.mul(1.2)));
-    const raw = n1.mul(0.56).add(n2.mul(0.28)).add(n3.mul(0.16));
-    // Rounded puffy cloud lobes (billowing domes with soft valleys)
-    return pow(clamp(raw.mul(1.18).sub(0.08), 0.0, 1.0), 1.35);
+    // Smooth C1-continuous multi-scale cumulus banks (no sharp abs-ridge static at far altitude).
+    const n0 = ftdValueNoise(p.mul(0.026).add(driftA.mul(0.35)));
+    const n1 = ftdValueNoise(p.mul(0.062).add(driftA.mul(0.65)));
+    const n2 = ftdValueNoise(p.mul(0.145).add(driftB));
+    const n3 = ftdValueNoise(p.mul(0.32).add(driftA.mul(1.1)));
+    const raw = n0.mul(0.42).add(n1.mul(0.32)).add(n2.mul(0.18)).add(n3.mul(0.08));
+    return pow(smoothstep(0.2, 0.84, raw), 1.15);
   };
 
-  // Vertex shader: smooth CPU-filtered lift attribute + GPU billowing cumulus domes
-  // (avoids vertex textureLoad stair-stepping and guarantees clutter clearance).
+  // Vertex shader: smooth CPU-filtered lift attribute + GPU billowing cumulus domes.
   const vWorldXZ = positionGeometry.xz.add(uniforms.uFtdFogMapSize.mul(0.5));
   const vUnexpLift = attribute('aCloudLift', 'float');
   const vBillow = evalCloudField(vWorldXZ);
-  const vLift = vUnexpLift.mul(float(0.85).add(vBillow.mul(2.35)));
+  const vLift = vUnexpLift.mul(float(0.75).add(vBillow.mul(2.65)));
   const displacedPos = vec3(positionGeometry.x, positionGeometry.y.add(vLift), positionGeometry.z);
 
-  // Fragment shader: 3D finite-difference cloud normals + sunlit warm-ivory crests vs cool indigo troughs.
+  // Fragment shader: 3D finite-difference cloud normals + warm-ivory sunlit crests vs clean cool sky troughs.
   const worldXZ = positionWorld.xz;
   const outVec = max(vec2(0).sub(worldXZ), max(worldXZ.sub(uniforms.uFtdFogMapSize), vec2(0)));
   const outDist = length(outVec);
   const inMapExp = float(1).sub(smoothstep(float(0.0), float(4.5), outDist));
-  const arenaMask = float(1).sub(smoothstep(float(0.5), float(10.0), outDist));
+  const arenaMask = float(1).sub(smoothstep(float(88.0), float(118.0), outDist));
 
-  const warpFx = ftdValueNoise(worldXZ.mul(0.055).add(driftA)).sub(0.5).mul(2.1);
+  const warpFx = ftdValueNoise(worldXZ.mul(0.055).add(driftA)).sub(0.5).mul(2.2);
   const warpFz = ftdValueNoise(worldXZ.mul(0.055).add(vec2(19.4, 7.1)).add(driftB))
     .sub(0.5)
-    .mul(2.1);
+    .mul(2.2);
   const exactUv = worldXZ.div(uniforms.uFtdFogMapSize);
   const exactFog = uniforms.uFtdFogMap.node.sample(exactUv).level(float(0));
   const warpedUv = worldXZ.add(vec2(warpFx, warpFz).mul(0.45)).div(uniforms.uFtdFogMapSize);
   const warpedFog = uniforms.uFtdFogMap.node.sample(warpedUv).level(float(0));
 
   const h0 = evalCloudField(worldXZ).toVar('fowH0');
-  const eps = float(0.45);
+  const eps = float(0.85);
   const hx = evalCloudField(worldXZ.add(vec2(eps, 0.0))).toVar('fowHx');
   const hz = evalCloudField(worldXZ.add(vec2(0.0, eps))).toVar('fowHz');
-  const slopeGain = float(3.4);
+  const slopeGain = float(2.5);
   const cloudNormal = normalize(
     vec3(h0.sub(hx).mul(slopeGain), float(1.0), h0.sub(hz).mul(slopeGain)),
   );
 
   const sunDot = clamp(dot(cloudNormal, uniforms.uFtdSunDir), 0.0, 1.0);
-  const sunScatter = pow(sunDot, 1.4)
-    .mul(0.65)
-    .add(smoothstep(0.32, 0.88, h0).mul(0.35));
+  const sunScatter = pow(sunDot, 1.25)
+    .mul(0.6)
+    .add(smoothstep(0.28, 0.86, h0).mul(0.4));
 
-  // Calm Endfield cool-indigo shadow valleys + crisp sunlit ivory-silver cloud crests.
-  const shadowTrough = vec3(0.14, 0.21, 0.32);
-  const midCloud = vec3(0.36, 0.46, 0.58);
-  const sunlitCrest = vec3(0.86, 0.88, 0.9);
+  const shadowTrough = vec3(0.26, 0.36, 0.49);
+  const midCloud = vec3(0.55, 0.64, 0.75);
+  const sunlitCrest = vec3(0.92, 0.94, 0.95);
   const cloudLit = mix(
-    mix(shadowTrough, midCloud, smoothstep(0.08, 0.58, sunScatter)),
+    mix(shadowTrough, midCloud, smoothstep(0.1, 0.56, sunScatter)),
     sunlitCrest,
-    smoothstep(0.52, 0.94, sunScatter),
+    smoothstep(0.52, 0.92, sunScatter),
   );
 
-  // Subtle grounded misty frontier blend (no detached floating ring or grid sawteeth).
-  const wispMod = h0.sub(0.45).mul(0.16);
+  // Organic wisp-eroded frontier aligned directly with ground vision boundary (zero white halo ring or dark spikes).
+  const wispMod = h0.sub(0.48).mul(0.14);
   const rawExp = mix(exactFog.x, warpedFog.x, 0.5).mul(inMapExp).sub(wispMod);
-  const expSmooth = smoothstep(float(0.14), float(0.86), rawExp);
+  const expSmooth = smoothstep(float(0.14), float(0.84), rawExp);
   const unexpWeight = float(1).sub(expSmooth).mul(arenaMask);
-  const frontierMist = smoothstep(float(0.18), float(0.52), exactFog.x.mul(inMapExp))
-    .mul(float(1).sub(smoothstep(float(0.52), float(0.85), exactFog.x.mul(inMapExp))))
-    .mul(arenaMask);
 
-  // Opaque volumetric cloud sea in unexplored interior (zero bleed-through of dark grass/forests)
-  // while feathering softly at the ground-hugging explored edge.
-  const puffDensity = smoothstep(float(0.06), float(0.72), h0);
-  const coreAlpha = smoothstep(float(0.04), float(0.28), unexpWeight).mul(
+  const puffDensity = smoothstep(float(0.08), float(0.74), h0);
+  const coreAlpha = smoothstep(float(0.08), float(0.36), unexpWeight).mul(
     mix(float(0.985), float(1.0), puffDensity),
   );
-  const edgeAlpha = unexpWeight.mul(mix(float(0.22), float(0.78), puffDensity));
-  const cloudAlpha = max(coreAlpha, edgeAlpha).add(frontierMist.mul(puffDensity).mul(0.12));
+  const edgeAlpha = unexpWeight.mul(mix(float(0.08), float(0.62), puffDensity));
+  const cloudAlpha = max(coreAlpha, edgeAlpha);
 
   const spectateWeight = smoothstep(float(0.72), float(0.04), uniforms.uFtdFogBlend);
   const totalAlpha = clamp(cloudAlpha.mul(spectateWeight), 0.0, 1.0);
 
-  // Fade distant cloud tops gently toward daylight horizon haze so far rims merge into sky.
-  const edgeFade = smoothstep(float(1.0), float(9.5), outDist);
-  const finalCol = mix(
-    cloudLit,
-    vec3(0.56, 0.67, 0.78),
-    frontierMist.mul(0.28).add(edgeFade.mul(0.22)),
-  );
+  // Blend outer horizon clouds smoothly into bright sky haze so no hard cutoff exists anywhere.
+  const horizonBlend = smoothstep(float(22.0), float(108.0), outDist);
+  const finalCol = mix(cloudLit, uniforms.uFtdFogHaze, horizonBlend.mul(0.82));
 
   // Preserve & attenuate sceneColor.a (expMask) by (1 - totalAlpha) so post
   // Depth-Laplacian crease & contact shadows never leak from hidden terrain/grass onto clouds.

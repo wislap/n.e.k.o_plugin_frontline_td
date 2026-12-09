@@ -214,7 +214,7 @@ function createStagePipelineBundle(
     const gtao = ao(preDepth, preNormal, cameras.persp);
     gtao.resolutionScale = 0.5;
     gtao.radius.value = post.aoRadius;
-    gtao.thickness.value = 3.2;
+    gtao.thickness.value = 2.2;
     gtao.scale.value = post.aoIntensity;
     gtao.samples.value = 12;
     gtao.useTemporalFiltering = false;
@@ -290,16 +290,19 @@ function createStagePipelineBundle(
   const portalNode = deployPortal(casResult.node, portalSourceTexNode);
   const aoLinearDisplay =
     filteredAoNode !== null ? pow(max(filteredAoNode, float(0.0)), float(2.2)) : null;
+  const isLinearDataAov = aovMode === 'normal' || aovMode === 'roughness';
   const rawAovNode =
     aovMode === 'ao' && aoLinearDisplay !== null
       ? vec4(vec3(aoLinearDisplay), float(1.0))
       : aovMode === 'ao' && aoPass !== null
         ? vec4(pow(max(aoPass.getTextureNode().rgb, vec3(0.0)), vec3(2.2)), float(1.0))
-        : aovMode === 'indirect' || aovMode === 'direct'
-          ? tonedShapedNode
-          : aovMode !== 'beauty'
-            ? vec4(sceneColor.rgb, float(1.0))
-            : portalNode;
+        : isLinearDataAov
+          ? vec4(pow(max(sceneColor.rgb, vec3(0.0)), vec3(2.2)), float(1.0))
+          : aovMode === 'indirect' || aovMode === 'direct'
+            ? tonedShapedNode
+            : aovMode !== 'beauty'
+              ? vec4(sceneColor.rgb, float(1.0))
+              : portalNode;
   const outputNode = renderOutput(rawAovNode, THREE.NoToneMapping, THREE.SRGBColorSpace);
   lockStageRendererNoToneMapping(renderer);
   const pipeline = new RenderPipeline(renderer, outputNode);

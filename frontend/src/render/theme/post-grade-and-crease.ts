@@ -126,7 +126,7 @@ export function buildFilteredAoNode({
         );
         const aoTap = aoTexNode.sample(tapUv).r.toConst(`aoFiltTap_${tapIdx}`);
         const zTap = sampleViewDist(tapUv).toConst(`aoFiltTapZ_${tapIdx}`);
-        const wBilateral = exp(abs(zTap.sub(zC)).negate().mul(4.8))
+        const wBilateral = exp(abs(zTap.sub(zC)).negate().mul(3.8))
           .mul(spatialWeight)
           .toConst(`aoFiltTapW_${tapIdx}`);
         aoSum.addAssign(aoTap.mul(wBilateral));

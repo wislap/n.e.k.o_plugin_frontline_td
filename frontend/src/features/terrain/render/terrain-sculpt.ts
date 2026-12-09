@@ -1,13 +1,15 @@
 // Post-build terrain geometry sculpting:
-// 1. 4x4 (0.25m) subdivided riverbed sculpted from the supersampled biome map.
-// 2. Geometric 45-degree cliff-rim bevel strips (keeping inner [0.16..0.84]
-//    buildable pads 100% flat) + correlated rock-crag displacement & talus batter.
+// 1. 4x4 (0.25m) subdivided, welded riverbed sculpted from the supersampled biome map
+//    (including smooth north/south/east/west border river outlets).
+// 2. Geometric welded cliff-rim bevel strips (keeping inner [0.20..0.80]
+//    buildable pads 100% flat) + low-frequency rock-crag displacement & talus batter
+//    that tapers smoothly into ramps with zero 1m grid seam creases.
 import { HEIGHT_STEP } from '../../../client/world';
 import type { TerrainGeometryData } from './geometry';
 
 const WATER_BED_RECESS = -0.34;
 const WATER_SUBDIV = 4;
-const CLIFF_BEVEL_INSET = 0.16;
+const CLIFF_BEVEL_INSET = 0.2;
 const CLIFF_BEVEL_DROP = 0.16;
 
 function cragHash(ix: number, iy: number, seed: number): number {
@@ -92,10 +94,26 @@ export function sculptTerrainFeatures(
   const rimOutZ = new Float32Array(vStride * (height + 1));
   const rimCrestOff = new Float32Array(vStride * (height + 1));
   const rimFootOff = new Float32Array(vStride * (height + 1));
+  const rimDrop = new Float32Array(vStride * (height + 1));
+
+  const rampScaleNear = (vx: number, vz: number): number => {
+    for (let dz = -1; dz <= 0; dz++) {
+      for (let dx = -1; dx <= 0; dx++) {
+        if (isRamp(vx + dx, vz + dz)) return 0;
+      }
+    }
+    for (let dz = -2; dz <= 1; dz++) {
+      for (let dx = -2; dx <= 1; dx++) {
+        if (isRamp(vx + dx, vz + dz)) return 0.5;
+      }
+    }
+    return 1;
+  };
 
   for (let vz = 1; vz < height; vz++) {
     for (let vx = 1; vx < width; vx++) {
-      if (isRamp(vx - 1, vz - 1) || isRamp(vx, vz - 1) || isRamp(vx - 1, vz) || isRamp(vx, vz)) {
+      const rScale = rampScaleNear(vx, vz);
+      if (rScale <= 0) {
         continue;
       }
       const h00 = hAt(vx - 1, vz - 1);
@@ -123,11 +141,13 @@ export function sculptTerrainFeatures(
       rimMinH[vIdx] = minH;
       rimOutX[vIdx] = ox / oLen;
       rimOutZ[vIdx] = oz / oLen;
-      const rockMacro = cragNoise(vx * 0.24 + 5.1, vz * 0.24 + 11.7, 901) - 0.5;
-      const rockMid = cragNoise(vx * 0.62 + 17.3, vz * 0.62 + 3.9, 919) - 0.5;
+      // Low-frequency rock cragging (wavelength ~7m & ~3m) keeps cliff walls steep & crisp.
+      const rockMacro = cragNoise(vx * 0.14 + 5.1, vz * 0.14 + 11.7, 901) - 0.5;
+      const rockMid = cragNoise(vx * 0.34 + 17.3, vz * 0.34 + 3.9, 919) - 0.5;
       const crag = rockMacro * 0.72 + rockMid * 0.28;
-      rimCrestOff[vIdx] = -0.02 + crag * 0.26;
-      rimFootOff[vIdx] = 0.34 + crag * 0.22;
+      rimCrestOff[vIdx] = (-0.01 + crag * 0.12) * rScale;
+      rimFootOff[vIdx] = (0.15 + crag * 0.08) * rScale;
+      rimDrop[vIdx] = CLIFF_BEVEL_DROP * rScale;
     }
   }
 
@@ -171,16 +191,13 @@ export function sculptTerrainFeatures(
 
   const canSinkAtWorld = (wx: number, wy: number): number => {
     const eps = 1e-4;
-    if (wx <= 1 + eps || wx >= width - 1 - eps || wy <= 1 + eps || wy >= height - 1 - eps) {
-      return 0;
-    }
-    const cx0 = Math.floor(wx - eps);
-    const cx1 = Math.floor(wx + eps);
-    const cy0 = Math.floor(wy - eps);
-    const cy1 = Math.floor(wy + eps);
+    const cx0 = Math.max(0, Math.min(width - 1, Math.floor(wx - eps)));
+    const cx1 = Math.max(0, Math.min(width - 1, Math.floor(wx + eps)));
+    const cy0 = Math.max(0, Math.min(height - 1, Math.floor(wy - eps)));
+    const cy1 = Math.max(0, Math.min(height - 1, Math.floor(wy + eps)));
     for (let cy = cy0; cy <= cy1; cy++) {
       for (let cx = cx0; cx <= cx1; cx++) {
-        if (cx < 0 || cy < 0 || cx >= width || cy >= height || cellMask[cy * width + cx] === 0) {
+        if (cellMask[cy * width + cx] === 0) {
           return 0;
         }
       }
@@ -190,15 +207,73 @@ export function sculptTerrainFeatures(
 
   const outPos: number[] = [];
   const outIdx: number[] = [];
+  const sharedVerts = new Map<string, number>();
+  const flatVerts = new Map<string, number>();
+  const pushWithMap = (map: Map<string, number>, x: number, y: number, z: number): number => {
+    const key = `${Math.round(x * 10000)},${Math.round(y * 10000)},${Math.round(z * 10000)}`;
+    const existing = map.get(key);
+    if (existing !== undefined) {
+      return existing;
+    }
+    const idx = outPos.length / 3;
+    outPos.push(x, y, z);
+    map.set(key, idx);
+    return idx;
+  };
+  const pushV = (x: number, y: number, z: number): number => pushWithMap(sharedVerts, x, y, z);
+  const pushFlatV = (x: number, y: number, z: number): number => pushWithMap(flatVerts, x, y, z);
+  const pushQ = (a: number, b: number, c: number, d: number): void => {
+    outIdx.push(a, b, c, a, c, d);
+  };
+
   const basePos = base.positions;
   const baseIdx = base.indices;
-  const remap = new Int32Array(basePos.length / 3).fill(-1);
-  const emitBaseVert = (vi: number): number => {
-    let ni = remap[vi] ?? -1;
+  const remapWall = new Int32Array(basePos.length / 3).fill(-1);
+  const remapFlat = new Int32Array(basePos.length / 3).fill(-1);
+
+  const displaceBaseVert = (px: number, py: number, pz: number): [number, number, number] => {
+    const vx = Math.round(px);
+    const vz = Math.round(pz);
+    if (
+      Math.abs(px - vx) > 1e-4 ||
+      Math.abs(pz - vz) > 1e-4 ||
+      vx <= 0 ||
+      vx >= width ||
+      vz <= 0 ||
+      vz >= height
+    ) {
+      return [px, py, pz];
+    }
+    const vIdx = vz * vStride + vx;
+    const maxH = rimMaxH[vIdx] ?? -1;
+    const minH = rimMinH[vIdx] ?? -1;
+    if (maxH <= minH || maxH < 0) {
+      return [px, py, pz];
+    }
+    const ux = rimOutX[vIdx] ?? 0;
+    const uz = rimOutZ[vIdx] ?? 0;
+    const spanY = Math.max(1e-4, (maxH - minH) * HEIGHT_STEP);
+    const heightT = Math.max(0, Math.min(1, (py - minH * HEIGHT_STEP) / spanY));
+    const isCrest = Math.abs(py - maxH * HEIGHT_STEP) < 1e-4;
+    const pushOut =
+      (1 - heightT) * (rimFootOff[vIdx] ?? 0.15) + heightT * (rimCrestOff[vIdx] ?? -0.01);
+    const outY = isCrest ? py - (rimDrop[vIdx] ?? CLIFF_BEVEL_DROP) : py;
+    return [px + ux * pushOut, outY, pz + uz * pushOut];
+  };
+
+  const emitBaseVert = (vi: number, isWall: boolean): number => {
+    const mapArr = isWall ? remapWall : remapFlat;
+    let ni = mapArr[vi] ?? -1;
     if (ni >= 0) return ni;
-    ni = outPos.length / 3;
-    outPos.push(basePos[vi * 3] ?? 0, basePos[vi * 3 + 1] ?? 0, basePos[vi * 3 + 2] ?? 0);
-    remap[vi] = ni;
+    const [dx, dy, dz] = displaceBaseVert(
+      basePos[vi * 3] ?? 0,
+      basePos[vi * 3 + 1] ?? 0,
+      basePos[vi * 3 + 2] ?? 0,
+    );
+    // Cliff walls share welded vertices with the bevel strip (smooth crest & horizontal wall);
+    // flat valley/top quads keep split normals at the cliff foot so meadow normals stay pure +Y.
+    ni = isWall ? pushV(dx, dy, dz) : pushFlatV(dx, dy, dz);
+    mapArr[vi] = ni;
     return ni;
   };
 
@@ -231,33 +306,18 @@ export function sculptTerrainFeatures(
     ) {
       continue;
     }
-    outIdx.push(emitBaseVert(ia), emitBaseVert(ib), emitBaseVert(ic));
+    const isWall = ny <= 0.05;
+    outIdx.push(emitBaseVert(ia, isWall), emitBaseVert(ib, isWall), emitBaseVert(ic, isWall));
   }
 
-  // Share sculpted top/bevel vertices across adjacent cells so computeVertexNormals()
-  // yields a smooth continuous cliff-rim chamfer with zero 1m grid seam creases.
-  const sharedVerts = new Map<string, number>();
-  const pushV = (x: number, y: number, z: number): number => {
-    const key = `${Math.round(x * 10000)},${Math.round(y * 10000)},${Math.round(z * 10000)}`;
-    const existing = sharedVerts.get(key);
-    if (existing !== undefined) {
-      return existing;
-    }
-    const idx = outPos.length / 3;
-    outPos.push(x, y, z);
-    sharedVerts.set(key, idx);
-    return idx;
-  };
-  const pushQ = (a: number, b: number, c: number, d: number): void => {
-    outIdx.push(a, b, c, a, c, d);
-  };
-
+  // Welded 4x4 riverbed quads share all cell border vertices so normals are seamless.
   const n = WATER_SUBDIV;
+  const stride = n + 1;
+  const bedIndices = new Int32Array(stride * stride);
   for (let cy = 0; cy < height; cy++) {
     for (let cx = 0; cx < width; cx++) {
       if (cellMask[cy * width + cx] === 0) continue;
       const baseY = (heights[cy * width + cx] ?? 0) * HEIGHT_STEP;
-      const gridStart = outPos.length / 3;
       for (let sy = 0; sy <= n; sy++) {
         const wy = cy + sy / n;
         for (let sx = 0; sx <= n; sx++) {
@@ -267,16 +327,15 @@ export function sculptTerrainFeatures(
           const t = Math.max(0, Math.min(1, (wRaw - 0.16) / 0.56));
           const smoothT = t * t * (3 - 2 * t);
           const wyVal = baseY + WATER_BED_RECESS * smoothT * sinkAllow;
-          outPos.push(wx, wyVal, wy);
+          bedIndices[sy * stride + sx] = pushV(wx, wyVal, wy);
         }
       }
-      const stride = n + 1;
       for (let sy = 0; sy < n; sy++) {
         for (let sx = 0; sx < n; sx++) {
-          const a = gridStart + sy * stride + sx;
-          const b = gridStart + (sy + 1) * stride + sx;
-          const c = gridStart + (sy + 1) * stride + (sx + 1);
-          const d = gridStart + sy * stride + (sx + 1);
+          const a = bedIndices[sy * stride + sx] ?? 0;
+          const b = bedIndices[(sy + 1) * stride + sx] ?? 0;
+          const c = bedIndices[(sy + 1) * stride + (sx + 1)] ?? 0;
+          const d = bedIndices[sy * stride + (sx + 1)] ?? 0;
           outIdx.push(a, b, c, a, c, d);
         }
       }
@@ -288,11 +347,8 @@ export function sculptTerrainFeatures(
     if (isRimCornerFor(vx, vz, hLevel)) {
       const vIdx = vz * vStride + vx;
       const push = rimCrestOff[vIdx] ?? 0;
-      return [
-        vx + (rimOutX[vIdx] ?? 0) * push,
-        h - CLIFF_BEVEL_DROP,
-        vz + (rimOutZ[vIdx] ?? 0) * push,
-      ];
+      const drop = rimDrop[vIdx] ?? CLIFF_BEVEL_DROP;
+      return [vx + (rimOutX[vIdx] ?? 0) * push, h - drop, vz + (rimOutZ[vIdx] ?? 0) * push];
     }
     return [vx, h, vz];
   };
@@ -302,15 +358,15 @@ export function sculptTerrainFeatures(
       if (bevelCellMask[cy * width + cx] === 0) continue;
       const hL = hAt(cx, cy);
       const h = hL * HEIGHT_STEP;
-      const nwR = isRimCornerFor(cx, cy, hL);
-      const neR = isRimCornerFor(cx + 1, cy, hL);
-      const seR = isRimCornerFor(cx + 1, cy + 1, hL);
-      const swR = isRimCornerFor(cx, cy + 1, hL);
+      const edgeW = cx > 0 && hAt(cx - 1, cy) < hL && !isRamp(cx - 1, cy);
+      const edgeE = cx + 1 < width && hAt(cx + 1, cy) < hL && !isRamp(cx + 1, cy);
+      const edgeN = cy > 0 && hAt(cx, cy - 1) < hL && !isRamp(cx, cy - 1);
+      const edgeS = cy + 1 < height && hAt(cx, cy + 1) < hL && !isRamp(cx, cy + 1);
 
-      const ix0 = cx + (nwR || swR ? CLIFF_BEVEL_INSET : 0);
-      const ix1 = cx + 1 - (neR || seR ? CLIFF_BEVEL_INSET : 0);
-      const iz0 = cy + (nwR || neR ? CLIFF_BEVEL_INSET : 0);
-      const iz1 = cy + 1 - (swR || seR ? CLIFF_BEVEL_INSET : 0);
+      const ix0 = cx + (edgeW ? CLIFF_BEVEL_INSET : 0);
+      const ix1 = cx + 1 - (edgeE ? CLIFF_BEVEL_INSET : 0);
+      const iz0 = cy + (edgeN ? CLIFF_BEVEL_INSET : 0);
+      const iz1 = cy + 1 - (edgeS ? CLIFF_BEVEL_INSET : 0);
 
       const pOnw = outerCorner(cx, cy, hL);
       const pOne = outerCorner(cx + 1, cy, hL);
@@ -335,47 +391,8 @@ export function sculptTerrainFeatures(
     }
   }
 
-  const outPositions = new Float32Array(outPos);
-  const origRemappedCount = basePos.length / 3;
-  for (let vi = 0; vi < origRemappedCount; vi++) {
-    const ni = remap[vi] ?? -1;
-    if (ni < 0) continue;
-    const i = ni * 3;
-    const px = outPositions[i] ?? 0;
-    const py = outPositions[i + 1] ?? 0;
-    const pz = outPositions[i + 2] ?? 0;
-    const vx = Math.round(px);
-    const vz = Math.round(pz);
-    if (
-      Math.abs(px - vx) > 1e-4 ||
-      Math.abs(pz - vz) > 1e-4 ||
-      vx <= 0 ||
-      vx >= width ||
-      vz <= 0 ||
-      vz >= height
-    ) {
-      continue;
-    }
-    const vIdx = vz * vStride + vx;
-    const maxH = rimMaxH[vIdx] ?? -1;
-    const minH = rimMinH[vIdx] ?? -1;
-    if (maxH <= minH || maxH < 0) continue;
-    const ux = rimOutX[vIdx] ?? 0;
-    const uz = rimOutZ[vIdx] ?? 0;
-    const spanY = Math.max(1e-4, (maxH - minH) * HEIGHT_STEP);
-    const heightT = Math.max(0, Math.min(1, (py - minH * HEIGHT_STEP) / spanY));
-    const isCrest = Math.abs(py - maxH * HEIGHT_STEP) < 1e-4;
-    const pushOut =
-      (1 - heightT) * (rimFootOff[vIdx] ?? 0.34) + heightT * (rimCrestOff[vIdx] ?? -0.02);
-    outPositions[i] = px + ux * pushOut;
-    outPositions[i + 2] = pz + uz * pushOut;
-    if (isCrest) {
-      outPositions[i + 1] = py - CLIFF_BEVEL_DROP;
-    }
-  }
-
   return {
-    positions: outPositions,
+    positions: new Float32Array(outPos),
     indices: new Uint32Array(outIdx),
   };
 }
