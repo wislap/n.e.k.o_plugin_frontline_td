@@ -126,6 +126,22 @@ function fbm2d(x: number, y: number, seed: number): number {
   );
 }
 
+export function forestWarpOffset(wx: number, wy: number): readonly [number, number] {
+  const fMacroX = (fbm2d(wx * 0.11 + 71.2, wy * 0.11 + 19.8, 761) - 0.5) * 10.5;
+  const fMacroY = (fbm2d(wx * 0.11 + 33.5, wy * 0.11 + 61.4, 773) - 0.5) * 10.5;
+  const fDetailX = (valueNoise2d(wx * 0.34 + 7.9, wy * 0.34 + 41.2, 787) - 0.5) * 2.6;
+  const fDetailY = (valueNoise2d(wx * 0.34 + 53.1, wy * 0.34 + 13.4, 797) - 0.5) * 2.6;
+  return [fMacroX + fDetailX, fMacroY + fDetailY];
+}
+
+export function evalForestClearing(wx: number, wy: number): number {
+  const glade =
+    valueNoise2d(wx * 0.19 + 29.4, wy * 0.19 + 11.7, 811) * 0.65 +
+    valueNoise2d(wx * 0.42 + 5.2, wy * 0.42 + 37.9, 823) * 0.35;
+  const clearing = Math.max(0, Math.min(1, (glade - 0.25) / 0.55));
+  return 0.34 + clearing * 0.86;
+}
+
 function boxBlurH(src: Float32Array, dst: Float32Array, w: number, h: number, r: number): void {
   const invSpan = 1 / (r * 2 + 1);
   for (let y = 0; y < h; y++) {
@@ -252,9 +268,9 @@ export function buildSupersampledBiomeMaps(
 
   // Multi-pass smoothing eliminates 90-degree corners & diagonal staircases.
   smoothField(oreSrc, tmp, sw, sh, Math.round(ss * 0.55), 2);
-  smoothField(waterSrc, tmp, sw, sh, Math.round(ss * 0.6), 3);
+  smoothField(waterSrc, tmp, sw, sh, Math.round(ss * 0.72), 3);
   smoothField(rockSrc, tmp, sw, sh, Math.round(ss * 0.65), 3);
-  smoothField(forestSrc, tmp, sw, sh, Math.round(ss * 1.45), 4);
+  smoothField(forestSrc, tmp, sw, sh, Math.round(ss * 1.9), 4);
   smoothField(heightBlur, tmp, sw, sh, Math.round(ss * 0.65), 2);
 
   const biomeData = new Uint8Array(count * 4);
@@ -283,18 +299,16 @@ export function buildSupersampledBiomeMaps(
       const wVal = sampleBilinear(waterSrc, sw, sh, wFx, wFy);
       const oreVal = sampleBilinear(oreSrc, sw, sh, fx * 0.65 + sx * 0.35, fy * 0.65 + sy * 0.35);
       const rockVal = sampleBilinear(rockSrc, sw, sh, fx * 1.2 - sx * 0.2, fy * 1.2 - sy * 0.2);
-      // Broad two-scale organic meander on forest groves so 10x10 blocks dissolve into natural clearings.
-      const fMacroX = (fbm2d(wx * 0.09 + 71.2, wy * 0.09 + 19.8, 761) - 0.5) * 6.0;
-      const fMacroY = (fbm2d(wx * 0.09 + 33.5, wy * 0.09 + 61.4, 773) - 0.5) * 6.0;
-      const fDetailX = (valueNoise2d(wx * 0.36 + 7.9, wy * 0.36 + 41.2, 787) - 0.5) * 1.8;
-      const fDetailY = (valueNoise2d(wx * 0.36 + 53.1, wy * 0.36 + 13.4, 797) - 0.5) * 1.8;
-      const forestVal = sampleBilinear(
+      // Broad two-scale organic meander + natural glade clearings so large forest blocks break into groves.
+      const [fWarpX, fWarpY] = forestWarpOffset(wx, wy);
+      const rawForest = sampleBilinear(
         forestSrc,
         sw,
         sh,
-        sx + (nX + fMacroX + fDetailX) * ss,
-        sy + (nY + fMacroY + fDetailY) * ss,
+        sx + (nX + fWarpX) * ss,
+        sy + (nY + fWarpY) * ss,
       );
+      const forestVal = Math.max(0, Math.min(1, rawForest * evalForestClearing(wx, wy) - 0.05));
 
       const out = idx * 4;
       biomeData[out] = clampByte(oreVal * 255);

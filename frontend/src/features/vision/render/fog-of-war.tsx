@@ -148,8 +148,8 @@ function clearFogUniforms(uniforms: FogUniforms): void {
 }
 
 const CLOUD_PAD = 120;
-const CLOUD_INNER_STEP = 0.85;
-const CLOUD_GRASS_CLEARANCE = 0.46;
+const CLOUD_INNER_STEP = 0.65;
+const CLOUD_GRASS_CLEARANCE = 0.42;
 
 function buildProgressiveAxis(span: number, pad: number, innerStep: number): number[] {
   const outDist: number[] = [2, 5, 9, 15, 23, 34, 48, 66, 88, pad];
@@ -217,9 +217,10 @@ function updateCloudLiftAttribute(
     const inMapExp = 1 - smoothstepCpu(0, 4.5, dOut);
     const horizonFlatten = 1 - smoothstepCpu(70, 118, dOut);
     const rawExp = sampleExpBilinear(expField, mapWidth, mapHeight, wx, wz) * inMapExp;
-    const expMask = smoothstepCpu(0.12, 0.88, rawExp);
+    const expMask = smoothstepCpu(0.08, 0.84, rawExp);
     const unexpCore = (1 - expMask) * horizonFlatten;
-    liftAttr.setX(i, smoothstepCpu(0.02, 0.55, unexpCore));
+    const liftRamp = smoothstepCpu(0.36, 0.92, unexpCore);
+    liftAttr.setX(i, liftRamp * liftRamp);
   }
   liftAttr.needsUpdate = true;
 }
@@ -273,7 +274,11 @@ function buildCloudBaseGeometry(
       const b = (iz + 1) * nx + ix;
       const c = (iz + 1) * nx + (ix + 1);
       const d = iz * nx + (ix + 1);
-      indices.push(a, b, c, a, c, d);
+      if (((ix + iz) & 1) === 0) {
+        indices.push(a, b, c, a, c, d);
+      } else {
+        indices.push(a, b, d, b, c, d);
+      }
     }
   }
 
@@ -295,23 +300,25 @@ function createSpatialFogCloudMaterial(uniforms: FogUniforms) {
       .sub(0.5)
       .mul(6.8);
     const p = xz.add(vec2(warpX, warpZ));
-    // Smooth C1-continuous multi-scale cumulus banks (no sharp abs-ridge static at far altitude).
-    const n0 = ftdValueNoise(p.mul(0.026).add(driftA.mul(0.35)));
-    const n1 = ftdValueNoise(p.mul(0.062).add(driftA.mul(0.65)));
-    const n2 = ftdValueNoise(p.mul(0.145).add(driftB));
-    const n3 = ftdValueNoise(p.mul(0.32).add(driftA.mul(1.1)));
-    const raw = n0.mul(0.42).add(n1.mul(0.32)).add(n2.mul(0.18)).add(n3.mul(0.08));
-    return pow(smoothstep(0.2, 0.84, raw), 1.15);
+    // Smooth C1-continuous multi-scale cumulus banks + macro cloud-valley swells.
+    const macro = ftdValueNoise(p.mul(0.017).add(driftA.mul(0.2)));
+    const n0 = ftdValueNoise(p.mul(0.034).add(driftA.mul(0.35)));
+    const n1 = ftdValueNoise(p.mul(0.078).add(driftA.mul(0.65)));
+    const n2 = ftdValueNoise(p.mul(0.17).add(driftB));
+    const n3 = ftdValueNoise(p.mul(0.36).add(driftA.mul(1.1)));
+    const detail = n0.mul(0.44).add(n1.mul(0.3)).add(n2.mul(0.17)).add(n3.mul(0.09));
+    const ridge = smoothstep(0.26, 0.78, macro.mul(0.42).add(detail.mul(0.58)));
+    return pow(ridge, 1.35);
   };
 
-  // Vertex shader: smooth CPU-filtered lift attribute + GPU billowing cumulus domes.
+  // Vertex shader: smooth quadratic-launch CPU lift + GPU billowing cumulus domes.
   const vWorldXZ = positionGeometry.xz.add(uniforms.uFtdFogMapSize.mul(0.5));
   const vUnexpLift = attribute('aCloudLift', 'float');
   const vBillow = evalCloudField(vWorldXZ);
-  const vLift = vUnexpLift.mul(float(0.75).add(vBillow.mul(2.65)));
+  const vLift = vUnexpLift.mul(float(0.16).add(vBillow.mul(2.4)));
   const displacedPos = vec3(positionGeometry.x, positionGeometry.y.add(vLift), positionGeometry.z);
 
-  // Fragment shader: 3D finite-difference cloud normals + warm-ivory sunlit crests vs clean cool sky troughs.
+  // Fragment shader: 3D finite-difference cloud normals + warm-silver sunlit crests vs deep cool indigo-slate troughs.
   const worldXZ = positionWorld.xz;
   const outVec = max(vec2(0).sub(worldXZ), max(worldXZ.sub(uniforms.uFtdFogMapSize), vec2(0)));
   const outDist = length(outVec);
@@ -331,36 +338,38 @@ function createSpatialFogCloudMaterial(uniforms: FogUniforms) {
   const eps = float(0.85);
   const hx = evalCloudField(worldXZ.add(vec2(eps, 0.0))).toVar('fowHx');
   const hz = evalCloudField(worldXZ.add(vec2(0.0, eps))).toVar('fowHz');
-  const slopeGain = float(2.5);
+  const slopeGain = float(3.6);
   const cloudNormal = normalize(
     vec3(h0.sub(hx).mul(slopeGain), float(1.0), h0.sub(hz).mul(slopeGain)),
   );
 
   const sunDot = clamp(dot(cloudNormal, uniforms.uFtdSunDir), 0.0, 1.0);
-  const sunScatter = pow(sunDot, 1.25)
-    .mul(0.6)
-    .add(smoothstep(0.28, 0.86, h0).mul(0.4));
+  const sunScatter = pow(sunDot, 1.45)
+    .mul(0.58)
+    .add(smoothstep(0.22, 0.88, h0).mul(0.42));
 
-  const shadowTrough = vec3(0.26, 0.36, 0.49);
-  const midCloud = vec3(0.55, 0.64, 0.75);
-  const sunlitCrest = vec3(0.92, 0.94, 0.95);
+  const shadowTrough = vec3(0.13, 0.2, 0.31);
+  const midCloud = vec3(0.34, 0.43, 0.55);
+  const sunlitCrest = vec3(0.68, 0.72, 0.76);
   const cloudLit = mix(
-    mix(shadowTrough, midCloud, smoothstep(0.1, 0.56, sunScatter)),
+    mix(shadowTrough, midCloud, smoothstep(0.14, 0.58, sunScatter)),
     sunlitCrest,
-    smoothstep(0.52, 0.92, sunScatter),
+    smoothstep(0.54, 0.92, sunScatter),
   );
 
-  // Organic wisp-eroded frontier aligned directly with ground vision boundary (zero white halo ring or dark spikes).
-  const wispMod = h0.sub(0.48).mul(0.14);
-  const rawExp = mix(exactFog.x, warpedFog.x, 0.5).mul(inMapExp).sub(wispMod);
-  const expSmooth = smoothstep(float(0.14), float(0.84), rawExp);
+  // Softly feathered wisp-eroded frontier BEFORE vertex lift climbs + airy valleys between dense cumulus banks.
+  const wispMod = h0.sub(0.42).mul(0.22);
+  const rawExp = mix(exactFog.x, warpedFog.x, 0.55).mul(inMapExp).sub(wispMod);
+  const expSmooth = smoothstep(float(0.12), float(0.86), rawExp);
   const unexpWeight = float(1).sub(expSmooth).mul(arenaMask);
 
-  const puffDensity = smoothstep(float(0.08), float(0.74), h0);
-  const coreAlpha = smoothstep(float(0.08), float(0.36), unexpWeight).mul(
-    mix(float(0.985), float(1.0), puffDensity),
+  const puffDensity = smoothstep(float(0.06), float(0.76), h0);
+  const coreAlpha = smoothstep(float(0.22), float(0.72), unexpWeight).mul(
+    mix(float(0.64), float(0.95), puffDensity),
   );
-  const edgeAlpha = unexpWeight.mul(mix(float(0.08), float(0.62), puffDensity));
+  const edgeAlpha = smoothstep(float(0.02), float(0.56), unexpWeight).mul(
+    mix(float(0.06), float(0.54), puffDensity),
+  );
   const cloudAlpha = max(coreAlpha, edgeAlpha);
 
   const spectateWeight = smoothstep(float(0.72), float(0.04), uniforms.uFtdFogBlend);
@@ -368,7 +377,7 @@ function createSpatialFogCloudMaterial(uniforms: FogUniforms) {
 
   // Blend outer horizon clouds smoothly into bright sky haze so no hard cutoff exists anywhere.
   const horizonBlend = smoothstep(float(22.0), float(108.0), outDist);
-  const finalCol = mix(cloudLit, uniforms.uFtdFogHaze, horizonBlend.mul(0.82));
+  const finalCol = mix(cloudLit, uniforms.uFtdFogHaze, horizonBlend.mul(0.75));
 
   // Preserve & attenuate sceneColor.a (expMask) by (1 - totalAlpha) so post
   // Depth-Laplacian crease & contact shadows never leak from hidden terrain/grass onto clouds.

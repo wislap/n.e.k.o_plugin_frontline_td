@@ -44,6 +44,7 @@ import type { ContentDb } from '../../../content/index';
 import type { RenderVisual } from '../../../render/theme/index';
 import { terrainY } from '../../../client/world';
 import { cellHash, U32 } from './scatter-geometries';
+import { evalForestClearing, forestWarpOffset } from './surface-texture';
 
 export interface PropInstance {
   x: number;
@@ -242,6 +243,37 @@ export function computeProps(
     list[surfaces[ny * grid.width + nx] ?? 0]?.visual === target
       ? 1
       : 0;
+  const evalWarpedGroveScore = (x: number, y: number): number => {
+    const [wx, wy] = forestWarpOffset(x + 0.5, y + 0.5);
+    const sx = Math.round(x + wx);
+    const sy = Math.round(y + wy);
+    let warpSum = 0;
+    for (let oy = -1; oy <= 1; oy++) {
+      for (let ox = -1; ox <= 1; ox++) {
+        warpSum += hasVisual(sx + ox, sy + oy, 'forest');
+      }
+    }
+    return (warpSum / 9) * evalForestClearing(x + 0.5, y + 0.5);
+  };
+
+  const pushShrub = (
+    sx: number,
+    sz: number,
+    cell: number,
+    rotY: number,
+    scale: number,
+    tint: number,
+  ): void => {
+    empty.shrub.push({ x: sx, z: sz, cell, rotY, lean: 0, scale, tint, yOffset: 0.02 });
+  };
+  const hasNearbyForest = (x: number, y: number): boolean => {
+    for (let oy = -3; oy <= 3; oy++) {
+      for (let ox = -3; ox <= 3; ox++) {
+        if (hasVisual(x + ox, y + oy, 'forest') === 1) return true;
+      }
+    }
+    return false;
+  };
   const pushGrassTufts = (
     x: number,
     y: number,
@@ -397,41 +429,27 @@ export function computeProps(
           hasVisual(x, y - 1, 'forest') +
           hasVisual(x, y + 1, 'forest');
         const groveNoise = clumpValueNoise(x * 0.24 + 5.7, y * 0.24 + 13.1, 347);
-        let warpScore = fNeighbors * 0.2 + groveNoise * 0.65;
-        if (grid.height >= 4 && grid.width >= 4) {
-          const sx = Math.round(
-            x + (clumpValueNoise(x * 0.09 + 71.2, y * 0.09 + 19.8, 761) - 0.5) * 5.6,
-          );
-          const sy = Math.round(
-            y + (clumpValueNoise(x * 0.09 + 33.5, y * 0.09 + 61.4, 773) - 0.5) * 5.6,
-          );
-          let warpSum = 0;
-          for (let oy = -1; oy <= 1; oy++) {
-            for (let ox = -1; ox <= 1; ox++) {
-              warpSum += hasVisual(sx + ox, sy + oy, 'forest');
-            }
-          }
-          warpScore = warpSum / 9 + groveNoise * 0.45;
-        }
-        const keepEdge = grid.height < 4 ? fNeighbors >= 1 || groveNoise > 0.4 : warpScore > 0.68;
-        if (keepEdge && h1 < 0.74) {
+        const largeGrid = grid.height >= 4 && grid.width >= 4;
+        const groveScore = largeGrid
+          ? evalWarpedGroveScore(x, y)
+          : fNeighbors * 0.2 + groveNoise * 0.65;
+        const keepEdge = largeGrid ? groveScore > 0.36 : fNeighbors >= 1 || groveNoise > 0.4;
+        if (keepEdge && h1 < 0.72) {
           const interiorScale =
-            fNeighbors >= 4 ? 0.92 + groveNoise * 0.35 : 0.68 + groveNoise * 0.28;
-          const shrubs = 1 + (h2 > 0.52 ? 1 : 0);
+            groveScore >= 0.72 ? 0.92 + groveNoise * 0.35 : 0.66 + groveNoise * 0.28;
+          const shrubs = 1 + (groveScore > 0.56 && h2 > 0.48 ? 1 : 0);
           for (let si = 0; si < shrubs; si++) {
             const jx = cellHash(x, y, 281 + si) * U32;
             const jz = cellHash(x, y, 301 + si) * U32;
             const jr = cellHash(x, y, 321 + si) * U32;
-            empty.shrub.push({
-              x: x + 0.15 + jx * 0.7,
-              z: y + 0.15 + jz * 0.7,
+            pushShrub(
+              x + 0.15 + jx * 0.7,
+              y + 0.15 + jz * 0.7,
               cell,
-              rotY: jr * Math.PI * 2,
-              lean: 0,
-              scale: (0.76 + jx * 0.42) * interiorScale,
-              tint: 0.86 + jr * 0.24,
-              yOffset: 0.02,
-            });
+              jr * Math.PI * 2,
+              (0.76 + jx * 0.42) * interiorScale,
+              0.86 + jr * 0.24,
+            );
           }
         }
         if (empty.grass.length < MAX_MEADOW_PROPS) {
@@ -443,35 +461,18 @@ export function computeProps(
       }
 
       const walkable = surface.costs.some((c) => c >= 0);
-      if (!walkable || h1 >= density) {
+      if (!walkable) {
         continue;
       }
-      // Feather stray grove shrubs onto meadow cells bordering warped forest lobes.
-      if (grid.height >= 4 && grid.width >= 4) {
-        const nearF =
-          hasVisual(x - 2, y, 'forest') +
-          hasVisual(x + 2, y, 'forest') +
-          hasVisual(x, y - 2, 'forest') +
-          hasVisual(x, y + 2, 'forest') +
-          hasVisual(x - 1, y - 1, 'forest') +
-          hasVisual(x + 1, y - 1, 'forest') +
-          hasVisual(x - 1, y + 1, 'forest') +
-          hasVisual(x + 1, y + 1, 'forest');
-        if (nearF > 0) {
-          const spillNoise = clumpValueNoise(x * 0.21 + 19.4, y * 0.21 + 43.1, 359);
-          if (nearF * 0.12 + spillNoise * 0.75 > 0.78 && h2 < 0.42) {
-            empty.shrub.push({
-              x: px,
-              z: pz,
-              cell,
-              rotY,
-              lean: 0,
-              scale: 0.62 + h4 * 0.28,
-              tint: 0.88 + h3 * 0.2,
-              yOffset: 0.02,
-            });
-          }
+      // Feather organic grove lobes onto walkable meadow cells within +-3 cells of forest blocks.
+      if (grid.height >= 4 && grid.width >= 4 && hasNearbyForest(x, y)) {
+        const spillGrove = evalWarpedGroveScore(x, y);
+        if (spillGrove > 0.36 && h1 < 0.68) {
+          pushShrub(px, pz, cell, rotY, 0.62 + spillGrove * 0.36 + h4 * 0.2, 0.86 + h3 * 0.22);
         }
+      }
+      if (h1 >= density) {
+        continue;
       }
       const bucket = cellHash(x, y, 5) * U32;
       const scale = 0.7 + h4 * 0.6;

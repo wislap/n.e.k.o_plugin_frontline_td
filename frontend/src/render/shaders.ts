@@ -205,11 +205,11 @@ function buildFogApplyFn(fog: FogUniforms) {
       );
       const afterSeen = mix(seenCol, color, visMask);
 
-      // Unexplored land in 3D uses gentle overcast shading under the sculpted 3D
+      // Unexplored land in 3D uses deep cool-slate overcast shading under the sculpted 3D
       // cloud-sea canopy (zero dark spotlight cutout); 2D tactical keeps crisp dark slate.
-      const unexpDesat = mix(float(0.32), float(0.66), fog.uFtdFogBlend);
-      const unexpDim = mix(float(0.78), float(0.4), fog.uFtdFogBlend);
-      const unexpTintMix = mix(float(0.2), float(0.86), fog.uFtdFogBlend);
+      const unexpDesat = mix(float(0.46), float(0.66), fog.uFtdFogBlend);
+      const unexpDim = mix(float(0.62), float(0.4), fog.uFtdFogBlend);
+      const unexpTintMix = mix(float(0.36), float(0.86), fog.uFtdFogBlend);
       const unexpTerrain = mix(color, vec3(luma), unexpDesat).mul(unexpDim);
       const unexpTarget = mix(unexpTerrain, fog.uFtdFogColor, unexpTintMix);
       const afterMapFow = mix(unexpTarget, afterSeen, expMask);

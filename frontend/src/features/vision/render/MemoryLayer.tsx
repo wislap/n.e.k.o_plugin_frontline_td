@@ -8,6 +8,7 @@ import * as THREE from 'three';
 import { float } from 'three/tsl';
 import type { SceneLayerProps } from '../../../render/scene';
 import { createHoloMaterial } from '../../../render/holo-material';
+import { getAovMode } from '../../../render/lookdev/aov-debug';
 import { applyFtdFog } from '../../../render/shaders';
 import { terrainY } from '../../../client/world';
 import { commitInstancedMesh } from '../../../render/instanced-mesh';
@@ -91,6 +92,10 @@ export function MemoryLayer({ ctx }: SceneLayerProps) {
     }
     commitInstancedMesh(mesh, count);
   });
+
+  if (getAovMode() !== 'beauty') {
+    return null;
+  }
 
   return (
     <instancedMesh
