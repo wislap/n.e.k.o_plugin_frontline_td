@@ -294,21 +294,25 @@ function createSpatialFogCloudMaterial(uniforms: FogUniforms) {
   const driftA = uTime.mul(vec2(0.16, 0.1));
   const driftB = uTime.mul(vec2(-0.1, 0.14));
 
+  const rot2 = (v: Node<'vec2'>, c: number, s: number) =>
+    vec2(v.x.mul(c).sub(v.y.mul(s)), v.x.mul(s).add(v.y.mul(c)));
+
   const evalCloudField = (xz: Node<'vec2'>) => {
     const warpX = ftdValueNoise(xz.mul(0.036).add(driftA)).sub(0.5).mul(6.8);
     const warpZ = ftdValueNoise(xz.mul(0.036).add(vec2(19.4, 7.1)).add(driftB))
       .sub(0.5)
       .mul(6.8);
     const p = xz.add(vec2(warpX, warpZ));
-    // Smooth C1-continuous multi-scale cumulus banks + macro cloud-valley swells.
-    const macro = ftdValueNoise(p.mul(0.017).add(driftA.mul(0.2)));
-    const n0 = ftdValueNoise(p.mul(0.034).add(driftA.mul(0.35)));
-    const n1 = ftdValueNoise(p.mul(0.078).add(driftA.mul(0.65)));
-    const n2 = ftdValueNoise(p.mul(0.17).add(driftB));
-    const n3 = ftdValueNoise(p.mul(0.36).add(driftA.mul(1.1)));
-    const detail = n0.mul(0.44).add(n1.mul(0.3)).add(n2.mul(0.17)).add(n3.mul(0.09));
-    const ridge = smoothstep(0.26, 0.78, macro.mul(0.42).add(detail.mul(0.58)));
-    return pow(ridge, 1.35);
+    // Sculpted C1-continuous multi-scale cumulus ridges with rotated octaves (zero lattice alignment).
+    const macro = ftdValueNoise(rot2(p, 0.94, 0.34).mul(0.022).add(driftA.mul(0.2)));
+    const n0 = ftdValueNoise(rot2(p, 0.8, -0.6).mul(0.044).add(driftA.mul(0.35)));
+    const n1 = ftdValueNoise(rot2(p, 0.56, 0.83).mul(0.095).add(driftA.mul(0.65)));
+    const n2 = ftdValueNoise(rot2(p, 0.88, 0.47).mul(0.21).add(driftB));
+    const n3 = ftdValueNoise(rot2(p, 0.42, -0.91).mul(0.42).add(driftA.mul(1.1)));
+    const detail = n0.mul(0.46).add(n1.mul(0.3)).add(n2.mul(0.16)).add(n3.mul(0.08));
+    const combined = macro.mul(0.34).add(detail.mul(0.66));
+    const ridge = smoothstep(0.24, 0.8, combined);
+    return pow(ridge, 1.28);
   };
 
   // Vertex shader: smooth quadratic-launch CPU lift + GPU billowing cumulus domes.
@@ -335,40 +339,40 @@ function createSpatialFogCloudMaterial(uniforms: FogUniforms) {
   const warpedFog = uniforms.uFtdFogMap.node.sample(warpedUv).level(float(0));
 
   const h0 = evalCloudField(worldXZ).toVar('fowH0');
-  const eps = float(0.85);
+  const eps = float(1.1);
   const hx = evalCloudField(worldXZ.add(vec2(eps, 0.0))).toVar('fowHx');
   const hz = evalCloudField(worldXZ.add(vec2(0.0, eps))).toVar('fowHz');
-  const slopeGain = float(3.6);
+  const slopeGain = float(3.8);
   const cloudNormal = normalize(
     vec3(h0.sub(hx).mul(slopeGain), float(1.0), h0.sub(hz).mul(slopeGain)),
   );
 
   const sunDot = clamp(dot(cloudNormal, uniforms.uFtdSunDir), 0.0, 1.0);
-  const sunScatter = pow(sunDot, 1.45)
-    .mul(0.58)
-    .add(smoothstep(0.22, 0.88, h0).mul(0.42));
+  const sunRim = smoothstep(0.2, 0.88, sunDot);
+  const domeHeight = smoothstep(0.16, 0.84, h0);
+  const sunScatter = clamp(sunRim.mul(0.48).add(domeHeight.mul(0.52)), 0.0, 1.0);
 
-  const shadowTrough = vec3(0.13, 0.2, 0.31);
-  const midCloud = vec3(0.34, 0.43, 0.55);
-  const sunlitCrest = vec3(0.68, 0.72, 0.76);
+  const shadowTrough = vec3(0.2, 0.27, 0.39);
+  const midCloud = vec3(0.42, 0.5, 0.62);
+  const sunlitCrest = vec3(0.71, 0.74, 0.77);
   const cloudLit = mix(
-    mix(shadowTrough, midCloud, smoothstep(0.14, 0.58, sunScatter)),
+    mix(shadowTrough, midCloud, smoothstep(0.1, 0.54, sunScatter)),
     sunlitCrest,
-    smoothstep(0.54, 0.92, sunScatter),
+    smoothstep(0.5, 0.92, sunScatter),
   );
 
-  // Softly feathered wisp-eroded frontier BEFORE vertex lift climbs + airy valleys between dense cumulus banks.
-  const wispMod = h0.sub(0.42).mul(0.22);
-  const rawExp = mix(exactFog.x, warpedFog.x, 0.55).mul(inMapExp).sub(wispMod);
-  const expSmooth = smoothstep(float(0.12), float(0.86), rawExp);
+  // Softly feathered wisp-eroded frontier aligned with ground vision (zero dark gap ring) + airy valleys between dense cumulus banks.
+  const wispMod = max(h0.sub(0.32), float(0.0)).mul(0.18);
+  const rawExp = mix(exactFog.x, warpedFog.x, 0.52).mul(inMapExp).sub(wispMod);
+  const expSmooth = smoothstep(float(0.16), float(0.86), rawExp);
   const unexpWeight = float(1).sub(expSmooth).mul(arenaMask);
 
-  const puffDensity = smoothstep(float(0.06), float(0.76), h0);
-  const coreAlpha = smoothstep(float(0.22), float(0.72), unexpWeight).mul(
-    mix(float(0.64), float(0.95), puffDensity),
+  const puffDensity = smoothstep(float(0.08), float(0.76), h0);
+  const coreAlpha = smoothstep(float(0.1), float(0.46), unexpWeight).mul(
+    mix(float(0.64), float(0.94), puffDensity),
   );
-  const edgeAlpha = smoothstep(float(0.02), float(0.56), unexpWeight).mul(
-    mix(float(0.06), float(0.54), puffDensity),
+  const edgeAlpha = smoothstep(float(0.0), float(0.36), unexpWeight).mul(
+    mix(float(0.12), float(0.62), puffDensity),
   );
   const cloudAlpha = max(coreAlpha, edgeAlpha);
 
@@ -376,8 +380,8 @@ function createSpatialFogCloudMaterial(uniforms: FogUniforms) {
   const totalAlpha = clamp(cloudAlpha.mul(spectateWeight), 0.0, 1.0);
 
   // Blend outer horizon clouds smoothly into bright sky haze so no hard cutoff exists anywhere.
-  const horizonBlend = smoothstep(float(22.0), float(108.0), outDist);
-  const finalCol = mix(cloudLit, uniforms.uFtdFogHaze, horizonBlend.mul(0.75));
+  const horizonBlend = smoothstep(float(28.0), float(114.0), outDist);
+  const finalCol = mix(cloudLit, uniforms.uFtdFogHaze, horizonBlend.mul(0.72));
 
   // Preserve & attenuate sceneColor.a (expMask) by (1 - totalAlpha) so post
   // Depth-Laplacian crease & contact shadows never leak from hidden terrain/grass onto clouds.

@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { loadContent } from '../../../content/index';
-import { buildDepositMask, buildSurfaceRgba, resolveRequiredDepositCargo } from './surface-texture';
+import {
+  buildDepositMask,
+  buildSupersampledBiomeMaps,
+  buildSurfaceRgba,
+  resolveRequiredDepositCargo,
+} from './surface-texture';
 
 const db = loadContent();
 const map = db.maps.byId('frontline_td:proto_01');
@@ -65,5 +70,57 @@ describe('surface-texture', () => {
     expect(
       resolveRequiredDepositCargo({ kind: 'place', structureKindId: 'frontline_td:miner' }, db),
     ).toBe(oreCargo.index);
+  });
+
+  it('rounds isolated canyon_02 shallow_water ponds and breaks up proto_01 forest corners organically', () => {
+    const canyon = db.maps.byId('frontline_td:canyon_02');
+    if (canyon === undefined) {
+      throw new Error('missing canyon_02');
+    }
+    const canyonMaps = buildSupersampledBiomeMaps(
+      canyon.grid.surfaces,
+      canyon.grid.heights,
+      canyon.grid.ramps,
+      canyon.grid.width,
+      canyon.grid.height,
+      db,
+    );
+    const cw = canyonMaps.superWidth;
+    const ss = cw / canyon.grid.width;
+    const waterAt = (wx: number, wy: number) =>
+      (canyonMaps.biomeData[(Math.floor(wy * ss) * cw + Math.floor(wx * ss)) * 4 + 1] ?? 0) / 255;
+
+    // 4x4 pond center (21, 10) remains shallow water while raw box corner (19.05, 8.05) is eroded rounded.
+    expect(waterAt(21, 10)).toBeGreaterThan(0.35);
+    expect(waterAt(19.05, 8.05)).toBeLessThan(waterAt(21, 10));
+
+    // 3x4 pond center (73.5, 50) remains intact while raw box corner (72.05, 48.05) is eroded rounded.
+    expect(waterAt(73.5, 50)).toBeGreaterThan(0.32);
+    expect(waterAt(72.05, 48.05)).toBeLessThan(waterAt(73.5, 50));
+
+    const protoMaps = buildSupersampledBiomeMaps(
+      map.grid.surfaces,
+      map.grid.heights,
+      map.grid.ramps,
+      map.grid.width,
+      map.grid.height,
+      db,
+    );
+    const pw = protoMaps.superWidth;
+    const forestAt = (wx: number, wy: number) =>
+      (protoMaps.biomeData[(Math.floor(wy * ss) * pw + Math.floor(wx * ss)) * 4 + 3] ?? 0) / 255;
+
+    // Bottom-right forest block (70..80, 40..47) dissolves corners and varies organically inside.
+    let cornerMax = 0;
+    for (const [cx, cy] of [
+      [70.1, 40.1],
+      [80.9, 40.1],
+      [70.1, 47.9],
+      [80.9, 47.9],
+    ] as const) {
+      cornerMax = Math.max(cornerMax, forestAt(cx, cy));
+    }
+    expect(cornerMax).toBeLessThan(0.65);
+    expect(forestAt(75.5, 44.0)).toBeGreaterThan(0.35);
   });
 });

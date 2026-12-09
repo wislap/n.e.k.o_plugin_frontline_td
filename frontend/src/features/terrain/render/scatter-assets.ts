@@ -266,14 +266,6 @@ export function computeProps(
   ): void => {
     empty.shrub.push({ x: sx, z: sz, cell, rotY, lean: 0, scale, tint, yOffset: 0.02 });
   };
-  const hasNearbyForest = (x: number, y: number): boolean => {
-    for (let oy = -3; oy <= 3; oy++) {
-      for (let ox = -3; ox <= 3; ox++) {
-        if (hasVisual(x + ox, y + oy, 'forest') === 1) return true;
-      }
-    }
-    return false;
-  };
   const pushGrassTufts = (
     x: number,
     y: number,
@@ -464,8 +456,8 @@ export function computeProps(
       if (!walkable) {
         continue;
       }
-      // Feather organic grove lobes onto walkable meadow cells within +-3 cells of forest blocks.
-      if (grid.height >= 4 && grid.width >= 4 && hasNearbyForest(x, y)) {
+      // Feather organic grove lobes onto walkable meadow cells matching warped forest coverage.
+      if (grid.height >= 4 && grid.width >= 4) {
         const spillGrove = evalWarpedGroveScore(x, y);
         if (spillGrove > 0.36 && h1 < 0.68) {
           pushShrub(px, pz, cell, rotY, 0.62 + spillGrove * 0.36 + h4 * 0.2, 0.86 + h3 * 0.22);
