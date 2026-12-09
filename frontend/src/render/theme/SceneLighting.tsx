@@ -409,8 +409,8 @@ export function SceneLighting({ ctx }: SceneLayerProps) {
     [lighting.sunColor, lighting.sunIntensity],
   );
 
-  // 2-cascade CSM: Cascade 0 delivers ~1.5cm/texel crisp near contact shadows (~0..50m),
-  // Cascade 1 delivers wide ~180m terrain/outpost shadow coverage.
+  // 2-cascade CSM: Cascade 0 delivers crisp near contact shadows (~0..44m),
+  // Cascade 1 delivers wide ~165m perspective (~260m ortho) terrain/outpost coverage.
   const csmNode = useMemo(() => {
     if (!effectiveShadows) return null;
     const csm = new CSMShadowNode(sunLight, {

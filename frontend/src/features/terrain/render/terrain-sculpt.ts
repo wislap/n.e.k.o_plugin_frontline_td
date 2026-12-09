@@ -6,32 +6,12 @@
 //    that tapers smoothly into ramps with zero 1m grid seam creases.
 import { HEIGHT_STEP } from '../../../client/world';
 import type { TerrainGeometryData } from './geometry';
+import { valueNoise2d } from './surface-texture';
 
 const WATER_BED_RECESS = -0.34;
 const WATER_SUBDIV = 4;
 const CLIFF_BEVEL_INSET = 0.2;
 const CLIFF_BEVEL_DROP = 0.16;
-
-function cragHash(ix: number, iy: number, seed: number): number {
-  let h = (ix * 374761393 + iy * 668265263 + seed * 1442695041) | 0;
-  h = Math.imul(h ^ (h >>> 13), 1274126177);
-  h = h ^ (h >>> 16);
-  return (h >>> 0) / 4294967295;
-}
-
-function cragNoise(x: number, y: number, seed: number): number {
-  const ix = Math.floor(x);
-  const iy = Math.floor(y);
-  const fx = x - ix;
-  const fy = y - iy;
-  const sx = fx * fx * (3 - 2 * fx);
-  const sy = fy * fy * (3 - 2 * fy);
-  const a = cragHash(ix, iy, seed);
-  const b = cragHash(ix + 1, iy, seed);
-  const c = cragHash(ix, iy + 1, seed);
-  const d = cragHash(ix + 1, iy + 1, seed);
-  return a + (b - a) * sx + (c - a + (a - b - c + d) * sx) * sy;
-}
 
 export function sculptTerrainFeatures(
   base: TerrainGeometryData,
@@ -142,8 +122,8 @@ export function sculptTerrainFeatures(
       rimOutX[vIdx] = ox / oLen;
       rimOutZ[vIdx] = oz / oLen;
       // Low-frequency rock cragging (wavelength ~7m & ~3m) keeps cliff walls steep & crisp.
-      const rockMacro = cragNoise(vx * 0.14 + 5.1, vz * 0.14 + 11.7, 901) - 0.5;
-      const rockMid = cragNoise(vx * 0.34 + 17.3, vz * 0.34 + 3.9, 919) - 0.5;
+      const rockMacro = valueNoise2d(vx * 0.14 + 5.1, vz * 0.14 + 11.7, 901) - 0.5;
+      const rockMid = valueNoise2d(vx * 0.34 + 17.3, vz * 0.34 + 3.9, 919) - 0.5;
       const crag = rockMacro * 0.72 + rockMid * 0.28;
       rimCrestOff[vIdx] = (-0.01 + crag * 0.12) * rScale;
       rimFootOff[vIdx] = (0.15 + crag * 0.08) * rScale;

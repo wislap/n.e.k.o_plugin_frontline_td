@@ -1,7 +1,8 @@
 // Merged static terrain mesh (M2 C2): built once from the first snapshot's
-// height layer; disposed on unmount. Themed worlds also get an
-// out-of-bounds noise-hill skirt (never pickable) and shared uniforms
-// for cursor-centered survey grid, tactical blend, water waves, and logistics cover.
+// height layer with sculpted 4x4 riverbeds and beveled cliffs; disposed on
+// unmount. Themed worlds also get a 340m outskirts terrain skirt, a dedicated
+// physical water mesh, 4x supersampled biome/SDF maps, and shared uniforms
+// for cursor-centered survey grid, tactical blend, water waves, and cover.
 import { useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
@@ -41,7 +42,6 @@ function updateTerrainDynamicUniforms(uniforms: ThemedTerrainUniforms | null): v
   }
   const blend = cameraTransitionState.blend;
   const { mode, tool } = useInteractionStore.getState();
-  uniforms.uTime.value = renderNowMs() / 1000;
   uniforms.uTacticalBlend.value = blend;
   uniforms.uTacticalGridOpacity.value = blend * (mode !== 'command' ? 0.14 : 0.04);
 
@@ -280,8 +280,8 @@ export function TerrainMesh({ ctx }: SceneLayerProps) {
   );
   useGpuResource(rampTex);
 
-  // The same material instance serves the outskirts skirt mesh (in-bounds
-  // cells see dOut = 0 so the haze fade is a no-op there).
+  // The same material instance serves the outskirts skirt mesh (`applyFtdFog`
+  // handles far Rayleigh horizon haze for out-of-bounds hills).
   const hasHeights = heights !== null;
   const themed = useMemo(() => {
     if (!hasHeights || superMaps === null) {
@@ -292,14 +292,6 @@ export function TerrainMesh({ ctx }: SceneLayerProps) {
       heightMax: HEIGHT_RAMP_LEVELS * HEIGHT_STEP,
       mapWidth: width,
       mapHeight: height,
-      hazeFade:
-        theme.terrain.skirtCells > 0 && theme.background.haze !== ''
-          ? {
-              color: theme.background.haze,
-              start: theme.terrain.skirtCells * 0.3,
-              end: theme.terrain.skirtCells * 0.95,
-            }
-          : undefined,
       fog,
       cover,
       surfaceMap: superMaps.biomeTex,

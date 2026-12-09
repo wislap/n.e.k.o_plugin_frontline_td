@@ -102,6 +102,30 @@ function clampByte(v: number): number {
   return Math.max(0, Math.min(255, Math.round(v)));
 }
 
+function toSrgbByte(lin: number): number {
+  return clampByte(Math.pow(Math.max(0, Math.min(1, lin)), 1 / 2.2) * 255);
+}
+
+function createPbrDataArrayTexture(
+  data: Uint8Array,
+  size: number,
+  layers: number,
+  colorSpace: THREE.ColorSpace,
+): THREE.DataArrayTexture {
+  const tex = new THREE.DataArrayTexture(data, size, size, layers);
+  tex.format = THREE.RGBAFormat;
+  tex.type = THREE.UnsignedByteType;
+  tex.colorSpace = colorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.generateMipmaps = true;
+  tex.anisotropy = 8;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 function lerp(a: number, b: number, t: number): number {
   return a + (b - a) * t;
 }
@@ -386,8 +410,6 @@ function createTerrainPbrArrays(): TerrainPbrArrays {
         const out = layerOffset + idx * 4;
 
         // Convert linear authoring color to sRGB byte for SRGBColorSpace DataArrayTexture.
-        const toSrgbByte = (lin: number): number =>
-          clampByte(Math.pow(Math.max(0, Math.min(1, lin)), 1 / 2.2) * 255);
         albedoData[out] = toSrgbByte(layer.r[idx] ?? 0);
         albedoData[out + 1] = toSrgbByte(layer.g[idx] ?? 0);
         albedoData[out + 2] = toSrgbByte(layer.b[idx] ?? 0);
@@ -409,29 +431,18 @@ function createTerrainPbrArrays(): TerrainPbrArrays {
     }
   }
 
-  const albedoArray = new THREE.DataArrayTexture(albedoData, size, size, TERRAIN_LAYER_COUNT);
-  albedoArray.format = THREE.RGBAFormat;
-  albedoArray.type = THREE.UnsignedByteType;
-  albedoArray.colorSpace = THREE.SRGBColorSpace;
-  albedoArray.wrapS = THREE.RepeatWrapping;
-  albedoArray.wrapT = THREE.RepeatWrapping;
-  albedoArray.magFilter = THREE.LinearFilter;
-  albedoArray.minFilter = THREE.LinearMipmapLinearFilter;
-  albedoArray.generateMipmaps = true;
-  albedoArray.anisotropy = 8;
-  albedoArray.needsUpdate = true;
-
-  const nrhArray = new THREE.DataArrayTexture(nrhData, size, size, TERRAIN_LAYER_COUNT);
-  nrhArray.format = THREE.RGBAFormat;
-  nrhArray.type = THREE.UnsignedByteType;
-  nrhArray.colorSpace = THREE.NoColorSpace;
-  nrhArray.wrapS = THREE.RepeatWrapping;
-  nrhArray.wrapT = THREE.RepeatWrapping;
-  nrhArray.magFilter = THREE.LinearFilter;
-  nrhArray.minFilter = THREE.LinearMipmapLinearFilter;
-  nrhArray.generateMipmaps = true;
-  nrhArray.anisotropy = 8;
-  nrhArray.needsUpdate = true;
+  const albedoArray = createPbrDataArrayTexture(
+    albedoData,
+    size,
+    TERRAIN_LAYER_COUNT,
+    THREE.SRGBColorSpace,
+  );
+  const nrhArray = createPbrDataArrayTexture(
+    nrhData,
+    size,
+    TERRAIN_LAYER_COUNT,
+    THREE.NoColorSpace,
+  );
 
   return { albedoArray, nrhArray };
 }

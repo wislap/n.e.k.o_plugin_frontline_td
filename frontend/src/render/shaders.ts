@@ -95,9 +95,9 @@ export const ftdValueNoise = Fn(([p]: [Node<'vec2'>]): Node<'float'> => {
 });
 
 // ── Fog of war & Rayleigh atmosphere ───────────────────────────────
-// Dual-mode vision lives in the DataTexture RGBA channels (R/G = 2-pass
-// binomial-smoothed explored/visible for organic 3D cloud-shadow penumbra,
-// B/A = crisp binary explored/visible for single-cell ADR 0069 2D tactical).
+// Dual-mode vision lives in the DataTexture RGBA channels (R = 4-pass and
+// G = 2-pass binomial-smoothed explored/visible for organic 3D cloud-shadow
+// penumbra, B/A = crisp binary explored/visible for single-cell ADR 0069 2D tactical).
 // Smooth 9-tap circular sampling blends unexplored -> seen -> visible via
 // natural illumination dimming in 3D, with far aerial perspective (105..332m)
 // fading distant hills cleanly into the blue-white sky horizon.

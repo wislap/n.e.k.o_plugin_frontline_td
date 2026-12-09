@@ -25,7 +25,6 @@ import {
   uv,
   vec4,
 } from 'three/tsl';
-import { VISUAL } from '../../../render/theme/index';
 import { commitInstancedMesh } from '../../../render/instanced-mesh';
 import { InstanceWriter } from '../../../render/instance-writer';
 import {
@@ -51,11 +50,7 @@ const CAP = 65536;
 const ATTACH_GEOMETRY = 'geometry';
 const ATTACH_MATERIAL = 'material';
 
-function createRoadMaterial(
-  _edge: string,
-  fog: FogUniforms,
-  cover: CoverUniforms,
-): FtdStandardNodeMaterial {
+function createRoadMaterial(fog: FogUniforms, cover: CoverUniforms): FtdStandardNodeMaterial {
   const uAsphalt = uniform(new THREE.Color('#4b535e'));
   const uTread = uniform(new THREE.Color('#3d444d'));
   const uCurb = uniform(new THREE.Color('#697380'));
@@ -272,7 +267,6 @@ function rebuildRoadInstances(
 
 export function RoadLayer({ ctx }: SceneLayerProps) {
   const { client, map, heights, fog, cover } = ctx;
-  const theme = VISUAL;
   const meshRef = useRef<THREE.InstancedMesh>(null);
   const builtFor = useRef<ArrayLike<number> | null>(null);
   const builtForHeights = useRef<ArrayLike<number> | null>(null);
@@ -287,10 +281,7 @@ export function RoadLayer({ ctx }: SceneLayerProps) {
     return geo;
   }, []);
   useGpuResource(planeGeo);
-  const roadMat = useMemo(
-    () => createRoadMaterial(theme.markers.link, fog, cover),
-    [theme, fog, cover],
-  );
+  const roadMat = useMemo(() => createRoadMaterial(fog, cover), [fog, cover]);
   useGpuResource(roadMat);
 
   useFrame(() => {

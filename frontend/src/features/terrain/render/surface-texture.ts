@@ -104,7 +104,7 @@ function hash2d(ix: number, iy: number, seed: number): number {
   return (h >>> 0) / 4294967295;
 }
 
-function valueNoise2d(x: number, y: number, seed: number): number {
+export function valueNoise2d(x: number, y: number, seed: number): number {
   const ix = Math.floor(x);
   const iy = Math.floor(y);
   const fx = x - ix;
@@ -211,6 +211,22 @@ function clampByte(v: number): number {
   return Math.max(0, Math.min(255, Math.round(v)));
 }
 
+function createClampedLinearRgbaTexture(
+  data: Uint8Array,
+  width: number,
+  height: number,
+): THREE.DataTexture {
+  const tex = new THREE.DataTexture(data, width, height, THREE.RGBAFormat, THREE.UnsignedByteType);
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearFilter;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.generateMipmaps = false;
+  tex.unpackAlignment = 1;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 export interface SupersampledTerrainMaps {
   readonly biomeTex: THREE.DataTexture;
   readonly geoFieldTex: THREE.DataTexture;
@@ -220,7 +236,7 @@ export interface SupersampledTerrainMaps {
 }
 
 /**
- * Generates 8x-supersampled, domain-warped biome weights (R=ore, G=waterDepth,
+ * Generates 4x-supersampled, domain-warped biome weights (R=ore, G=waterDepth,
  * B=rock, A=forest) and terrain crest/talus SDF (R=gradX, G=crestBevel,
  * B=talusCrevice, A=gradZ) so rivers, forests, and cliff rims lose all 1-cell
  * staircase artifacts while respecting shallow fords and narrow causeways.
@@ -341,35 +357,8 @@ export function buildSupersampledBiomeMaps(
     }
   }
 
-  const biomeTex = new THREE.DataTexture(
-    biomeData,
-    sw,
-    sh,
-    THREE.RGBAFormat,
-    THREE.UnsignedByteType,
-  );
-  biomeTex.magFilter = THREE.LinearFilter;
-  biomeTex.minFilter = THREE.LinearFilter;
-  biomeTex.wrapS = THREE.ClampToEdgeWrapping;
-  biomeTex.wrapT = THREE.ClampToEdgeWrapping;
-  biomeTex.generateMipmaps = false;
-  biomeTex.unpackAlignment = 1;
-  biomeTex.needsUpdate = true;
-
-  const geoFieldTex = new THREE.DataTexture(
-    geoFieldData,
-    sw,
-    sh,
-    THREE.RGBAFormat,
-    THREE.UnsignedByteType,
-  );
-  geoFieldTex.magFilter = THREE.LinearFilter;
-  geoFieldTex.minFilter = THREE.LinearFilter;
-  geoFieldTex.wrapS = THREE.ClampToEdgeWrapping;
-  geoFieldTex.wrapT = THREE.ClampToEdgeWrapping;
-  geoFieldTex.generateMipmaps = false;
-  geoFieldTex.unpackAlignment = 1;
-  geoFieldTex.needsUpdate = true;
+  const biomeTex = createClampedLinearRgbaTexture(biomeData, sw, sh);
+  const geoFieldTex = createClampedLinearRgbaTexture(geoFieldData, sw, sh);
 
   return { biomeTex, geoFieldTex, biomeData, superWidth: sw, superHeight: sh };
 }

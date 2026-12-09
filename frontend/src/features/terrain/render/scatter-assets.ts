@@ -614,6 +614,34 @@ function makeShrinkSinkPrePosition(
   };
 }
 
+function buildFoliageNormalNode(xyWeight: number, minY: number, useAbsY: boolean): Node<'vec3'> {
+  return Fn(() => {
+    const ny = useAbsY ? abs(normalWorld.y) : normalWorld.y;
+    const upwardWorld = normalize(
+      vec3(normalWorld.x.mul(xyWeight), max(ny, minY), normalWorld.z.mul(xyWeight)),
+    );
+    return upwardWorld.transformNormalByViewMatrix(cameraViewMatrix);
+  })();
+}
+
+function buildFoliageSssNode(
+  sunDir: Node<'vec3'>,
+  tintRgb: readonly [number, number, number],
+  backPow: number,
+  backGain: number,
+  ambientNode: Node<'float'>,
+  tipMask?: Node<'float'>,
+): Node<'vec3'> {
+  return Fn(() => {
+    const viewDir = normalize(positionWorld.sub(cameraPosition));
+    const backAlign = pow(clamp(dot(viewDir, sunDir), 0.0, 1.0), backPow);
+    const scatter = diffuseColor.rgb
+      .mul(vec3(tintRgb[0], tintRgb[1], tintRgb[2]))
+      .mul(backAlign.mul(backGain).add(ambientNode));
+    return tipMask !== undefined ? scatter.mul(tipMask) : scatter;
+  })();
+}
+
 // Meadow grass material: vertex-colored tapered blades with wind-sway phase
 // derived from each instance's world root position so blades sway uniformly
 // without per-vertex corkscrewing; returns `uTime` directly.
@@ -645,29 +673,22 @@ export function createGrassMaterial(
 
   // Upward-blended foliage normal (eliminates dark backface origami spikes on double-sided blades)
   // paired with warm sun backlight subsurface translucency.
-  const grassNormalNode = Fn(() => {
-    const upwardWorld = normalize(
-      vec3(normalWorld.x.mul(0.24), max(abs(normalWorld.y), 0.78), normalWorld.z.mul(0.24)),
-    );
-    return upwardWorld.transformNormalByViewMatrix(cameraViewMatrix);
-  })();
-
-  const grassTranslucencyNode = Fn(() => {
-    const viewDir = normalize(positionWorld.sub(cameraPosition));
-    const backAlign = pow(clamp(dot(viewDir, fog.uFtdSunDir), 0.0, 1.0), 2.4);
-    const sunLift = clamp(
-      dot(vec3(0, 1, 0), fog.uFtdSunDir)
-        .mul(0.5)
-        .add(0.5),
-      0.0,
-      1.0,
-    );
-    const tipMask = smoothstep(0.03, 0.24, positionGeometry.y);
-    return diffuseColor.rgb
-      .mul(vec3(1.18, 1.24, 0.72))
-      .mul(backAlign.mul(0.42).add(pow(sunLift, 1.5).mul(0.24)))
-      .mul(tipMask);
-  })();
+  const grassNormalNode = buildFoliageNormalNode(0.24, 0.78, true);
+  const sunLift = clamp(
+    dot(vec3(0, 1, 0), fog.uFtdSunDir)
+      .mul(0.5)
+      .add(0.5),
+    0.0,
+    1.0,
+  );
+  const grassTranslucencyNode = buildFoliageSssNode(
+    fog.uFtdSunDir,
+    [1.18, 1.24, 0.72],
+    2.4,
+    0.42,
+    pow(sunLift, 1.5).mul(0.24),
+    smoothstep(0.03, 0.24, positionGeometry.y),
+  );
 
   const mat = new ScatterStandardNodeMaterial({
     // White base: the per-instance color carries the terrain-matched
@@ -721,20 +742,9 @@ export function createPropMaterials(
         )
       : null;
 
-    const shrubNormal = isFoliage
-      ? Fn(() =>
-          normalize(
-            vec3(normalWorld.x.mul(0.5), max(normalWorld.y, 0.45), normalWorld.z.mul(0.5)),
-          ).transformNormalByViewMatrix(cameraViewMatrix),
-        )()
-      : null;
-
+    const shrubNormal = isFoliage ? buildFoliageNormalNode(0.5, 0.45, false) : null;
     const shrubSss = isFoliage
-      ? Fn(() => {
-          const viewDir = normalize(positionWorld.sub(cameraPosition));
-          const backAlign = pow(clamp(dot(viewDir, fog.uFtdSunDir), 0.0, 1.0), 2.5);
-          return diffuseColor.rgb.mul(vec3(1.12, 1.15, 0.72)).mul(backAlign.mul(0.28).add(0.06));
-        })()
+      ? buildFoliageSssNode(fog.uFtdSunDir, [1.12, 1.15, 0.72], 2.5, 0.28, float(0.06))
       : null;
 
     const uSink = uniform(spec.sink);

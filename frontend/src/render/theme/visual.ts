@@ -1,7 +1,7 @@
 // The game's single visual look: stylized industrial PBR daylight calibrated
-// for Zero-Toe Khronos PBR Neutral tone mapping — crisp sun-free PMREM sky
-// with sunlit ground bounce, camera-fitted texel-snapped shadows, clean meadow
-// terrain, readable slate-concrete pads, and translucent aerial FoW.
+// for Zero-Toe Khronos PBR Neutral tone mapping — high-contrast cloud and tight
+// solar-glint PMREM sky with dark olive earth bounce, 2-cascade CSM shadows,
+// 5-layer PBR height-splatted terrain, grounded pads, and sculpted 3D cloud FoW.
 import {
   CANONICAL_DANGER_RED,
   CANONICAL_MOVE_MARKER,
@@ -150,7 +150,7 @@ export interface RenderVisual {
   pad: VisualPad;
 }
 
-// Calibrated for Battle Zero-Toe PBR Neutral + environmentIntensity 0.48.
+// Calibrated for Battle Zero-Toe PBR Neutral + environmentIntensity 0.56.
 export const VISUAL: RenderVisual = {
   accent: '#FFE600',
   fogColor: '#384b62',

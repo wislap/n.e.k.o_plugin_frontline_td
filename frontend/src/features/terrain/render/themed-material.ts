@@ -1,4 +1,4 @@
-// Themed terrain material: FtdStandardNodeMaterial with 8x-supersampled
+// Themed terrain material: FtdStandardNodeMaterial with 4x-supersampled
 // domain-warped biome splatting, 5-layer tileable PBR height-lerp blending
 // (olive meadow, compacted soil/gravel, stratified slate cliff, wet riverbed
 // cobble, shaded forest humus), plateau crest soft-bevel normals, cliff-foot
@@ -89,12 +89,11 @@ export interface ThemedTerrainParams {
   heightMax: number;
   mapWidth: number;
   mapHeight: number;
-  hazeFade?: { color: string; start: number; end: number } | undefined;
   fog: FogUniforms;
   cover: CoverUniforms;
-  // 8x-supersampled warped RGBA biome texture (R=ore, G=waterDepth, B=rock, A=forest).
+  // 4x-supersampled warped RGBA biome texture (R=ore, G=waterDepth, B=rock, A=forest).
   surfaceMap?: THREE.DataTexture | undefined;
-  // 8x-supersampled geometric crest/talus SDF (R=gradX, G=crestBevel, B=talus, A=gradZ).
+  // 4x-supersampled geometric crest/talus SDF (R=gradX, G=crestBevel, B=talus, A=gradZ).
   geoFieldMap?: THREE.DataTexture | undefined;
   // Exact per-cell ramp mask so cliff bevels never trigger ramp tread shading.
   rampMap?: THREE.DataTexture | undefined;
@@ -103,7 +102,6 @@ export interface ThemedTerrainParams {
 }
 
 export interface ThemedTerrainUniforms {
-  uTime: UniformNode<'float', number>;
   uTacticalBlend: UniformNode<'float', number>;
   uTacticalGridOpacity: UniformNode<'float', number>;
   uCursorGridOrigin: UniformNode<'vec2', THREE.Vector2>;
@@ -164,7 +162,6 @@ export function createThemedTerrainMaterial(
 ): { material: FtdStandardNodeMaterial; uniforms: ThemedTerrainUniforms } {
   const t = theme.terrain;
   const uniforms: ThemedTerrainUniforms = {
-    uTime: uniform(0),
     uTacticalBlend: uniform(0),
     uTacticalGridOpacity: uniform(0),
     uCursorGridOrigin: uniform(new THREE.Vector2(params.mapWidth * 0.5, params.mapHeight * 0.5)),
@@ -265,7 +262,7 @@ export function createThemedTerrainMaterial(
     .mul(step(0, terP.y))
     .mul(step(terP.y, uMapSize.y));
 
-  // Fine high-frequency organic edge detail so even 8x biome edges have pebble/moss crispness.
+  // Fine high-frequency organic edge detail so 4x biome edges keep pebble/moss crispness.
   const fineEdgeNoise = ftdValueNoise(terP.mul(2.8).add(13.7)).sub(0.5).mul(0.12);
 
   const forestW =

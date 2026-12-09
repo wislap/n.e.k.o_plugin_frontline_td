@@ -87,9 +87,23 @@ export interface FilteredAoOptions {
   readonly uAoBlend: UniformNode<'float', number>;
 }
 
+function createViewDistSampler(
+  depthTexNode: TextureNode,
+  uCamNear: UniformNode<'float', number>,
+  uCamFar: UniformNode<'float', number>,
+  uIsOrtho: UniformNode<'float', number>,
+): (uvCoord: Node<'vec2'>) => Node<'float'> {
+  return (uvCoord: Node<'vec2'>): Node<'float'> => {
+    const rawDepth = depthTexNode.sample(uvCoord).r;
+    const vzPersp = perspectiveDepthToViewZ(rawDepth, uCamNear, uCamFar);
+    const vzOrtho = orthographicDepthToViewZ(rawDepth, uCamNear, uCamFar);
+    return mix(vzPersp, vzOrtho, uIsOrtho).negate().max(0.0);
+  };
+}
+
 /**
  * 9-tap depth-bilateral spatial filter for half-res GTAO, returning scalar AO
- * in [0.35, 1.0] for `builtinAOContext` (applied ONLY to indirect lighting).
+ * in [0.24, 1.0] for `builtinAOContext` (applied ONLY to indirect lighting).
  */
 export function buildFilteredAoNode({
   aoTexNode,
@@ -100,12 +114,7 @@ export function buildFilteredAoNode({
   uIsOrtho,
   uAoBlend,
 }: FilteredAoOptions): Node<'float'> {
-  const sampleViewDist = (uvCoord: Node<'vec2'>): Node<'float'> => {
-    const rawDepth = depthTexNode.sample(uvCoord).r;
-    const vzPersp = perspectiveDepthToViewZ(rawDepth, uCamNear, uCamFar);
-    const vzOrtho = orthographicDepthToViewZ(rawDepth, uCamNear, uCamFar);
-    return mix(vzPersp, vzOrtho, uIsOrtho).negate().max(0.0);
-  };
+  const sampleViewDist = createViewDistSampler(depthTexNode, uCamNear, uCamFar, uIsOrtho);
 
   return Fn(() => {
     const uvCenter = clamp(screenUV, UV_MIN, UV_MAX).toConst('aoFiltUvC');
@@ -167,13 +176,21 @@ export interface CasResult {
   readonly ownedRttNode: TextureNode | null;
 }
 
-function isOwnedRttTexture(node: TextureNode): boolean {
+function isOwnedRttTexture(node: unknown): node is TextureNode {
   return (
+    typeof node === 'object' &&
+    node !== null &&
     'isRTTNode' in node &&
     (node as { readonly isRTTNode?: unknown }).isRTTNode === true &&
     'dispose' in node &&
     typeof (node as { dispose?: unknown }).dispose === 'function'
   );
+}
+
+export function disposeOwnedRttNode(node: unknown): void {
+  if (isOwnedRttTexture(node)) {
+    (node as unknown as { dispose: () => void }).dispose();
+  }
 }
 
 /**
@@ -194,12 +211,7 @@ export function buildAoAndCreaseNode({
   uProjMatrix,
   uInvProjMatrix,
 }: AoAndCreaseOptions): Node<'vec4'> {
-  const sampleViewDist = (uvCoord: Node<'vec2'>): Node<'float'> => {
-    const rawDepth = sceneDepth.sample(uvCoord).r;
-    const vzPersp = perspectiveDepthToViewZ(rawDepth, uCamNear, uCamFar);
-    const vzOrtho = orthographicDepthToViewZ(rawDepth, uCamNear, uCamFar);
-    return mix(vzPersp, vzOrtho, uIsOrtho).negate().max(0.0);
-  };
+  const sampleViewDist = createViewDistSampler(sceneDepth, uCamNear, uCamFar, uIsOrtho);
 
   return Fn(() => {
     const uvCenter = clamp(screenUV, UV_MIN, UV_MAX).toConst('postAoUvCenter');

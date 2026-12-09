@@ -1,7 +1,7 @@
 // Native Three.js TSL RenderPipeline:
-//   ScenePass (single-target color + depth; shares pipeline variants with ReflectorNode)
-//   -> Depth-only GTAONode (1/2 res, 12 samples, Battle-only & perspective-only)
-//   -> 9-tap Depth-Bilateral AO Filter + Subtle 2nd-order Depth-Laplacian Crease Pass
+//   Half-res opaque normalPre (0.5x, normalView MRT) -> 12-sample GTAONode
+//   -> 9-tap Depth-Bilateral AO Filter (indirect-only via ScenePass builtinAOContext)
+//   -> ScenePass -> 6-tap Screen-Space Contact Shadows + 2nd-order Depth-Laplacian Crease
 //   -> BloomNode (HDR linear threshold >= 1.08, optional)
 //   -> World-split Tone Mapping (Hub AgX Base+CDL vs Battle Zero-Toe PBR Neutral)
 //   -> SMAANode anti-aliasing (post-tonemap LDR, optional)
@@ -60,6 +60,7 @@ import {
   buildAoAndCreaseNode,
   buildCasAndIgnDitherNode,
   buildFilteredAoNode,
+  disposeOwnedRttNode,
 } from './post-grade-and-crease';
 import { isSoftwareRenderer } from './software-gl';
 import { HUB_TONE_EXPOSURE, lockStageRendererNoToneMapping } from './stage-tone';
@@ -100,19 +101,6 @@ function renderIsolatedPipeline(renderer: WebGPURenderer, pipeline: RenderPipeli
     renderer.contextNode = prevContextNode;
     renderer.setRenderTarget(prevRt);
     renderer.setMRT(prevMrt);
-  }
-}
-
-function disposeOwnedRttNode(node: unknown): void {
-  if (
-    typeof node === 'object' &&
-    node !== null &&
-    'isRTTNode' in node &&
-    (node as { readonly isRTTNode?: unknown }).isRTTNode === true &&
-    'dispose' in node &&
-    typeof (node as { dispose?: unknown }).dispose === 'function'
-  ) {
-    (node as { dispose: () => void }).dispose();
   }
 }
 

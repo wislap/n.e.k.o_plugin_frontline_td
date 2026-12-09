@@ -16,7 +16,7 @@ const AOV_MODES: readonly AovMode[] = [
   'shadow',
 ];
 
-function parseAovMode(search: string): AovMode {
+export function parseAovMode(search: string): AovMode {
   const raw = new URLSearchParams(search).get('aov');
   if (raw === null) {
     return 'beauty';
@@ -25,7 +25,7 @@ function parseAovMode(search: string): AovMode {
   return AOV_MODES.includes(normalized) ? normalized : 'beauty';
 }
 
-function parseLookDevFlag(search: string): boolean {
+export function parseLookDevFlag(search: string): boolean {
   const params = new URLSearchParams(search);
   const capture = params.get('capture');
   if (capture === 'lookdev' || capture === 'lookdev_close') {

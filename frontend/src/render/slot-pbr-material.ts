@@ -65,6 +65,46 @@ function slotWeights(slotNode: Node<'float'>) {
   };
 }
 
+function projectLocalPanelUv(localPos: Node<'vec3'>, localNorm: Node<'vec3'>): Node<'vec2'> {
+  return select(
+    abs(localNorm.y).greaterThan(0.5),
+    localPos.xz,
+    select(abs(localNorm.x).greaterThan(0.5), localPos.zy, localPos.xy),
+  );
+}
+
+function evalTopCurvature(bodyOrTrim: Node<'float'>, uDetail: Node<'float'>): Node<'float'> {
+  const topBias = float(0.45).add(clamp(normalWorld.y, 0.0, 1.0).mul(0.55));
+  return smoothstep(0.18, 0.78, length(fwidth(normalView)))
+    .mul(topBias)
+    .mul(bodyOrTrim)
+    .mul(uDetail);
+}
+
+function evalGroundGrime(
+  vLocal: Node<'vec3'>,
+  microRoughnessDelta: Node<'float'>,
+  isStructure: boolean,
+  s3: Node<'float'>,
+  uDetail: Node<'float'>,
+): Node<'float'> {
+  const grimeH = isStructure
+    ? float(1).sub(smoothstep(0.06, 0.4, vLocal.y))
+    : float(1).sub(smoothstep(-0.38, -0.02, vLocal.y));
+  return clamp(grimeH.mul(float(0.8).add(microRoughnessDelta.mul(2.6))), 0.0, 1.0)
+    .mul(float(1).sub(s3))
+    .mul(uDetail);
+}
+
+function evalEmitterLouver(vLocal: Node<'vec3'>, vLocalN: Node<'vec3'>) {
+  const emitterSeam = projectLocalPanelUv(vLocal, vLocalN);
+  const bezel = smoothstep(0.12, 0.45, length(fwidth(normalView)));
+  const louverBar = smoothstep(0.16, 0.27, abs(fract(emitterSeam.x.mul(22.0)).sub(0.5)));
+  const louverRib = smoothstep(0.12, 0.22, abs(fract(emitterSeam.y.mul(12.0)).sub(0.5)));
+  const grilleRaw = louverBar.mul(0.84).add(0.16).mul(louverRib.mul(0.68).add(0.32));
+  return { bezel, grilleRaw };
+}
+
 export function createSlotPbrMaterial(
   theme: RenderVisual,
   options: SlotPbrMaterialOptions,
@@ -106,11 +146,7 @@ export function createSlotPbrMaterial(
     : null;
 
   const seamSample = (localPos: Node<'vec3'>, localNorm: Node<'vec3'>) => {
-    const seamP = select(
-      abs(localNorm.y).greaterThan(0.5),
-      localPos.xz,
-      select(abs(localNorm.x).greaterThan(0.5), localPos.zy, localPos.xy),
-    ).toVar();
+    const seamP = projectLocalPanelUv(localPos, localNorm).toVar();
     const cellCoord = seamP.mul(seamScale).sub(0.5);
     const panelCell = floor(cellCoord);
     const seamDist = abs(fract(cellCoord).sub(0.5));
@@ -139,20 +175,11 @@ export function createSlotPbrMaterial(
     base = base.mul(float(1).sub(seamMask.mul(0.16).mul(bodyOrTrim).mul(uDetail)));
 
     // Curvature / chamfer edge wear & catchlight biased toward top bevels (no vertical wireframe outline).
-    const topBias = float(0.45).add(clamp(normalWorld.y, 0.0, 1.0).mul(0.55));
-    const edgeCurv = smoothstep(0.18, 0.78, length(fwidth(normalView)))
-      .mul(topBias)
-      .mul(bodyOrTrim)
-      .mul(uDetail);
+    const edgeCurv = evalTopCurvature(bodyOrTrim, uDetail);
     base = base.mul(float(1).add(edgeCurv.mul(0.15)));
 
     // Bottom-up grounding dust & operational grime gradient broken up by triplanar micro detail.
-    const grimeH = isStructure
-      ? float(1).sub(smoothstep(0.06, 0.4, vLocal.y))
-      : float(1).sub(smoothstep(-0.38, -0.02, vLocal.y));
-    const grimeMask = clamp(grimeH.mul(float(0.8).add(micro.roughnessDelta.mul(2.6))), 0.0, 1.0)
-      .mul(float(1).sub(s3))
-      .mul(uDetail);
+    const grimeMask = evalGroundGrime(vLocal, micro.roughnessDelta, isStructure, s3, uDetail);
     base = mix(base, vec3(0.24, 0.22, 0.18), grimeMask.mul(0.28));
 
     // Perimeter warning stripe only on Slot 2 accent faces.
@@ -170,19 +197,9 @@ export function createSlotPbrMaterial(
 
     // Slot 3 machined housing bezel + recessed emitter grill so emitters read as
     // detailed hardware vents rather than flat pastel orange stickers.
-    const emitterSeam = select(
-      abs(vLocalN.y).greaterThan(0.5),
-      vLocal.xz,
-      select(abs(vLocalN.x).greaterThan(0.5), vLocal.zy, vLocal.xy),
-    );
-    const emitterBezel = smoothstep(0.12, 0.45, length(fwidth(normalView))).mul(s3);
-    const louverBar = smoothstep(0.16, 0.27, abs(fract(emitterSeam.x.mul(22.0)).sub(0.5)));
-    const louverRib = smoothstep(0.12, 0.22, abs(fract(emitterSeam.y.mul(12.0)).sub(0.5)));
-    const emitterHousing = clamp(
-      float(1).sub(louverBar.mul(0.84).add(0.16).mul(louverRib.mul(0.68).add(0.32))),
-      0.0,
-      1.0,
-    );
+    const { bezel, grilleRaw } = evalEmitterLouver(vLocal, vLocalN);
+    const emitterBezel = bezel.mul(s3);
+    const emitterHousing = clamp(float(1).sub(grilleRaw), 0.0, 1.0);
     const s3Frame = max(emitterBezel.mul(0.92), emitterHousing.mul(0.85)).mul(s3);
     base = mix(base, uTrim.mul(0.45), s3Frame);
 
@@ -203,18 +220,10 @@ export function createSlotPbrMaterial(
       .add(float(slotR[2]).mul(s2))
       .add(float(slotR[3]).mul(s3));
     const panelR = panelRand.sub(0.5).mul(0.2).mul(bodyOrTrim).mul(uDetail);
-    const topBias = float(0.45).add(clamp(normalWorld.y, 0.0, 1.0).mul(0.55));
-    const edgeCurv = smoothstep(0.18, 0.78, length(fwidth(normalView)))
-      .mul(topBias)
-      .mul(bodyOrTrim)
-      .mul(uDetail);
-    const grimeH = isStructure
-      ? float(1).sub(smoothstep(0.06, 0.4, vLocal.y))
-      : float(1).sub(smoothstep(-0.38, -0.02, vLocal.y));
-    const grimeR = clamp(grimeH.mul(float(0.8).add(micro.roughnessDelta.mul(2.6))), 0.0, 1.0)
-      .mul(float(1).sub(s3))
-      .mul(uDetail)
-      .mul(0.28);
+    const edgeCurv = evalTopCurvature(bodyOrTrim, uDetail);
+    const grimeR = evalGroundGrime(vLocal, micro.roughnessDelta, isStructure, s3, uDetail).mul(
+      0.28,
+    );
     const microShift = micro.roughnessDelta.mul(0.16).mul(float(1).sub(s3));
     const seamShift = seamMask.mul(0.22).mul(bodyOrTrim).mul(uDetail);
     // Subtle grazing-angle ceramic clearcoat sheen on Slot 0 paint without dual-lobe BRDF cost.
@@ -289,19 +298,8 @@ export function createSlotPbrMaterial(
     const emis = hasInstanceColor(builder)
       ? mix(uEmissive, instanceColor, uEmissiveIsFaction)
       : uEmissive;
-    const emitterSeam = select(
-      abs(vLocalN.y).greaterThan(0.5),
-      vLocal.xz,
-      select(abs(vLocalN.x).greaterThan(0.5), vLocal.zy, vLocal.xy),
-    );
-    const bezel = smoothstep(0.12, 0.45, length(fwidth(normalView)));
-    const louverBar = smoothstep(0.16, 0.27, abs(fract(emitterSeam.x.mul(22.0)).sub(0.5)));
-    const louverRib = smoothstep(0.12, 0.22, abs(fract(emitterSeam.y.mul(12.0)).sub(0.5)));
-    const cellGlow = clamp(
-      louverBar.mul(0.84).add(0.16).mul(louverRib.mul(0.68).add(0.32)),
-      0.05,
-      1.0,
-    );
+    const { bezel, grilleRaw } = evalEmitterLouver(vLocal, vLocalN);
+    const cellGlow = clamp(grilleRaw, 0.05, 1.0);
     const emitterPattern = mix(cellGlow, float(0.04), bezel.mul(0.92));
     return emis.mul(step(2.5, vSlotDim.x)).mul(uEmissiveBoost).mul(vSlotDim.y).mul(emitterPattern);
   })();

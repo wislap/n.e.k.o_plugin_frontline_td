@@ -104,12 +104,7 @@ export function StructuresLayer({ ctx }: SceneLayerProps) {
     geo.rotateX(-Math.PI / 2);
     return geo;
   }, []);
-  useEffect(
-    () => () => {
-      skirtGeo.dispose();
-    },
-    [skirtGeo],
-  );
+  useGpuResource(skirtGeo);
 
   const gpuRef = useRef<StructureGpuAssets | null>(null);
   const silCountsRef = useRef<Record<StructureSilhouette, number> | null>(null);

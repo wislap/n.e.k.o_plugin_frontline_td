@@ -8,7 +8,7 @@ import { uniform } from 'three/tsl';
 import { terrainY } from '../../client/world';
 import { createGroundSkirtMaterial } from '../ground-skirt-material';
 import type { SceneLayerProps } from '../scene';
-import { applyFtdFog, FtdStandardNodeMaterial } from '../shaders';
+import { applyFtdFog, FtdStandardNodeMaterial, type FogUniforms } from '../shaders';
 import { useGpuResource } from '../use-gpu-resource';
 import { isLookDevMode } from './aov-debug';
 
@@ -18,6 +18,27 @@ interface CalibrationSphereSpec {
   readonly roughness: number;
   readonly metalness: number;
   readonly offsetX: number;
+}
+
+function createCalibrationMaterial(
+  spec: {
+    readonly color: string;
+    readonly roughness: number;
+    readonly metalness: number;
+    readonly useColorNode?: boolean;
+  },
+  fog: FogUniforms,
+  cacheKeyTag: string,
+): FtdStandardNodeMaterial {
+  const mat = new FtdStandardNodeMaterial({
+    color: spec.color,
+    roughness: spec.roughness,
+    metalness: spec.metalness,
+    ...(spec.useColorNode === true ? { colorNode: uniform(new THREE.Color(spec.color)) } : {}),
+    cacheKeyTag,
+  });
+  applyFtdFog(mat, fog);
+  return mat;
 }
 
 const SPHERE_SPECS: readonly CalibrationSphereSpec[] = [
@@ -68,14 +89,11 @@ export function LookDevCalibrationRig({ ctx }: SceneLayerProps) {
 
   const plinthMat = useMemo(() => {
     if (!active) return null;
-    const mat = new FtdStandardNodeMaterial({
-      color: '#2e3540',
-      roughness: 0.62,
-      metalness: 0.26,
-      cacheKeyTag: 'lookdev-plinth',
-    });
-    applyFtdFog(mat, fog);
-    return mat;
+    return createCalibrationMaterial(
+      { color: '#2e3540', roughness: 0.62, metalness: 0.26 },
+      fog,
+      'lookdev-plinth',
+    );
   }, [active, fog]);
   const skirtMat = useMemo(() => {
     if (!active) return null;
@@ -90,18 +108,9 @@ export function LookDevCalibrationRig({ ctx }: SceneLayerProps) {
 
   const sphereMats = useMemo(() => {
     if (!active) return [];
-    return SPHERE_SPECS.map((spec) => {
-      const uCol = uniform(new THREE.Color(spec.color));
-      const mat = new FtdStandardNodeMaterial({
-        color: spec.color,
-        roughness: spec.roughness,
-        metalness: spec.metalness,
-        colorNode: uCol,
-        cacheKeyTag: `lookdev-${spec.name}`,
-      });
-      applyFtdFog(mat, fog);
-      return mat;
-    });
+    return SPHERE_SPECS.map((spec) =>
+      createCalibrationMaterial({ ...spec, useColorNode: true }, fog, `lookdev-${spec.name}`),
+    );
   }, [active, fog]);
   useGpuResource(sphereMats);
 
