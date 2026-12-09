@@ -24,15 +24,15 @@ import { HUB_SPACE_BG_HEX } from './stage-tone';
 import { VISUAL } from './visual';
 import type { RenderVisual } from './visual';
 
-const SHADOW_MAP_SIZE = 2048;
+const SHADOW_MAP_SIZE = 1536;
 const SHADOW_MIN_HALF_EXTENT = 28;
 const SHADOW_MAX_DIAG_RATIO = 0.62;
 const SHADOW_UPWIND_CASTER_MARGIN = 22;
 const SHADOW_TACTICAL_SOFTEN = 0.68;
 const MAX_PMREM_ENV_RETRIES = 60;
-const CSM_PERSP_MAX_FAR = 180;
-const CSM_ORTHO_MAX_FAR = 280;
-const CSM_NEAR_CASCADE_RANGE = 50;
+const CSM_PERSP_MAX_FAR = 165;
+const CSM_ORTHO_MAX_FAR = 260;
+const CSM_NEAR_CASCADE_RANGE = 44;
 
 // Module-scope scratch vectors for zero-allocation per-frame shadow texel snapping.
 const WORLD_UP = new THREE.Vector3(0, 1, 0);
@@ -279,10 +279,10 @@ function syncCsmCamera(
   const camChanged =
     cache.cam !== activeCam ||
     cache.isOrtho !== isOrtho ||
-    Math.abs(cache.near - near) > 1e-3 ||
-    Math.abs(cache.far - far) > 1e-3 ||
-    Math.abs(cache.fov - fov) > 1e-3 ||
-    Math.abs(cache.aspect - aspect) > 1e-4;
+    Math.abs(cache.near - near) > 0.25 ||
+    Math.abs(cache.far - far) > 4.0 ||
+    Math.abs(cache.fov - fov) > 0.5 ||
+    Math.abs(cache.aspect - aspect) > 1e-3;
   if (!camChanged) return;
   cache.cam = activeCam;
   cache.isOrtho = isOrtho;

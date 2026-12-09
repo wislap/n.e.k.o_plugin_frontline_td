@@ -204,16 +204,16 @@ function buildFogApplyFn(fog: FogUniforms) {
       );
       const afterSeen = mix(seenCol, color, visMask);
 
-      // Unexplored land in 3D stays bright cool-shaded terrain beneath the spatial
-      // 3D cloud/survey deck rather than dark-green multiplicative vignetting;
+      // Unexplored land in 3D uses calm cool-slate overcast atmospheric shading
+      // beneath drifting spatial 3D cloud banks (never dark-green vignette);
       // outer horizon valley lifts smoothly back to full sunlit color before haze.
-      const unexpDesat = mix(float(0.42), float(0.65), fog.uFtdFogBlend);
-      const unexpDim = mix(float(0.8), float(0.42), fog.uFtdFogBlend);
-      const unexpTintMix = mix(float(0.28), float(0.86), fog.uFtdFogBlend);
+      const unexpDesat = mix(float(0.5), float(0.66), fog.uFtdFogBlend);
+      const unexpDim = mix(float(0.52), float(0.4), fog.uFtdFogBlend);
+      const unexpTintMix = mix(float(0.38), float(0.86), fog.uFtdFogBlend);
       const unexpTerrain = mix(color, vec3(luma), unexpDesat).mul(unexpDim);
       const unexpTarget = mix(unexpTerrain, fog.uFtdFogColor, unexpTintMix);
       const afterMapFow = mix(unexpTarget, afterSeen, expMask);
-      const oobSunlit = smoothstep(float(1.5), float(14.0), outDist).mul(
+      const oobSunlit = smoothstep(float(2.0), float(16.0), outDist).mul(
         float(1).sub(fog.uFtdFogBlend),
       );
       const afterFow = mix(afterMapFow, color, oobSunlit);
@@ -319,6 +319,15 @@ export interface FtdStandardNodeMaterialParameters extends MeshStandardNodeMater
  * `MeshStandardNodeMaterial` extension supporting exact pre-fog post-lit hooks
  * and slot-selective `instanceColor` without multiplying body/trim albedo.
  */
+function isNormalPreBuilder(builder: NodeBuilder): boolean {
+  const ctx = (
+    builder as unknown as {
+      readonly context?: { readonly ftdNormalPre?: boolean };
+    }
+  ).context;
+  return ctx?.ftdNormalPre === true;
+}
+
 export class FtdStandardNodeMaterial extends MeshStandardNodeMaterial {
   static override get type(): string {
     return 'FtdStandardNodeMaterial';
@@ -399,6 +408,10 @@ export class FtdStandardNodeMaterial extends MeshStandardNodeMaterial {
   }
 
   override setupDiffuseColor(builder: NodeBuilder): void {
+    if (isNormalPreBuilder(builder) && this.alphaTest <= 0 && this.slotOpacityNode === null) {
+      diffuseColor.assign(vec4(1.0));
+      return;
+    }
     if (!this.skipAutoInstanceColor) {
       super.setupDiffuseColor(builder);
       return;
@@ -409,7 +422,24 @@ export class FtdStandardNodeMaterial extends MeshStandardNodeMaterial {
     diffuseColor.a.assign(diffuseColor.a.mul(alphaNode));
   }
 
+  override setupVariants(builder: NodeBuilder): void {
+    if (isNormalPreBuilder(builder)) {
+      return;
+    }
+    super.setupVariants(builder);
+  }
+
+  override setupLighting(builder: NodeBuilder): Node {
+    if (isNormalPreBuilder(builder)) {
+      return vec3(0, 0, 0);
+    }
+    return super.setupLighting(builder);
+  }
+
   override setupOutput(builder: NodeBuilder, outputNode: Node): Node {
+    if (isNormalPreBuilder(builder)) {
+      return super.setupOutput(builder, outputNode);
+    }
     const aov = getAovMode();
     if (aov !== 'beauty') {
       const alpha = (outputNode as Node<'vec4'>).a;

@@ -4,7 +4,7 @@
 // RenderPipeline scenePass RT/MRT/contextNode while still detached during
 // Deploy Dive — eliminating synthetic targetScene drift.
 import type * as THREE from 'three';
-import { renderPipelineRef } from './composer-ref';
+import { getPrewarmPassNodes } from './composer-ref';
 import {
   compileWithPassNodeAsync,
   getRendererBackendKind,
@@ -40,8 +40,13 @@ export async function prewarmBattleGroupAsync(
 
   // WebGPURenderer uses ShadowNode (never MeshDepthMaterial) and requires matching
   // PassNode MRT/contextNode alongside renderTarget during pipeline pre-compilation.
-  const scenePass = renderPipelineRef.current?.scenePass ?? null;
-  await compileWithPassNodeAsync(gl, battleScene, camera, null, scenePass, {
-    signal: options.signal,
-  });
+  // Prewarm every stage pass target (scenePass + half-res normalPre) so Battle reveal
+  // and first-frame GTAO never trigger synchronous shader compilation stalls.
+  const targets = getPrewarmPassNodes();
+  const passes = targets.length > 0 ? targets : [null];
+  for (const passNode of passes) {
+    await compileWithPassNodeAsync(gl, battleScene, camera, null, passNode, {
+      signal: options.signal,
+    });
+  }
 }

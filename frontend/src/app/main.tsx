@@ -31,6 +31,7 @@ import { AppRoot, type InitialHubState } from './AppRoot';
 import { createIntentRouter } from './dispatch';
 import { createDefaultSaveSlot } from './hub-save-controller';
 import { buildLookDevSetup, wrapLookDevClient } from './lookdev-setup';
+import { warmTerrainPbrAtlas } from '../features/terrain/render/index';
 import {
   centerOnStart,
   createFreshSlotProfile,
@@ -410,6 +411,7 @@ async function boot(): Promise<void> {
 
   useHubStageStore.getState().returnToTitle();
   useHubStageStore.getState().setAvatarPref(loadVrmAvatarPref());
+  warmTerrainPbrAtlas();
   usePreloadStore.getState().completeTask('storage', false, bootSessionId);
 
   // Why Not <StrictMode>: React 19 dev double-mount re-runs useEffect cleanups

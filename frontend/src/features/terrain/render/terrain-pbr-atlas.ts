@@ -134,7 +134,7 @@ function createLayerBuffers(slopeStrength: number): LayerBuffers {
 
 function buildGrassLayer(): LayerBuffers {
   const size = TERRAIN_ATLAS_SIZE;
-  const buf = createLayerBuffers(4.2);
+  const buf = createLayerBuffers(7.0);
   for (let y = 0; y < size; y++) {
     const v = y / size;
     for (let x = 0; x < size; x++) {
@@ -190,7 +190,7 @@ function buildGrassLayer(): LayerBuffers {
 
 function buildDirtLayer(): LayerBuffers {
   const size = TERRAIN_ATLAS_SIZE;
-  const buf = createLayerBuffers(5.0);
+  const buf = createLayerBuffers(8.0);
   for (let y = 0; y < size; y++) {
     const v = y / size;
     for (let x = 0; x < size; x++) {
@@ -229,7 +229,7 @@ function buildDirtLayer(): LayerBuffers {
 
 function buildRockLayer(): LayerBuffers {
   const size = TERRAIN_ATLAS_SIZE;
-  const buf = createLayerBuffers(6.2);
+  const buf = createLayerBuffers(9.5);
   for (let y = 0; y < size; y++) {
     const v = y / size;
     for (let x = 0; x < size; x++) {
@@ -276,7 +276,7 @@ function buildRockLayer(): LayerBuffers {
 
 function buildCobbleLayer(): LayerBuffers {
   const size = TERRAIN_ATLAS_SIZE;
-  const buf = createLayerBuffers(6.5);
+  const buf = createLayerBuffers(9.5);
   for (let y = 0; y < size; y++) {
     const v = y / size;
     for (let x = 0; x < size; x++) {
@@ -315,7 +315,7 @@ function buildCobbleLayer(): LayerBuffers {
 
 function buildForestLayer(): LayerBuffers {
   const size = TERRAIN_ATLAS_SIZE;
-  const buf = createLayerBuffers(4.5);
+  const buf = createLayerBuffers(7.2);
   for (let y = 0; y < size; y++) {
     const v = y / size;
     for (let x = 0; x < size; x++) {

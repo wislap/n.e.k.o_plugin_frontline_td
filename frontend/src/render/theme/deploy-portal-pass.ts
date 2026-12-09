@@ -90,11 +90,12 @@ export class DeployPortalNode extends Node<'vec4'> {
   private readonly sizeScratch = new THREE.Vector2();
   private hasLocalSnapshot = false;
 
-  constructor(inputNode: Node) {
+  constructor(inputNode: Node, sourceTexNode?: TextureNode | null) {
     super('vec4');
     this.inputNode = inputNode;
-    this.inputTexNode = convertToTexture(inputNode);
-    this.ownsInputTexNode = this.inputTexNode !== inputNode && isRttNode(this.inputTexNode);
+    this.inputTexNode = sourceTexNode ?? convertToTexture(inputNode);
+    this.ownsInputTexNode =
+      sourceTexNode == null && this.inputTexNode !== inputNode && isRttNode(this.inputTexNode);
     this.updateBeforeType = NodeUpdateType.FRAME;
 
     this.hubSnapshotRT = new RenderTarget(1, 1, {
@@ -272,6 +273,9 @@ export class DeployPortalNode extends Node<'vec4'> {
   }
 }
 
-export function deployPortal(inputNode: Node): DeployPortalNode {
-  return new DeployPortalNode(inputNode);
+export function deployPortal(
+  inputNode: Node,
+  sourceTexNode?: TextureNode | null,
+): DeployPortalNode {
+  return new DeployPortalNode(inputNode, sourceTexNode);
 }

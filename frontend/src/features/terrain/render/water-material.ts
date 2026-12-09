@@ -25,6 +25,7 @@ import {
   vec3,
 } from 'three/tsl';
 import type { UniformNode } from 'three/webgpu';
+import { getAovMode } from '../../../render/lookdev/aov-debug';
 import { getTerrainMicroDetailTexture } from '../../../render/micro-detail-atlas';
 import {
   applyFtdFog,
@@ -68,66 +69,73 @@ export function createWaterMaterial(params: WaterMaterialParams): WaterMaterialB
   const waveCalm = mix(float(1.0), float(0.22), clamp(uTacticalBlend, 0, 1)).toVar('wCalm');
 
   const wUv1 = terP
-    .mul(0.62)
+    .mul(0.58)
     .add(uTime.mul(vec2(0.055, 0.13)))
     .toVar('wUv1');
   const wUv2 = terP
-    .mul(1.24)
+    .mul(1.18)
     .add(uTime.mul(vec2(-0.075, 0.095)))
     .toVar('wUv2');
   const wS1 = microTexNode.sample(wUv1).xy.mul(2).sub(1).toVar('wS1');
   const wS2 = microTexNode.sample(wUv2).xy.mul(2).sub(1).toVar('wS2');
-  const waveXZ = vec2(wS1.x.add(wS2.x), wS1.y.add(wS2.y)).mul(0.16).mul(waveCalm).toVar('wXZ');
+  const waveXZ = vec2(wS1.x.add(wS2.x), wS1.y.add(wS2.y)).mul(0.28).mul(waveCalm).toVar('wXZ');
 
   // Refracted underwater cobble bed + shallow sunlight caustics.
   const refractUv = terP
-    .add(waveXZ.mul(mix(0.28, 0.72, deepT)))
+    .add(waveXZ.mul(mix(0.24, 0.65, deepT)))
     .mul(0.42)
     .toVar('wRefractUv');
   const bedCol = albedoArrNode
     .sample(refractUv)
     .depth(float(TERRAIN_LAYER.COBBLE))
     .rgb.toVar('wBedCol');
-  const causticWave = clamp(float(1.0).sub(wS1.x.sub(wS2.y).abs().mul(2.4)), 0.0, 1.0);
-  const caustic = pow(causticWave, 3.5)
-    .mul(0.28)
+  const causticWave = clamp(float(1.0).sub(wS1.x.sub(wS2.y).abs().mul(2.2)), 0.0, 1.0);
+  const caustic = pow(causticWave, 3.2)
+    .mul(0.24)
     .mul(float(1.0).sub(deepT))
     .mul(waveCalm)
     .toVar('wCaustic');
 
   // Beer-Lambert optical absorption (red attenuates rapidly, teal/blue penetrates).
-  const opticalDepth = smoothstep(0.16, 0.94, waterRaw).mul(1.85).toVar('wOptDepth');
-  const transmittance = exp(vec3(-2.35, -0.82, -0.58).mul(opticalDepth)).toVar('wTrans');
-  const scatterCol = mix(vec3(0.08, 0.24, 0.29), vec3(0.035, 0.11, 0.17), deepT);
+  const opticalDepth = smoothstep(0.16, 0.94, waterRaw).mul(1.95).toVar('wOptDepth');
+  const transmittance = exp(vec3(-2.4, -0.86, -0.58).mul(opticalDepth)).toVar('wTrans');
+  const scatterCol = mix(vec3(0.07, 0.23, 0.28), vec3(0.03, 0.1, 0.16), deepT);
   const bodyCol = bedCol
-    .mul(1.15)
-    .add(vec3(0.16, 0.22, 0.2).mul(caustic))
+    .mul(1.1)
+    .add(vec3(0.15, 0.21, 0.19).mul(caustic))
     .mul(transmittance)
     .add(scatterCol.mul(vec3(1.0).sub(transmittance)))
     .toVar('wBodyCol');
 
-  // Animated lacy shoreline foam around domain-warped banks and shallow ripples.
-  const foamNoise = ftdValueNoise(terP.mul(4.5).add(uTime.mul(vec2(0.14, 0.22)))).toVar('wFoamN');
-  const shoreBand = smoothstep(0.16, 0.27, waterRaw)
-    .mul(float(1.0).sub(smoothstep(0.3, 0.5, waterRaw)))
+  // Soft organic shoreline ripples (avoiding jagged high-contrast white edge rings)
+  // attenuated cleanly in unexplored FoW so no bright shoreline leaks through clouds.
+  const fogExp =
+    getAovMode() === 'beauty'
+      ? smoothstep(
+          0.18,
+          0.65,
+          params.fog.uFtdFogMap.node.sample(terP.div(params.fog.uFtdFogMapSize)).level(float(0)).r,
+        )
+      : float(1.0);
+  const foamNoiseA = ftdValueNoise(terP.mul(2.8).add(uTime.mul(vec2(0.1, 0.18)))).toVar('wFoamNA');
+  const foamNoiseB = ftdValueNoise(terP.mul(6.4).sub(uTime.mul(vec2(0.08, 0.14)))).toVar('wFoamNB');
+  const shoreBand = smoothstep(0.19, 0.28, waterRaw)
+    .mul(float(1.0).sub(smoothstep(0.3, 0.48, waterRaw)))
     .toVar('wShoreBand');
-  const shoreLace = sin(waterRaw.mul(40.0).sub(uTime.mul(2.2)).add(foamNoise.mul(5.0)))
+  const shoreRipple = sin(waterRaw.mul(18.0).sub(uTime.mul(1.6)).add(foamNoiseA.mul(3.6)))
     .mul(0.5)
     .add(0.5);
-  const foamMask = smoothstep(
-    0.46,
-    0.78,
-    shoreBand.mul(float(0.62).add(shoreLace.mul(0.52))).mul(float(0.58).add(foamNoise.mul(0.65))),
-  )
-    .mul(waveCalm)
-    .toVar('wFoam');
+  const foamMix = shoreBand
+    .mul(float(0.45).add(shoreRipple.mul(0.55)))
+    .mul(foamNoiseA.mul(0.6).add(foamNoiseB.mul(0.4)));
+  const foamMask = smoothstep(0.28, 0.62, foamMix).mul(waveCalm).mul(fogExp).toVar('wFoam');
 
-  const colorNode = mix(bodyCol, vec3(0.84, 0.89, 0.92), foamMask.mul(0.78));
-  const roughnessNode = mix(float(0.055), float(0.62), foamMask);
+  const colorNode = mix(bodyCol, vec3(0.76, 0.83, 0.87), foamMask.mul(0.42));
+  const roughnessNode = mix(float(0.055), float(0.46), foamMask);
   const opacityNode = clamp(
-    max(smoothstep(0.16, 0.34, waterRaw).mul(mix(0.76, 0.96, deepT)), foamMask.mul(0.92)),
+    smoothstep(0.16, 0.34, waterRaw).mul(mix(0.76, 0.96, deepT)),
     0.0,
-    0.98,
+    0.96,
   );
 
   const normalNode = Fn(() => {

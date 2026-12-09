@@ -402,6 +402,8 @@ function parseAovArg(args: string[]): string | null {
   return value.trim().toLowerCase();
 }
 
+const SHOT_CONCURRENCY = 3;
+
 async function capture(label: string, presets: string[], aov: string | null): Promise<void> {
   const safeLabel = validateLabel(label);
   const outDir = path.join(SHOTS_ROOT, safeLabel);
@@ -413,14 +415,18 @@ async function capture(label: string, presets: string[], aov: string | null): Pr
     const browser = await chromium.launch(chromiumLaunchOptions());
     try {
       renderer = await probeRendererInfo(browser);
-      const ticks = await Promise.all(
-        presets.map((preset) =>
-          capturePreset(browser, preset, outDir, aov).then((t) => [preset, t] as const),
-        ),
-      );
-      for (const [preset, tick] of ticks) {
-        ticksByPreset[preset] = tick;
-      }
+      let nextIdx = 0;
+      const runWorker = async (): Promise<void> => {
+        while (nextIdx < presets.length) {
+          const preset = presets[nextIdx];
+          nextIdx += 1;
+          if (preset === undefined) continue;
+          const tick = await capturePreset(browser, preset, outDir, aov);
+          ticksByPreset[preset] = tick;
+        }
+      };
+      const workerCount = Math.min(SHOT_CONCURRENCY, presets.length);
+      await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
     } finally {
       await browser.close();
     }

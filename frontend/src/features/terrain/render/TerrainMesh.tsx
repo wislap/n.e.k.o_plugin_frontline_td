@@ -289,8 +289,64 @@ function sculptSmoothRiverbed(
     }
   }
 
+  const outPositions = new Float32Array(outPos);
+  // Batter non-ramp cliff bases outward (~0.22m) with subtle organic rock variation
+  // while keeping plateau tops flat and every shared (vx, y, vz) vertex 100% watertight.
+  for (let i = 0; i < outPositions.length; i += 3) {
+    const px = outPositions[i] ?? 0;
+    const py = outPositions[i + 1] ?? 0;
+    const pz = outPositions[i + 2] ?? 0;
+    const vx = Math.round(px);
+    const vz = Math.round(pz);
+    if (
+      Math.abs(px - vx) > 1e-4 ||
+      Math.abs(pz - vz) > 1e-4 ||
+      vx <= 1 ||
+      vx >= width - 1 ||
+      vz <= 1 ||
+      vz >= height - 1
+    ) {
+      continue;
+    }
+    if (isRamp(vx - 1, vz - 1) || isRamp(vx, vz - 1) || isRamp(vx - 1, vz) || isRamp(vx, vz)) {
+      continue;
+    }
+    const h00 = hAt(vx - 1, vz - 1);
+    const h10 = hAt(vx, vz - 1);
+    const h01 = hAt(vx - 1, vz);
+    const h11 = hAt(vx, vz);
+    const minH = Math.min(h00, h10, h01, h11);
+    const maxH = Math.max(h00, h10, h01, h11);
+    if (maxH <= minH) continue;
+
+    // Outward normal pointing from high plateau cells toward low ground.
+    const ox =
+      (h00 === maxH ? 1 : 0) -
+      (h10 === maxH ? 1 : 0) +
+      (h01 === maxH ? 1 : 0) -
+      (h11 === maxH ? 1 : 0);
+    const oz =
+      (h00 === maxH ? 1 : 0) +
+      (h10 === maxH ? 1 : 0) -
+      (h01 === maxH ? 1 : 0) -
+      (h11 === maxH ? 1 : 0);
+    const oLen = Math.hypot(ox, oz);
+    if (oLen < 1e-4) continue;
+    const ux = ox / oLen;
+    const uz = oz / oLen;
+
+    const hash = Math.sin(vx * 127.1 + vz * 311.7) * 43758.5453;
+    const rockRand = hash - Math.floor(hash) - 0.5;
+    const spanY = Math.max(1e-4, (maxH - minH) * HEIGHT_STEP);
+    const heightT = Math.max(0, Math.min(1, (py - minH * HEIGHT_STEP) / spanY));
+    // Foot pushes +0.22m outward into valley talus; crest keeps buildable plateau safe (-0.03m).
+    const pushOut = (1 - heightT) * (0.22 + rockRand * 0.08) - heightT * (0.035 + rockRand * 0.03);
+    outPositions[i] = px + ux * pushOut;
+    outPositions[i + 2] = pz + uz * pushOut;
+  }
+
   return {
-    positions: new Float32Array(outPos),
+    positions: outPositions,
     indices: new Uint32Array(outIdx),
   };
 }

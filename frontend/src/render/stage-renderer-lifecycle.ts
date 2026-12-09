@@ -55,6 +55,7 @@ interface RendererErrorHub {
 }
 
 const compileQueueByRenderer = new WeakMap<WebGPURenderer, Promise<void>>();
+const baseContextNodeByRenderer = new WeakMap<WebGPURenderer, WebGPURenderer['contextNode']>();
 const mergedContextCache = new WeakMap<object, WeakMap<object, WebGPURenderer['contextNode']>>();
 const lossHubByRenderer = new WeakMap<WebGPURenderer, RendererLossHub>();
 const errorHubByRenderer = new WeakMap<WebGPURenderer, RendererErrorHub>();
@@ -207,6 +208,9 @@ async function runCompileWithPassNodeOnce(
   const prevRt = renderer.getRenderTarget();
   const prevMrt = typeof renderer.getMRT === 'function' ? renderer.getMRT() : null;
   const prevContextNode = renderer.contextNode;
+  if (!baseContextNodeByRenderer.has(renderer)) {
+    baseContextNodeByRenderer.set(renderer, prevContextNode);
+  }
 
   const passOptions: unknown = passNode.options;
   const requestedSamples =
@@ -258,6 +262,12 @@ async function runCompileWithPassNodeOnce(
     restoreRtAndMrt();
     renderer.contextNode = prevContextNode;
   }
+}
+
+export function getBaseRendererContextNode(
+  renderer: WebGPURenderer,
+): WebGPURenderer['contextNode'] | undefined {
+  return baseContextNodeByRenderer.get(renderer);
 }
 
 export function compileWithPassNodeAsync(

@@ -75,7 +75,7 @@ export function createRedDepositTexture(width: number, height: number): THREE.Da
   return tex;
 }
 
-const BIOME_SUPERSAMPLE = 8;
+const BIOME_SUPERSAMPLE = 4;
 
 function hash2d(ix: number, iy: number, seed: number): number {
   let h = (ix * 374761393 + iy * 668265263 + seed * 1442695041) | 0;
@@ -235,7 +235,7 @@ export function buildSupersampledBiomeMaps(
   smoothField(waterSrc, tmp, sw, sh, Math.round(ss * 0.55), 3);
   smoothField(rockSrc, tmp, sw, sh, Math.round(ss * 0.55), 2);
   smoothField(forestSrc, tmp, sw, sh, Math.round(ss * 0.95), 3);
-  smoothField(heightBlur, tmp, sw, sh, Math.round(ss * 0.42), 2);
+  smoothField(heightBlur, tmp, sw, sh, Math.round(ss * 0.65), 2);
 
   const biomeData = new Uint8Array(count * 4);
   const geoFieldData = new Uint8Array(count * 4);
@@ -295,8 +295,8 @@ export function buildSupersampledBiomeMaps(
       const nx = gLen > 1e-4 ? gx / gLen : 0;
       const nz = gLen > 1e-4 ? gz / gLen : 0;
 
-      const crest = Math.max(0, Math.min(1, (hDiff - 0.015) / 0.16));
-      const talus = Math.max(0, Math.min(1, (-hDiff - 0.015) / 0.18));
+      const crest = Math.max(0, Math.min(1, (hDiff - 0.008) / 0.24));
+      const talus = Math.max(0, Math.min(1, (-hDiff - 0.008) / 0.26));
 
       geoFieldData[out] = clampByte((nx * 0.5 + 0.5) * 255);
       geoFieldData[out + 1] = clampByte(crest * 255);

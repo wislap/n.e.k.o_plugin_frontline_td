@@ -88,9 +88,9 @@ export function createSlotPbrMaterial(
 
   const microTexNode = texture(getIndustrialMicroDetailTexture());
   const microScale = isStructure ? 2.6 : 4.5;
-  const microNormalStrength = isStructure ? 0.1 : 0.08;
-  const seamScale = isStructure ? 4.0 : 5.0;
-  const seamBumpStrength = isStructure ? 0.18 : 0.14;
+  const microNormalStrength = isStructure ? 0.12 : 0.09;
+  const seamScale = isStructure ? 5.2 : 5.5;
+  const seamBumpStrength = isStructure ? 0.24 : 0.16;
 
   const vSlotDim = Fn((builder: NodeBuilder) => {
     const s = builder.geometry.hasAttribute('aSlot') ? attribute('aSlot', 'float') : float(0);
@@ -134,24 +134,26 @@ export function createSlotPbrMaterial(
     const micro = sampleTriplanarMicroDetail(microTexNode, positionWorld, normalWorld, microScale);
     const bodyOrTrim = s0.add(s1);
     const panelRand = ftdHash(panelCell);
-    const panelTone = mix(float(0.935), float(1.065), panelRand);
+    const panelTone = mix(float(0.88), float(1.1), panelRand);
     base = base.mul(mix(float(1), panelTone, bodyOrTrim.mul(uDetail)));
-    base = base.mul(float(1).sub(seamMask.mul(0.11).mul(bodyOrTrim).mul(uDetail)));
+    base = base.mul(float(1).sub(seamMask.mul(0.16).mul(bodyOrTrim).mul(uDetail)));
 
-    // Curvature / chamfer edge wear & catchlight (computed in uniform control flow).
-    const edgeCurv = clamp(length(fwidth(normalView)).mul(0.85), 0.0, 1.0)
+    // Curvature / chamfer edge wear & catchlight biased toward top bevels (no vertical wireframe outline).
+    const topBias = float(0.45).add(clamp(normalWorld.y, 0.0, 1.0).mul(0.55));
+    const edgeCurv = smoothstep(0.18, 0.78, length(fwidth(normalView)))
+      .mul(topBias)
       .mul(bodyOrTrim)
       .mul(uDetail);
-    base = base.mul(float(1).add(edgeCurv.mul(0.13)));
+    base = base.mul(float(1).add(edgeCurv.mul(0.15)));
 
     // Bottom-up grounding dust & operational grime gradient broken up by triplanar micro detail.
     const grimeH = isStructure
-      ? float(1).sub(smoothstep(-0.02, 0.28, vLocal.y))
-      : float(1).sub(smoothstep(-0.38, -0.05, vLocal.y));
-    const grimeMask = clamp(grimeH.mul(float(0.76).add(micro.roughnessDelta.mul(2.4))), 0.0, 1.0)
+      ? float(1).sub(smoothstep(0.06, 0.4, vLocal.y))
+      : float(1).sub(smoothstep(-0.38, -0.02, vLocal.y));
+    const grimeMask = clamp(grimeH.mul(float(0.8).add(micro.roughnessDelta.mul(2.6))), 0.0, 1.0)
       .mul(float(1).sub(s3))
       .mul(uDetail);
-    base = mix(base, vec3(0.27, 0.25, 0.21), grimeMask.mul(0.26));
+    base = mix(base, vec3(0.26, 0.24, 0.2), grimeMask.mul(0.34));
 
     // Perimeter warning stripe only on Slot 2 accent faces.
     const bandM = smoothstep(0.3, 0.42, max(abs(vLocal.x), abs(vLocal.z)));
@@ -179,17 +181,19 @@ export function createSlotPbrMaterial(
       .add(float(slotR[1]).mul(s1))
       .add(float(slotR[2]).mul(s2))
       .add(float(slotR[3]).mul(s3));
-    const panelR = panelRand.sub(0.5).mul(0.16).mul(bodyOrTrim).mul(uDetail);
-    const edgeCurv = clamp(length(fwidth(normalView)).mul(0.85), 0.0, 1.0)
+    const panelR = panelRand.sub(0.5).mul(0.2).mul(bodyOrTrim).mul(uDetail);
+    const topBias = float(0.45).add(clamp(normalWorld.y, 0.0, 1.0).mul(0.55));
+    const edgeCurv = smoothstep(0.18, 0.78, length(fwidth(normalView)))
+      .mul(topBias)
       .mul(bodyOrTrim)
       .mul(uDetail);
     const grimeH = isStructure
-      ? float(1).sub(smoothstep(-0.02, 0.28, vLocal.y))
-      : float(1).sub(smoothstep(-0.38, -0.05, vLocal.y));
-    const grimeR = clamp(grimeH.mul(float(0.76).add(micro.roughnessDelta.mul(2.4))), 0.0, 1.0)
+      ? float(1).sub(smoothstep(0.06, 0.4, vLocal.y))
+      : float(1).sub(smoothstep(-0.38, -0.02, vLocal.y));
+    const grimeR = clamp(grimeH.mul(float(0.8).add(micro.roughnessDelta.mul(2.6))), 0.0, 1.0)
       .mul(float(1).sub(s3))
       .mul(uDetail)
-      .mul(0.24);
+      .mul(0.28);
     const microShift = micro.roughnessDelta.mul(0.16).mul(float(1).sub(s3));
     const seamShift = seamMask.mul(0.22).mul(bodyOrTrim).mul(uDetail);
     // Subtle grazing-angle ceramic clearcoat sheen on Slot 0 paint without dual-lobe BRDF cost.

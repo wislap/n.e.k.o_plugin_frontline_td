@@ -38,6 +38,7 @@ export function buildLookDevSetup(seed: number): MatchSetup {
             { structure: contentId('frontline_td:turret'), x: 22, y: 54 },
             { structure: contentId('frontline_td:turret'), x: 28, y: 54 },
             { structure: contentId('frontline_td:turret'), x: 35, y: 51 },
+            { structure: contentId('frontline_td:turret'), x: 42, y: 46 },
           ],
           units: [
             { unit: contentId('frontline_td:robot'), x: 26, y: 51, count: 8 },
@@ -119,13 +120,13 @@ function injectLookDevRoads(
       road[i] = existing[i] ?? 0;
     }
   }
-  // Plateau industrial spine + east ramp descent + river ford approach.
+  // Plateau industrial spine + east ramp descent + river ford bridgehead.
   paintRoadSpan(road, width, height, 14, 53, 14, 48);
   paintRoadSpan(road, width, height, 14, 48, 19, 48);
   paintRoadSpan(road, width, height, 14, 52, 25, 52);
   paintRoadSpan(road, width, height, 25, 52, 37, 52);
   paintRoadSpan(road, width, height, 27, 52, 27, 48);
-  paintRoadSpan(road, width, height, 27, 48, 44, 48);
+  paintRoadSpan(road, width, height, 27, 48, 49, 48);
   return {
     ...snapshot,
     layers: {

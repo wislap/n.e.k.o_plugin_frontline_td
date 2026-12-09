@@ -129,11 +129,11 @@ export function createPadMaterial(theme: RenderVisual, fog?: FogUniforms): FtdSt
   return mat;
 }
 
-export const PAD_SKIRT_MARGIN = 0.62;
+export const PAD_SKIRT_MARGIN = 0.88;
 
 /**
  * Feathered compacted-gravel & weathered soil grounding apron around structure pads
- * so industrial foundations blend organically into meadow/earth instead of hard-clipping grass.
+ * with an ambient contact shadow ring so industrial foundations anchor cleanly into terrain.
  */
 export function createPadSkirtMaterial(fog?: FogUniforms): FtdStandardNodeMaterial {
   const vLocal = positionGeometry.toVarying('vSkirtLocal');
@@ -154,20 +154,27 @@ export function createPadSkirtMaterial(fog?: FogUniforms): FtdStandardNodeMateri
   const delta = abs(vLocal.xz).mul(vScale).sub(innerHalf);
   const outsideDist = length(max(delta, vec2(0.0))).add(min(max(delta.x, delta.y), float(0.0)));
 
-  const warpN = ftdValueNoise(positionWorld.xz.mul(3.1)).toVar('skWarp');
-  const pebbleN = ftdValueNoise(positionWorld.xz.mul(9.8)).toVar('skPebble');
-  const effDist = outsideDist.sub(warpN.sub(0.5).mul(0.24)).toVar('skEffD');
+  const warpN = ftdValueNoise(positionWorld.xz.mul(2.7)).toVar('skWarp');
+  const pebbleN = ftdValueNoise(positionWorld.xz.mul(10.5)).toVar('skPebble');
+  const gritN = ftdValueNoise(positionWorld.xz.mul(24.0)).toVar('skGrit');
+  const effDist = outsideDist.sub(warpN.sub(0.5).mul(0.28)).toVar('skEffD');
 
-  const innerGravel = vec3(0.32, 0.3, 0.27);
-  const outerDirt = vec3(0.26, 0.24, 0.19);
-  const colorNode = mix(innerGravel, outerDirt, smoothstep(float(0.05), float(0.45), effDist)).mul(
-    float(0.86).add(pebbleN.mul(0.26)),
+  const innerGravel = vec3(0.29, 0.28, 0.25);
+  const outerDirt = vec3(0.24, 0.23, 0.17);
+  const contactShade = mix(
+    float(0.68),
+    float(1.0),
+    smoothstep(float(0.0), float(0.26), outsideDist),
   );
+  const speckle = float(0.84).add(pebbleN.mul(0.2)).add(gritN.mul(0.12));
+  const colorNode = mix(innerGravel, outerDirt, smoothstep(float(0.08), float(0.62), effDist))
+    .mul(speckle)
+    .mul(contactShade);
   const opacityNode = clamp(
-    float(1.0).sub(smoothstep(float(0.04), float(PAD_SKIRT_MARGIN - 0.06), effDist)),
+    float(1.0).sub(smoothstep(float(0.06), float(PAD_SKIRT_MARGIN - 0.08), effDist)),
     0.0,
     1.0,
-  ).mul(0.86);
+  ).mul(0.9);
 
   const mat = new FtdStandardNodeMaterial({
     roughness: 0.92,

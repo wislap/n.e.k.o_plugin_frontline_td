@@ -351,14 +351,14 @@ export function createThemedTerrainMaterial(
   ).toVar('tGrassW');
 
   // 5-way Height-Lerp Splatting: high-relief pebbles/rocks poke cleanly through grass/soil seams!
-  const hScale = float(0.34);
+  const hScale = float(0.44);
   const sGrass = grassLayerW.add(pbrGrass.nrh.a.mul(hScale)).mul(step(0.005, grassLayerW));
   const sDirt = dirtW.add(pbrDirt.nrh.a.mul(hScale)).mul(step(0.005, dirtW));
   const sRock = rockLayerW.add(pbrRockNrh.a.mul(hScale)).mul(step(0.005, rockLayerW));
   const sCobble = cobbleW.add(pbrCobble.nrh.a.mul(hScale)).mul(step(0.005, cobbleW));
   const sForest = forestLayerW.add(pbrForest.nrh.a.mul(hScale)).mul(step(0.005, forestLayerW));
 
-  const maxS = max(sGrass, max(sDirt, max(sRock, max(sCobble, sForest)))).sub(0.14);
+  const maxS = max(sGrass, max(sDirt, max(sRock, max(sCobble, sForest)))).sub(0.11);
   const bGrassRaw = max(sGrass.sub(maxS), 0.0).mul(step(0.005, grassLayerW));
   const bDirtRaw = max(sDirt.sub(maxS), 0.0).mul(step(0.005, dirtW));
   const bRockRaw = max(sRock.sub(maxS), 0.0).mul(step(0.005, rockLayerW));
@@ -446,20 +446,20 @@ export function createThemedTerrainMaterial(
   const normalNode = Fn(() => {
     const tangentOff = splatNrh.xy.mul(2.0).sub(1.0);
     // Planar tangent-space normal perturbation in world XZ (or wall-aligned on cliffs).
-    const flatDetail = vec3(tangentOff.x, 0, tangentOff.y).mul(0.55);
+    const flatDetail = vec3(tangentOff.x, 0, tangentOff.y).mul(0.92);
     const wallTangent = normalize(
       vec3(vTerNormal.z.negate(), 0, vTerNormal.x).add(vec3(1e-4, 0, 0)),
     );
     const wallDetail = wallTangent
-      .mul(tangentOff.x.mul(0.55))
-      .add(vec3(0, tangentOff.y.mul(0.62), 0));
+      .mul(tangentOff.x.mul(0.95))
+      .add(vec3(0, tangentOff.y.mul(0.98), 0));
     const detailOff = mix(flatDetail, wallDetail, cliffW);
 
     // Plateau rim soft chamfer bevel: smoothly tilts normal outward toward cliff face!
     const bevelTarget = normalize(
-      vec3(crestGradXZ.x.mul(0.55), float(0.84), crestGradXZ.y.mul(0.55)),
+      vec3(crestGradXZ.x.mul(0.62), float(0.78), crestGradXZ.y.mul(0.62)),
     );
-    const beveledBase = normalize(mix(vTerNormal, bevelTarget, crestBevel.mul(0.45)));
+    const beveledBase = normalize(mix(vTerNormal, bevelTarget, crestBevel.mul(0.58)));
 
     // Subtle rolling macro terrain swell on flat ground so wide meadows catch grazing light.
     const flatLandW = float(1).sub(cliffW).mul(float(1).sub(rampW)).mul(float(1).sub(waterBedMask));

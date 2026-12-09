@@ -622,6 +622,7 @@
 |---|---|---|
 | `readTerrainHeights` | function |  |
 | `terrainSceneLayers` | const |  |
+| `warmTerrainPbrAtlas` | function |  |
 
 ## src/features/terrain/rules/index.ts
 

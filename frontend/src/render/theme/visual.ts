@@ -187,8 +187,8 @@ export const VISUAL: RenderVisual = {
     skirtCells: 340,
   },
   post: {
-    aoIntensity: 0.95,
-    aoRadius: 0.55,
+    aoIntensity: 1.18,
+    aoRadius: 1.15,
     bloomIntensity: 0.24,
     bloomThreshold: 1.08,
     bloomRadius: 0.3,

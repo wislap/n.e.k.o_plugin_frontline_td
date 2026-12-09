@@ -12,6 +12,7 @@ import { isWebGPURenderer, type StageRenderer } from './stage-renderer-lifecycle
 export {
   compileWithPassNodeAsync,
   formatRendererError,
+  getBaseRendererContextNode,
   isRendererContextLost,
   isWebGPURenderer,
   readRendererErrorCode,

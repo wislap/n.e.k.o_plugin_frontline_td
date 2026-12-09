@@ -154,18 +154,19 @@ function createSpatialFogCloudMaterial(uniforms: FogUniforms) {
   const uTime = uniform(renderNowMs() / 1000);
   const worldXZ = positionWorld.xz;
 
-  // Taper clouds cleanly near the map boundary so distant horizon outskirts stay open.
+  // Taper clouds smoothly near the map boundary so distant horizon outskirts stay open.
   const outVec = max(vec2(0).sub(worldXZ), max(worldXZ.sub(uniforms.uFtdFogMapSize), vec2(0)));
   const outDist = length(outVec);
-  const arenaMask = float(1).sub(smoothstep(float(1.0), float(10.0), outDist));
+  const arenaMask = float(1).sub(smoothstep(float(0.0), float(12.0), outDist));
 
-  // Domain-warped 3-octave animated FBM cloud deck.
-  const driftA = uTime.mul(vec2(0.24, 0.14));
-  const driftB = uTime.mul(vec2(-0.16, 0.21));
-  const warpX = ftdValueNoise(worldXZ.mul(0.055).add(driftA)).sub(0.5).mul(4.8);
-  const warpZ = ftdValueNoise(worldXZ.mul(0.055).add(vec2(19.4, 7.1)).add(driftB))
+  // Domain-warped 3-octave animated FBM cloud deck sculpted into billowing cumulus banks
+  // with clear atmospheric gaps so terrain topography and rivers read underneath.
+  const driftA = uTime.mul(vec2(0.22, 0.13));
+  const driftB = uTime.mul(vec2(-0.14, 0.19));
+  const warpX = ftdValueNoise(worldXZ.mul(0.048).add(driftA)).sub(0.5).mul(5.2);
+  const warpZ = ftdValueNoise(worldXZ.mul(0.048).add(vec2(19.4, 7.1)).add(driftB))
     .sub(0.5)
-    .mul(4.8);
+    .mul(5.2);
   const pCloud = worldXZ.add(vec2(warpX, warpZ));
 
   // Warp the fog-map lookup gently at cloud edge so clouds billow organically across the frontier.
@@ -175,39 +176,48 @@ function createSpatialFogCloudMaterial(uniforms: FogUniforms) {
   const exactFog = uniforms.uFtdFogMap.node.sample(exactUv).level(float(0));
 
   const sampleCloudFbm = (p: Node<'vec2'>) =>
-    ftdValueNoise(p.mul(0.062).add(driftA.mul(0.8)))
+    ftdValueNoise(p.mul(0.052).add(driftA.mul(0.8)))
       .mul(0.54)
-      .add(ftdValueNoise(p.mul(0.14).add(driftB)).mul(0.3))
-      .add(ftdValueNoise(p.mul(0.32).add(driftA.mul(1.3))).mul(0.16));
+      .add(ftdValueNoise(p.mul(0.12).add(driftB)).mul(0.3))
+      .add(ftdValueNoise(p.mul(0.28).add(driftA.mul(1.3))).mul(0.16));
 
   const density = sampleCloudFbm(pCloud).toVar('fowCloudDens');
-  const densitySun = sampleCloudFbm(pCloud.add(uniforms.uFtdSunDir.xz.mul(1.6))).toVar(
+  const densitySun = sampleCloudFbm(pCloud.add(uniforms.uFtdSunDir.xz.mul(1.8))).toVar(
     'fowCloudSun',
   );
 
-  const expSmooth = smoothstep(float(0.1), float(0.72), rawFog.x);
+  // Soft penumbra across unexplored edge (zero dark halo) + frontier topological survey contour.
+  const expSmooth = smoothstep(float(0.12), float(0.82), rawFog.x);
   const visSmooth = smoothstep(float(0.2), float(0.75), exactFog.y);
   const unexpWeight = float(1).sub(expSmooth).mul(arenaMask);
+  const frontierBand = smoothstep(float(0.12), float(0.42), exactFog.x)
+    .mul(float(1).sub(smoothstep(float(0.42), float(0.76), exactFog.x)))
+    .mul(arenaMask);
   const seenMistWeight = smoothstep(float(0.2), float(0.7), exactFog.x)
     .mul(float(1).sub(visSmooth))
     .mul(arenaMask);
 
-  // Sunlit cream-white cloud tops vs cool atmospheric slate undersides.
-  const sunRelief = clamp(density.sub(densitySun).mul(2.8).add(0.6), 0.0, 1.0);
-  const cloudUnderside = vec3(0.41, 0.51, 0.64);
-  const cloudCrest = vec3(0.92, 0.95, 0.98);
+  // Sunlit cool-silver cloud tops vs deep cerulean-slate undersides (never glaring white).
+  const sunRelief = clamp(density.sub(densitySun).mul(3.1).add(0.55), 0.0, 1.0);
+  const cloudUnderside = vec3(0.24, 0.34, 0.46);
+  const cloudCrest = vec3(0.66, 0.72, 0.8);
   const cloudCol = mix(cloudUnderside, cloudCrest, sunRelief);
 
-  // Subtle translucent wispy mist over explored-out-of-sight areas; billowing sunlit sea-of-clouds over unexplored.
-  const puffShape = smoothstep(float(0.22), float(0.76), density);
-  const cloudAlpha = unexpWeight.mul(mix(float(0.44), float(0.82), puffShape));
-  const mistAlpha = seenMistWeight.mul(puffShape).mul(0.09);
+  // Sculpted cumulus puffs with airy valleys (`0.06..0.42`) rather than a solid white sheet.
+  const puffShape = smoothstep(float(0.34), float(0.78), density);
+  const cloudAlpha = unexpWeight.mul(mix(float(0.06), float(0.42), puffShape));
+  const mistAlpha = seenMistWeight.mul(puffShape).mul(0.05);
   const spectateWeight = smoothstep(float(0.78), float(0.05), uniforms.uFtdFogBlend);
 
-  const totalAlpha = clamp(cloudAlpha.add(mistAlpha).mul(spectateWeight), 0.0, 0.84);
+  const totalAlpha = clamp(
+    cloudAlpha.add(mistAlpha).add(frontierBand.mul(0.04)).mul(spectateWeight),
+    0.0,
+    0.46,
+  );
+  const topoCol = mix(cloudCol, vec3(0.5, 0.68, 0.84), frontierBand.mul(0.36));
   const finalCol = mix(
-    cloudCol,
-    vec3(0.74, 0.84, 0.94),
+    topoCol,
+    vec3(0.58, 0.7, 0.82),
     sin(worldXZ.x.add(worldXZ.y).mul(0.12)).mul(0.04).add(0.04),
   );
 

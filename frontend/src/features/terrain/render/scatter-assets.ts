@@ -197,11 +197,11 @@ export function applyScatter(
         scratchColor.set(FLOWER_COLORS[ci % FLOWER_COLORS.length] ?? '#ffffff');
         scratchColor.multiplyScalar(t);
       } else if (kind === 'grass' && meadowTint !== null) {
-        // Match the terrain ramp at the prop's height so blades grow out
-        // of the same ground colour, then keep the vertex root→tip shade.
+        // Match the rendered terrain PBR grass brightness (rather than raw unlit rampLow)
+        // so grass roots blend cleanly into the meadow without black-spike contrast.
         const hNorm = Math.min(1, Math.max(0, ((heights[p.cell] ?? 0) - meadowTint.hMin) / hSpan));
         scratchColor.copy(meadowTint.rampLow).lerp(meadowTint.rampHigh, hNorm);
-        scratchColor.multiplyScalar(t);
+        scratchColor.multiplyScalar(t * 1.48);
       } else {
         scratchColor.setRGB(t, t, t);
       }
@@ -619,7 +619,7 @@ export function createGrassMaterial(
 
   const grassTranslucencyNode = Fn(() => {
     const viewDir = normalize(positionWorld.sub(cameraPosition));
-    const backAlign = pow(clamp(dot(viewDir, fog.uFtdSunDir), 0.0, 1.0), 3.0);
+    const backAlign = pow(clamp(dot(viewDir, fog.uFtdSunDir), 0.0, 1.0), 2.4);
     const sunLift = clamp(
       dot(vec3(0, 1, 0), fog.uFtdSunDir)
         .mul(0.5)
@@ -627,10 +627,10 @@ export function createGrassMaterial(
       0.0,
       1.0,
     );
-    const tipMask = smoothstep(0.04, 0.26, positionGeometry.y);
+    const tipMask = smoothstep(0.03, 0.24, positionGeometry.y);
     return diffuseColor.rgb
-      .mul(vec3(1.18, 1.15, 0.68))
-      .mul(backAlign.mul(0.48).add(sunLift.mul(0.14)))
+      .mul(vec3(1.18, 1.24, 0.72))
+      .mul(backAlign.mul(0.42).add(pow(sunLift, 1.5).mul(0.24)))
       .mul(tipMask);
   })();
 

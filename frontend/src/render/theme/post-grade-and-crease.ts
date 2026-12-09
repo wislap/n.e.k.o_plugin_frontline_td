@@ -134,7 +134,7 @@ export function buildFilteredAoNode({
       }
     }
 
-    const filtered = max(aoSum.div(max(weightSum, 1e-4)), float(0.32));
+    const filtered = max(aoSum.div(max(weightSum, 1e-4)), float(0.28));
     return mix(float(1.0), filtered, uAoBlend);
   })();
 }
@@ -234,7 +234,7 @@ export function buildAoAndCreaseNode({
     const viewPosC = getViewPosition(uvCenter, rawDepthC, uInvProjMatrix).toConst('postContactVP');
     const jitter = interleavedGradientNoise(screenCoordinate).mul(0.55).add(0.45);
     const contactOcc = float(0.0).toVar('postContactOcc');
-    const stepLen = float(0.075);
+    const stepLen = float(0.088);
     const contactDistFade = float(1.0).sub(smoothstep(24.0, 62.0, abs(zC)));
 
     for (let s = 1; s <= 6; s++) {
@@ -247,8 +247,8 @@ export function buildAoAndCreaseNode({
       const sampleDist = sampleViewDist(rayUv).toConst(`postContactZ_${s}`);
       const rayDist = rayView.z.negate();
       const depthDiff = rayDist.sub(sampleDist);
-      const hit = smoothstep(0.015, 0.045, depthDiff).mul(
-        float(1.0).sub(smoothstep(0.12, 0.28, depthDiff)),
+      const hit = smoothstep(0.014, 0.042, depthDiff).mul(
+        float(1.0).sub(smoothstep(0.14, 0.32, depthDiff)),
       );
       contactOcc.assign(max(contactOcc, hit));
     }
@@ -257,7 +257,7 @@ export function buildAoAndCreaseNode({
       .mul(contactDistFade)
       .mul(emissiveGuard)
       .mul(exploredGuard)
-      .mul(0.38);
+      .mul(0.42);
     litRgb.mulAssign(float(1.0).sub(contactOcc.mul(contactStr)));
 
     // 2nd-order Depth-Laplacian on positive view distances:
