@@ -121,6 +121,23 @@ describe('parsePresetFilter & validateLabel', () => {
   it('parses valid preset lists and rejects unknown presets', () => {
     expect(parsePresetFilter([])).toEqual(['open', 'near', 'far', 'build', 'tactical']);
     expect(parsePresetFilter(['--preset', 'open, tactical'])).toEqual(['open', 'tactical']);
+    expect(parsePresetFilter(['--preset', 'horizon,fow3,sea'])).toEqual(['horizon', 'fow3', 'sea']);
+    expect(parsePresetFilter(['--preset', 'all'])).toEqual([
+      'open',
+      'near',
+      'far',
+      'build',
+      'tactical',
+      'lookdev',
+      'lookdev_close',
+      'horizon',
+      'fow3',
+      'edge',
+      'sea',
+      'canyon',
+      'citadel',
+      'tactical3',
+    ]);
     expect(() => parsePresetFilter(['--preset', 'bogus'])).toThrow(/unknown preset/);
   });
 

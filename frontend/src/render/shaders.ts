@@ -6,7 +6,6 @@ import {
   clamp,
   diffuseColor,
   dot,
-  exp,
   float,
   floor,
   fract,
@@ -21,7 +20,6 @@ import {
   normalize,
   output,
   positionWorld,
-  pow,
   roughness,
   smoothstep,
   texture,
@@ -40,6 +38,11 @@ import {
   type UniformNode,
 } from 'three/webgpu';
 import { getAovMode } from './lookdev/aov-debug';
+import {
+  evalAnalyticalHeightFog,
+  evalGroundCloudShadow,
+  evalPhysicalSkyRadiance,
+} from './theme/atmosphere';
 
 /**
  * Mutable DataTexture wrapper backed by a non-null 1x1 placeholder so TSL
@@ -109,9 +112,6 @@ const FOG_KERNEL_DIAG = 0.07;
 const FOG_DIAG_OFFSET = 0.70710678;
 const FOG_MASK_LO = 0.2;
 const FOG_MASK_HI = 0.8;
-const FOG_HAZE_START = 105;
-const FOG_HAZE_END = 320;
-const FOG_RAYLEIGH_HEIGHT_DECAY = 0.38;
 
 const EMPTY_FOG_TEX = (() => {
   const tex = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
@@ -140,6 +140,7 @@ export interface FogUniforms {
   uFtdFogBlend: UniformNode<'float'>;
   uFtdFogHeightBase: UniformNode<'float'>;
   uFtdSunDir: UniformNode<'vec3'>;
+  uFtdTime: UniformNode<'float'>;
 }
 
 export function createFogUniforms(): FogUniforms {
@@ -155,7 +156,8 @@ export function createFogUniforms(): FogUniforms {
     uFtdFogFocusDist: uniform(26),
     uFtdFogBlend: uniform(0),
     uFtdFogHeightBase: uniform(0),
-    uFtdSunDir: uniform(new THREE.Vector3(-0.56, 0.66, -0.42).normalize()),
+    uFtdSunDir: uniform(new THREE.Vector3(-0.58, 0.54, -0.44).normalize()),
+    uFtdTime: uniform(60),
   };
 }
 
@@ -188,11 +190,20 @@ function buildFogApplyFn(fog: FogUniforms) {
       const modeRG = mix(rawRGBA.xy, rawRGBA.zw, fog.uFtdFogBlend);
       const outVec = max(vec2(0).sub(worldXZ), max(worldXZ.sub(fog.uFtdFogMapSize), vec2(0)));
       const outDist = length(outVec);
-      const oobFadeEnd = mix(float(4.5), float(1.0), fog.uFtdFogBlend);
-      const rg = mix(modeRG, vec2(0, 0), smoothstep(0.0, oobFadeEnd, outDist));
+      // Preserve explored border continuity past the map rect until oobSunlit has blended
+      // ground into daylight (avoiding a dark unexplored moat along river mouths/coastlines),
+      // while 2D tactical still clips sharply at 1m outside the map.
+      const oobRgFade3d = smoothstep(float(18.0), float(30.0), outDist);
+      const oobRgFadeTac = smoothstep(float(0.0), float(1.0), outDist);
+      const rg = mix(modeRG, vec2(0, 0), mix(oobRgFade3d, oobRgFadeTac, fog.uFtdFogBlend));
 
       const expMask = smoothstep(FOG_MASK_LO, FOG_MASK_HI, rg.x);
       const visMask = smoothstep(FOG_MASK_LO, FOG_MASK_HI, rg.y);
+
+      const sunDir = normalize(fog.uFtdSunDir);
+      const cloudSun = evalGroundCloudShadow(worldXZ, sunDir, fog.uFtdTime);
+      const cloudTint = mix(vec3(0.88, 0.93, 1.01), vec3(1.04, 1.02, 0.97), cloudSun);
+      const sunlitColor = mix(color, color.mul(cloudTint), float(1.0).sub(fog.uFtdFogBlend));
 
       const luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
       const seenDesat = mix(float(0.16), float(0.36), fog.uFtdFogBlend);
@@ -203,7 +214,7 @@ function buildFogApplyFn(fog: FogUniforms) {
         fog.uFtdFogColor,
         seenTint,
       );
-      const afterSeen = mix(seenCol, color, visMask);
+      const afterSeen = mix(seenCol, sunlitColor, visMask);
 
       // Unexplored land in 3D uses uniform cool-slate overcast shading under the sculpted 3D
       // cloud-sea canopy (concealing terrain silhouettes through airy valleys); 2D tactical keeps crisp dark slate.
@@ -216,26 +227,22 @@ function buildFogApplyFn(fog: FogUniforms) {
       const oobSunlit = smoothstep(float(0.0), float(18.0), outDist).mul(
         float(1).sub(fog.uFtdFogBlend),
       );
-      const afterFow = mix(afterMapFow, color, oobSunlit);
+      const afterFow = mix(afterMapFow, sunlitColor, oobSunlit);
 
-      // True far-distance Rayleigh aerial perspective (zero near/mid smog): fades
-      // distant 105m..332m hills smoothly into the bright blue-white sky horizon.
+      // Closed-form analytical exponential height fog whose in-scattering matches ThemeBackground.
       const effDist = max(0, vDist.sub(fog.uFtdFogExtraDist));
-      const horizExcess = max(0, effDist.sub(fog.uFtdFogFocusDist.mul(0.85)));
-      const heightFactor = exp(
-        max(0, worldPos.y.sub(fog.uFtdFogHeightBase)).mul(-FOG_RAYLEIGH_HEIGHT_DECAY),
-      );
-      const heightWeight = float(0.5).add(heightFactor.mul(0.5));
       const viewDir = normalize(worldPos.sub(cameraPosition));
-      const sunAlign = max(dot(viewDir, fog.uFtdSunDir), 0.0);
-      const anisoHaze = mix(fog.uFtdFogHaze, fog.uFtdFogMieHaze, pow(sunAlign, 6.0).mul(0.35));
-      const distFog = smoothstep(FOG_HAZE_START, FOG_HAZE_END, horizExcess)
-        .mul(heightWeight)
-        .mul(fog.uFtdFogHazeAmt)
-        .mul(0.88);
-      const rimHorizonFade = smoothstep(255.0, 332.0, outDist).mul(fog.uFtdFogHazeAmt);
-      const totalHaze = max(distFog, rimHorizonFade);
-      const finalRgb = mix(afterFow, anisoHaze, totalHaze);
+      const horizonViewDir = normalize(vec3(viewDir.x, max(viewDir.y, float(0.012)), viewDir.z));
+      const physHazeCol = evalPhysicalSkyRadiance(horizonViewDir, sunDir, float(0.0));
+      const aerialFrac = evalAnalyticalHeightFog(
+        cameraPosition.y,
+        worldPos.y,
+        fog.uFtdFogHeightBase,
+        effDist,
+        fog.uFtdFogFocusDist,
+        outDist,
+      ).mul(fog.uFtdFogHazeAmt);
+      const finalRgb = mix(afterFow, physHazeCol, aerialFrac);
       return vec4(finalRgb, expMask);
     },
   );

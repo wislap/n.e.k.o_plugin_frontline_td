@@ -13,6 +13,10 @@
   grid-auto-columns: 68px;
   justify-content: end;
   gap: var(--space-2);
+  padding: 4px 10px 2px;
+  border-radius: var(--radius-panel);
+  background: var(--surface-hud-scrim);
+  backdrop-filter: var(--backdrop-blur);
 }
 
 .row {
@@ -22,7 +26,7 @@
   gap: 2px;
   min-width: 0;
   color: var(--ink);
-  text-shadow: 0 1px 6px var(--shadow-glyph);
+  text-shadow: var(--text-shadow-world);
 }
 
 .stockPrimary {

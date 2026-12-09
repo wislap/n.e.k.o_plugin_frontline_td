@@ -143,6 +143,65 @@ function createTerrainAtlas(): THREE.DataTexture {
 
 let cachedIndustrialTexture: THREE.DataTexture | null = null;
 let cachedTerrainTexture: THREE.DataTexture | null = null;
+let cachedWaterWaveTexture: THREE.DataTexture | null = null;
+
+// Multi-directional periodic wave trains (integer cycles per tile in U/V so tiling is exact,
+// spanning varied azimuths so grazing-angle ocean views never show horizontal stripe banding).
+const WAVE_TRAINS: ReadonlyArray<readonly [number, number, number, number]> = [
+  [2, 1, 0.24, 0.4],
+  [-1, 2, 0.21, 1.7],
+  [3, -2, 0.16, 2.9],
+  [2, 3, 0.14, 4.1],
+  [-4, 3, 0.1, 0.8],
+  [5, 2, 0.08, 3.6],
+  [-3, -5, 0.07, 5.2],
+  [6, -4, 0.055, 1.3],
+];
+
+function createWaterWaveAtlas(): THREE.DataTexture {
+  const size = MICRO_DETAIL_SIZE;
+  const count = size * size;
+  const heightField = new Float32Array(count);
+  const crestField = new Float32Array(count);
+  const cragField = new Float32Array(count);
+
+  for (let y = 0; y < size; y++) {
+    const v = y / size;
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      let waveH = 0;
+      for (let i = 0; i < WAVE_TRAINS.length; i++) {
+        const train = WAVE_TRAINS[i];
+        if (train === undefined) continue;
+        const phase = (u * train[0] + v * train[1]) * Math.PI * 2 + train[3];
+        const s = Math.sin(phase);
+        waveH += (s + 0.22 * Math.cos(phase * 2.0)) * train[2];
+      }
+      const nMid = periodicValueNoise(u, v, 16, 173) - 0.5;
+      const nFine = periodicValueNoise(u, v, 32, 197) - 0.5;
+      const nCap = periodicValueNoise(u, v, 64, 223) - 0.5;
+      const h = 0.5 + waveH * 0.44 + nMid * 0.16 + nFine * 0.1 + nCap * 0.06;
+
+      // Isotropic fractured crag & canopy stipple channel (zero horizontal strata stripes).
+      const c1 = periodicValueNoise(u, v, 8, 241);
+      const c2 = periodicValueNoise(u, v, 16, 263);
+      const c3 = periodicValueNoise(u, v, 32, 281);
+      const c4 = periodicValueNoise(u, v, 64, 311);
+      const ridge1 = 1.0 - Math.abs(c1 * 2.0 - 1.0);
+      const ridge2 = 1.0 - Math.abs(c2 * 2.0 - 1.0);
+      const crag = ridge1 * ridge1 * 0.36 + ridge2 * ridge2 * 0.28 + c3 * 0.22 + c4 * 0.14;
+
+      const idx = y * size + x;
+      heightField[idx] = h;
+      crestField[idx] = Math.max(0, Math.min(1, h));
+      cragField[idx] = Math.max(0, Math.min(1, crag));
+    }
+  }
+
+  const tex = buildNormalAtlasTexture(size, heightField, crestField, cragField, 11.5);
+  tex.anisotropy = 8;
+  return tex;
+}
 
 export function getIndustrialMicroDetailTexture(): THREE.DataTexture {
   cachedIndustrialTexture ??= createIndustrialAtlas();
@@ -152,6 +211,11 @@ export function getIndustrialMicroDetailTexture(): THREE.DataTexture {
 export function getTerrainMicroDetailTexture(): THREE.DataTexture {
   cachedTerrainTexture ??= createTerrainAtlas();
   return cachedTerrainTexture;
+}
+
+export function getWaterWaveAtlasTexture(): THREE.DataTexture {
+  cachedWaterWaveTexture ??= createWaterWaveAtlas();
+  return cachedWaterWaveTexture;
 }
 
 export interface TriplanarMicroDetailSample {

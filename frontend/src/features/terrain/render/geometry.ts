@@ -4,6 +4,11 @@
 // position/index arrays; the component turns them into a three
 // BufferGeometry.
 import { cellCornerHeights, HEIGHT_STEP, RAMP_DIRS } from '../../../client/world';
+import {
+  createOutskirtsField,
+  OUTSKIRTS_WATER_LEVEL,
+  type OutskirtsField,
+} from './outskirts-field';
 
 export interface TerrainGeometryData {
   positions: Float32Array;
@@ -284,30 +289,9 @@ export function buildTerrainGeometry(
 }
 
 // Out-of-bounds terrain skirt (visual-languages): a progressive ring of
-// rolling countryside hills and distant highland ridges extending past the map
-// rect to the horizon (~340m), seamless at 1m step around the border and
-// coarsening outward for compact vertex counts. Render-only — never pickable.
-function outskirtsHash(x: number, y: number): number {
-  let h = (x * 73856093) ^ (y * 19349663) ^ 0x9e3779b9;
-  h = Math.imul(h ^ (h >>> 15), 0x2c1b3c6d);
-  h = Math.imul(h ^ (h >>> 12), 0x297a2d39);
-  return ((h ^ (h >>> 15)) >>> 0) / 4294967296;
-}
-
-function outskirtsNoise(x: number, y: number): number {
-  const ix = Math.floor(x);
-  const iy = Math.floor(y);
-  const fx = x - ix;
-  const fy = y - iy;
-  const sx = fx * fx * (3 - 2 * fx);
-  const sy = fy * fy * (3 - 2 * fy);
-  const a = outskirtsHash(ix, iy);
-  const b = outskirtsHash(ix + 1, iy);
-  const c = outskirtsHash(ix, iy + 1);
-  const d = outskirtsHash(ix + 1, iy + 1);
-  return a + (b - a) * sx + (c - a) * sy + (a - b - c + d) * sx * sy;
-}
-
+// domain-warped ridged-multifractal terrain (or continuous ocean + outer islets)
+// extending past the map rect to the horizon (~340m), seamless at 1m step around
+// the border and coarsening outward for compact vertex counts. Render-only — never pickable.
 function buildSkirtAxisCoords(span: number, skirtExtent: number): number[] {
   const innerLimit = Math.min(Math.floor(skirtExtent), 12);
   const dList: number[] = [];
@@ -317,7 +301,7 @@ function buildSkirtAxisCoords(span: number, skirtExtent: number): number[] {
   let extraIdx = 0;
   while ((dList[dList.length - 1] ?? 0) < skirtExtent) {
     const prev = dList[dList.length - 1] ?? 0;
-    const step = Math.min(22, 1.4 + extraIdx * 0.9);
+    const step = Math.min(13.5, 1.3 + extraIdx * 0.56);
     const next = Math.min(skirtExtent, prev + step);
     if (next <= prev + 1e-6) {
       break;
@@ -344,7 +328,7 @@ export function buildOutskirtsGeometry(
   heights: ArrayLike<number>,
   ramps: ArrayLike<number>,
   skirtCells: number,
-  waterMask?: ArrayLike<number>,
+  providedField?: OutskirtsField,
 ): TerrainGeometryData {
   if (width <= 0 || height <= 0 || skirtCells <= 0) {
     return {
@@ -352,6 +336,7 @@ export function buildOutskirtsGeometry(
       indices: new Uint32Array(0),
     };
   }
+  const field = providedField ?? createOutskirtsField(width, height, heights, ramps, skirtCells);
   const xs = buildSkirtAxisCoords(width, skirtCells);
   const ys = buildSkirtAxisCoords(height, skirtCells);
   const nx = xs.length - 1;
@@ -361,75 +346,26 @@ export function buildOutskirtsGeometry(
   const positions: number[] = [];
   const indices: number[] = [];
 
-  // Height on the map boundary itself: bilinear over the edge cell's real
-  // corner heights (cellCornerHeights) so ramp border cells — whose outer
-  // corners sit a full step above the cell level — meet the skirt with no
-  // vertical step. Without this the mismatch painted a lit cliff band.
-  const edgeH = (x: number, y: number): number => {
-    const bx = Math.min(Math.max(x, 0), width);
-    const by = Math.min(Math.max(y, 0), height);
-    const cx = Math.min(Math.floor(bx), width - 1);
-    const cy = Math.min(Math.floor(by), height - 1);
-    const fx = bx - cx;
-    const fy = by - cy;
-    const c = cellCornerHeights(cx, cy, width, height, heights, ramps);
-    const north = c.nw + (c.ne - c.nw) * fx;
-    const south = c.sw + (c.se - c.sw) * fx;
-    return north + (south - north) * fy;
-  };
-  const distOutside = (x: number, y: number): number => Math.max(-x, x - width, -y, y - height, 0);
-
   const nodeY = (ix: number, iy: number): number => {
     const x = xs[ix] ?? 0;
     const y = ys[iy] ?? 0;
-    const d = distOutside(x, y);
-    // Continue the terrain's edge slope outward for a few cells instead of
-    // clamping to the border height: a flat clamp against a sloped border
-    // cell creases the shading at the seam (a lit lip along the edge).
-    const bx = Math.min(Math.max(x, 0), width);
-    const by = Math.min(Math.max(y, 0), height);
-    let base = edgeH(bx, by);
-    if (d > 0) {
-      const ux = (x - bx) / d;
-      const uy = (y - by) / d;
-      const slope = edgeH(bx, by) - edgeH(bx - ux, by - uy);
-      base += slope * d * Math.max(0, 1 - d / 4);
-    }
-    const nearAmp = Math.min(d * 0.35, 2.1) * Math.min(Math.max((d - 1) / 4, 0), 1);
-    const nearHills =
-      (outskirtsNoise(x * 0.075, y * 0.075) * 0.62 +
-        outskirtsNoise(x * 0.23, y * 0.23) * 0.38 -
-        0.5) *
-      nearAmp;
-    const farRamp = Math.min(Math.max((d - 42) / 135, 0), 1);
-    const farSmooth = farRamp * farRamp * (3 - 2 * farRamp);
-    const ridge =
-      outskirtsNoise(x * 0.014 + 11.3, y * 0.014 + 7.9) * 0.65 +
-      outskirtsNoise(x * 0.036 + 31.7, y * 0.036 + 19.1) * 0.35;
-    const farHills = farSmooth * (1.2 + ridge * 9.5);
-    // Continue border rivers smoothly into the outskirts valley (~14m) with zero dam at d=0.
-    let riverRecess = 0;
-    let riverSuppress = 1;
-    if (waterMask !== undefined && d < 16) {
-      const clampX = Math.min(width - 1, Math.max(0, Math.floor(bx)));
-      const clampY = Math.min(height - 1, Math.max(0, Math.floor(by)));
-      let wSample = 0;
-      for (let ox = -1; ox <= 1; ox++) {
-        const sx = Math.min(width - 1, Math.max(0, clampX + ox));
-        const w = waterMask[clampY * width + sx] ?? 0;
-        wSample = Math.max(wSample, w * (ox === 0 ? 1 : 0.45));
-      }
-      if (wSample > 0.2 && (ramps[clampY * width + clampX] ?? 0) === 0) {
-        const fade = Math.max(0, 1 - d / 15);
-        riverRecess = -0.34 * Math.min(1, wSample) * fade * fade;
-        riverSuppress = Math.max(0, 1 - Math.min(1, wSample * 1.4) * fade);
-      }
-    }
-    // The outermost in-map ring is drawn by this skirt too (see the quad
-    // test below) and must tuck just under the terrain surface so the two
-    // meshes overlap without z-fighting: no sub-pixel crack can show sky.
+    const hVal = field.sampleHeight(x, y);
     const strictlyInside = x > 0 && y > 0 && x < width && y < height;
-    return base + nearHills * riverSuppress + farHills + riverRecess - (strictlyInside ? 0.035 : 0);
+    const inWater = (field.isOceanMap || field.sampleWater(x, y) > 0.35) && Math.abs(hVal) < 0.05;
+    if (strictlyInside) {
+      // Tuck inside-border overlap cleanly beneath sculpted riverbeds (-0.34) & water (-0.028).
+      return hVal - (inWater ? 0.42 : 0.035);
+    }
+    const onBorder =
+      (x === 0 || x === width || y === 0 || y === height) &&
+      x >= 0 &&
+      x <= width &&
+      y >= 0 &&
+      y <= height;
+    if (onBorder && inWater) {
+      return OUTSKIRTS_WATER_LEVEL;
+    }
+    return hVal;
   };
 
   const emitNode = (ix: number, iy: number): number => {

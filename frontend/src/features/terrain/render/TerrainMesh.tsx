@@ -20,6 +20,7 @@ import { readLayer } from '../../../core/index';
 import type { SceneLayerProps } from '../../../render/scene';
 import { useGpuResource } from '../../../render/use-gpu-resource';
 import { buildOutskirtsGeometry, buildTerrainGeometry } from './geometry';
+import { createOutskirtsField } from './outskirts-field';
 import { sculptTerrainFeatures } from './terrain-sculpt';
 import {
   buildDepositMask,
@@ -42,6 +43,7 @@ function updateTerrainDynamicUniforms(uniforms: ThemedTerrainUniforms | null): v
   }
   const blend = cameraTransitionState.blend;
   const { mode, tool } = useInteractionStore.getState();
+  uniforms.uTime.value = renderNowMs() / 1000;
   uniforms.uTacticalBlend.value = blend;
   uniforms.uTacticalGridOpacity.value = blend * (mode !== 'command' ? 0.14 : 0.04);
 
@@ -104,7 +106,6 @@ function updateDepositHighlightUniform(
 
 const NO_RAYCAST: THREE.Object3D['raycast'] = () => {};
 const WATER_SURFACE_Y_OFFSET = -0.028;
-const WATER_OUTSKIRTS_EXTEND = 14;
 
 function buildWaterSurfaceGeometry(
   width: number,
@@ -137,13 +138,6 @@ function buildWaterSurfaceGeometry(
       }
       const wy = (heights[cy * width + cx] ?? 0) * HEIGHT_STEP + WATER_SURFACE_Y_OFFSET;
       pushWaterQuad(cx, cx + 1, cy, cy + 1, wy);
-      // Extend river surface smoothly beyond north/south map edges so no straight end-cap appears.
-      if (cy === 0) {
-        pushWaterQuad(cx, cx + 1, -WATER_OUTSKIRTS_EXTEND, 0, wy);
-      }
-      if (cy === height - 1) {
-        pushWaterQuad(cx, cx + 1, height, height + WATER_OUTSKIRTS_EXTEND, wy);
-      }
     }
   }
   if (indices.length === 0) {
@@ -244,10 +238,31 @@ export function TerrainMesh({ ctx }: SceneLayerProps) {
   }, [heights, width, height, ramps, waterMask]);
   useGpuResource(waterGeometry);
 
-  // Out-of-bounds noise-hill ring (visual-languages): same themed ramp
-  // material, faded toward the horizon haze by distance past the border.
-  const outskirtsGeometry = useMemo(() => {
+  // Out-of-bounds geological field: ridged mountain ranges / continuous ocean +
+  // extrapolated rivers + precomputed 512x512 normal/self-shadow/biome textures.
+  const outskirtsField = useMemo(() => {
     if (heights === null || theme.terrain.skirtCells <= 0) {
+      return null;
+    }
+    return createOutskirtsField(
+      width,
+      height,
+      heights,
+      ramps,
+      theme.terrain.skirtCells,
+      surfaceRgba,
+    );
+  }, [heights, width, height, ramps, theme.terrain.skirtCells, surfaceRgba]);
+
+  const outskirtsTextures = useMemo(() => {
+    if (outskirtsField === null) {
+      return null;
+    }
+    return outskirtsField.bakeTextures(theme.lighting.sunDir);
+  }, [outskirtsField, theme.lighting.sunDir]);
+
+  const outskirtsGeometry = useMemo(() => {
+    if (heights === null || outskirtsField === null || theme.terrain.skirtCells <= 0) {
       return null;
     }
     const out = buildOutskirtsGeometry(
@@ -256,7 +271,7 @@ export function TerrainMesh({ ctx }: SceneLayerProps) {
       heights,
       ramps,
       theme.terrain.skirtCells,
-      waterMask,
+      outskirtsField,
     );
     if (out.indices.length === 0) {
       return null;
@@ -266,11 +281,12 @@ export function TerrainMesh({ ctx }: SceneLayerProps) {
     geo.setIndex(new THREE.BufferAttribute(out.indices, 1));
     geo.computeVertexNormals();
     return geo;
-  }, [heights, width, height, ramps, theme, waterMask]);
+  }, [heights, width, height, ramps, theme.terrain.skirtCells, outskirtsField]);
 
   useGpuResource(geometry);
 
   useGpuResource(outskirtsGeometry);
+  useGpuResource(outskirtsTextures);
 
   const depositTex = useMemo(() => createRedDepositTexture(width, height), [width, height]);
   useGpuResource(depositTex);
@@ -280,8 +296,8 @@ export function TerrainMesh({ ctx }: SceneLayerProps) {
   );
   useGpuResource(rampTex);
 
-  // The same material instance serves the outskirts skirt mesh (`applyFtdFog`
-  // handles far Rayleigh horizon haze for out-of-bounds hills).
+  // Separate Playfield and Outskirts material instances keep each fragment
+  // shader cleanly under WebGPU's 16 sampled-texture-per-stage hardware limit.
   const hasHeights = heights !== null;
   const themed = useMemo(() => {
     if (!hasHeights || superMaps === null) {
@@ -301,7 +317,23 @@ export function TerrainMesh({ ctx }: SceneLayerProps) {
     });
   }, [hasHeights, superMaps, theme, width, height, fog, cover, rampTex, depositTex]);
 
+  const outskirtsThemed = useMemo(() => {
+    if (!hasHeights || superMaps === null || outskirtsTextures === null) {
+      return null;
+    }
+    return createThemedTerrainMaterial(theme, {
+      heightMin: 0,
+      heightMax: HEIGHT_RAMP_LEVELS * HEIGHT_STEP,
+      mapWidth: width,
+      mapHeight: height,
+      fog,
+      surfaceMap: superMaps.biomeTex,
+      outskirts: outskirtsTextures,
+    });
+  }, [hasHeights, superMaps, theme, width, height, fog, outskirtsTextures]);
+
   useGpuResource(themed?.material);
+  useGpuResource(outskirtsThemed?.material);
 
   const waterBundle: WaterMaterialBundle | null = useMemo(() => {
     if (!hasHeights || superMaps === null || waterGeometry === null) {
@@ -329,6 +361,9 @@ export function TerrainMesh({ ctx }: SceneLayerProps) {
       height,
       db,
     );
+    if (outskirtsThemed !== null) {
+      updateTerrainDynamicUniforms(outskirtsThemed.uniforms);
+    }
     syncWaterUniforms(waterBundle, renderNowMs() / 1000, cameraTransitionState.blend);
   });
 
@@ -362,7 +397,11 @@ export function TerrainMesh({ ctx }: SceneLayerProps) {
           geometry={outskirtsGeometry}
           frustumCulled={false}
           raycast={NO_RAYCAST}
-          {...(themed !== null ? { material: themed.material } : {})}
+          {...(outskirtsThemed !== null
+            ? { material: outskirtsThemed.material }
+            : themed !== null
+              ? { material: themed.material }
+              : {})}
         />
       )}
     </>

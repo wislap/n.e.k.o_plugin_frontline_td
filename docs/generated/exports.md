@@ -955,6 +955,8 @@
 | 名称 | 种类 | 说明 |
 |---|---|---|
 | `applyStageToneMapping` | function |  |
+| `evalAnalyticalHeightFog` | const | Closed-form analytical exponential height fog optical attenuation (in-scatter fraction in [0, 1]) along the camera-to-world ray. |
+| `evalPhysicalSkyRadiance` | const | Pure-code physical Rayleigh + Ozone (Chappuis band) + dual-lobe Mie atmospheric sky radiance in linear HDR space, calibrated for Battle's Zero-Toe Khronos PBR Neutral display transform. |
 | `HUB_SPACE_BG_HEX` | const |  |
 | `isSoftwareRenderer` | function | Accepts StageRenderer, WebGLRenderingContext, WebGL2RenderingContext, or WebGPUAdapterSummary. |
 | `PostEffects` | function |  |

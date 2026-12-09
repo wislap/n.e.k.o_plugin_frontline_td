@@ -10,7 +10,6 @@ import {
   cameraViewMatrix,
   clamp,
   dot,
-  exp,
   float,
   floor,
   Fn,
@@ -24,7 +23,6 @@ import {
   modelWorldMatrix,
   normalLocal,
   normalize,
-  output,
   positionWorld,
   select,
   sin,
@@ -45,7 +43,10 @@ import {
   type FogUniforms,
 } from '../../../render/shaders';
 import type { RenderVisual } from '../../../render/theme/index';
+import type { OutskirtsTextures } from './outskirts-field';
+import { createOutskirtsShading } from './outskirts-shading';
 import { getTerrainPbrArrays, TERRAIN_LAYER } from './terrain-pbr-atlas';
+import { buildTerrainOverlayPass } from './terrain-overlays';
 
 export const HEIGHT_RAMP_LEVELS = 3;
 const BASE_TERRAIN_ROUGHNESS = 0.88;
@@ -90,7 +91,8 @@ export interface ThemedTerrainParams {
   mapWidth: number;
   mapHeight: number;
   fog: FogUniforms;
-  cover: CoverUniforms;
+  // Shared logistics service-coverage uniforms (omitted on outskirts-only materials).
+  cover?: CoverUniforms | undefined;
   // 4x-supersampled warped RGBA biome texture (R=ore, G=waterDepth, B=rock, A=forest).
   surfaceMap?: THREE.DataTexture | undefined;
   // 4x-supersampled geometric crest/talus SDF (R=gradX, G=crestBevel, B=talus, A=gradZ).
@@ -99,9 +101,12 @@ export interface ThemedTerrainParams {
   rampMap?: THREE.DataTexture | undefined;
   // Dynamic RedFormat deposit mask uploaded when placing requiresDeposit structures.
   depositMap?: THREE.DataTexture | undefined;
+  // Precomputed 512x512 outskirts geological normal/self-shadow/AO & macro biome textures.
+  outskirts?: OutskirtsTextures | undefined;
 }
 
 export interface ThemedTerrainUniforms {
+  uTime: UniformNode<'float', number>;
   uTacticalBlend: UniformNode<'float', number>;
   uTacticalGridOpacity: UniformNode<'float', number>;
   uCursorGridOrigin: UniformNode<'vec2', THREE.Vector2>;
@@ -162,6 +167,7 @@ export function createThemedTerrainMaterial(
 ): { material: FtdStandardNodeMaterial; uniforms: ThemedTerrainUniforms } {
   const t = theme.terrain;
   const uniforms: ThemedTerrainUniforms = {
+    uTime: uniform(0),
     uTacticalBlend: uniform(0),
     uTacticalGridOpacity: uniform(0),
     uCursorGridOrigin: uniform(new THREE.Vector2(params.mapWidth * 0.5, params.mapHeight * 0.5)),
@@ -174,7 +180,10 @@ export function createThemedTerrainMaterial(
   const hasGeoField = params.geoFieldMap !== undefined;
   const hasRampMap = params.rampMap !== undefined;
   const hasDeposit = params.depositMap !== undefined;
+  const hasCover = params.cover !== undefined;
   const hasDirt = t.dirt !== undefined;
+  const hasOutskirts = params.outskirts !== undefined;
+  const useNrhPbr = !hasOutskirts;
 
   const uRampLow = uniform(new THREE.Color(t.rampLow));
   const uRampHigh = uniform(new THREE.Color(t.rampHigh));
@@ -201,10 +210,21 @@ export function createThemedTerrainMaterial(
   const nrhArrNode = texture(nrhArray);
 
   const terP = positionWorld.xz;
-  const vTerNormal = normalLocal
+  const vTerNormalRaw = normalLocal
     .transformDirection(modelWorldMatrix)
     .toVarying('vTerNormal')
     .normalize();
+  const dOutSurf = hasSurface || hasOutskirts ? terEdgeDist(terP, uMapSize) : float(0);
+  const outShading = createOutskirtsShading({
+    outskirts: params.outskirts,
+    terP,
+    dOutAny: dOutSurf,
+    vTerNormalRaw,
+    uTime: uniforms.uTime,
+    fog: params.fog,
+  });
+  const vTerNormal = outShading.vTerNormal;
+  const oobMask = outShading.oobMask;
 
   // Dual-scale anti-tiling UVs for planar layers + wall-projected UV for vertical cliffs.
   const uvPrimary = terP.mul(0.36).toVar('tUvA');
@@ -226,15 +246,22 @@ export function createThemedTerrainMaterial(
   );
 
   // Sample 5 PBR terrain layers (0=grass, 1=dirt, 2=rock, 3=cobble, 4=forest).
+  // Outskirts material skips nrhArray to keep fragment texture bindings well within 16.
+  const neutralNrh = vec4(0.5, 0.5, BASE_TERRAIN_ROUGHNESS, 0.5);
   const sampleLayerPbr = (layerIdx: number, uvCoordA: Node<'vec2'>, uvCoordB: Node<'vec2'>) => {
     const layerNode = float(layerIdx);
     const albA = albedoArrNode.sample(uvCoordA).depth(layerNode).rgb;
     const albB = albedoArrNode.sample(uvCoordB).depth(layerNode).rgb;
-    const nrhA = nrhArrNode.sample(uvCoordA).depth(layerNode);
-    const nrhB = nrhArrNode.sample(uvCoordB).depth(layerNode);
+    const nrh = useNrhPbr
+      ? mix(
+          nrhArrNode.sample(uvCoordA).depth(layerNode),
+          nrhArrNode.sample(uvCoordB).depth(layerNode),
+          antiTileMix,
+        ).toVar(`tNrh${layerIdx}`)
+      : neutralNrh;
     return {
       albedo: mix(albA, albB, antiTileMix).toVar(`tAlb${layerIdx}`),
-      nrh: mix(nrhA, nrhB, antiTileMix).toVar(`tNrh${layerIdx}`),
+      nrh,
     };
   };
 
@@ -242,7 +269,9 @@ export function createThemedTerrainMaterial(
   const pbrDirt = sampleLayerPbr(TERRAIN_LAYER.DIRT, uvPrimary.mul(1.15), uvRotated.mul(1.15));
   const pbrRockFlat = sampleLayerPbr(TERRAIN_LAYER.ROCK, uvPrimary.mul(0.85), uvRotated.mul(0.85));
   const pbrRockWallAlb = albedoArrNode.sample(cliffProjUV).depth(float(TERRAIN_LAYER.ROCK)).rgb;
-  const pbrRockWallNrh = nrhArrNode.sample(cliffProjUV).depth(float(TERRAIN_LAYER.ROCK));
+  const pbrRockWallNrh = useNrhPbr
+    ? nrhArrNode.sample(cliffProjUV).depth(float(TERRAIN_LAYER.ROCK))
+    : neutralNrh;
   const pbrCobble = sampleLayerPbr(TERRAIN_LAYER.COBBLE, uvPrimary.mul(1.2), uvRotated.mul(1.2));
   const pbrForest = sampleLayerPbr(TERRAIN_LAYER.FOREST, uvPrimary.mul(0.95), uvRotated.mul(0.95));
 
@@ -250,7 +279,6 @@ export function createThemedTerrainMaterial(
   const surfUv = terP.div(uMapSize);
   const surf = hasSurface ? surfaceTexNode.sample(surfUv) : null;
   const geoField = hasGeoField ? geoFieldTexNode.sample(surfUv) : null;
-  const dOutSurf = hasSurface ? terEdgeDist(terP, uMapSize) : float(0);
   const inBoundsSoft = hasSurface ? float(1).sub(smoothstep(0, 0.55, dOutSurf)) : float(0);
   const xInBounds = step(0, terP.x).mul(step(terP.x, uMapSize.x));
   const zOutDist = max(float(0).sub(terP.y), max(terP.y.sub(uMapSize.y), float(0)));
@@ -307,6 +335,7 @@ export function createThemedTerrainMaterial(
   const cliffW = float(1)
     .sub(smoothstep(uCliffStart, uCliffEnd, ny))
     .mul(float(1).sub(rampW))
+    .mul(float(1).sub(oobMask))
     .toVar('tCliffW');
   const rampAlongX = abs(vTerNormal.x).greaterThan(abs(vTerNormal.z));
   const rampAxisCoord = select(rampAlongX, terP.x, terP.y);
@@ -437,20 +466,27 @@ export function createThemedTerrainMaterial(
     // Cliff-foot talus ambient darkening where plateau walls meet valley ground.
     col.mulAssign(float(1).sub(talusCrevice.mul(0.22)));
     col.mulAssign(
-      float(1).sub(uSlopeDarken.mul(float(1).sub(ny)).mul(float(1).sub(cliffFactor).add(0.45))),
+      float(1).sub(
+        uSlopeDarken
+          .mul(float(1).sub(ny))
+          .mul(float(1).sub(cliffFactor).add(0.45))
+          .mul(float(1).sub(oobMask)),
+      ),
     );
 
     const dEdge = min(min(terP.x, terP.y), min(uMapSize.x.sub(terP.x), uMapSize.y.sub(terP.y)));
-    col.mulAssign(mix(float(1).sub(uEdgeOcc), 1, smoothstep(0, uEdgeFade, dEdge)));
+    const edgeOccAmt = mix(float(1).sub(uEdgeOcc), 1, smoothstep(0, uEdgeFade, dEdge));
+    col.mulAssign(mix(edgeOccAmt, float(1.0), max(oobMask, waterBedMask)));
 
-    return col;
+    return outShading.applyOutskirtsColor(col);
   })();
 
   // Roughness from height-splatted NRH map: wet shore drops to glossy ~0.24; dry land stays matte 0.78..0.94.
   const splatRough = clamp(splatNrh.z, 0.18, 0.96);
   const rampRough = mix(0.68, 0.42, ribMask);
   const landRough = mix(splatRough, rampRough, rampW);
-  const roughnessNode = mix(landRough, float(0.22), bankWet.mul(0.75).mul(float(1).sub(cliffW)));
+  const inBoundsRough = mix(landRough, float(0.22), bankWet.mul(0.75).mul(float(1).sub(cliffW)));
+  const roughnessNode = outShading.applyOutskirtsRoughness(inBoundsRough);
 
   const normalNode = Fn(() => {
     const tangentOff = splatNrh.xy.mul(2.0).sub(1.0);
@@ -491,23 +527,27 @@ export function createThemedTerrainMaterial(
       vec3(0, 0, ribWave.mul(0.2).mul(rampW)),
     );
 
-    const worldPerturbed = beveledBase
+    const inBoundsWorldN = beveledBase
       .add(detailOff)
       .add(macroSwellOff)
       .add(rampNormalDir)
       .normalize();
-    return worldPerturbed.transformNormalByViewMatrix(cameraViewMatrix);
+    return outShading
+      .applyOutskirtsWorldNormal(inBoundsWorldN)
+      .transformNormalByViewMatrix(cameraViewMatrix);
   })();
 
   const preFogOutput = (lit: Node<'vec4'>): Node<'vec4'> => {
     const fw = max(fwidth(terP).mul(1.6), vec2(0.03)).toVar();
-    const col = vec3(lit.rgb).toVar();
+    const col = vec3(outShading.applyOutskirtsPreFog(lit.rgb, uniforms.uTacticalBlend)).toVar();
 
     const tacLuma = dot(col, vec3(0.2126, 0.7152, 0.0722));
     const softCol = mix(col, mix(vec3(tacLuma), vec3(0.42), 0.14), 0.08);
     col.assign(mix(col, softCol, clamp(uniforms.uTacticalBlend, 0, 1)));
 
-    col.assign(ftdCoverApply(col, terP, params.cover));
+    if (params.cover !== undefined) {
+      col.assign(ftdCoverApply(col, terP, params.cover));
+    }
 
     if (hasDeposit) {
       If(uniforms.depositHighlight.greaterThan(0.001), () => {
@@ -546,116 +586,18 @@ export function createThemedTerrainMaterial(
     roughnessNode,
     normalNode,
     preFogOutput,
-    cacheKeyTag: `terrain-pbr-v3:s${hasSurface ? 1 : 0}:g${hasGeoField ? 1 : 0}:rm${hasRampMap ? 1 : 0}:d${hasDeposit ? 1 : 0}:r${hasDirt ? 1 : 0}`,
+    cacheKeyTag: `terrain-pbr-v4:s${hasSurface ? 1 : 0}:g${hasGeoField ? 1 : 0}:rm${hasRampMap ? 1 : 0}:d${hasDeposit ? 1 : 0}:c${hasCover ? 1 : 0}:r${hasDirt ? 1 : 0}:o${hasOutskirts ? 1 : 0}`,
   });
 
-  const postSceneFog = Fn((): Node<'vec4'> => {
-    const cellFw = max(fwidth(terP), vec2(1e-4)).toVar('vPostCellFw');
-    const secFw = max(fwidth(terP.div(8)), vec2(1e-4)).toVar('vPostSecFw');
-    const cellDist = abs(fract(terP.sub(0.5)).sub(0.5))
-      .div(cellFw)
-      .toVar('vPostCellDist');
-    const secDist = abs(fract(terP.div(8).sub(0.5)).sub(0.5))
-      .div(secFw)
-      .toVar('vPostSecDist');
-    const cellLine = float(1)
-      .sub(min(min(cellDist.x, cellDist.y), 1))
-      .toVar('vPostCellLine');
-    const secLine = float(1)
-      .sub(min(min(secDist.x, secDist.y), 1))
-      .toVar('vPostSecLine');
-    const cellCase = float(1)
-      .sub(smoothstep(0.85, 2.35, min(cellDist.x, cellDist.y)))
-      .toVar('vPostCellCase');
-    const secCase = float(1)
-      .sub(smoothstep(0.85, 2.35, min(secDist.x, secDist.y)))
-      .toVar('vPostSecCase');
-    const gridFogR = params.fog.uFtdFogMap.node
-      .sample(terP.div(params.fog.uFtdFogMapSize))
-      .level(float(0))
-      .r.toVar('vPostFogR');
-    const col = vec3(output.rgb).toVar('vPostCol');
-
-    const gridInBounds = step(0, terP.x)
-      .mul(step(terP.x, uMapSize.x))
-      .mul(step(0, terP.y))
-      .mul(step(terP.y, uMapSize.y))
-      .toVar('vPostInBounds');
-    const flatMask = smoothstep(0.35, 0.75, vTerNormal.y).toVar('vPostFlatMask');
-    const gridFogVis = smoothstep(0.2, 0.45, gridFogR).toVar('vPostGridVis');
-
-    If(uniforms.uTacticalGridOpacity.greaterThan(0.001), () => {
-      const tacMask = gridInBounds.mul(flatMask).mul(gridFogVis);
-      const tacCaseAlpha = clamp(
-        max(cellCase.mul(0.5), secCase.mul(0.85)).mul(uniforms.uTacticalGridOpacity).mul(0.65),
-        0,
-        1,
-      ).mul(tacMask);
-      const tacCoreAlpha = clamp(
-        max(cellLine.mul(0.65), secLine.mul(1.15)).mul(uniforms.uTacticalGridOpacity),
-        0,
-        1,
-      ).mul(tacMask);
-      col.assign(mix(col, vec3(0.02, 0.035, 0.055), tacCaseAlpha));
-      col.assign(mix(col, vec3(0.55, 0.78, 0.96), tacCoreAlpha));
-    });
-
-    If(uniforms.uCursorGridStrength.greaterThan(0.001), () => {
-      const cursorDist = length(terP.sub(uniforms.uCursorGridOrigin));
-      const rNorm = cursorDist.div(13.5);
-      const gaussFade = exp(rNorm.mul(rNorm).mul(-3.2)).mul(
-        float(1).sub(smoothstep(10.5, 13.5, cursorDist)),
-      );
-      const cursorMask = gridInBounds
-        .mul(flatMask)
-        .mul(gridFogVis)
-        .mul(gaussFade)
-        .mul(uniforms.uCursorGridStrength);
-      const cCaseAlpha = clamp(
-        max(cellCase.mul(0.68), secCase.mul(0.95)).mul(cursorMask).mul(0.72),
-        0,
-        1,
-      );
-      const cCoreAlpha = clamp(
-        max(cellLine.mul(0.75), secLine.mul(1.1)).mul(cursorMask).mul(0.86),
-        0,
-        1,
-      );
-      const cCoreCol = mix(vec3(0.42, 0.86, 1.0), vec3(0.68, 0.96, 1.0), secLine);
-      col.assign(mix(col, vec3(0.02, 0.035, 0.055), cCaseAlpha));
-      col.assign(mix(col, cCoreCol, cCoreAlpha));
-    });
-
-    If(uniforms.materialize.lessThan(0.999), () => {
-      const matDist = length(terP.sub(uniforms.materializeOrigin));
-      const matMaxR = max(44, length(uMapSize).mul(0.68));
-      const matFront = uniforms.materialize.mul(matMaxR);
-      const matBand = max(2.4, matMaxR.mul(0.055));
-      const matReveal = float(1).sub(
-        smoothstep(matFront.sub(matBand.mul(0.35)), matFront.add(matBand.mul(0.18)), matDist),
-      );
-      const matRingArg = matDist.sub(matFront).div(matBand.mul(0.34));
-      const matRing = exp(matRingArg.mul(matRingArg).negate());
-      const matTrailArg = max(0, matFront.sub(matDist)).div(matBand.mul(1.45));
-      const matTrail = step(matDist, matFront).mul(exp(matTrailArg.mul(matTrailArg).negate()));
-      const matRelief = clamp(positionWorld.y.mul(0.06), 0, 0.22);
-      const matPreCol = mix(
-        vec3(
-          float(0.02).add(matRelief.mul(0.14)),
-          float(0.06).add(matRelief.mul(0.45)),
-          float(0.11).add(matRelief.mul(0.65)),
-        ),
-        vec3(0.16, 0.62, 0.84),
-        cellLine.mul(0.56),
-      );
-      const matFade = float(1).sub(smoothstep(0.92, 0.999, uniforms.materialize));
-      col.assign(mix(matPreCol, col, mix(1, matReveal, matFade)));
-      col.addAssign(vec3(0.28, 0.9, 1).mul(matRing.mul(0.85).mul(matFade)));
-      col.addAssign(vec3(0.1, 0.5, 0.72).mul(matTrail.mul(0.18).mul(matFade)));
-    });
-
-    return vec4(col, output.a);
-  })();
+  const postSceneFog = !hasOutskirts
+    ? buildTerrainOverlayPass({
+        terP,
+        vTerNormal,
+        uMapSize,
+        fog: params.fog,
+        uniforms,
+      })
+    : undefined;
 
   applyFtdFog(mat, params.fog, postSceneFog);
   return { material: mat, uniforms };

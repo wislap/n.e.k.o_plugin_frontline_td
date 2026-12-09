@@ -19,7 +19,7 @@ import { chromiumLaunchOptions, resolveChromiumGpuConfig } from './browser-gl.ts
 
 const FRONTEND_ROOT = path.resolve(import.meta.dirname, '..');
 const SHOTS_ROOT = path.join(FRONTEND_ROOT, '.shots');
-const PREVIEW_PORT = 4299;
+const PREVIEW_PORT = Number(process.env['FTD_SHOTS_PORT'] ?? '4299');
 const BASE_URL = `http://127.0.0.1:${PREVIEW_PORT}`;
 const WIDTH = 1920;
 const HEIGHT = 1080;
@@ -35,7 +35,18 @@ const SETTLE_FRAMES = 60;
 
 // Keep in sync with src/client/capture-mode.ts PRESETS.
 const DEFAULT_PRESETS = ['open', 'near', 'far', 'build', 'tactical'] as const;
-const ALL_PRESETS = [...DEFAULT_PRESETS, 'lookdev', 'lookdev_close'] as const;
+const EXTRA_PRESETS = [
+  'lookdev',
+  'lookdev_close',
+  'horizon',
+  'fow3',
+  'edge',
+  'sea',
+  'canyon',
+  'citadel',
+  'tactical3',
+] as const;
+const ALL_PRESETS = [...DEFAULT_PRESETS, ...EXTRA_PRESETS] as const;
 
 export function computeSettleTargetFrames(
   baseFrames: number,
@@ -381,6 +392,9 @@ export function parsePresetFilter(args: string[]): string[] {
   if (value === undefined) {
     throw new Error('--preset requires a comma-separated list');
   }
+  if (value.trim() === 'all') {
+    return [...ALL_PRESETS];
+  }
   const chosen = value.split(',').map((s) => s.trim());
   for (const p of chosen) {
     if (!(ALL_PRESETS as readonly string[]).includes(p)) {
@@ -402,7 +416,7 @@ function parseAovArg(args: string[]): string | null {
   return value.trim().toLowerCase();
 }
 
-const SHOT_CONCURRENCY = 3;
+const SHOT_CONCURRENCY = 2;
 
 async function capture(label: string, presets: string[], aov: string | null): Promise<void> {
   const safeLabel = validateLabel(label);

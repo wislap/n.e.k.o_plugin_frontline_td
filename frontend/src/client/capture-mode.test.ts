@@ -10,6 +10,12 @@ describe('parseCapture', () => {
       cameraMode: 'tactical',
       interactionMode: 'build',
     });
+    expect(parseCapture('?capture=sea')).toMatchObject({
+      preset: 'sea',
+      scenarioId: 'frontline_td:sector_archipelago_04',
+      fowDemo: true,
+    });
+    expect(parseCapture('?capture=lookdev')?.zoom).toBe(30);
   });
 
   it('returns null for missing or unknown presets', () => {

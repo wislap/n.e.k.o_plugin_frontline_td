@@ -26,7 +26,7 @@ import {
 } from 'three/tsl';
 import type { UniformNode } from 'three/webgpu';
 import { getAovMode } from '../../../render/lookdev/aov-debug';
-import { getTerrainMicroDetailTexture } from '../../../render/micro-detail-atlas';
+import { getWaterWaveAtlasTexture } from '../../../render/micro-detail-atlas';
 import {
   applyFtdFog,
   FtdStandardNodeMaterial,
@@ -54,31 +54,49 @@ export function createWaterMaterial(params: WaterMaterialParams): WaterMaterialB
   const uMapSize = uniform(new THREE.Vector2(params.mapWidth, params.mapHeight));
 
   const biomeTexNode = texture(params.biomeMap);
-  const microTexNode = texture(getTerrainMicroDetailTexture());
+  const waveTexNode = texture(getWaterWaveAtlasTexture());
   const { albedoArray } = getTerrainPbrArrays();
   const albedoArrNode = texture(albedoArray);
 
   const terP = positionWorld.xz;
   const xBounds = step(0, terP.x).mul(step(terP.x, uMapSize.x));
-  const zOutDist = max(float(0).sub(terP.y), max(terP.y.sub(uMapSize.y), float(0)));
-  const zFade = float(1.0).sub(smoothstep(float(2.0), float(13.5), zOutDist));
-  const riverBounds = xBounds.mul(zFade);
+  const zBounds = step(0, terP.y).mul(step(terP.y, uMapSize.y));
+  const riverBounds = xBounds.mul(zBounds);
 
   const waterRaw = biomeTexNode.sample(terP.div(uMapSize)).g.mul(riverBounds).toVar('wRaw');
   const deepT = smoothstep(0.55, 0.88, waterRaw).toVar('wDeepT');
   const waveCalm = mix(float(1.0), float(0.22), clamp(uTacticalBlend, 0, 1)).toVar('wCalm');
 
-  const wUv1 = terP
-    .mul(0.58)
-    .add(uTime.mul(vec2(0.055, 0.13)))
-    .toVar('wUv1');
-  const wUv2 = terP
-    .mul(1.18)
-    .add(uTime.mul(vec2(-0.075, 0.095)))
-    .toVar('wUv2');
-  const wS1 = microTexNode.sample(wUv1).xy.mul(2).sub(1).toVar('wS1');
-  const wS2 = microTexNode.sample(wUv2).xy.mul(2).sub(1).toVar('wS2');
-  const waveXZ = vec2(wS1.x.add(wS2.x), wS1.y.add(wS2.y)).mul(0.28).mul(waveCalm).toVar('wXZ');
+  const wRotA = vec2(
+    terP.x.mul(0.8387).sub(terP.y.mul(0.5446)),
+    terP.x.mul(0.5446).add(terP.y.mul(0.8387)),
+  );
+  const wRotB = vec2(
+    terP.x.mul(0.891).add(terP.y.mul(0.454)),
+    terP.y.mul(0.891).sub(terP.x.mul(0.454)),
+  );
+  const wS1 = waveTexNode
+    .sample(terP.mul(0.055).add(uTime.mul(vec2(0.015, 0.011))))
+    .xy.mul(2)
+    .sub(1)
+    .toVar('wS1');
+  const wS2 = waveTexNode
+    .sample(wRotA.mul(0.16).add(uTime.mul(vec2(-0.036, 0.028))))
+    .xy.mul(2)
+    .sub(1)
+    .toVar('wS2');
+  const wS3 = waveTexNode
+    .sample(wRotB.mul(0.42).add(uTime.mul(vec2(0.068, -0.052))))
+    .xy.mul(2)
+    .sub(1)
+    .toVar('wS3');
+  const waveXZ = vec2(
+    wS1.x.mul(0.32).add(wS2.x.mul(0.44)).add(wS3.x.mul(0.24)),
+    wS1.y.mul(0.32).add(wS2.y.mul(0.44)).add(wS3.y.mul(0.24)),
+  )
+    .mul(0.28)
+    .mul(waveCalm)
+    .toVar('wXZ');
 
   // Refracted underwater cobble bed + shallow sunlight caustics.
   const refractUv = terP

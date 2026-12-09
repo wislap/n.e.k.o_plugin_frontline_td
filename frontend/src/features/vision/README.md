@@ -12,8 +12,8 @@
 - `rules/`：`isCellVisible`、`hostileExcluders`。
 - `ui/`：`visionInspectorSubjects`、`visionMinimapRasters`/`visionMinimapMarks`。
 - `render/`：`visionSceneLayers`（`FogOfWar` 将 `vision.state` 写入 RGBA 双模 `DataTexture`
-  `R` 4 遍/`G` 2 遍平滑供 3D，`B/A` 二值供 2D 并同步共享 `FogUniforms`，在 3D 观战绘制 `CLOUD_PAD = 120`
-  立体积云云海并经 `applyFtdFog` 执行云下封色、9-tap 迷雾与 Rayleigh 散射；`MemoryLayer` 于
+  `R` 4 遍/`G` 2 遍平滑供 3D，`B/A` 二值供 2D 并同步共享 `FogUniforms`，在 3D 观战绘制 `CLOUD_PAD = 56`
+  渐进步长网格与切向边界开放立体积云云海，并经 `applyFtdFog` 执行云下封色、9-tap 迷雾与单源物理解析高度雾散射；`MemoryLayer` 于
   `'beauty'` 通道绘制冷蓝记忆全息轮廓；ADR 0062 / ADR 0082 / ADR 0084）。导出全表见 [exports.md](../../../../docs/generated/exports.md) 与
   [contracts.md](../../../../docs/generated/contracts.md)。
 

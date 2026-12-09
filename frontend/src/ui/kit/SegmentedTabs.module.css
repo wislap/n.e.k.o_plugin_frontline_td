@@ -72,8 +72,10 @@
 
 .tab {
   border-radius: var(--radius-btn);
+  background: var(--surface-hud-scrim);
+  backdrop-filter: var(--backdrop-blur);
   color: var(--ink);
-  text-shadow: 0 1px 6px var(--shadow-glyph);
+  text-shadow: var(--text-shadow-world);
 }
 
 .tab:hover:not(:disabled):not(.active) {

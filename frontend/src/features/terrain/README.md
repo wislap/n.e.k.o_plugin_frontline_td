@@ -14,9 +14,11 @@
 - `content.ts`：surface（含仅渲染提示 `SurfaceVisual`）/movementClass/map schema 与 `decodeMap`。
 - `rules/index.ts`：`heightStepPassable`、`spiralOffsets`、单档 anchor 工具、共享只读
   `PassabilityGridView` 与走廊/直线/孔径/吸附纯函数原语（客户端与仿真共享）。
-- `render/index.ts`：`terrainSceneLayers`（ADR 0062 场景层注册：`TerrainMesh`
-  含 5 层高度混合 PBR、`4×` 超采样生物群系/SDF、焊接斜角崖壁与 `4×4` 河床、物理 TSL 水面、
-  `340m` 界外裙边与勘测网格，`ScatterLayer` 生成矿晶/岩石/次表面透射草木并淡出装饰草花）、
+- `render/index.ts`：`terrainSceneLayers`（ADR 0062 场景层注册：`TerrainMesh` 将场内
+  5 层高度混合 PBR、`4×` 超采样生物群系/SDF、焊接斜角崖壁与 `4×4` 河床、物理 TSL 水面，
+  与周界自适应 `340m` 地质界外区（`512×512` 法线/自阴影/AO 与波纹岩肌图集）拆分为两套
+  `createThemedTerrainMaterial` 实例以严守 WebGPU `<= 16` 采样纹理上限；`ScatterLayer`
+  生成矿晶/岩石/次表面透射草木并淡出装饰草花），
   `readTerrainHeights`（GameCanvas 读取高度）、`warmTerrainPbrAtlas`（启动预热 PBR 图集）。
 - `ui/`：`terrainInspectorSubjects`（ADR 0062 检视器主题：`cell`/
   `cell_unexplored` 地形格检视）、`terrainMinimapRasters`（ADR 0062 小地图

@@ -41,6 +41,7 @@ const scratchLightRight = new THREE.Vector3();
 const scratchLightUp = new THREE.Vector3();
 const scratchFocus = new THREE.Vector3();
 let holoVoidColor: THREE.Color | null = null;
+let tacticalBgColor: THREE.Color | null = null;
 const cachedHexColors = new Map<string, THREE.Color>();
 
 function getCachedColor(hex: string): THREE.Color {
@@ -101,6 +102,11 @@ function updateSceneBackground(
   }
   if (scene.background instanceof THREE.Color) {
     resolveDaylightBgColor(bottomBgColor, horizonBgColor, scene.background);
+    const blend = cameraTransitionState.blend;
+    if (blend > 0.001) {
+      const tacCol = (tacticalBgColor ??= new THREE.Color('#1f2830'));
+      scene.background.lerp(tacCol, Math.min(1, blend * 1.35));
+    }
     const dawn = dawnMixFactor(stageMaterializeState.value);
     if (dawn < 0.999) {
       const voidCol = (holoVoidColor ??= new THREE.Color(HUB_SPACE_BG_HEX));

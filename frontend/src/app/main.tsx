@@ -16,7 +16,7 @@ import { usePreloadStore } from '../client/preload-store';
 import { useRuntimeStore } from '../client/runtime-store';
 import { createSimClient } from '../client/sim-client';
 import { loadContent, type ResolvedMap } from '../content/index';
-import { loadMetaCatalog } from '../content/meta';
+import { composeBaseScenarioSetup, loadMetaCatalog } from '../content/meta';
 import { createLocalSaveStorage, createNoopSaveStorage } from '../host/storage';
 import { installVisibilityPause } from '../host/visibility';
 import { loadVrmAvatarPref } from '../host/vrm-storage';
@@ -272,7 +272,13 @@ async function boot(): Promise<void> {
   if (capture !== null) {
     useHubStageStore.getState().finishDeployDive();
     const isLookDevCapture = capture.preset === 'lookdev' || capture.preset === 'lookdev_close';
-    const setup = isLookDevCapture ? buildLookDevSetup(capture.seed) : defaultSetup(capture.seed);
+    const captureScenario =
+      capture.scenarioId !== undefined ? metaCatalog.scenarios.byId(capture.scenarioId) : undefined;
+    const setup = isLookDevCapture
+      ? buildLookDevSetup(capture.seed)
+      : captureScenario !== undefined
+        ? composeBaseScenarioSetup(db, captureScenario, capture.seed)
+        : defaultSetup(capture.seed);
     const map = resolveMapOrThrow(db, setup.mapId ?? '');
     const activeClient = isLookDevCapture
       ? wrapLookDevClient(client, map.width, map.height)
@@ -291,6 +297,9 @@ async function boot(): Promise<void> {
     }
     if (capture.zoom !== null) {
       cam.setZoom(capture.zoom);
+    }
+    if (capture.yaw !== undefined || capture.pitchOffsetDeg !== undefined) {
+      cam.orbitBy(capture.yaw ?? 0, capture.pitchOffsetDeg ?? 0);
     }
     if (capture.interactionMode !== 'command') {
       useInteractionStore.getState().setMode(capture.interactionMode);

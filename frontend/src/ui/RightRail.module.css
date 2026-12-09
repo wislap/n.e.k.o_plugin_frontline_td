@@ -37,11 +37,15 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  padding: 2px 8px;
+  border-radius: var(--radius-btn);
+  background: var(--surface-hud-scrim);
+  backdrop-filter: var(--backdrop-blur);
   color: var(--ink);
   font-size: var(--text-sm);
   font-weight: 500;
   white-space: nowrap;
-  text-shadow: 0 1px 6px var(--shadow-glyph);
+  text-shadow: var(--text-shadow-world);
 }
 
 /* True circles: width == height everywhere. */
@@ -74,7 +78,7 @@
 }
 
 .itemBtn:disabled .lbl {
-  opacity: 0.55;
+  opacity: 0.72;
 }
 
 .btnActive {
