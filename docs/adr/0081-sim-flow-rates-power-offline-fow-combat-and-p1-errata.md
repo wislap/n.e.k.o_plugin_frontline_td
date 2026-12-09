@@ -1,15 +1,15 @@
 # 0081. 模拟侧经济流率、正交断电组件、迷雾战斗门控与 Phase 1 勘误
 
 - 状态：已采纳
-- 实现：已实现
+- 实现：已实现（注：`burstLedgers` 后已迁出为无状态 `LogisticsBurstConsumedEvent` + 客户端 `burst-rates.ts`，`refinery` 输入槽进一步下调为 `class: 'surplus'`，`pick-ray.ts` 已随 ADR 0084 改读 `tacticalBlend`）
 - 日期：2026-12-06
 - 决策者：wislap
 - 批次：模拟底座收口与 Phase 1 勘误
 - 领域：模拟
-- 部分取代：0025（以模拟侧派生经济流率账本 `logistics/sim/flow-rates.ts` 取代客户端估算 `client/stock-rate.ts`；引入正交 `PowerOffline` 标签解耦设施断电与武器停火；精炼厂矿石/能量输入槽改设为 `class: 'reserve'` 避免与发电厂争矿及倒挂主基地免费精炼）
-- 部分取代：0036（正式登记 `logistics/sim/module.ts` `burstLedgers` 作为纯 HUD 衍生遥测的非序列化豁免；同时补齐 `SavedSquad` 的 `cruiseSpeed`/`resupplyTarget`/`blocked` 持久化）
+- 部分取代：0025（以模拟侧无状态稳态流率 `logistics/sim/flow-rates.ts` 配合 `LogisticsBurstConsumedEvent` 取代客户端差分估算 `client/stock-rate.ts`；引入正交 `PowerOffline` 标签解耦设施断电与武器停火；精炼厂矿石/能量输入槽现为 `class: 'surplus'`，低于 `'production'` 与 `'reserve'`）
+- 部分取代：0036（补齐 `SavedSquad` 的 `cruiseSpeed`/`resupplyTarget`/`blocked` 持久化；原 `burstLedgers` 非序列化豁免已随其迁出为无状态事件而移除）
 - 部分取代：0048（`BeamsLayer` 绑定模拟时钟响应 Active Pause 与倍速；消除 `demolishHover` 20Hz 2D/3D 覆写竞态与 2D 视图屋顶上方空军拾取遮挡）
-- 部分取代：0049（`StockPanel` 直接消费模拟侧产耗净流率并统一对称舍入显示）
+- 部分取代：0049（`StockPanel` 叠加消费模拟侧稳态流率与客户端 `burst-rates.ts` 突发滑窗并统一对称舍入显示）
 - 部分取代：0074（勘误 `0074` 正文与实现偏差的 `weaponSchema`/公式/扫描细节；补录 `combat.fire` 与 `squads/engage` 战争迷雾门控、`PowerOffline` 竣工即刻同步与离线设施视野硬封顶 `2`、`grants.ts` `capture_fog` 同步与默认 `visibility: 'faction'`、以及 `0078` 超时平局遥测口径注记）
 
 ## 背景

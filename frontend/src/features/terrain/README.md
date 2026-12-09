@@ -38,11 +38,9 @@
   （`command`/`cleanup`/`construction`）立即更新阻挡覆盖层并经 `onBlockedChange` 通知失效。
 
 ## 对应设计
-- [architecture.md §6.8](../../../../docs/design/architecture.md#68-地形模型)。
+- [locomotion.md](../../../../docs/specs/locomotion.md)（地形规则、统一 `1×1` 净空与寻路契约）、
+  [stage-and-render.md](../../../../docs/specs/stage-and-render.md)（5 层地形 PBR、地质界外区与物理水面现行规约）、
+  [architecture.md §6.8](../../../../docs/design/architecture.md#68-地形模型)。
 - [ADR 0010](../../../../docs/adr/0010-terrain-model-sector-flowfields.md)、
-  [ADR 0027](../../../../docs/adr/0027-map-terrain-flowfield-movement.md)、
-  [ADR 0052](../../../../docs/adr/0052-terrain-clearance-tiers-and-smooth-flow-gradients.md)、
   [ADR 0062](../../../../docs/adr/0062-client-contribution-registry.md)、
-  [ADR 0063](../../../../docs/adr/0063-field-visual-pipeline-hud-and-camera-evolution.md)、
-  [ADR 0075](../../../../docs/adr/0075-air-movement-layer-visuals-and-tactical-content-pack.md)、
-  [ADR 0084](../../../../docs/adr/0084-unified-hdr-industrial-battle-rendering-and-denoised-topdown.md)。
+  [ADR 0075](../../../../docs/adr/0075-air-movement-layer-visuals-and-tactical-content-pack.md)。

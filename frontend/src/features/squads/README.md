@@ -28,19 +28,15 @@
 - 槽位持久：同目标只对缺失/早停成员增量补发，减员超阈值或目标变更才重建；`SquadsOrder`/`SquadsGather` 置 `immediate` 次拍即动。
 
 ## 对应设计
+- [locomotion.md](../../../../docs/specs/locomotion.md)（小队编队、领航锚点、混编协同与弧形包抄现行规约）、
+  [client-hud-input.md](../../../../docs/specs/client-hud-input.md)（`F1` 路径点、轨迹预览与 `usePauseCommandStore`）。
 - [ADR 0023](../../../../docs/adr/0023-grid-layers-groups-commands-rng-runtime-limits.md)、
-  [ADR 0034](../../../../docs/adr/0034-squads.md)、
   [ADR 0036](../../../../docs/adr/0036-controller-state-save-load.md)、
   [ADR 0039](../../../../docs/adr/0039-vision-fog-of-war.md)、
   [ADR 0040](../../../../docs/adr/0040-entity-id-reuse-component-reads.md)、
-  [ADR 0054](../../../../docs/adr/0054-squad-leader-anchor-role-formations-and-cruise-sync.md)、
-  [ADR 0057](../../../../docs/adr/0057-geodesic-distance-cruise-pacing-and-immediate-squad-orders.md)、
-  [ADR 0059](../../../../docs/adr/0059-damped-aperture-locomotion-mixed-cohesion-and-surround-arcs.md)、
   [ADR 0062](../../../../docs/adr/0062-client-contribution-registry.md)、
   [ADR 0066](../../../../docs/adr/0066-supply-triage-cascading-coverage-and-power-blackout.md)、
   [ADR 0068](../../../../docs/adr/0068-energy-blackout-hard-stop-and-stranded-squad-isolation.md)、
-  [ADR 0073](../../../../docs/adr/0073-command-waypoints-trajectory-and-motion-prediction.md)、
   [ADR 0074](../../../../docs/adr/0074-combat-elevation-domain-grants-and-kpi-telemetry.md)、
   [ADR 0075](../../../../docs/adr/0075-air-movement-layer-visuals-and-tactical-content-pack.md)、
   [ADR 0081](../../../../docs/adr/0081-sim-flow-rates-power-offline-fow-combat-and-p1-errata.md)。
-- [game_design.md §4.7](../../../../docs/design/game_design.md#47-我方小队)（小队玩法）。

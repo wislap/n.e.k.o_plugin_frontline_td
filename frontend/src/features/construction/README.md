@@ -13,10 +13,10 @@
   取消分类与退款规则。
 - `content.ts`：结构基础字段、`BUILD_CATEGORIES`、`STRUCTURE_SILHOUETTES`/`STRUCTURE_GLYPHS`。
 - `render/index.ts`：`constructionSceneLayers`（4 槽位风化 PBR 建筑、钢边混凝土底座及共享碎石接地裙边、
-  战略屋顶徽章、蓝图、HP、RoadWorks、Ghost、拆除覆盖与爆环 `DemolishOverlayCache`）、
-  `createSilhouetteGeometries`/`disposeSilhouetteGeometries`、`renderStructureThumbnails`（同步离屏 `AgX` 4 槽位+底座烘焙特例，ADR 0082 / ADR 0084）。
+  战略屋顶徽章、蓝图、HP、RoadWorks、Ghost、禁建圈 ExclusionLayer、拆除覆盖与爆环 `DemolishOverlayCache`）、
+  `createSilhouetteGeometries`/`disposeSilhouetteGeometries`、`renderStructureThumbnails`（同步离屏 `AgX` 4 槽位+底座烘焙特例）。
 - `ui/index.tsx`：`createConstructionHudPanels`、`constructionInspectorSubjects`、`constructionCanvasIntents`、
-  `usePausePlanStore`/`findPausedPlacementAt`、`subscribeGhostSync`（保留 3D 拆除悬停，ADR 0081）。
+  `constructionMinimapMarks`、`usePausePlanStore`/`findPausedPlacementAt`、`subscribeGhostSync`（保留 3D 拆除悬停，ADR 0081）。
 - 导出全表见 [exports.md](../../../../docs/generated/exports.md) 与 [contracts.md](../../../../docs/generated/contracts.md)。
 
 ## 拥有的组件
@@ -26,16 +26,16 @@
 - 序列化状态：`frontline_td:construction.reservations`、`frontline_td:construction.road_projects`。
 
 ## 不变量
-- 所有命令先校验再改动（ADR 0027）：`unexplored` 先于地形/矿点硬拒，灰雾可放蓝图，直建与开工须实时视野；`CancelCommand` 须校验 `ctx.has(Faction, id)` 且非 `Ruin`（ADR 0040 / ADR 0081）。
+- 所有命令先校验再改动：`unexplored` 先于地形/矿点硬拒，灰雾可放蓝图，直建与开工须实时视野；`CancelCommand` 须校验 `ctx.has(Faction, id)` 且非 `Ruin`（ADR 0040 / ADR 0081）。
 - `Blueprint` 支持激活/休眠双向切换并缓存 `waitingReason`；直放遇 `units_in_way` 落等待蓝图；客户端与模拟 `moversInside` 均忽略 `ignoresBlockers` 空中单位（ADR 0075）。
 - 暂停草案进 `usePausePlanStore`（含单调 `revision`），恢复时确定性刷出；建造进度受已交付材料封顶，`paidCostBp` 锁定拆除返还上限。
 - 运营中且未断电（`!isEntityPowerOffline`）建筑的 `factionGrant` 经单一写者域 `frontline_td:construction.structure_grants` 聚合，按 `(faction, kind.id)` 同型唯一去重、默认
-  `visibility: 'faction'` 防迷雾泄密；由 `capture_fog` 系统 `construction.sync_grants_post` 与已受理的 `CancelCommand` 即时同步（ADR 0074 / ADR 0081）。
+  `visibility: 'faction'` 防迷雾泄密；由 `command` 阶段 `construction.sync_grants`、`capture_fog` 阶段
+  `construction.sync_grants_post` 与已受理的 `CancelCommand` 即时同步（ADR 0074 / ADR 0081）。
 - `capture` 结构战毁或取消生成 `Ruin`；`UpgradeLinksCommand` 逐段铺路并校验上游节点。
 
 ## 对应设计
 - [ADR 0012](../../../../docs/adr/0012-construction-as-entity.md)、
-  [ADR 0027](../../../../docs/adr/0027-map-terrain-flowfield-movement.md)、
   [ADR 0038](../../../../docs/adr/0038-outposts-ruins-capture-exclusion.md)、
   [ADR 0039](../../../../docs/adr/0039-vision-fog-of-war.md)、
   [ADR 0040](../../../../docs/adr/0040-entity-id-reuse-component-reads.md)、
@@ -44,7 +44,7 @@
   [ADR 0069](../../../../docs/adr/0069-construction-lifecycle-pause-plan-rebuild-and-capture.md)、
   [ADR 0074](../../../../docs/adr/0074-combat-elevation-domain-grants-and-kpi-telemetry.md)、
   [ADR 0075](../../../../docs/adr/0075-air-movement-layer-visuals-and-tactical-content-pack.md)、
-  [ADR 0081](../../../../docs/adr/0081-sim-flow-rates-power-offline-fow-combat-and-p1-errata.md)、
-  [ADR 0082](../../../../docs/adr/0082-webgpu-tsl-render-pipeline-and-tooling-guardrails.md)、
-  [ADR 0084](../../../../docs/adr/0084-unified-hdr-industrial-battle-rendering-and-denoised-topdown.md)。
-- [architecture.md §6.10](../../../../docs/design/architecture.md#610-建造)。
+  [ADR 0081](../../../../docs/adr/0081-sim-flow-rates-power-offline-fow-combat-and-p1-errata.md)。
+- [stage-and-render.md](../../../../docs/specs/stage-and-render.md)（4 槽位工业 PBR、接地裙边与缩略图特例）、
+  [client-hud-input.md](../../../../docs/specs/client-hud-input.md)（`F2` 建造预览与暂停规划草案 `usePausePlanStore`）、
+  [architecture.md §6.10](../../../../docs/design/architecture.md#610-建造)。

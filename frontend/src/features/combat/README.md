@@ -21,7 +21,7 @@
 ## 不变量
 - `Health.max` 随 `MaxHealth` 按比例缩放且不复活；`bindStat` 按组件过滤归因（ADR 0067）。
 - `combat.fire` 排除 `OPERATIONAL_EXCLUDE` 与 `ctx.isPendingDespawn` 实体，目标须通过 `targetDomains`、`minRange` 与多格 `VisibilityQuery` 视野门控（非全知阵营不可盲打迷雾，ADR
-  0081）；地面攻击者获高地射程加成并叠加在 `WeaponRange` 外；分桶网格在 `movement` 前懒重建、`combat_intent` 开火前按移动后坐标重建（ADR 0040 / ADR 0045）。
+  0081）；地面攻击者获高地射程加成并叠加在 `WeaponRange` 外；分桶网格在 `movement` 前懒重建、`combat_intent` 开火前按移动后坐标重建（ADR 0040）。
 - `homing`/`ballistic` 经 `ctx.schedule('frontline_td:combat.impact')` 在 `combat_intent` 到期结算；`homing` 发射者死亡后仍可命中，`ballistic` 按精确 `aoeRadius`
   对落点范围敌军溅射（ADR 0021 / ADR 0074）。
 - 伤害经 `DamageTaken` 折算后扣有效护甲并保留 10% 保底（`floorDiv`，最低 `1` 毫血）；受击状态与能耗延迟在伤害结算后应用，状态按保强覆盖且去重调度 `combat.status_expire`（ADR 0081）。
@@ -33,10 +33,8 @@
   [ADR 0031](../../../../docs/adr/0031-combat-modifiers-inspect.md)、
   [ADR 0039](../../../../docs/adr/0039-vision-fog-of-war.md)、
   [ADR 0040](../../../../docs/adr/0040-entity-id-reuse-component-reads.md)、
-  [ADR 0045](../../../../docs/adr/0045-second-review-conventions.md)、
   [ADR 0047](../../../../docs/adr/0047-component-ownership-manifest.md)、
   [ADR 0062](../../../../docs/adr/0062-client-contribution-registry.md)、
-  [ADR 0065](../../../../docs/adr/0065-third-review-remediation-and-agent-guardrails.md)、
   [ADR 0066](../../../../docs/adr/0066-supply-triage-cascading-coverage-and-power-blackout.md)、
   [ADR 0067](../../../../docs/adr/0067-global-stat-curves-modifier-and-unlock-domains.md)、
   [ADR 0074](../../../../docs/adr/0074-combat-elevation-domain-grants-and-kpi-telemetry.md)、

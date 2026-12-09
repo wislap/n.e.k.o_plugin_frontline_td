@@ -72,7 +72,7 @@
 - 不要在白名单外新建 `.md` 文件（临时草稿放 `.plans/`，用完即删）。
 - **收紧 ADR 准入**：常规迭代、评审修复、调参、勘误不再写 ADR（直接改代码注释或就地覆盖 `docs/specs/` / 功能 `README.md`）；仅核心选型、依赖规则或 `kernel`/`protocol` 契约变动才立 ADR。已入库 ADR 不改正文，累计 `部分取代` >3 条应整篇取代或沉淀进 Spec。
 - 不要修改托管模板 `.github/workflows/verify.yml` 与 `release.yml`（需升级走 `neko-plugin setup-repo --upgrade-github-actions`）。
-- 不要在运行时下载或执行代码（`eval`、`new Function`、远程动态 `import()`）；仅 `host/` 可访问网络及 `localStorage` / `sessionStorage`。
+- 不要在运行时下载或执行代码（`eval`、`new Function`、远程动态 `import()`）；仅 `host/` 可访问网络及 `localStorage` / `sessionStorage` / `indexedDB`。
 - 不要用实体上限“保险丝”掩盖性能问题；性能与平衡不写成代码测试，统一放 `frontend/eval/`。
 
 ## 语言
@@ -85,11 +85,7 @@ npm ci
 npm run verify   # = verify:static / test / verify:build 三路并发（阶段收口/推送前必跑）
 npm run e2e      # Playwright 浏览器端到端 7 套件（不进 verify）
 ```
-- 日常按轮次小步本地 commit 可先跑分段快检查；`docs/generated/` 随文档/导出同步更新，`static/` 于阶段收口或推送前重建提交。
+- 日常按轮次小步本地 commit 可先跑分段快检查（`npm run verify:fast`）；`docs/generated/` 随文档/导出同步更新，`static/` 于阶段收口或推送前重建提交。
 - 缓存位于 `node_modules/.cache/`，存疑时可删除后冷跑验证；黄金哈希允许随规则调整更新并写明原因。
-- Python 与插件侧在 N.E.K.O 根目录运行：
-```bash
-uv run ruff check --ignore-noqa --isolated --no-respect-gitignore --target-version py311 --line-length 120 --select E4,E7,E9,F,I --exclude vendor --exclude node_modules "plugin/plugins/frontline_td"
-uv run neko-plugin check frontline_td
-```
+- Python 与插件侧在插件根目录运行 `uvx ruff==0.12.4 check --ignore-noqa --config ruff.toml .` 与 `pytest`，在 N.E.K.O 根目录运行 `uv run neko-plugin check frontline_td`。
 - 本目录为独立嵌套 git 仓库，**本地 commit 可按轮次推进，`git push` 及建 PR / 合入主干前必须先通知负责人确认**。

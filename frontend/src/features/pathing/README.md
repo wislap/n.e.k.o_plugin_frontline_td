@@ -25,7 +25,8 @@
   （起点 + `DIR_ORDER`），保证确定性；单档 `1×1` 通行判据复用 `terrain/rules`。
 - `reachable` 只查连通分量，不展开距离场；`directionAt` /
   `smoothDirectionAt` 返回内部复用 scratch，调用方不得长期持有。
-- 距离场与队列池化并随释放/失效回收；热路径零堆分配。
+- 距离场与队列池化，释放后经 1 tick 延迟暂存由 `cleanup` 阶段 `pathing.evict_fields`
+  回收（`invalidateCells` 失效时即时回收）；热路径零堆分配。
 - `invalidateCells` 跳过 `terrain.ignoresBlockers(cls)` 的空中槽位与流场（建筑不阻断空中航线，
   ADR 0075），回收其余地面 Eikonal 距离场、重置受影响格烘焙标志并懒惰失效连通分量；
   接线时经 `terrain.onBlockedChange` 自动触发；`ensureCellBaked` 对 `ignoresHeight` 跳过坡道高度检查。
@@ -33,11 +34,9 @@
   （sim-registry 顺序）。
 
 ## 对应设计
+- [locomotion.md](../../../../docs/specs/locomotion.md)（迎风 Eikonal 寻路与连通性现行规约）、
+  [client-hud-input.md](../../../../docs/specs/client-hud-input.md)（路径点与防迷雾客户端轨迹预测）。
 - [architecture.md §6.8](../../../../docs/design/architecture.md#68-地形模型)
   （流场与通行性）。
 - [ADR 0010](../../../../docs/adr/0010-terrain-model-sector-flowfields.md)、
-  [ADR 0052](../../../../docs/adr/0052-terrain-clearance-tiers-and-smooth-flow-gradients.md)、
-  [ADR 0055](../../../../docs/adr/0055-resumable-upwind-eikonal-and-component-reachability.md)、
-  [ADR 0059](../../../../docs/adr/0059-damped-aperture-locomotion-mixed-cohesion-and-surround-arcs.md)、
-  [ADR 0073](../../../../docs/adr/0073-command-waypoints-trajectory-and-motion-prediction.md)、
   [ADR 0075](../../../../docs/adr/0075-air-movement-layer-visuals-and-tactical-content-pack.md)。

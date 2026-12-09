@@ -6,7 +6,7 @@ NEKO 插件。游戏本体是 `frontend/` 下的网页游戏，构建产物在 `
 
 ## 状态
 
-原型开发中（里程碑 M5 玩法底座已完成，并已落地 F1–F5 战术 HUD、R1/R2 3D 轨道镜头、P1–P5 Eikonal/孔径运动、空地双域与高地战斗、设施授予光环、双货币研发所/指挥学院与四战区合同 KPI、低轨 3D 指挥舰桥与 VRM/全息战术沙盘、三层常驻单 `<Canvas>` 舞台与 WebGPU/TSL 原生 `RenderPipeline` 渲染管线，见 `ADR 0062`–`0082`）。玩法与架构还会频繁变化，公开接口未冻结。
+原型开发中（里程碑 M5 玩法底座已完成，并已落地 F1–F5 战术 HUD、R1/R2 3D 轨道镜头、P1–P5 Eikonal/孔径运动、空地双域与高地战斗、设施授予光环、双货币研发所/指挥学院与四战区合同 KPI、低轨 3D 指挥舰桥与 VRM/全息战术沙盘、三层常驻单 `<Canvas>` 舞台与 WebGPU/TSL 统一 HDR 工业渲染及物理大气/地质界外区，见 `ADR 0062`–`0084` 与 `docs/specs/`）。玩法与架构还会频繁变化，公开接口未冻结。
 
 ## 操作
 
@@ -36,8 +36,8 @@ cd frontend
 npm ci            # 安装依赖
 npm run dev         # 浏览器热更新开发
 npm run verify:fast # 日常小步 commit 快检查（并发 typecheck / lint / test:unit）
-npm run verify      # 阶段收口 / 推送前必须通过（run-parallel.ts 并行）：verify:static（类型 / lint / 格式 / 依赖规则 / knip / 索引 / 文档 / 样式 / 棘轮）、test、verify:build（构建 / 包体积，6 MiB 预警）
-npm run perf:probe  # 基于 static/ 采集 WebGPU(Edge) + WebGL2 启动/部署里程碑、长帧与 Shader 链接归因
+npm run verify      # 阶段收口 / 推送前必须通过（run-parallel.ts 并行）：verify:static（类型 / lint / 格式 / 依赖规则 / knip / 索引 / 文档 / 样式 / 棘轮）、test、verify:build（构建 / 包体积，16 MiB 预警 / 32 MiB 硬限）
+npm run perf:probe  # 基于 static/ 采集原生 WebGPU（Chromium/Edge，可 --backends=webgl 测 WebGL2）启动/部署里程碑、长帧与管线/Shader 归因
 npm run e2e       # Playwright 浏览器端到端 7 套件：冒烟 / 指挥中心与存档 / 系统菜单与改键 / HUD·模式·小地图·防重叠 / 3D↔2D 镜头过渡 / 指令路径点 / WebGPU+WebGL2 恢复（首次需 npx playwright install chromium）
 npm run build     # 构建到 ../static/
 ```
