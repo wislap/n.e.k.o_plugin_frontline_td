@@ -9,15 +9,18 @@ import * as THREE from 'three';
 import {
   abs,
   attribute,
+  cameraViewMatrix,
   clamp,
   float,
   Fn,
   fract,
   max,
   mix,
+  normalWorld,
   positionWorld,
   smoothstep,
   step,
+  texture,
   uniform,
   uv,
   vec4,
@@ -25,6 +28,10 @@ import {
 import { VISUAL } from '../../../render/theme/index';
 import { commitInstancedMesh } from '../../../render/instanced-mesh';
 import { InstanceWriter } from '../../../render/instance-writer';
+import {
+  getIndustrialMicroDetailTexture,
+  sampleTriplanarMicroDetail,
+} from '../../../render/micro-detail-atlas';
 import { OVERLAY_Y } from '../../../render/overlay-elevation';
 import { markBuilt, useGpuResource } from '../../../render/use-gpu-resource';
 import { cellCornerHeights } from '../../../client/world';
@@ -45,15 +52,16 @@ const ATTACH_GEOMETRY = 'geometry';
 const ATTACH_MATERIAL = 'material';
 
 function createRoadMaterial(
-  edge: string,
+  _edge: string,
   fog: FogUniforms,
   cover: CoverUniforms,
 ): FtdStandardNodeMaterial {
-  const uAsphalt = uniform(new THREE.Color('#262a2e'));
-  const uTread = uniform(new THREE.Color('#191d21'));
-  const uCurb = uniform(new THREE.Color('#3b424a'));
-  const uCenterMark = uniform(new THREE.Color('#7a6e54'));
-  const uPip = uniform(new THREE.Color(edge));
+  const uAsphalt = uniform(new THREE.Color('#474f59'));
+  const uTread = uniform(new THREE.Color('#383f47'));
+  const uCurb = uniform(new THREE.Color('#636d79'));
+  const uCenterMark = uniform(new THREE.Color('#8e846a'));
+  const uPip = uniform(new THREE.Color('#c87d2e'));
+  const microTexNode = texture(getIndustrialMicroDetailTexture());
 
   const vUv = uv().toVarying('vRoadUv');
   const vMask = attribute('aRoadMask', 'float').toVarying('vRoadMask');
@@ -144,27 +152,63 @@ function createRoadMaterial(
     .mul(ewDash);
   const centerMask = clamp(max(nsCenter, ewCenter).mul(float(1).sub(curbMask)), 0, 1);
 
+  const outerShoulder = max(
+    float(1)
+      .sub(smoothstep(0.0, 0.022, dN))
+      .mul(float(1).sub(connN)),
+    max(
+      float(1)
+        .sub(smoothstep(0.0, 0.022, dS))
+        .mul(float(1).sub(connS)),
+      max(
+        float(1)
+          .sub(smoothstep(0.0, 0.022, dW))
+          .mul(float(1).sub(connW)),
+        float(1)
+          .sub(smoothstep(0.0, 0.022, dE))
+          .mul(float(1).sub(connE)),
+      ),
+    ),
+  );
+  const micro = sampleTriplanarMicroDetail(microTexNode, positionWorld, normalWorld, 3.2);
+
   const colorNode = Fn(() => {
-    const grit = float(0.9).add(ftdValueNoise(positionWorld.xz.mul(6.5)).mul(0.2));
+    const grit = float(0.88)
+      .add(ftdValueNoise(positionWorld.xz.mul(6.5)).mul(0.16))
+      .add(micro.roughnessDelta.mul(0.18));
     const bed = mix(uAsphalt, uTread, treadMask).mul(grit);
-    const marked = mix(bed, uCenterMark, centerMask.mul(0.45));
+    const marked = mix(bed, uCenterMark, centerMask.mul(0.42));
     const curbed = mix(marked, uCurb, curbMask);
-    return mix(curbed, uPip, pipMask.mul(0.85));
+    const shouldered = curbed.mul(float(1).sub(outerShoulder.mul(0.45)));
+    return mix(shouldered, uPip, pipMask.mul(0.7));
   })();
 
-  const roughnessNode = mix(mix(float(0.64), float(0.74), treadMask), float(0.44), curbMask);
-  const metalnessNode = mix(float(0.18), float(0.52), curbMask);
-  const emissiveNode = uPip.mul(pipMask).mul(0.85);
+  const roughnessNode = clamp(
+    mix(mix(float(0.68), float(0.76), treadMask), float(0.46), curbMask).add(
+      micro.roughnessDelta.mul(0.18),
+    ),
+    0.24,
+    0.94,
+  );
+  const metalnessNode = mix(float(0.08), float(0.48), curbMask);
+  const normalNode = Fn(() => {
+    const perturbed = normalWorld.add(micro.normalOffset.mul(0.14)).normalize();
+    return perturbed.transformNormalByViewMatrix(cameraViewMatrix);
+  })();
+  const aoNode = float(1).sub(outerShoulder.mul(0.32));
+  const emissiveNode = uPip.mul(pipMask).mul(0.42);
 
   const mat = new FtdStandardNodeMaterial({
-    roughness: 0.64,
-    metalness: 0.18,
+    roughness: 0.68,
+    metalness: 0.08,
     colorNode,
     roughnessNode,
     metalnessNode,
+    normalNode,
+    aoNode,
     emissiveNode,
     preFogOutput: (lit) => vec4(ftdCoverApply(lit.rgb, positionWorld.xz, cover), lit.a),
-    cacheKeyTag: 'road-connected-pbr',
+    cacheKeyTag: 'road-connected-pbr-v2',
   });
   applyFtdFog(mat, fog);
   return mat;

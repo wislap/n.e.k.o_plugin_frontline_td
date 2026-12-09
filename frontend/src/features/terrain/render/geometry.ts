@@ -344,6 +344,7 @@ export function buildOutskirtsGeometry(
   heights: ArrayLike<number>,
   ramps: ArrayLike<number>,
   skirtCells: number,
+  waterMask?: ArrayLike<number>,
 ): TerrainGeometryData {
   if (width <= 0 || height <= 0 || skirtCells <= 0) {
     return {
@@ -406,11 +407,27 @@ export function buildOutskirtsGeometry(
       outskirtsNoise(x * 0.014 + 11.3, y * 0.014 + 7.9) * 0.65 +
       outskirtsNoise(x * 0.036 + 31.7, y * 0.036 + 19.1) * 0.35;
     const farHills = farSmooth * (1.2 + ridge * 9.5);
+    // Continue border rivers smoothly into the outskirts valley (~14m) so no flat end-cap appears.
+    let riverRecess = 0;
+    if (waterMask !== undefined && d > 0 && d < 16) {
+      const clampX = Math.min(width - 1, Math.max(0, Math.floor(bx)));
+      const clampY = Math.min(height - 1, Math.max(0, Math.floor(by)));
+      let wSample = 0;
+      for (let ox = -1; ox <= 1; ox++) {
+        const sx = Math.min(width - 1, Math.max(0, clampX + ox));
+        const w = waterMask[clampY * width + sx] ?? 0;
+        wSample = Math.max(wSample, w * (ox === 0 ? 1 : 0.45));
+      }
+      if (wSample > 0.2 && (ramps[clampY * width + clampX] ?? 0) === 0) {
+        const fade = Math.max(0, 1 - d / 15);
+        riverRecess = -0.32 * Math.min(1, wSample) * fade * fade;
+      }
+    }
     // The outermost in-map ring is drawn by this skirt too (see the quad
     // test below) and must tuck just under the terrain surface so the two
     // meshes overlap without z-fighting: no sub-pixel crack can show sky.
     const strictlyInside = x > 0 && y > 0 && x < width && y < height;
-    return base + nearHills + farHills - (strictlyInside ? 0.035 : 0);
+    return base + nearHills + farHills + riverRecess - (strictlyInside ? 0.035 : 0);
   };
 
   const emitNode = (ix: number, iy: number): number => {

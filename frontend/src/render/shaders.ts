@@ -5,7 +5,6 @@ import {
   cameraPosition,
   clamp,
   diffuseColor,
-  diffuseContribution,
   dot,
   exp,
   float,
@@ -17,6 +16,7 @@ import {
   materialOpacity,
   max,
   mix,
+  normalView,
   normalWorld,
   normalize,
   output,
@@ -204,16 +204,15 @@ function buildFogApplyFn(fog: FogUniforms) {
       );
       const afterSeen = mix(seenCol, color, visMask);
 
-      // Unexplored land in 3D uses calm cool-slate overcast atmospheric shading
-      // beneath drifting spatial 3D cloud banks (never dark-green vignette);
-      // outer horizon valley lifts smoothly back to full sunlit color before haze.
-      const unexpDesat = mix(float(0.5), float(0.66), fog.uFtdFogBlend);
-      const unexpDim = mix(float(0.52), float(0.4), fog.uFtdFogBlend);
-      const unexpTintMix = mix(float(0.38), float(0.86), fog.uFtdFogBlend);
+      // Unexplored land in 3D uses gentle overcast shading under the sculpted 3D
+      // cloud-sea canopy (zero dark spotlight cutout); 2D tactical keeps crisp dark slate.
+      const unexpDesat = mix(float(0.32), float(0.66), fog.uFtdFogBlend);
+      const unexpDim = mix(float(0.78), float(0.4), fog.uFtdFogBlend);
+      const unexpTintMix = mix(float(0.2), float(0.86), fog.uFtdFogBlend);
       const unexpTerrain = mix(color, vec3(luma), unexpDesat).mul(unexpDim);
       const unexpTarget = mix(unexpTerrain, fog.uFtdFogColor, unexpTintMix);
       const afterMapFow = mix(unexpTarget, afterSeen, expMask);
-      const oobSunlit = smoothstep(float(2.0), float(16.0), outDist).mul(
+      const oobSunlit = smoothstep(float(0.0), float(18.0), outDist).mul(
         float(1).sub(fog.uFtdFogBlend),
       );
       const afterFow = mix(afterMapFow, color, oobSunlit);
@@ -338,6 +337,10 @@ export class FtdStandardNodeMaterial extends MeshStandardNodeMaterial {
   skipAutoInstanceColor: boolean;
   slotColorNode: Node<'vec3'> | Node<'vec4'> | Node<'color'> | null;
   slotOpacityNode: Node<'float'> | null;
+  private readonly aovRgbByBuilder = new WeakMap<
+    NodeBuilder,
+    Node<'vec3'> & { assign(v: Node<'vec3'>): void }
+  >();
 
   constructor(parameters?: FtdStandardNodeMaterialParameters) {
     const {
@@ -364,11 +367,25 @@ export class FtdStandardNodeMaterial extends MeshStandardNodeMaterial {
     return `${super.customProgramCacheKey()}|preFog:${this.preFogOutput !== null ? 1 : 0}|skipIC:${this.skipAutoInstanceColor ? 1 : 0}|tag:${this.cacheKeyTag}|sc:${slotColorKey}|so:${slotOpacityKey}|aov:${getAovMode()}`;
   }
 
-  override setupLightingModel() {
+  override setupLightingModel(builder?: NodeBuilder) {
     const model = super.setupLightingModel();
     const aov = getAovMode();
     if (aov === 'beauty') {
       return model;
+    }
+    const aovOutVar = builder !== undefined ? this.aovRgbByBuilder.get(builder) : undefined;
+    const directIrrad = aov === 'shadow' ? vec3(0).toVar('ftdAovDirectIrrad') : null;
+    if (directIrrad !== null) {
+      const origDirect = model.direct.bind(model);
+      model.direct = (input, directBuilder) => {
+        const { lightDirection, lightColor } = input as unknown as {
+          lightDirection: Node<'vec3'>;
+          lightColor: Node<'vec3'>;
+        };
+        const dotNL = normalView.dot(lightDirection).clamp();
+        directIrrad.addAssign(dotNL.mul(lightColor));
+        origDirect(input, directBuilder);
+      };
     }
     const origFinish = model.finish.bind(model);
     model.finish = (data) => {
@@ -386,22 +403,26 @@ export class FtdStandardNodeMaterial extends MeshStandardNodeMaterial {
         };
       };
       const { outgoingLight, reflectedLight, ambientOcclusion } = context;
+      let chosen: Node<'vec3'>;
       if (aov === 'albedo') {
-        outgoingLight.assign(diffuseColor.rgb);
+        chosen = diffuseColor.rgb;
       } else if (aov === 'normal') {
-        outgoingLight.assign(normalWorld.mul(0.5).add(0.5));
+        chosen = normalWorld.mul(0.5).add(0.5);
       } else if (aov === 'roughness') {
-        outgoingLight.assign(vec3(roughness));
+        chosen = vec3(roughness);
       } else if (aov === 'indirect') {
-        outgoingLight.assign(reflectedLight.indirectDiffuse.add(reflectedLight.indirectSpecular));
+        chosen = reflectedLight.indirectDiffuse.add(reflectedLight.indirectSpecular);
       } else if (aov === 'direct') {
-        outgoingLight.assign(reflectedLight.directDiffuse.add(reflectedLight.directSpecular));
-      } else if (aov === 'shadow') {
-        const directLuma = dot(reflectedLight.directDiffuse, vec3(0.2126, 0.7152, 0.0722));
-        const albedoLuma = max(dot(diffuseContribution, vec3(0.2126, 0.7152, 0.0722)), 1e-3);
-        outgoingLight.assign(vec3(clamp(directLuma.div(albedoLuma.mul(1.8)), 0.0, 1.0)));
+        chosen = reflectedLight.directDiffuse.add(reflectedLight.directSpecular);
+      } else if (aov === 'shadow' && directIrrad !== null) {
+        const irradLuma = dot(directIrrad, vec3(0.2126, 0.7152, 0.0722));
+        chosen = vec3(clamp(irradLuma.div(3.7), 0.0, 1.0));
       } else {
-        outgoingLight.assign(vec3(ambientOcclusion));
+        chosen = vec3(ambientOcclusion);
+      }
+      outgoingLight.assign(chosen);
+      if (aovOutVar !== undefined) {
+        aovOutVar.assign(chosen);
       }
     };
     return model;
@@ -433,6 +454,12 @@ export class FtdStandardNodeMaterial extends MeshStandardNodeMaterial {
     if (isNormalPreBuilder(builder)) {
       return vec3(0, 0, 0);
     }
+    if (getAovMode() !== 'beauty') {
+      const aovVar = vec3(0).toVar('ftdAovRgb') as Node<'vec3'> & {
+        assign(v: Node<'vec3'>): void;
+      };
+      this.aovRgbByBuilder.set(builder, aovVar);
+    }
     return super.setupLighting(builder);
   }
 
@@ -451,6 +478,10 @@ export class FtdStandardNodeMaterial extends MeshStandardNodeMaterial {
       }
       if (aov === 'roughness') {
         return super.setupOutput(builder, vec4(vec3(roughness), alpha));
+      }
+      const captured = this.aovRgbByBuilder.get(builder);
+      if (captured !== undefined) {
+        return super.setupOutput(builder, vec4(captured, alpha));
       }
       return super.setupOutput(builder, outputNode);
     }

@@ -197,11 +197,15 @@ export function applyScatter(
         scratchColor.set(FLOWER_COLORS[ci % FLOWER_COLORS.length] ?? '#ffffff');
         scratchColor.multiplyScalar(t);
       } else if (kind === 'grass' && meadowTint !== null) {
-        // Match the rendered terrain PBR grass brightness (rather than raw unlit rampLow)
-        // so grass roots blend cleanly into the meadow without black-spike contrast.
+        // Match the rendered terrain PBR grass linear albedo (pbrGrass * mix(1, meadowTint*1.85, 0.38))
+        // so grass blades blend smoothly into the meadow without over-bright or black spikes.
         const hNorm = Math.min(1, Math.max(0, ((heights[p.cell] ?? 0) - meadowTint.hMin) / hSpan));
         scratchColor.copy(meadowTint.rampLow).lerp(meadowTint.rampHigh, hNorm);
-        scratchColor.multiplyScalar(t * 1.48);
+        scratchColor.setRGB(
+          0.265 * (0.62 + scratchColor.r * 1.85 * 0.38) * t,
+          0.325 * (0.62 + scratchColor.g * 1.85 * 0.38) * t,
+          0.175 * (0.62 + scratchColor.b * 1.85 * 0.38) * t,
+        );
       } else {
         scratchColor.setRGB(t, t, t);
       }
@@ -230,6 +234,41 @@ export function computeProps(
   };
   const surfaces = grid.surfaces;
   const list = db.surfaces.list;
+  const hasVisual = (nx: number, ny: number, target: string): number =>
+    nx >= 0 &&
+    nx < grid.width &&
+    ny >= 0 &&
+    ny < grid.height &&
+    list[surfaces[ny * grid.width + nx] ?? 0]?.visual === target
+      ? 1
+      : 0;
+  const pushGrassTufts = (
+    x: number,
+    y: number,
+    cell: number,
+    tufts: number,
+    pad: number,
+    baseScale: number,
+    scaleSpan: number,
+    tintMul: number,
+  ): void => {
+    const span = 1 - pad * 2;
+    for (let ti = 0; ti < tufts && empty.grass.length < MAX_MEADOW_PROPS; ti++) {
+      const jx = cellHash(x, y, 21 + ti) * U32;
+      const jz = cellHash(x, y, 41 + ti) * U32;
+      const jr = cellHash(x, y, 61 + ti) * U32;
+      empty.grass.push({
+        x: x + pad + jx * span,
+        z: y + pad + jz * span,
+        cell,
+        rotY: jr * Math.PI * 2,
+        lean: (cellHash(x, y, 81 + ti) * U32 - 0.5) * 0.22,
+        scale: baseScale + jx * scaleSpan,
+        tint: (0.85 + jr * 0.3) * tintMul,
+        yOffset: 0.02,
+      });
+    }
+  };
   for (let y = 0; y < grid.height; y++) {
     for (let x = 0; x < grid.width; x++) {
       const cell = y * grid.width + x;
@@ -267,20 +306,19 @@ export function computeProps(
       }
 
       if (visual === 'ore') {
-        const isOre = (nx: number, ny: number): number =>
-          nx >= 0 &&
-          nx < grid.width &&
-          ny >= 0 &&
-          ny < grid.height &&
-          list[surfaces[ny * grid.width + nx] ?? 0]?.visual === 'ore'
-            ? 1
-            : 0;
-        const cardinal = isOre(x - 1, y) + isOre(x + 1, y) + isOre(x, y - 1) + isOre(x, y + 1);
+        const cardinal =
+          hasVisual(x - 1, y, 'ore') +
+          hasVisual(x + 1, y, 'ore') +
+          hasVisual(x, y - 1, 'ore') +
+          hasVisual(x, y + 1, 'ore');
         const diag =
-          isOre(x - 1, y - 1) + isOre(x + 1, y - 1) + isOre(x - 1, y + 1) + isOre(x + 1, y + 1);
+          hasVisual(x - 1, y - 1, 'ore') +
+          hasVisual(x + 1, y - 1, 'ore') +
+          hasVisual(x - 1, y + 1, 'ore') +
+          hasVisual(x + 1, y + 1, 'ore');
         const veinDepth = (cardinal * 0.65 + diag * 0.35) / 4;
-        const pullX = (isOre(x + 1, y) - isOre(x - 1, y)) * 0.14;
-        const pullZ = (isOre(x, y + 1) - isOre(x, y - 1)) * 0.14;
+        const pullX = (hasVisual(x + 1, y, 'ore') - hasVisual(x - 1, y, 'ore')) * 0.14;
+        const pullZ = (hasVisual(x, y + 1, 'ore') - hasVisual(x, y - 1, 'ore')) * 0.14;
         const ox = Math.min(0.82, Math.max(0.18, 0.5 + pullX + (h2 - 0.5) * 0.38));
         const oz = Math.min(0.82, Math.max(0.18, 0.5 + pullZ + (h3 - 0.5) * 0.38));
         const primaryScale = 0.58 + veinDepth * 0.62 + h4 * 0.16;
@@ -353,23 +391,30 @@ export function computeProps(
       }
 
       if (visual === 'forest') {
-        const isForestCell = (nx: number, ny: number): number =>
-          nx >= 0 &&
-          nx < grid.width &&
-          ny >= 0 &&
-          ny < grid.height &&
-          list[surfaces[ny * grid.width + nx] ?? 0]?.visual === 'forest'
-            ? 1
-            : 0;
         const fNeighbors =
-          isForestCell(x - 1, y) +
-          isForestCell(x + 1, y) +
-          isForestCell(x, y - 1) +
-          isForestCell(x, y + 1);
+          hasVisual(x - 1, y, 'forest') +
+          hasVisual(x + 1, y, 'forest') +
+          hasVisual(x, y - 1, 'forest') +
+          hasVisual(x, y + 1, 'forest');
         const groveNoise = clumpValueNoise(x * 0.24 + 5.7, y * 0.24 + 13.1, 347);
-        // Break rectangular forest blocks into organic groves at perimeter cells.
-        const keepEdge = fNeighbors >= 4 || fNeighbors * 0.18 + groveNoise * 0.72 > 0.56;
-        if (keepEdge && h1 < 0.76) {
+        let warpScore = fNeighbors * 0.2 + groveNoise * 0.65;
+        if (grid.height >= 4 && grid.width >= 4) {
+          const sx = Math.round(
+            x + (clumpValueNoise(x * 0.11 + 71.2, y * 0.11 + 19.8, 761) - 0.5) * 4.2,
+          );
+          const sy = Math.round(
+            y + (clumpValueNoise(x * 0.11 + 33.5, y * 0.11 + 61.4, 773) - 0.5) * 4.2,
+          );
+          let warpSum = 0;
+          for (let oy = -1; oy <= 1; oy++) {
+            for (let ox = -1; ox <= 1; ox++) {
+              warpSum += hasVisual(sx + ox, sy + oy, 'forest');
+            }
+          }
+          warpScore = warpSum / 9 + groveNoise * 0.45;
+        }
+        const keepEdge = grid.height < 4 ? fNeighbors >= 1 || groveNoise > 0.4 : warpScore > 0.68;
+        if (keepEdge && h1 < 0.74) {
           const interiorScale =
             fNeighbors >= 4 ? 0.92 + groveNoise * 0.35 : 0.68 + groveNoise * 0.28;
           const shrubs = 1 + (h2 > 0.52 ? 1 : 0);
@@ -392,21 +437,7 @@ export function computeProps(
         if (empty.grass.length < MAX_MEADOW_PROPS) {
           const clump = clumpValueNoise(x * 0.14, y * 0.14, 401);
           const tufts = clump < 0.24 ? 1 : 2 + Math.floor(h3 * 3);
-          for (let ti = 0; ti < tufts && empty.grass.length < MAX_MEADOW_PROPS; ti++) {
-            const jx = cellHash(x, y, 21 + ti) * U32;
-            const jz = cellHash(x, y, 41 + ti) * U32;
-            const jr = cellHash(x, y, 61 + ti) * U32;
-            empty.grass.push({
-              x: x + 0.14 + jx * 0.72,
-              z: y + 0.14 + jz * 0.72,
-              cell,
-              rotY: jr * Math.PI * 2,
-              lean: (cellHash(x, y, 81 + ti) * U32 - 0.5) * 0.22,
-              scale: 0.7 + clump * 0.25 + jx * 0.45,
-              tint: (0.85 + jr * 0.3) * 0.78,
-              yOffset: 0.02,
-            });
-          }
+          pushGrassTufts(x, y, cell, tufts, 0.14, 0.7 + clump * 0.25, 0.45, 0.78);
         }
         continue;
       }
@@ -414,6 +445,33 @@ export function computeProps(
       const walkable = surface.costs.some((c) => c >= 0);
       if (!walkable || h1 >= density) {
         continue;
+      }
+      // Feather stray grove shrubs onto meadow cells bordering warped forest lobes.
+      if (grid.height >= 4 && grid.width >= 4) {
+        const nearF =
+          hasVisual(x - 2, y, 'forest') +
+          hasVisual(x + 2, y, 'forest') +
+          hasVisual(x, y - 2, 'forest') +
+          hasVisual(x, y + 2, 'forest') +
+          hasVisual(x - 1, y - 1, 'forest') +
+          hasVisual(x + 1, y - 1, 'forest') +
+          hasVisual(x - 1, y + 1, 'forest') +
+          hasVisual(x + 1, y + 1, 'forest');
+        if (nearF > 0) {
+          const spillNoise = clumpValueNoise(x * 0.21 + 19.4, y * 0.21 + 43.1, 359);
+          if (nearF * 0.12 + spillNoise * 0.75 > 0.78 && h2 < 0.42) {
+            empty.shrub.push({
+              x: px,
+              z: pz,
+              cell,
+              rotY,
+              lean: 0,
+              scale: 0.62 + h4 * 0.28,
+              tint: 0.88 + h3 * 0.2,
+              yOffset: 0.02,
+            });
+          }
+        }
       }
       const bucket = cellHash(x, y, 5) * U32;
       const scale = 0.7 + h4 * 0.6;
@@ -426,24 +484,8 @@ export function computeProps(
           if (clump >= 0.28) {
             const clumpFactor = (clump - 0.28) / 0.72;
             const tufts = 1 + Math.floor((1 + clumpFactor * 3) * (0.65 + h2 * 0.7));
-            for (let ti = 0; ti < tufts; ti++) {
-              if (empty.grass.length >= MAX_MEADOW_PROPS) {
-                break;
-              }
-              const jx = cellHash(x, y, 21 + ti) * U32;
-              const jz = cellHash(x, y, 41 + ti) * U32;
-              const jr = cellHash(x, y, 61 + ti) * U32;
-              empty.grass.push({
-                x: x + 0.12 + jx * 0.76,
-                z: y + 0.12 + jz * 0.76,
-                cell,
-                rotY: jr * Math.PI * 2,
-                lean: (cellHash(x, y, 81 + ti) * U32 - 0.5) * 0.22,
-                scale: (0.72 + clumpFactor * 0.48) * (0.78 + jx * 0.42),
-                tint: 0.85 + jr * 0.3,
-                yOffset: 0.02,
-              });
-            }
+            const baseScale = 0.72 + clumpFactor * 0.48;
+            pushGrassTufts(x, y, cell, tufts, 0.12, baseScale * 0.78, baseScale * 0.42, 1);
           }
         } else if (bucket < 0.92) {
           empty.stone.push({ x: px, z: pz, cell, rotY, lean: 0, scale, tint, yOffset: 0.1 });
@@ -541,8 +583,8 @@ class ScatterStandardNodeMaterial extends FtdStandardNodeMaterial {
     return `${super.customProgramCacheKey()}|preInst:${this.preInstancePositionNode !== null ? 1 : 0}|sss:${this.foliageTranslucencyNode !== null ? 1 : 0}`;
   }
 
-  override setupLightingModel() {
-    const model = super.setupLightingModel();
+  override setupLightingModel(builder?: NodeBuilder) {
+    const model = super.setupLightingModel(builder);
     const sssNode = this.foliageTranslucencyNode;
     if (sssNode === null || getAovMode() !== 'beauty') {
       return model;

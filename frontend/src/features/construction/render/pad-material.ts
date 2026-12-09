@@ -21,20 +21,18 @@ import {
   texture,
   uniform,
   vec2,
-  vec3,
   vec4,
 } from 'three/tsl';
 import { type Node, type NodeBuilder } from 'three/webgpu';
 import {
+  createGroundSkirtMaterial,
+  DEFAULT_SKIRT_MARGIN,
+} from '../../../render/ground-skirt-material';
+import {
   getIndustrialMicroDetailTexture,
   sampleTriplanarMicroDetail,
 } from '../../../render/micro-detail-atlas';
-import {
-  applyFtdFog,
-  FtdStandardNodeMaterial,
-  ftdValueNoise,
-  type FogUniforms,
-} from '../../../render/shaders';
+import { applyFtdFog, FtdStandardNodeMaterial, type FogUniforms } from '../../../render/shaders';
 import type { RenderVisual } from '../../../render/theme/index';
 
 const CURB_WIDTH = 0.08;
@@ -129,69 +127,15 @@ export function createPadMaterial(theme: RenderVisual, fog?: FogUniforms): FtdSt
   return mat;
 }
 
-export const PAD_SKIRT_MARGIN = 0.88;
+export const PAD_SKIRT_MARGIN = DEFAULT_SKIRT_MARGIN;
 
 /**
  * Feathered compacted-gravel & weathered soil grounding apron around structure pads
  * with an ambient contact shadow ring so industrial foundations anchor cleanly into terrain.
  */
 export function createPadSkirtMaterial(fog?: FogUniforms): FtdStandardNodeMaterial {
-  const vLocal = positionGeometry.toVarying('vSkirtLocal');
-  const vScale = Fn((builder: NodeBuilder) => {
-    const obj = builder.object;
-    if (obj instanceof THREE.InstancedMesh) {
-      const instMat = referenceAttribute('instanceMatrix', 'mat4') as unknown as Node<'mat4'>;
-      return vec2(
-        length(instMat.mul(vec4(1, 0, 0, 0)).xyz),
-        length(instMat.mul(vec4(0, 0, 1, 0)).xyz),
-      );
-    }
-    return vec2(1, 1);
-  })().toVarying('vSkirtScale');
-
-  const halfExt = vScale.mul(0.5);
-  const innerHalf = max(halfExt.sub(vec2(PAD_SKIRT_MARGIN)), vec2(0.1));
-  const delta = abs(vLocal.xz).mul(vScale).sub(innerHalf);
-  const outsideDist = length(max(delta, vec2(0.0))).add(min(max(delta.x, delta.y), float(0.0)));
-
-  const warpN = ftdValueNoise(positionWorld.xz.mul(2.7)).toVar('skWarp');
-  const pebbleN = ftdValueNoise(positionWorld.xz.mul(10.5)).toVar('skPebble');
-  const gritN = ftdValueNoise(positionWorld.xz.mul(24.0)).toVar('skGrit');
-  const effDist = outsideDist.sub(warpN.sub(0.5).mul(0.28)).toVar('skEffD');
-
-  const innerGravel = vec3(0.29, 0.28, 0.25);
-  const outerDirt = vec3(0.24, 0.23, 0.17);
-  const contactShade = mix(
-    float(0.68),
-    float(1.0),
-    smoothstep(float(0.0), float(0.26), outsideDist),
-  );
-  const speckle = float(0.84).add(pebbleN.mul(0.2)).add(gritN.mul(0.12));
-  const colorNode = mix(innerGravel, outerDirt, smoothstep(float(0.08), float(0.62), effDist))
-    .mul(speckle)
-    .mul(contactShade);
-  const opacityNode = clamp(
-    float(1.0).sub(smoothstep(float(0.06), float(PAD_SKIRT_MARGIN - 0.08), effDist)),
-    0.0,
-    1.0,
-  ).mul(0.9);
-
-  const mat = new FtdStandardNodeMaterial({
-    roughness: 0.92,
-    metalness: 0.02,
-    transparent: true,
-    depthWrite: false,
-    polygonOffset: true,
-    polygonOffsetFactor: -1,
-    polygonOffsetUnits: -1,
-    colorNode,
-    opacityNode,
-    cacheKeyTag: 'pad-grounding-skirt',
+  return createGroundSkirtMaterial({
+    margin: PAD_SKIRT_MARGIN,
+    ...(fog !== undefined ? { fog } : {}),
   });
-
-  if (fog !== undefined) {
-    applyFtdFog(mat, fog);
-  }
-
-  return mat;
 }

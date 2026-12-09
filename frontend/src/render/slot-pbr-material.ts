@@ -153,7 +153,7 @@ export function createSlotPbrMaterial(
     const grimeMask = clamp(grimeH.mul(float(0.8).add(micro.roughnessDelta.mul(2.6))), 0.0, 1.0)
       .mul(float(1).sub(s3))
       .mul(uDetail);
-    base = mix(base, vec3(0.26, 0.24, 0.2), grimeMask.mul(0.34));
+    base = mix(base, vec3(0.24, 0.22, 0.18), grimeMask.mul(0.28));
 
     // Perimeter warning stripe only on Slot 2 accent faces.
     const bandM = smoothstep(0.3, 0.42, max(abs(vLocal.x), abs(vLocal.z)));
@@ -161,9 +161,30 @@ export function createSlotPbrMaterial(
     base = mix(base, mix(uAccent.mul(0.22), uAccent, stripe), s2.mul(bandM).mul(0.6).mul(uDetail));
 
     if (vShade !== null) {
-      const shadeMix = mix(float(0.55), float(0.25), s1);
+      const shadeMix = mix(float(0.5), float(0.1), s1);
       base = base.mul(mix(vec3(1.0), vShade, shadeMix));
     }
+
+    // Prevent gunmetal trim / dark crevices from crushing into pitch black.
+    base = max(base, vec3(0.038).mul(bodyOrTrim));
+
+    // Slot 3 machined housing bezel + recessed emitter grill so emitters read as
+    // detailed hardware vents rather than flat pastel orange stickers.
+    const emitterSeam = select(
+      abs(vLocalN.y).greaterThan(0.5),
+      vLocal.xz,
+      select(abs(vLocalN.x).greaterThan(0.5), vLocal.zy, vLocal.xy),
+    );
+    const emitterBezel = smoothstep(0.14, 0.5, length(fwidth(normalView))).mul(s3);
+    const louverBar = smoothstep(0.14, 0.25, abs(fract(emitterSeam.x.mul(16.0)).sub(0.5)));
+    const louverRib = smoothstep(0.1, 0.2, abs(fract(emitterSeam.y.mul(8.0)).sub(0.5)));
+    const emitterHousing = clamp(
+      float(1).sub(louverBar.mul(0.72).add(0.28).mul(louverRib.mul(0.58).add(0.42))),
+      0.0,
+      1.0,
+    );
+    const s3Frame = max(emitterBezel.mul(0.9), emitterHousing.mul(0.75)).mul(s3);
+    base = mix(base, uTrim.mul(0.58), s3Frame);
 
     const litColor = base.mul(mix(vSlotDim.y, float(1), s2));
     return vec4(litColor, 1);
@@ -268,7 +289,21 @@ export function createSlotPbrMaterial(
     const emis = hasInstanceColor(builder)
       ? mix(uEmissive, instanceColor, uEmissiveIsFaction)
       : uEmissive;
-    return emis.mul(step(2.5, vSlotDim.x)).mul(uEmissiveBoost).mul(vSlotDim.y);
+    const emitterSeam = select(
+      abs(vLocalN.y).greaterThan(0.5),
+      vLocal.xz,
+      select(abs(vLocalN.x).greaterThan(0.5), vLocal.zy, vLocal.xy),
+    );
+    const bezel = smoothstep(0.14, 0.5, length(fwidth(normalView)));
+    const louverBar = smoothstep(0.14, 0.25, abs(fract(emitterSeam.x.mul(16.0)).sub(0.5)));
+    const louverRib = smoothstep(0.1, 0.2, abs(fract(emitterSeam.y.mul(8.0)).sub(0.5)));
+    const cellGlow = clamp(
+      louverBar.mul(0.74).add(0.26).mul(louverRib.mul(0.6).add(0.4)),
+      0.18,
+      1.0,
+    );
+    const emitterPattern = mix(cellGlow, float(0.06), bezel.mul(0.88));
+    return emis.mul(step(2.5, vSlotDim.x)).mul(uEmissiveBoost).mul(vSlotDim.y).mul(emitterPattern);
   })();
 
   const mat = new FtdStandardNodeMaterial({

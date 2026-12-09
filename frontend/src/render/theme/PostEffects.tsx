@@ -20,9 +20,11 @@ import {
   builtinAOContext,
   context,
   float,
+  max,
   mrt,
   normalView,
   pass,
+  pow,
   renderOutput,
   uniform,
   vec3,
@@ -151,9 +153,12 @@ function createStagePipelineBundle(
   const uCamNear = uniform(initialCamInfo.near);
   const uCamFar = uniform(initialCamInfo.far);
   const uIsOrtho = uniform(initialCamInfo.isOrtho);
+  const aovMode = getAovMode();
   const uAoBlend = uniform(initialAoActive ? 1 : 0);
-  const uCreaseBlend = uniform(initialHubActive ? 0 : 1);
-  const uContactShadowBlend = uniform(!initialHubActive && initialCamInfo.isOrtho === 0 ? 1 : 0);
+  const uCreaseBlend = uniform(initialHubActive || aovMode !== 'beauty' ? 0 : 1);
+  const uContactShadowBlend = uniform(
+    !initialHubActive && initialCamInfo.isOrtho === 0 && aovMode === 'beauty' ? 1 : 0,
+  );
   const [sx, sy, sz] = VISUAL.lighting.sunDir;
   const worldSunDir = new THREE.Vector3(sx, sy, sz).normalize();
   const scratchViewSunDir = new THREE.Vector3();
@@ -209,8 +214,9 @@ function createStagePipelineBundle(
     const gtao = ao(preDepth, preNormal, cameras.persp);
     gtao.resolutionScale = 0.5;
     gtao.radius.value = post.aoRadius;
+    gtao.thickness.value = 3.2;
     gtao.scale.value = post.aoIntensity;
-    gtao.samples.value = 9;
+    gtao.samples.value = 12;
     gtao.useTemporalFiltering = false;
     const origAoUpdate = gtao.updateBefore.bind(gtao);
     gtao.updateBefore = (frame) => {
@@ -250,7 +256,6 @@ function createStagePipelineBundle(
     uInvProjMatrix,
   });
 
-  const aovMode = getAovMode();
   const effectiveBloom = bloomEnabled && aovMode === 'beauty';
 
   let bloomPass: ReturnType<typeof bloom> | null = null;
@@ -283,11 +288,13 @@ function createStagePipelineBundle(
   const portalSourceTexNode =
     smaaPass !== null ? smaaPass.getTextureNode() : casResult.ownedRttNode;
   const portalNode = deployPortal(casResult.node, portalSourceTexNode);
+  const aoLinearDisplay =
+    filteredAoNode !== null ? pow(max(filteredAoNode, float(0.0)), float(2.2)) : null;
   const rawAovNode =
-    aovMode === 'ao' && filteredAoNode !== null
-      ? vec4(vec3(filteredAoNode), float(1.0))
+    aovMode === 'ao' && aoLinearDisplay !== null
+      ? vec4(vec3(aoLinearDisplay), float(1.0))
       : aovMode === 'ao' && aoPass !== null
-        ? vec4(aoPass.getTextureNode().rgb, float(1.0))
+        ? vec4(pow(max(aoPass.getTextureNode().rgb, vec3(0.0)), vec3(2.2)), float(1.0))
         : aovMode === 'indirect' || aovMode === 'direct'
           ? tonedShapedNode
           : aovMode !== 'beauty'

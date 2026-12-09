@@ -59,12 +59,12 @@ export function createWaterMaterial(params: WaterMaterialParams): WaterMaterialB
   const albedoArrNode = texture(albedoArray);
 
   const terP = positionWorld.xz;
-  const inBounds = step(0, terP.x)
-    .mul(step(terP.x, uMapSize.x))
-    .mul(step(0, terP.y))
-    .mul(step(terP.y, uMapSize.y));
+  const xBounds = step(0, terP.x).mul(step(terP.x, uMapSize.x));
+  const zOutDist = max(float(0).sub(terP.y), max(terP.y.sub(uMapSize.y), float(0)));
+  const zFade = float(1.0).sub(smoothstep(float(2.0), float(13.5), zOutDist));
+  const riverBounds = xBounds.mul(zFade);
 
-  const waterRaw = biomeTexNode.sample(terP.div(uMapSize)).g.mul(inBounds).toVar('wRaw');
+  const waterRaw = biomeTexNode.sample(terP.div(uMapSize)).g.mul(riverBounds).toVar('wRaw');
   const deepT = smoothstep(0.55, 0.88, waterRaw).toVar('wDeepT');
   const waveCalm = mix(float(1.0), float(0.22), clamp(uTacticalBlend, 0, 1)).toVar('wCalm');
 

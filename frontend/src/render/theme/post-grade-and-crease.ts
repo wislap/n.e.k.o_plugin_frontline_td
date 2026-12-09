@@ -126,7 +126,7 @@ export function buildFilteredAoNode({
         );
         const aoTap = aoTexNode.sample(tapUv).r.toConst(`aoFiltTap_${tapIdx}`);
         const zTap = sampleViewDist(tapUv).toConst(`aoFiltTapZ_${tapIdx}`);
-        const wBilateral = exp(abs(zTap.sub(zC)).negate().mul(3.5))
+        const wBilateral = exp(abs(zTap.sub(zC)).negate().mul(4.8))
           .mul(spatialWeight)
           .toConst(`aoFiltTapW_${tapIdx}`);
         aoSum.addAssign(aoTap.mul(wBilateral));
@@ -134,7 +134,7 @@ export function buildFilteredAoNode({
       }
     }
 
-    const filtered = max(aoSum.div(max(weightSum, 1e-4)), float(0.28));
+    const filtered = max(aoSum.div(max(weightSum, 1e-4)), float(0.24));
     return mix(float(1.0), filtered, uAoBlend);
   })();
 }

@@ -1,11 +1,12 @@
 // LookDev Calibration Sphere Rig: mounts 5 physically-calibrated reference
 // spheres (18% diffuse gray, satin ceramic, mirror chrome, brushed gunmetal,
-// Endfield hazard paint) on a dark slate plinth when ?lookdev=1 or
+// Endfield hazard paint) on a grounded dark slate plinth when ?lookdev=1 or
 // ?capture=lookdev* is active. Zero impact in normal gameplay.
 import { useMemo } from 'react';
 import * as THREE from 'three';
 import { uniform } from 'three/tsl';
 import { terrainY } from '../../client/world';
+import { createGroundSkirtMaterial } from '../ground-skirt-material';
 import type { SceneLayerProps } from '../scene';
 import { applyFtdFog, FtdStandardNodeMaterial } from '../shaders';
 import { useGpuResource } from '../use-gpu-resource';
@@ -29,6 +30,11 @@ const SPHERE_SPECS: readonly CalibrationSphereSpec[] = [
 
 const RIG_X = 19.0;
 const RIG_Z = 57.2;
+const PLINTH_W = 4.2;
+const PLINTH_D = 1.0;
+const SKIRT_MARGIN = 0.65;
+const SKIRT_W = PLINTH_W + SKIRT_MARGIN * 2;
+const SKIRT_D = PLINTH_D + SKIRT_MARGIN * 2;
 
 export function LookDevCalibrationRig({ ctx }: SceneLayerProps) {
   const active = isLookDevMode();
@@ -44,25 +50,43 @@ export function LookDevCalibrationRig({ ctx }: SceneLayerProps) {
     () => (active ? new THREE.SphereGeometry(0.32, 32, 24) : null),
     [active],
   );
+  // Sunk 0.08m into terrain (0.22m tall centered at y=0.03 -> top at 0.14m, bottom at -0.08m)
+  // so shadow-map bias never produces a detached hairline underneath the front lip.
   const plinthGeo = useMemo(
-    () => (active ? new THREE.BoxGeometry(4.2, 0.14, 1.0) : null),
+    () => (active ? new THREE.BoxGeometry(PLINTH_W, 0.22, PLINTH_D) : null),
     [active],
   );
+  const skirtGeo = useMemo(() => {
+    if (!active) return null;
+    const geo = new THREE.PlaneGeometry(1, 1);
+    geo.rotateX(-Math.PI / 2);
+    return geo;
+  }, [active]);
   useGpuResource(sphereGeo);
   useGpuResource(plinthGeo);
+  useGpuResource(skirtGeo);
 
   const plinthMat = useMemo(() => {
     if (!active) return null;
     const mat = new FtdStandardNodeMaterial({
-      color: '#232830',
-      roughness: 0.65,
-      metalness: 0.25,
+      color: '#2e3540',
+      roughness: 0.62,
+      metalness: 0.26,
       cacheKeyTag: 'lookdev-plinth',
     });
     applyFtdFog(mat, fog);
     return mat;
   }, [active, fog]);
+  const skirtMat = useMemo(() => {
+    if (!active) return null;
+    return createGroundSkirtMaterial({
+      margin: SKIRT_MARGIN,
+      fixedSize: [SKIRT_W, SKIRT_D],
+      fog,
+    });
+  }, [active, fog]);
   useGpuResource(plinthMat);
+  useGpuResource(skirtMat);
 
   const sphereMats = useMemo(() => {
     if (!active) return [];
@@ -81,16 +105,30 @@ export function LookDevCalibrationRig({ ctx }: SceneLayerProps) {
   }, [active, fog]);
   useGpuResource(sphereMats);
 
-  if (!active || sphereGeo === null || plinthGeo === null || plinthMat === null) {
+  if (
+    !active ||
+    sphereGeo === null ||
+    plinthGeo === null ||
+    skirtGeo === null ||
+    plinthMat === null ||
+    skirtMat === null
+  ) {
     return null;
   }
 
   return (
     <group position={[RIG_X, baseY, RIG_Z]}>
       <mesh
+        geometry={skirtGeo}
+        material={skirtMat}
+        position={[0, 0.012, 0]}
+        scale={[SKIRT_W, 1, SKIRT_D]}
+        receiveShadow
+      />
+      <mesh
         geometry={plinthGeo}
         material={plinthMat}
-        position={[0, 0.07, 0]}
+        position={[0, 0.03, 0]}
         castShadow
         receiveShadow
       />

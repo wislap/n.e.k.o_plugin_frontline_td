@@ -27,30 +27,32 @@ export function createRockGeometry(radius: number, seed: number): THREE.BufferGe
   return geo;
 }
 
-// Grass clump: six thin tapered blades fanned around the origin,
-// ~0.2–0.34 cells tall (far below a robot). Vertex colors carry a
+// Grass clump: seven gently arched 2-segment meadow blades fanned organically,
+// ~0.16–0.28 cells tall (far below a robot). Vertex colors carry a
 // dark-root → light-tip gradient; wind sway displaces tips in the
 // material shader by instance world position.
 const GRASS_ROOT_SHADE = 0.4;
+const GRASS_MID_SHADE = 0.82;
 const GRASS_TIP_SHADE = 1.16;
 
 export function createGrassGeometry(): THREE.BufferGeometry {
   const pos: number[] = [];
   const col: number[] = [];
   const idx: number[] = [];
-  const BLADES = 6;
+  const BLADES = 7;
   for (let i = 0; i < BLADES; i++) {
-    const a = (i / BLADES) * Math.PI * 2 + i * 0.73;
-    const lean = 0.16 + (i % 3) * 0.12;
-    const h = 0.2 + (i % 4) * 0.045;
-    const w = 0.022;
-    const dx = Math.cos(a) * 0.05;
-    const dz = Math.sin(a) * 0.05;
+    const a = (i / BLADES) * Math.PI * 2 + (i % 2) * 0.42;
+    const lean = 0.1 + (i % 3) * 0.085;
+    const h = 0.16 + (i % 4) * 0.036;
+    const w = 0.028;
+    const dx = Math.cos(a) * 0.042;
+    const dz = Math.sin(a) * 0.042;
     const px = -Math.sin(a) * w;
     const pz = Math.cos(a) * w;
     const lx = Math.cos(a) * lean;
     const lz = Math.sin(a) * lean;
     const base = pos.length / 3;
+    // Root -> arched mid-bend -> soft tapered tip (5 vertices, 3 triangles per blade)
     pos.push(
       dx - px,
       0,
@@ -58,12 +60,15 @@ export function createGrassGeometry(): THREE.BufferGeometry {
       dx + px,
       0,
       dz + pz,
-      dx + lx - px * 0.3,
+      dx + lx * 0.36 - px * 0.65,
+      h * 0.56,
+      dz + lz * 0.36 - pz * 0.65,
+      dx + lx * 0.36 + px * 0.65,
+      h * 0.56,
+      dz + lz * 0.36 + pz * 0.65,
+      dx + lx,
       h,
-      dz + lz - pz * 0.3,
-      dx + lx + px * 0.3,
-      h,
-      dz + lz + pz * 0.3,
+      dz + lz,
     );
     col.push(
       GRASS_ROOT_SHADE,
@@ -72,14 +77,17 @@ export function createGrassGeometry(): THREE.BufferGeometry {
       GRASS_ROOT_SHADE,
       GRASS_ROOT_SHADE,
       GRASS_ROOT_SHADE,
-      GRASS_TIP_SHADE,
-      GRASS_TIP_SHADE,
-      GRASS_TIP_SHADE,
+      GRASS_MID_SHADE,
+      GRASS_MID_SHADE,
+      GRASS_MID_SHADE,
+      GRASS_MID_SHADE,
+      GRASS_MID_SHADE,
+      GRASS_MID_SHADE,
       GRASS_TIP_SHADE,
       GRASS_TIP_SHADE,
       GRASS_TIP_SHADE,
     );
-    idx.push(base, base + 1, base + 2, base + 1, base + 3, base + 2);
+    idx.push(base, base + 1, base + 2, base + 1, base + 3, base + 2, base + 2, base + 3, base + 4);
   }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
@@ -90,9 +98,9 @@ export function createGrassGeometry(): THREE.BufferGeometry {
   // lighting evenly without dark backfaces.
   const norm = geo.getAttribute('normal');
   for (let i = 0; i < norm.count; i++) {
-    const nx = norm.getX(i) * 0.3;
-    const ny = 0.92;
-    const nz = norm.getZ(i) * 0.3;
+    const nx = norm.getX(i) * 0.25;
+    const ny = 0.94;
+    const nz = norm.getZ(i) * 0.25;
     const len = Math.hypot(nx, ny, nz);
     norm.setXYZ(i, nx / len, ny / len, nz / len);
   }

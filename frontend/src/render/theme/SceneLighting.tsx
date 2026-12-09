@@ -198,8 +198,8 @@ function initSunLightRig(
   light.target = target;
   light.position.set(initialSunPos[0], initialSunPos[1], initialSunPos[2]);
   light.shadow.mapSize.set(SHADOW_MAP_SIZE, SHADOW_MAP_SIZE);
-  light.shadow.bias = -0.0002;
-  light.shadow.normalBias = 0.012;
+  light.shadow.bias = -0.00015;
+  light.shadow.normalBias = 0.008;
   light.shadow.camera.left = -initialExtent;
   light.shadow.camera.right = initialExtent;
   light.shadow.camera.top = initialExtent;

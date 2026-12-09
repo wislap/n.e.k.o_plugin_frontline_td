@@ -231,10 +231,10 @@ export function buildSupersampledBiomeMaps(
   }
 
   // Multi-pass smoothing eliminates 90-degree corners & diagonal staircases.
-  smoothField(oreSrc, tmp, sw, sh, Math.round(ss * 0.45), 2);
-  smoothField(waterSrc, tmp, sw, sh, Math.round(ss * 0.55), 3);
-  smoothField(rockSrc, tmp, sw, sh, Math.round(ss * 0.55), 2);
-  smoothField(forestSrc, tmp, sw, sh, Math.round(ss * 0.95), 3);
+  smoothField(oreSrc, tmp, sw, sh, Math.round(ss * 0.55), 2);
+  smoothField(waterSrc, tmp, sw, sh, Math.round(ss * 0.6), 3);
+  smoothField(rockSrc, tmp, sw, sh, Math.round(ss * 0.65), 3);
+  smoothField(forestSrc, tmp, sw, sh, Math.round(ss * 1.45), 4);
   smoothField(heightBlur, tmp, sw, sh, Math.round(ss * 0.65), 2);
 
   const biomeData = new Uint8Array(count * 4);
@@ -248,30 +248,32 @@ export function buildSupersampledBiomeMaps(
 
       // Domain warp in cell units: medium meander + fine shoreline nibble.
       const nX =
-        (fbm2d(wx * 0.36 + 11.3, wy * 0.36 + 4.7, 701) - 0.5) * 1.15 +
-        (valueNoise2d(wx * 1.35 + 3.1, wy * 1.35 + 9.2, 719) - 0.5) * 0.32;
+        (fbm2d(wx * 0.34 + 11.3, wy * 0.34 + 4.7, 701) - 0.5) * 1.35 +
+        (valueNoise2d(wx * 1.35 + 3.1, wy * 1.35 + 9.2, 719) - 0.5) * 0.36;
       const nY =
-        (fbm2d(wx * 0.36 + 43.9, wy * 0.36 + 27.1, 733) - 0.5) * 1.15 +
-        (valueNoise2d(wx * 1.35 + 17.4, wy * 1.35 + 5.6, 751) - 0.5) * 0.32;
+        (fbm2d(wx * 0.34 + 43.9, wy * 0.34 + 27.1, 733) - 0.5) * 1.35 +
+        (valueNoise2d(wx * 1.35 + 17.4, wy * 1.35 + 5.6, 751) - 0.5) * 0.36;
 
       const fx = sx + nX * ss;
       const fy = sy + nY * ss;
 
-      // Water keeps slightly tighter meander on narrow channels while erasing all staircases.
-      const wFx = sx + nX * ss * 0.78;
-      const wFy = sy + nY * ss * 0.78;
+      // Water keeps slightly tighter meander on narrow channels while erasing all staircases & square ponds.
+      const wFx = sx + nX * ss * 0.85;
+      const wFy = sy + nY * ss * 0.85;
       const wVal = sampleBilinear(waterSrc, sw, sh, wFx, wFy);
-      const oreVal = sampleBilinear(oreSrc, sw, sh, fx * 0.5 + sx * 0.5, fy * 0.5 + sy * 0.5);
-      const rockVal = sampleBilinear(rockSrc, sw, sh, fx, fy);
-      // Broader organic meander on forest & humus patches so 10x10 map blocks read as natural groves.
-      const fMeanderX = (fbm2d(wx * 0.16 + 71.2, wy * 0.16 + 19.8, 761) - 0.5) * 2.1;
-      const fMeanderY = (fbm2d(wx * 0.16 + 33.5, wy * 0.16 + 61.4, 773) - 0.5) * 2.1;
+      const oreVal = sampleBilinear(oreSrc, sw, sh, fx * 0.65 + sx * 0.35, fy * 0.65 + sy * 0.35);
+      const rockVal = sampleBilinear(rockSrc, sw, sh, fx * 1.2 - sx * 0.2, fy * 1.2 - sy * 0.2);
+      // Broad two-scale organic meander on forest groves so 10x10 blocks dissolve into natural clearings.
+      const fMacroX = (fbm2d(wx * 0.11 + 71.2, wy * 0.11 + 19.8, 761) - 0.5) * 4.4;
+      const fMacroY = (fbm2d(wx * 0.11 + 33.5, wy * 0.11 + 61.4, 773) - 0.5) * 4.4;
+      const fDetailX = (valueNoise2d(wx * 0.42 + 7.9, wy * 0.42 + 41.2, 787) - 0.5) * 1.4;
+      const fDetailY = (valueNoise2d(wx * 0.42 + 53.1, wy * 0.42 + 13.4, 797) - 0.5) * 1.4;
       const forestVal = sampleBilinear(
         forestSrc,
         sw,
         sh,
-        sx + (nX + fMeanderX) * ss,
-        sy + (nY + fMeanderY) * ss,
+        sx + (nX + fMacroX + fDetailX) * ss,
+        sy + (nY + fMacroY + fDetailY) * ss,
       );
 
       const out = idx * 4;

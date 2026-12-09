@@ -251,7 +251,11 @@ export function createThemedTerrainMaterial(
   const geoField = hasGeoField ? geoFieldTexNode.sample(surfUv) : null;
   const dOutSurf = hasSurface ? terEdgeDist(terP, uMapSize) : float(0);
   const inBoundsSoft = hasSurface ? float(1).sub(smoothstep(0, 0.55, dOutSurf)) : float(0);
-  const waterBounds = hasSurface ? float(1).sub(smoothstep(-0.1, 0.25, dOutSurf)) : float(0);
+  const xInBounds = step(0, terP.x).mul(step(terP.x, uMapSize.x));
+  const zOutDist = max(float(0).sub(terP.y), max(terP.y.sub(uMapSize.y), float(0)));
+  const waterBounds = hasSurface
+    ? xInBounds.mul(float(1).sub(smoothstep(2.0, 14.0, zOutDist)))
+    : float(0);
   const inBounds = step(0, terP.x)
     .mul(step(terP.x, uMapSize.x))
     .mul(step(0, terP.y))
@@ -297,7 +301,8 @@ export function createThemedTerrainMaterial(
     .sub(smoothstep(uCliffStart, uCliffEnd, ny))
     .toVar('tCliffW');
   const dryMask = float(1).sub(max(waterBedMask, bankWet.mul(0.75)));
-  const rampBand = smoothstep(0.76, 0.82, ny).mul(float(1).sub(smoothstep(0.92, 0.96, ny)));
+  // Ramps have slope 0.5/1.0 -> ny ~= 0.894; keep 45-deg cliff bevels (ny ~= 0.71) out of rampBand.
+  const rampBand = smoothstep(0.84, 0.87, ny).mul(float(1).sub(smoothstep(0.92, 0.96, ny)));
   const rampW = rampBand.mul(dryMask).mul(inBounds).toVar('tRampW');
   const rampAlongX = abs(vTerNormal.x).greaterThan(abs(vTerNormal.z));
   const rampAxisCoord = select(rampAlongX, terP.x, terP.y);
