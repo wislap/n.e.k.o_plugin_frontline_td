@@ -248,6 +248,7 @@ export function buildSupersampledBiomeMaps(
   width: number,
   height: number,
   db: ContentDb,
+  precomputedCellRgba?: Uint8Array,
 ): SupersampledTerrainMaps {
   const ss = BIOME_SUPERSAMPLE;
   const sw = width * ss;
@@ -262,7 +263,7 @@ export function buildSupersampledBiomeMaps(
   const heightBlur = new Float32Array(count);
   const tmp = new Float32Array(count);
 
-  const cellRgba = buildSurfaceRgba(surfaces, width, height, db);
+  const cellRgba = precomputedCellRgba ?? buildSurfaceRgba(surfaces, width, height, db);
 
   for (let sy = 0; sy < sh; sy++) {
     const wy = (sy + 0.5) / ss;

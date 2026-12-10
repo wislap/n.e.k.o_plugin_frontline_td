@@ -196,8 +196,8 @@ export function TerrainMesh({ ctx }: SceneLayerProps) {
     if (heights === null) {
       return null;
     }
-    return buildSupersampledBiomeMaps(surfaces, heights, ramps, width, height, db);
-  }, [surfaces, heights, ramps, width, height, db]);
+    return buildSupersampledBiomeMaps(surfaces, heights, ramps, width, height, db, surfaceRgba);
+  }, [surfaces, heights, ramps, width, height, db, surfaceRgba]);
   useGpuResource(superMaps?.biomeTex);
   useGpuResource(superMaps?.geoFieldTex);
 

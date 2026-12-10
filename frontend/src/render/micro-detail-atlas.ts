@@ -3,37 +3,9 @@
 import * as THREE from 'three';
 import { abs, max, normalize, pow, vec3 } from 'three/tsl';
 import type { Node, TextureNode } from 'three/webgpu';
+import { clampByte, periodicValueNoise2D as periodicValueNoise } from './noise';
 
 export const MICRO_DETAIL_SIZE = 256;
-
-function hash2DPeriodic(ix: number, iy: number, period: number, seed: number): number {
-  const wx = ((ix % period) + period) % period;
-  const wy = ((iy % period) + period) % period;
-  let h = (wx * 374761393 + wy * 668265263 + seed * 1442695041) | 0;
-  h = Math.imul(h ^ (h >>> 13), 1274126177);
-  h = h ^ (h >>> 16);
-  return (h >>> 0) / 4294967295;
-}
-
-function periodicValueNoise(u: number, v: number, period: number, seed: number): number {
-  const x = u * period;
-  const y = v * period;
-  const ix = Math.floor(x);
-  const iy = Math.floor(y);
-  const fx = x - ix;
-  const fy = y - iy;
-  const sx = fx * fx * (3 - 2 * fx);
-  const sy = fy * fy * (3 - 2 * fy);
-  const a = hash2DPeriodic(ix, iy, period, seed);
-  const b = hash2DPeriodic(ix + 1, iy, period, seed);
-  const c = hash2DPeriodic(ix, iy + 1, period, seed);
-  const d = hash2DPeriodic(ix + 1, iy + 1, period, seed);
-  return a + (b - a) * sx + (c - a + (a - b - c + d) * sx) * sy;
-}
-
-function clampByte(v: number): number {
-  return Math.max(0, Math.min(255, Math.round(v)));
-}
 
 function buildNormalAtlasTexture(
   size: number,

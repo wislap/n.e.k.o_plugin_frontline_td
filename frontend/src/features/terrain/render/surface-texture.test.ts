@@ -155,6 +155,21 @@ describe('surface-texture', () => {
     expect((maps.geoFieldTex.image.data as Uint8Array).length).toBe(
       map.grid.width * 4 * (map.grid.height * 4) * 4,
     );
+
+    const precomputed = buildSurfaceRgba(map.grid.surfaces, map.grid.width, map.grid.height, db);
+    const reusedMaps = buildSupersampledBiomeMaps(
+      map.grid.surfaces,
+      map.grid.heights,
+      map.grid.ramps,
+      map.grid.width,
+      map.grid.height,
+      db,
+      precomputed,
+    );
+    expect(reusedMaps.biomeTex.image.data).toEqual(maps.biomeTex.image.data);
+    expect(reusedMaps.geoFieldTex.image.data).toEqual(maps.geoFieldTex.image.data);
+    reusedMaps.biomeTex.dispose();
+    reusedMaps.geoFieldTex.dispose();
     maps.biomeTex.dispose();
     maps.geoFieldTex.dispose();
   });

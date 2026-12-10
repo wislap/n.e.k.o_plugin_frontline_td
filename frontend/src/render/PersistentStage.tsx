@@ -654,9 +654,6 @@ export function PersistentStage({
         frameloop={frameloop}
         style={{ background: HUB_SPACE_BG_HEX }}
         onCreated={({ gl }) => {
-          activateStageRenderer(gl);
-          activateCameraTransitionRenderer(gl);
-          applyStageToneMapping(gl);
           const sw = !isCaptureMode() && isSoftwareRenderer(gl);
           setSoftwareGl(sw);
           usePreloadStore.getState().setFast(sw || isCaptureMode());

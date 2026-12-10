@@ -15,6 +15,7 @@ import { useRuntimeStore } from '../../../client/runtime-store';
 import { useSelectionStore } from '../../../client/selection-store';
 import { terrainY } from '../../../client/world';
 import { SPEED_STEPS } from '../../../protocol/index';
+import { commitInstancedAttr, commitInstancedMesh } from '../../../render/instanced-mesh';
 import { InstanceWriter } from '../../../render/instance-writer';
 import { OVERLAY_Y } from '../../../render/overlay-elevation';
 import type { SceneLayerProps } from '../../../render/scene';
@@ -362,16 +363,10 @@ export function CommandOrderLayer({ ctx }: SceneLayerProps) {
         pipsMesh.setColorAt(i, tempColor);
         aPipStyle.setXY(i, p.opacity, p.diamond);
       }
-      pipsMesh.count = out.pips.length;
-      pipsMesh.visible = true;
-      pipsMesh.instanceMatrix.needsUpdate = true;
-      if (pipsMesh.instanceColor !== null) {
-        pipsMesh.instanceColor.needsUpdate = true;
-      }
-      aPipStyle.needsUpdate = true;
+      commitInstancedMesh(pipsMesh, out.pips.length, { color: true });
+      commitInstancedAttr(aPipStyle, out.pips.length);
     } else {
-      pipsMesh.count = 0;
-      pipsMesh.visible = false;
+      commitInstancedMesh(pipsMesh, 0);
     }
 
     // 4. Offset waypoint number & ETA micro-badges

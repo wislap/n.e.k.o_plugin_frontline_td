@@ -56,40 +56,6 @@ import { buildTerrainOverlayPass } from './terrain-overlays';
 export const HEIGHT_RAMP_LEVELS = 3;
 const BASE_TERRAIN_ROUGHNESS = 0.88;
 
-const EMPTY_SURFACE_TEX = (() => {
-  const tex = new THREE.DataTexture(new Uint8Array([0, 0, 0, 0]), 1, 1);
-  tex.magFilter = THREE.LinearFilter;
-  tex.minFilter = THREE.LinearFilter;
-  tex.generateMipmaps = false;
-  tex.needsUpdate = true;
-  return tex;
-})();
-
-const EMPTY_GEO_TEX = (() => {
-  const tex = new THREE.DataTexture(new Uint8Array([128, 0, 0, 128]), 1, 1);
-  tex.magFilter = THREE.LinearFilter;
-  tex.minFilter = THREE.LinearFilter;
-  tex.generateMipmaps = false;
-  tex.needsUpdate = true;
-  return tex;
-})();
-
-const EMPTY_DEPOSIT_TEX = (() => {
-  const tex = new THREE.DataTexture(
-    new Uint8Array([0]),
-    1,
-    1,
-    THREE.RedFormat,
-    THREE.UnsignedByteType,
-  );
-  tex.magFilter = THREE.LinearFilter;
-  tex.minFilter = THREE.LinearFilter;
-  tex.generateMipmaps = false;
-  tex.unpackAlignment = 1;
-  tex.needsUpdate = true;
-  return tex;
-})();
-
 export interface ThemedTerrainParams {
   heightMin: number;
   heightMax: number;
@@ -205,14 +171,14 @@ export function createThemedTerrainMaterial(
   const uOreVeinColor = uniform(new THREE.Color('#c8822a'));
   const uDepositHighlightColor = uniform(new THREE.Color(theme.markers.accent));
 
-  const surfaceTexNode = texture(params.surfaceMap ?? EMPTY_SURFACE_TEX);
-  const geoFieldTexNode = texture(params.geoFieldMap ?? EMPTY_GEO_TEX);
-  const rampTexNode = texture(params.rampMap ?? EMPTY_DEPOSIT_TEX);
-  const depositTexNode = texture(params.depositMap ?? EMPTY_DEPOSIT_TEX);
+  const surfaceTexNode = params.surfaceMap !== undefined ? texture(params.surfaceMap) : null;
+  const geoFieldTexNode = params.geoFieldMap !== undefined ? texture(params.geoFieldMap) : null;
+  const rampTexNode = params.rampMap !== undefined ? texture(params.rampMap) : null;
+  const depositTexNode = params.depositMap !== undefined ? texture(params.depositMap) : null;
 
   const { albedoArray, nrhArray } = getTerrainPbrArrays();
   const albedoArrNode = texture(albedoArray);
-  const nrhArrNode = texture(nrhArray);
+  const nrhArrNode = useNrhPbr ? texture(nrhArray) : null;
 
   const terP = positionWorld.xz;
   const vTerNormalRaw = normalLocal
@@ -257,13 +223,14 @@ export function createThemedTerrainMaterial(
     const layerNode = float(layerIdx);
     const albA = albedoArrNode.sample(uvCoordA).depth(layerNode).rgb;
     const albB = albedoArrNode.sample(uvCoordB).depth(layerNode).rgb;
-    const nrh = useNrhPbr
-      ? mix(
-          nrhArrNode.sample(uvCoordA).depth(layerNode),
-          nrhArrNode.sample(uvCoordB).depth(layerNode),
-          antiTileMix,
-        ).toVar(`tNrh${layerIdx}`)
-      : neutralNrh;
+    const nrh =
+      nrhArrNode !== null
+        ? mix(
+            nrhArrNode.sample(uvCoordA).depth(layerNode),
+            nrhArrNode.sample(uvCoordB).depth(layerNode),
+            antiTileMix,
+          ).toVar(`tNrh${layerIdx}`)
+        : neutralNrh;
     return {
       albedo: mix(albA, albB, antiTileMix).toVar(`tAlb${layerIdx}`),
       nrh,
@@ -274,16 +241,17 @@ export function createThemedTerrainMaterial(
   const pbrDirt = sampleLayerPbr(TERRAIN_LAYER.DIRT, uvPrimary.mul(1.15), uvRotated.mul(1.15));
   const pbrRockFlat = sampleLayerPbr(TERRAIN_LAYER.ROCK, uvPrimary.mul(0.85), uvRotated.mul(0.85));
   const pbrRockWallAlb = albedoArrNode.sample(cliffProjUV).depth(float(TERRAIN_LAYER.ROCK)).rgb;
-  const pbrRockWallNrh = useNrhPbr
-    ? nrhArrNode.sample(cliffProjUV).depth(float(TERRAIN_LAYER.ROCK))
-    : neutralNrh;
+  const pbrRockWallNrh =
+    nrhArrNode !== null
+      ? nrhArrNode.sample(cliffProjUV).depth(float(TERRAIN_LAYER.ROCK))
+      : neutralNrh;
   const pbrCobble = sampleLayerPbr(TERRAIN_LAYER.COBBLE, uvPrimary.mul(1.2), uvRotated.mul(1.2));
   const pbrForest = sampleLayerPbr(TERRAIN_LAYER.FOREST, uvPrimary.mul(0.95), uvRotated.mul(0.95));
 
   // Biome & crest/talus SDF sampling in uniform control flow.
   const surfUv = terP.div(uMapSize);
-  const surf = hasSurface ? surfaceTexNode.sample(surfUv) : null;
-  const geoField = hasGeoField ? geoFieldTexNode.sample(surfUv) : null;
+  const surf = surfaceTexNode !== null ? surfaceTexNode.sample(surfUv) : null;
+  const geoField = geoFieldTexNode !== null ? geoFieldTexNode.sample(surfUv) : null;
   const inBoundsSoft = hasSurface ? float(1).sub(smoothstep(0, 0.55, dOutSurf)) : float(0);
   const xInBounds = step(0, terP.x).mul(step(terP.x, uMapSize.x));
   const zOutDist = max(float(0).sub(terP.y), max(terP.y.sub(uMapSize.y), float(0)));
@@ -336,9 +304,10 @@ export function createThemedTerrainMaterial(
   // Slope, ramp, plateau crest bevel & cliff-foot talus.
   const ny = clamp(vTerNormal.y, 0, 1);
   const dryMask = float(1).sub(max(waterBedMask, bankWet.mul(0.75)));
-  const rampCellMask = hasRampMap
-    ? step(0.5, rampTexNode.sample(surfUv).level(float(0)).r)
-    : smoothstep(0.84, 0.87, ny).mul(float(1).sub(smoothstep(0.92, 0.96, ny)));
+  const rampCellMask =
+    rampTexNode !== null
+      ? step(0.5, rampTexNode.sample(surfUv).level(float(0)).r)
+      : smoothstep(0.84, 0.87, ny).mul(float(1).sub(smoothstep(0.92, 0.96, ny)));
   const rampBand = smoothstep(0.78, 0.84, ny).mul(float(1).sub(smoothstep(0.94, 0.98, ny)));
   const rampW = rampCellMask.mul(rampBand).mul(dryMask).mul(inBounds).toVar('tRampW');
   const cliffW = float(1)
@@ -568,7 +537,7 @@ export function createThemedTerrainMaterial(
       col.assign(ftdCoverApply(col, terP, params.cover));
     }
 
-    if (hasDeposit) {
+    if (depositTexNode !== null) {
       If(uniforms.depositHighlight.greaterThan(0.001), () => {
         const lod0 = float(0);
         const depCellCoord = floor(terP);

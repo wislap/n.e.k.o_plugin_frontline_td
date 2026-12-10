@@ -7,6 +7,7 @@ import * as THREE from 'three';
 import type { SnapshotPair } from '../client/sim-client';
 import type { SimClient } from '../client/sim-client';
 import { activeSceneCameraRef } from './composer-ref';
+import { commitInstancedMesh } from './instanced-mesh';
 import { InstanceWriter } from './instance-writer';
 import { interpAlpha } from '../client/interpolate';
 import { terrainY } from '../client/world';
@@ -104,24 +105,8 @@ function writeHpBarInstances(
     color.setRGB(1 - bp, bp, 0.15);
     fg.setColorAt(i, color);
   }
-  bg.count = count;
-  fg.count = count;
-  const visible = count > 0;
-  bg.visible = visible;
-  fg.visible = visible;
-  if (visible) {
-    bg.instanceMatrix.clearUpdateRanges();
-    bg.instanceMatrix.addUpdateRange(0, count * 16);
-    bg.instanceMatrix.needsUpdate = true;
-    fg.instanceMatrix.clearUpdateRanges();
-    fg.instanceMatrix.addUpdateRange(0, count * 16);
-    fg.instanceMatrix.needsUpdate = true;
-    if (fg.instanceColor !== null) {
-      fg.instanceColor.clearUpdateRanges();
-      fg.instanceColor.addUpdateRange(0, count * 3);
-      fg.instanceColor.needsUpdate = true;
-    }
-  }
+  commitInstancedMesh(bg, count);
+  commitInstancedMesh(fg, count, { color: true });
 }
 
 export function HpBars({
