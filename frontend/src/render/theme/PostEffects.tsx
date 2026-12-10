@@ -301,7 +301,7 @@ function createStagePipelineBundle(
     (prePass !== null ? 1 : 0) +
     (aoPass !== null ? 1 : 0) +
     (bloomPass !== null ? 1 : 0) +
-    (aaMode !== 'none' ? 1 : 0) +
+    (smaaPass !== null ? 1 : 0) +
     (casResult.ownedRttNode !== null ? 1 : 0) +
     1;
 

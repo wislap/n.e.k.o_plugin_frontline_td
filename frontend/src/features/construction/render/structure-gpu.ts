@@ -682,17 +682,13 @@ export function updateStructureYawOnly(
   }
 
   if (statusMesh !== null && statusCount > 0) {
-    statusMesh.instanceMatrix.clearUpdateRanges();
-    statusMesh.instanceMatrix.addUpdateRange(0, statusCount * 16);
-    statusMesh.instanceMatrix.needsUpdate = true;
+    commitInstancedAttr(statusMesh.instanceMatrix, statusCount);
   }
   for (const g of ACTIVE_STRUCTURE_GLYPHS) {
     const count = glyphCounts[g];
     const gMesh = glyphRefs[g];
     if (count > 0 && gMesh !== undefined && gMesh !== null) {
-      gMesh.instanceMatrix.clearUpdateRanges();
-      gMesh.instanceMatrix.addUpdateRange(0, count * 16);
-      gMesh.instanceMatrix.needsUpdate = true;
+      commitInstancedAttr(gMesh.instanceMatrix, count);
     }
   }
   cache.yaw = glyphYawRot;

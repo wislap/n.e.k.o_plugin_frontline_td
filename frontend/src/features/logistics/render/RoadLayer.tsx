@@ -25,7 +25,7 @@ import {
   uv,
   vec4,
 } from 'three/tsl';
-import { commitInstancedMesh } from '../../../render/instanced-mesh';
+import { commitInstancedAttr, commitInstancedMesh } from '../../../render/instanced-mesh';
 import { InstanceWriter } from '../../../render/instance-writer';
 import {
   getIndustrialMicroDetailTexture,
@@ -258,10 +258,8 @@ function rebuildRoadInstances(
     }
   }
   commitInstancedMesh(mesh, count);
-  if (count > 0 && maskAttr instanceof THREE.InstancedBufferAttribute) {
-    maskAttr.clearUpdateRanges();
-    maskAttr.addUpdateRange(0, count);
-    maskAttr.needsUpdate = true;
+  if (maskAttr instanceof THREE.InstancedBufferAttribute) {
+    commitInstancedAttr(maskAttr, count);
   }
 }
 

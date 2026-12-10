@@ -6,6 +6,12 @@
 //   Layer 3: Wet riverbank cobble & silt
 //   Layer 4: Shaded forest moss & leaf litter
 import * as THREE from 'three';
+import {
+  clampByte,
+  periodicCells2D as periodicCells,
+  periodicFbm2D as periodicFbm,
+  periodicValueNoise2D as periodicNoise,
+} from '../../../render/noise';
 
 const TERRAIN_ATLAS_SIZE = 256;
 const TERRAIN_LAYER_COUNT = 5;
@@ -17,90 +23,6 @@ export const TERRAIN_LAYER = {
   COBBLE: 3,
   FOREST: 4,
 } as const;
-
-function hashPeriodic(ix: number, iy: number, period: number, seed: number): number {
-  const wx = ((ix % period) + period) % period;
-  const wy = ((iy % period) + period) % period;
-  let h = (wx * 374761393 + wy * 668265263 + seed * 1442695041) | 0;
-  h = Math.imul(h ^ (h >>> 13), 1274126177);
-  h = h ^ (h >>> 16);
-  return (h >>> 0) / 4294967295;
-}
-
-function periodicNoise(u: number, v: number, period: number, seed: number): number {
-  const x = u * period;
-  const y = v * period;
-  const ix = Math.floor(x);
-  const iy = Math.floor(y);
-  const fx = x - ix;
-  const fy = y - iy;
-  const sx = fx * fx * (3 - 2 * fx);
-  const sy = fy * fy * (3 - 2 * fy);
-  const a = hashPeriodic(ix, iy, period, seed);
-  const b = hashPeriodic(ix + 1, iy, period, seed);
-  const c = hashPeriodic(ix, iy + 1, period, seed);
-  const d = hashPeriodic(ix + 1, iy + 1, period, seed);
-  return a + (b - a) * sx + (c - a + (a - b - c + d) * sx) * sy;
-}
-
-function periodicFbm(
-  u: number,
-  v: number,
-  basePeriod: number,
-  octaves: number,
-  seed: number,
-): number {
-  let sum = 0;
-  let amp = 0.5;
-  let norm = 0;
-  let period = basePeriod;
-  for (let o = 0; o < octaves; o++) {
-    sum += periodicNoise(u, v, period, seed + o * 37) * amp;
-    norm += amp;
-    amp *= 0.5;
-    period *= 2;
-  }
-  return sum / norm;
-}
-
-// Seamless periodic Voronoi/cellular distance for cobbles, gravel, and rock plates.
-function periodicCells(
-  u: number,
-  v: number,
-  cells: number,
-  seed: number,
-): { d1: number; d2: number; cellVal: number } {
-  const x = u * cells;
-  const y = v * cells;
-  const ix = Math.floor(x);
-  const iy = Math.floor(y);
-  let d1 = 99;
-  let d2 = 99;
-  let cellVal = 0;
-  for (let dy = -1; dy <= 1; dy++) {
-    for (let dx = -1; dx <= 1; dx++) {
-      const cx = ix + dx;
-      const cy = iy + dy;
-      const jx = 0.15 + hashPeriodic(cx, cy, cells, seed) * 0.7;
-      const jy = 0.15 + hashPeriodic(cx, cy, cells, seed + 17) * 0.7;
-      const px = cx + jx - x;
-      const py = cy + jy - y;
-      const d = Math.hypot(px, py);
-      if (d < d1) {
-        d2 = d1;
-        d1 = d;
-        cellVal = hashPeriodic(cx, cy, cells, seed + 53);
-      } else if (d < d2) {
-        d2 = d;
-      }
-    }
-  }
-  return { d1, d2, cellVal };
-}
-
-function clampByte(v: number): number {
-  return Math.max(0, Math.min(255, Math.round(v)));
-}
 
 function toSrgbByte(lin: number): number {
   return clampByte(Math.pow(Math.max(0, Math.min(1, lin)), 1 / 2.2) * 255);

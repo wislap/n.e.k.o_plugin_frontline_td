@@ -5,6 +5,7 @@ import { useFrame } from '@react-three/fiber';
 import { useEffect, useRef } from 'react';
 import * as THREE from 'three';
 import { formatClock } from '../../../client/match-info';
+import { commitInstancedMesh } from '../../../render/instanced-mesh';
 import { InstanceWriter } from '../../../render/instance-writer';
 import { OVERLAY_Y } from '../../../render/overlay-elevation';
 import type { SceneLayerProps } from '../../../render/scene';
@@ -214,13 +215,7 @@ export function ThreatsLayer({ ctx }: SceneLayerProps) {
         labels.current.delete(id);
       }
     }
-    markers.count = m;
-    markers.visible = m > 0;
-    if (m > 0) {
-      markers.instanceMatrix.clearUpdateRanges();
-      markers.instanceMatrix.addUpdateRange(0, m * 16);
-      markers.instanceMatrix.needsUpdate = true;
-    }
+    commitInstancedMesh(markers, m);
 
     // Route polylines + arrowheads.
     const seenLines = seenLinesRef.current;
@@ -295,13 +290,7 @@ export function ThreatsLayer({ ctx }: SceneLayerProps) {
           a += 1;
         }
       }
-      arrows.count = a;
-      arrows.visible = a > 0;
-      if (a > 0) {
-        arrows.instanceMatrix.clearUpdateRanges();
-        arrows.instanceMatrix.addUpdateRange(0, a * 16);
-        arrows.instanceMatrix.needsUpdate = true;
-      }
+      commitInstancedMesh(arrows, a);
     }
   });
 
