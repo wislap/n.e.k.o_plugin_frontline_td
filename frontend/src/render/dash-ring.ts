@@ -71,45 +71,37 @@ export function createDashRingMaterial(color: string, options?: DashRingOptions)
   const vArc = useArc ? attribute('aArc', 'vec2').toVarying('vDashRingArc') : null;
   const vDash = useInstancedDash ? attribute('aDash', 'float').toVarying('vDashRingDash') : null;
 
-  // Compute radial world-space distance & AA cleanly in uniform control flow.
-  const radialMetrics = () => {
-    const dxW = dFdx(positionWorld).toVar();
-    const dyW = dFdy(positionWorld).toVar();
-    const dxP = dFdx(vPos).toVar();
-    const dyP = dFdy(vPos).toVar();
-    const worldSq = dot(dxW, dxW).add(dot(dyW, dyW));
-    const localSq = max(dot(dxP, dxP).add(dot(dyP, dyP)), 1e-10);
-    const vScale = sqrt(max(worldSq.div(localSq), 1e-6)).toVar();
+  // Materialize radial world-space distance, AA derivatives, and shared ring
+  // masks once in uniform control flow so colorNode and opacityNode share them
+  // without computing dFdx/dFdy/fwidth twice per fragment.
+  const dxW = dFdx(positionWorld).toVar('vDashDxW');
+  const dyW = dFdy(positionWorld).toVar('vDashDyW');
+  const dxP = dFdx(vPos).toVar('vDashDxP');
+  const dyP = dFdy(vPos).toVar('vDashDyP');
+  const worldSq = dot(dxW, dxW).add(dot(dyW, dyW));
+  const localSq = max(dot(dxP, dxP).add(dot(dyP, dyP)), 1e-10);
+  const vScale = sqrt(max(worldSq.div(localSq), 1e-6)).toVar('vDashScale');
 
-    const edgeDist = float(1.0).sub(length(vPos)).mul(vScale).toVar();
-    const aa = max(fwidth(edgeDist).mul(1.2), 0.01).toVar();
-    const outerPad = max(uWidth.mul(0.32), CASING_PAD_MIN);
-    const coreStart = outerPad;
-    const coreEnd = outerPad.add(uWidth);
-    const innerCasingEnd = coreEnd.add(outerPad);
-    const skirtEnd = coreEnd.add(FEATHER_SKIRT_WIDTH);
-    return { vScale, edgeDist, aa, coreStart, coreEnd, innerCasingEnd, skirtEnd };
-  };
+  const edgeDist = float(1.0).sub(length(vPos)).mul(vScale).toVar('vDashEdgeDist');
+  const aa = max(fwidth(edgeDist).mul(1.2), 0.01).toVar('vDashAa');
+  const outerPad = max(uWidth.mul(0.32), CASING_PAD_MIN);
+  const coreStart = outerPad;
+  const coreEnd = outerPad.add(uWidth);
+  const innerCasingEnd = coreEnd.add(outerPad);
+  const skirtEnd = coreEnd.add(FEATHER_SKIRT_WIDTH);
 
-  const colorNode = Fn(() => {
-    const { edgeDist, aa, coreStart, coreEnd, skirtEnd } = radialMetrics();
-    const coreEnter = smoothstep(coreStart.sub(aa), coreStart.add(aa), edgeDist);
-    const coreExit = float(1.0).sub(smoothstep(coreEnd.sub(aa), coreEnd.add(aa), edgeDist));
-    const coreMask = coreEnter.mul(coreExit);
-    const skirtRamp = smoothstep(coreEnd.sub(aa), coreEnd.add(aa), edgeDist).mul(
-      float(1.0).sub(smoothstep(coreEnd, skirtEnd, edgeDist)),
-    );
-    const casingCol = vec3(0.02, 0.035, 0.055);
-    const signalMix = clamp(coreMask.add(skirtRamp.mul(0.85)), 0.0, 1.0);
-    return mix(casingCol, uColor.rgb, signalMix);
-  })();
+  const coreEnter = smoothstep(coreStart.sub(aa), coreStart.add(aa), edgeDist);
+  const coreExit = float(1.0).sub(smoothstep(coreEnd.sub(aa), coreEnd.add(aa), edgeDist));
+  const coreMask = coreEnter.mul(coreExit).toVar('vDashCore');
+  const skirtRamp = smoothstep(coreEnd.sub(aa), coreEnd.add(aa), edgeDist)
+    .mul(float(1.0).sub(smoothstep(coreEnd, skirtEnd, edgeDist)))
+    .toVar('vDashSkirt');
+
+  const casingCol = vec3(0.02, 0.035, 0.055);
+  const signalMix = clamp(coreMask.add(skirtRamp.mul(0.85)), 0.0, 1.0);
+  const colorNode = mix(casingCol, uColor.rgb, signalMix);
 
   const opacityNode = Fn(() => {
-    // Materialize every derivative (dFdx/dFdy/fwidth) via `.toVar()` in uniform
-    // control flow BEFORE any `discard()` or `select()` branch so WGSL never
-    // sinks derivatives into non-uniform blocks across 2x2 quad boundaries.
-    const { vScale, edgeDist, aa, coreStart, coreEnd, innerCasingEnd, skirtEnd } = radialMetrics();
-
     const ang = atan(vPos.y, vPos.x).div(TAU).add(0.5);
     const phase = fract(ang.mul(20.0).sub(uTime)).toVar();
     const daa = max(fwidth(phase), 0.02).toVar();
@@ -141,12 +133,6 @@ export function createDashRingMaterial(color: string, options?: DashRingOptions)
 
     const casingMask = float(1.0).sub(
       smoothstep(innerCasingEnd.sub(aa), innerCasingEnd.add(aa), edgeDist),
-    );
-    const coreEnter = smoothstep(coreStart.sub(aa), coreStart.add(aa), edgeDist);
-    const coreExit = float(1.0).sub(smoothstep(coreEnd.sub(aa), coreEnd.add(aa), edgeDist));
-    const coreMask = coreEnter.mul(coreExit);
-    const skirtRamp = smoothstep(coreEnd.sub(aa), coreEnd.add(aa), edgeDist).mul(
-      float(1.0).sub(smoothstep(coreEnd, skirtEnd, edgeDist)),
     );
     const band = max(max(casingMask.mul(0.76), coreMask), skirtRamp.mul(0.22));
     band.lessThan(0.02).discard();

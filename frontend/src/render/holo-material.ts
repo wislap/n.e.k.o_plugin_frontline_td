@@ -1,24 +1,32 @@
-// Holographic placement-ghost TSL material (visual-slice item 6): fresnel rim +
-// scrolling scanlines in the theme accent color; invalid placements switch
-// to red with diagonal hazard stripes. uColor/uTime/uBad are driven per
-// frame by GhostPreview.
+// Battle holographic TSL materials:
+// 1. Placement-ghost (`createHoloMaterial`): fresnel rim + scrolling scanlines
+//    in theme accent; invalid placements switch to red with diagonal hazard stripes.
+// 2. Vision-memory ghost (`createMemoryHoloMaterial`): translucent ice-cyan unit-box
+//    wireframe hologram with crisp anti-aliased edges, Fresnel rim, scanline, and
+//    explored-mask FoW fade.
 import * as THREE from 'three';
-import { MeshBasicNodeMaterial, type UniformNode } from 'three/webgpu';
+import { MeshBasicNodeMaterial, type Node, type UniformNode } from 'three/webgpu';
 import {
   abs,
   clamp,
   dot,
   float,
   fract,
+  fwidth,
+  max,
+  min,
   mix,
   normalViewGeometry,
   normalize,
   positionGeometry,
   positionView,
   sin,
+  smoothstep,
   step,
   uniform,
+  vec3,
 } from 'three/tsl';
+import { applyFtdFog, type FogUniforms } from './shaders';
 
 interface HoloUniforms {
   readonly uColor: UniformNode<'color', THREE.Color>;
@@ -31,6 +39,33 @@ export interface HoloMaterial extends MeshBasicNodeMaterial {
   readonly uniforms: HoloUniforms;
 }
 
+export interface MemoryHoloMaterial extends MeshBasicNodeMaterial {
+  readonly uniforms: {
+    readonly uTime: UniformNode<'float', number>;
+  };
+}
+
+function evalDoubleSidedFresnelSq(): Node<'float'> {
+  const ndotv = clamp(
+    abs(dot(normalize(normalViewGeometry), normalize(positionView.negate()))),
+    0.0,
+    1.0,
+  );
+  const invNdotv = float(1.0).sub(ndotv);
+  return invNdotv.mul(invNdotv);
+}
+
+function createUnlitHoloBase(colorNode: Node<'vec3'>, opacityNode: Node<'float'>) {
+  return new MeshBasicNodeMaterial({
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    fog: false,
+    colorNode,
+    opacityNode,
+  });
+}
+
 export function createHoloMaterial(accent: string, invalid: string): HoloMaterial {
   const uColor = uniform(new THREE.Color(accent));
   const uBadColor = uniform(new THREE.Color(invalid));
@@ -38,13 +73,7 @@ export function createHoloMaterial(accent: string, invalid: string): HoloMateria
   const uBad = uniform(0);
 
   const vLocal = positionGeometry.toVarying('vHoloLocal');
-  const ndotv = clamp(
-    abs(dot(normalize(normalViewGeometry), normalize(positionView.negate()))),
-    0.0,
-    1.0,
-  );
-  const invNdotv = float(1.0).sub(ndotv);
-  const fres = invNdotv.mul(invNdotv);
+  const fres = evalDoubleSidedFresnelSq();
   const scan = float(0.85).add(sin(vLocal.y.mul(26.0).sub(uTime.mul(4.0))).mul(0.15));
   const okCol = uColor.mul(scan);
   const alpha = float(0.18).add(fres.mul(0.55));
@@ -52,14 +81,7 @@ export function createHoloMaterial(accent: string, invalid: string): HoloMateria
   const hazard = step(0.5, fract(vLocal.x.add(vLocal.z).mul(5.0).add(uTime.mul(0.3))));
   const badCol = mix(uBadColor.mul(0.55), uBadColor, hazard);
 
-  const mat = new MeshBasicNodeMaterial({
-    transparent: true,
-    depthWrite: false,
-    side: THREE.DoubleSide,
-    fog: false,
-    colorNode: mix(okCol, badCol, uBad),
-    opacityNode: alpha.add(uBad.mul(0.12)),
-  });
+  const mat = createUnlitHoloBase(mix(okCol, badCol, uBad), alpha.add(uBad.mul(0.12)));
 
   const uniforms: HoloUniforms = {
     uColor,
@@ -69,4 +91,28 @@ export function createHoloMaterial(accent: string, invalid: string): HoloMateria
   };
 
   return Object.assign(mat, { uniforms });
+}
+
+export function createMemoryHoloMaterial(fog: FogUniforms): MemoryHoloMaterial {
+  const uTime = uniform(0);
+
+  // Translucent ice-cyan wireframe hologram with crisp box edges, Fresnel rim, and scanline.
+  const vLocal = positionGeometry.toVarying('vMemLocal');
+  const dAxis = vec3(0.5).sub(abs(vLocal));
+  const edgeDist = min(max(dAxis.x, dAxis.y), min(max(dAxis.x, dAxis.z), max(dAxis.y, dAxis.z)));
+  const edgeFw = max(fwidth(edgeDist), float(1e-4));
+  const edgeLine = float(1.0).sub(
+    smoothstep(max(float(0.018), edgeFw.mul(0.6)), max(float(0.044), edgeFw.mul(1.85)), edgeDist),
+  );
+  const fresSq = evalDoubleSidedFresnelSq();
+  const scanBand = float(0.86).add(sin(vLocal.y.mul(24.0).sub(uTime.mul(2.8))).mul(0.14));
+
+  const coreCol = vec3(0.18, 0.56, 0.78).mul(scanBand);
+  const wireCol = vec3(0.52, 0.9, 1.0);
+  const colorNode = mix(coreCol, wireCol, clamp(edgeLine.add(fresSq.mul(0.42)), 0.0, 1.0));
+  const opacityNode = clamp(float(0.14).add(fresSq.mul(0.32)).add(edgeLine.mul(0.66)), 0.0, 0.88);
+
+  const mat = createUnlitHoloBase(colorNode, opacityNode);
+  applyFtdFog(mat, fog, undefined, { fadeAlphaWithExplored: true });
+  return Object.assign(mat, { uniforms: { uTime } });
 }

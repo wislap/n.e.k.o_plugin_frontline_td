@@ -134,7 +134,8 @@ describe('createSlotPbrMaterial', () => {
     expect(structureWgsl.locationCount).toBeLessThanOrEqual(15);
     expect(unitWgsl.locationCount).toBeLessThanOrEqual(15);
 
-    // Ensure none of the old duplicate per-stage varyings or fog-dist varying exist.
+    // Ensure none of the old duplicate per-stage varyings or fog-dist varying exist,
+    // and verify triplanar micro-detail atlas is sampled once (3 plane taps, not 9).
     for (const compiled of [structureWgsl, unitWgsl]) {
       for (const legacy of [
         'vSlotR',
@@ -150,6 +151,9 @@ describe('createSlotPbrMaterial', () => {
       ]) {
         expect(compiled.varyingsBlock).not.toContain(legacy);
       }
+      const triplanarTaps = [...compiled.fragment.matchAll(/\btextureSample\s*\(/g)].length;
+      // 3 triplanar micro-detail taps + 1 cloud-shadow atlas tap from canonical FoW atmosphere.
+      expect(triplanarTaps).toBeLessThanOrEqual(4);
     }
   });
 

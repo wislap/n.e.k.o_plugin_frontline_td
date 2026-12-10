@@ -3,7 +3,6 @@
 // lets battle-prewarm share the exact environment texture instance as
 // SceneLighting so shader/pipeline cache keys match 100%.
 import * as THREE from 'three';
-import { MeshBasicNodeMaterial } from 'three/webgpu';
 import {
   clamp,
   dot,
@@ -24,7 +23,7 @@ import {
   type StagePmremRenderTarget,
   type StageRenderer,
 } from '../stage-renderer';
-import { evalPhysicalSkyRadiance } from './atmosphere';
+import { createSkyDomeMaterial, evalPhysicalSkyRadiance } from './atmosphere';
 import type { RenderVisual } from './visual';
 
 interface CachedBattleEnv {
@@ -81,13 +80,7 @@ function buildBattleSkyEnvScene(theme: RenderVisual): {
     lowerT,
   );
   const col = select(h.greaterThan(0.0), upperCol, lowerCol);
-
-  const mat = new MeshBasicNodeMaterial({
-    name: 'PMREM_BattleSkyEnv',
-    side: THREE.BackSide,
-    fog: false,
-    colorNode: col,
-  });
+  const mat = createSkyDomeMaterial(col, 'PMREM_BattleSkyEnv');
 
   const scene = new THREE.Scene();
   scene.add(new THREE.Mesh(geo, mat));

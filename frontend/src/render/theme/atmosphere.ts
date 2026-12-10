@@ -22,7 +22,7 @@ import {
   vec2,
   vec3,
 } from 'three/tsl';
-import type { Node, TextureNode } from 'three/webgpu';
+import { MeshBasicNodeMaterial, type Node, type TextureNode } from 'three/webgpu';
 
 const CLOUD_ATLAS_SIZE = 256;
 
@@ -433,3 +433,20 @@ export const evalAnalyticalHeightFog = Fn(
     { name: 'outDist', type: 'float' },
   ],
 });
+
+/**
+ * Shared BackSide unlit sky-dome NodeMaterial factory used by both the visual
+ * daylight sky dome (`ThemeBackground`) and the PMREM IBL bake dome (`battle-env`).
+ */
+export function createSkyDomeMaterial(
+  colorNode: Node<'vec3'>,
+  name?: string,
+): MeshBasicNodeMaterial {
+  return new MeshBasicNodeMaterial({
+    ...(name !== undefined ? { name } : {}),
+    side: THREE.BackSide,
+    depthWrite: false,
+    fog: false,
+    colorNode,
+  });
+}

@@ -4,7 +4,7 @@
 // GPU objects are memoized and disposed on unmount.
 import { useMemo, useRef } from 'react';
 import * as THREE from 'three';
-import { MeshBasicNodeMaterial, type UniformNode } from 'three/webgpu';
+import type { MeshBasicNodeMaterial, UniformNode } from 'three/webgpu';
 import {
   float,
   mix,
@@ -21,7 +21,7 @@ import { cameraTransitionState } from '../camera-transition';
 import { stageMaterializeState } from '../stage-transition-state';
 import type { SceneLayerProps } from '../scene';
 import { useGpuResource } from '../use-gpu-resource';
-import { evalCurvedSkyClouds, evalPhysicalSkyRadiance } from './atmosphere';
+import { createSkyDomeMaterial, evalCurvedSkyClouds, evalPhysicalSkyRadiance } from './atmosphere';
 import { HUB_SPACE_BG_HEX } from './stage-tone';
 import { VISUAL } from './visual';
 import type { RenderVisual } from './visual';
@@ -69,13 +69,7 @@ function buildDomeMaterial(theme: RenderVisual): DomeMaterial {
   // so no mid-transition frame flashes bright horizon sky.
   const skyCol = mix(daylightSky, uTacticalBg, smoothstep(0.06, 0.78, uTacticalBlend));
   const colorNode = mix(uHoloBg, skyCol, smoothstep(0.18, 0.82, uMaterialize));
-
-  const mat = new MeshBasicNodeMaterial({
-    side: THREE.BackSide,
-    depthWrite: false,
-    fog: false,
-    colorNode,
-  });
+  const mat = createSkyDomeMaterial(colorNode);
 
   return Object.assign(mat, { uniforms: { uMaterialize, uTacticalBlend, uTime } });
 }

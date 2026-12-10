@@ -32,12 +32,11 @@ import {
   vec3,
   vec4,
 } from 'three/tsl';
-import { MeshBasicNodeMaterial, NodeMaterialInstance, type Node } from 'three/webgpu';
+import { NodeMaterialInstance, type MeshBasicNodeMaterial, type Node } from 'three/webgpu';
 import {
   DIORAMA_BASE_Y,
   HOLO_CYAN,
-  registerFloatUniforms,
-  registerTextureUniforms,
+  createWarTableHoloMaterial,
   registerUserDataFloats,
   userDataColorRef,
   userDataFloatRef,
@@ -59,11 +58,10 @@ export function createHoloWaterShaderMaterial(): MeshBasicNodeMaterial {
 
   const vDepth = varying(attribute<'float'>('aWaterDepth', 'float'), 'vWaterDepth');
 
-  const mat = new MeshBasicNodeMaterial({
-    transparent: true,
-    depthWrite: false,
+  const mat = createWarTableHoloMaterial({
     side: THREE.DoubleSide,
-    fog: false,
+    floats: { uTime, uReveal },
+    textures: { uSurfaceTex: uSurfaceTexNode },
   });
 
   mat.colorNode = Fn(() => {
@@ -122,8 +120,6 @@ export function createHoloWaterShaderMaterial(): MeshBasicNodeMaterial {
     return vec4(col, alpha);
   })();
 
-  registerFloatUniforms(mat, { uTime, uReveal });
-  registerTextureUniforms(mat, { uSurfaceTex: uSurfaceTexNode });
   return mat;
 }
 
@@ -176,12 +172,10 @@ function getHoloPropPrototype(additive: boolean, wireframe: boolean): MeshBasicN
   const key = `${additive ? 'add' : 'norm'}:${wireframe ? 'wire' : 'solid'}`;
   const cached = holoPropPrototypes.get(key);
   if (cached !== undefined) return cached;
-  const proto = new MeshBasicNodeMaterial({
-    transparent: true,
+  const proto = createWarTableHoloMaterial({
+    additive,
     depthWrite: !additive,
-    blending: additive ? THREE.AdditiveBlending : THREE.NormalBlending,
     wireframe,
-    fog: false,
   });
   proto.userData = {
     uTime: 0,
@@ -220,12 +214,10 @@ export function createScannerSheetMaterial(): MeshBasicNodeMaterial {
   const uTime = uniform(0);
   const uColor = uniform(new THREE.Color(HOLO_CYAN));
 
-  const mat = new MeshBasicNodeMaterial({
-    transparent: true,
-    depthWrite: false,
-    blending: THREE.AdditiveBlending,
+  const mat = createWarTableHoloMaterial({
+    additive: true,
     side: THREE.DoubleSide,
-    fog: false,
+    floats: { uTime },
   });
 
   mat.colorNode = Fn(() => {
@@ -239,7 +231,6 @@ export function createScannerSheetMaterial(): MeshBasicNodeMaterial {
     return vec4(uColor.mul(alpha), clamp(alpha, 0.0, 0.45));
   })();
 
-  registerFloatUniforms(mat, { uTime });
   return mat;
 }
 
@@ -247,12 +238,10 @@ export function createShockwaveRingMaterial(colorHex: string): MeshBasicNodeMate
   const uProgress = uniform(0);
   const uColor = uniform(new THREE.Color(colorHex));
 
-  const mat = new MeshBasicNodeMaterial({
-    transparent: true,
-    depthWrite: false,
-    blending: THREE.AdditiveBlending,
+  const mat = createWarTableHoloMaterial({
+    additive: true,
     side: THREE.DoubleSide,
-    fog: false,
+    floats: { uProgress },
   });
 
   mat.colorNode = Fn(() => {
@@ -269,7 +258,6 @@ export function createShockwaveRingMaterial(colorHex: string): MeshBasicNodeMate
     return vec4(uColor.mul(alpha), alpha);
   })();
 
-  registerFloatUniforms(mat, { uProgress });
   return mat;
 }
 
@@ -282,12 +270,7 @@ function getFlowingArcPrototype(): MeshBasicNodeMaterial {
   const uSpeed = userDataFloatRef('uSpeed');
   const uDensity = userDataFloatRef('uDensity');
 
-  const proto = new MeshBasicNodeMaterial({
-    transparent: true,
-    depthWrite: false,
-    blending: THREE.AdditiveBlending,
-    fog: false,
-  });
+  const proto = createWarTableHoloMaterial({ additive: true });
   proto.userData = {
     uTime: 0,
     uColor: new THREE.Color('#ffffff'),
@@ -326,12 +309,10 @@ export function createOrbitalTelemetryRingMaterial(): MeshBasicNodeMaterial {
   const uTime = uniform(0);
   const uColor = uniform(new THREE.Color(HOLO_CYAN));
 
-  const mat = new MeshBasicNodeMaterial({
-    transparent: true,
-    depthWrite: false,
-    blending: THREE.AdditiveBlending,
+  const mat = createWarTableHoloMaterial({
+    additive: true,
     side: THREE.DoubleSide,
-    fog: false,
+    floats: { uTime },
   });
 
   mat.colorNode = Fn(() => {
@@ -343,6 +324,5 @@ export function createOrbitalTelemetryRingMaterial(): MeshBasicNodeMaterial {
     return vec4(uColor.mul(a), a);
   })();
 
-  registerFloatUniforms(mat, { uTime });
   return mat;
 }
