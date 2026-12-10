@@ -53,7 +53,7 @@ import {
   isWebGPURenderer,
   type StageRenderer,
 } from '../stage-renderer';
-import { getAovMode } from '../lookdev/aov-debug';
+import { getAovMode, type AovMode } from '../lookdev/aov-debug';
 import { deployPortal, type DeployPortalNode } from './deploy-portal-pass';
 import {
   buildAgxOklabShaperNode,
@@ -61,6 +61,7 @@ import {
   buildCasAndIgnDitherNode,
   buildFilteredAoNode,
   disposeOwnedRttNode,
+  type CasResult,
 } from './post-grade-and-crease';
 import { isSoftwareRenderer } from './software-gl';
 import { HUB_TONE_EXPOSURE, lockStageRendererNoToneMapping } from './stage-tone';
@@ -73,7 +74,7 @@ const BATTLE_CAS_STRENGTH = 0.14;
 
 interface PipelineBundle {
   readonly handle: StagePipelineHandle;
-  readonly portalNode: DeployPortalNode;
+  readonly portalNode: DeployPortalNode | null;
   readonly syncFrameState: (blend: number, hubActive: boolean) => void;
 }
 
@@ -116,7 +117,7 @@ function readCameraNearFar(camera: THREE.Camera): { near: number; far: number; i
   return { near, far, isOrtho };
 }
 
-function createStagePipelineBundle(
+export function createStagePipelineBundle(
   renderer: WebGPURenderer,
   initialScene: THREE.Scene,
   cameras: SceneCameras,
@@ -124,11 +125,15 @@ function createStagePipelineBundle(
   bloomEnabled: boolean,
   aaMode: StageAntialiasMode,
   initialHubActive: boolean,
+  aovOverride?: AovMode,
 ): PipelineBundle {
   const { post } = VISUAL;
+  const aovMode = aovOverride ?? getAovMode();
+  const effectiveAo =
+    aoEnabled && (aovMode === 'beauty' || aovMode === 'indirect' || aovMode === 'ao');
   const initialCamera = activeSceneCameraRef.current ?? cameras.persp;
   const initialCamInfo = readCameraNearFar(initialCamera);
-  const initialAoActive = aoEnabled && !initialHubActive && cameraTransitionState.blend < 1;
+  const initialAoActive = effectiveAo && !initialHubActive && cameraTransitionState.blend < 1;
   const sizeScratch = new THREE.Vector2();
   renderer.getDrawingBufferSize(sizeScratch);
 
@@ -141,7 +146,6 @@ function createStagePipelineBundle(
   const uCamNear = uniform(initialCamInfo.near);
   const uCamFar = uniform(initialCamInfo.far);
   const uIsOrtho = uniform(initialCamInfo.isOrtho);
-  const aovMode = getAovMode();
   const uAoBlend = uniform(initialAoActive ? 1 : 0);
   const uCreaseBlend = uniform(initialHubActive || aovMode !== 'beauty' ? 0 : 1);
   const uContactShadowBlend = uniform(
@@ -175,7 +179,7 @@ function createStagePipelineBundle(
   let prePass: ReturnType<typeof pass> | null = null;
   let aoPass: ReturnType<typeof ao> | null = null;
   let filteredAoNode: Node<'float'> | null = null;
-  if (aoEnabled) {
+  if (effectiveAo) {
     // Half-res opaque normal+depth pre-pass for true-normal GTAO without lighting/transparent overhead.
     const normalPre = pass(initialScene, initialCamera, {
       minFilter: THREE.LinearFilter,
@@ -263,19 +267,23 @@ function createStagePipelineBundle(
     uHubTone,
   });
 
-  // SMAANode runs post-tonemap in LDR space so edge detection aligns cleanly
-  // with AgX/Oklab contrast without false HDR bloom triggers.
+  // SMAANode, CAS+IGN dither, and DeployPortalNode run only in 'beauty' mode;
+  // skipping them under debug AOVs avoids allocating an orphaned convertToTexture
+  // RTTNode and DeployPortal RenderTarget that rawAovNode never samples.
   let smaaPass: ReturnType<typeof smaa> | null = null;
-  let postAaNode: Node<'vec4'> = tonedShapedNode;
-  if (aaMode === 'smaa' && aovMode === 'beauty') {
-    smaaPass = smaa(tonedShapedNode);
-    postAaNode = smaaPass.getTextureNode();
+  let casResult: CasResult | null = null;
+  let portalNode: DeployPortalNode | null = null;
+  if (aovMode === 'beauty') {
+    let postAaNode: Node<'vec4'> = tonedShapedNode;
+    if (aaMode === 'smaa') {
+      smaaPass = smaa(tonedShapedNode);
+      postAaNode = smaaPass.getTextureNode();
+    }
+    casResult = buildCasAndIgnDitherNode(postAaNode, uCasStrength, uInvResolution);
+    const portalSourceTexNode =
+      smaaPass !== null ? smaaPass.getTextureNode() : casResult.ownedRttNode;
+    portalNode = deployPortal(casResult.node, portalSourceTexNode);
   }
-
-  const casResult = buildCasAndIgnDitherNode(postAaNode, uCasStrength, uInvResolution);
-  const portalSourceTexNode =
-    smaaPass !== null ? smaaPass.getTextureNode() : casResult.ownedRttNode;
-  const portalNode = deployPortal(casResult.node, portalSourceTexNode);
   const aoLinearDisplay =
     filteredAoNode !== null ? pow(max(filteredAoNode, float(0.0)), float(2.2)) : null;
   const isLinearDataAov = aovMode === 'normal' || aovMode === 'roughness';
@@ -288,21 +296,22 @@ function createStagePipelineBundle(
           ? vec4(pow(max(sceneColor.rgb, vec3(0.0)), vec3(2.2)), float(1.0))
           : aovMode === 'indirect' || aovMode === 'direct'
             ? tonedShapedNode
-            : aovMode !== 'beauty'
-              ? vec4(sceneColor.rgb, float(1.0))
-              : portalNode;
+            : portalNode !== null
+              ? portalNode
+              : vec4(sceneColor.rgb, float(1.0));
   const outputNode = renderOutput(rawAovNode, THREE.NoToneMapping, THREE.SRGBColorSpace);
   lockStageRendererNoToneMapping(renderer);
   const pipeline = new RenderPipeline(renderer, outputNode);
   pipeline.outputColorTransform = false;
 
+  const scenePassActive = !(aovMode === 'ao' && aoPass !== null);
   const passCount =
-    1 +
+    (scenePassActive ? 1 : 0) +
     (prePass !== null ? 1 : 0) +
     (aoPass !== null ? 1 : 0) +
     (bloomPass !== null ? 1 : 0) +
     (smaaPass !== null ? 1 : 0) +
-    (casResult.ownedRttNode !== null ? 1 : 0) +
+    (casResult?.ownedRttNode != null ? 1 : 0) +
     1;
 
   const syncCameraUniforms = (camera: THREE.Camera): void => {
@@ -340,8 +349,8 @@ function createStagePipelineBundle(
       return prePass !== null ? [scenePass, prePass] : [scenePass];
     },
     dispose() {
-      portalNode.dispose();
-      if (casResult.ownedRttNode !== null) {
+      portalNode?.dispose();
+      if (casResult !== null && casResult.ownedRttNode !== null) {
         disposeOwnedRttNode(casResult.ownedRttNode);
       }
       if (smaaPass !== null) {
@@ -376,10 +385,9 @@ function createStagePipelineBundle(
       // Disable GTAO in the dark Orbital Bridge Hub (Decision 6A): Hub lighting is
       // studio-baked + directional, and disabling GTAO eliminates facial darkening
       // on VRM avatars while skipping the half-res normal/depth AO passes on every Hub frame.
-      const aoActive = aoEnabled && !hubActive && blend < 1;
+      const aoActive = effectiveAo && !hubActive && blend < 1;
       state.aoActive = aoActive;
-      const aoNeededForAov = aovMode === 'beauty' || aovMode === 'indirect' || aovMode === 'ao';
-      const targetBlend = aoActive && aoNeededForAov ? 1 - blend : 0;
+      const targetBlend = aoActive ? 1 - blend : 0;
       if (Math.abs(uAoBlend.value - targetBlend) > 1e-4) {
         uAoBlend.value = targetBlend;
       }
@@ -483,7 +491,7 @@ function PostEffectsPipeline({
     if (bundle === null) return;
     bundle.handle.setScene?.(activeSceneRef.current);
     bundle.syncFrameState(cameraTransitionState.blend, hubActiveRef.current);
-    bundle.portalNode.syncBeforeRender();
+    bundle.portalNode?.syncBeforeRender();
     renderIsolatedPipeline(renderer, bundle.handle.pipeline);
   }, FRAME_PRIORITY.POST_RENDER);
 

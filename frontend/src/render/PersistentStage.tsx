@@ -130,7 +130,6 @@ async function createStageRenderer(
   }
   activateStageRenderer(renderer);
   activateCameraTransitionRenderer(renderer);
-  applyStageToneMapping(renderer, true);
   return renderer;
 }
 
@@ -155,12 +154,10 @@ function StageToneMappingSync({ hubActive }: { readonly hubActive: boolean }) {
   const hubActiveRef = useRef(hubActive);
   useLayoutEffect(() => {
     hubActiveRef.current = hubActive;
-  }, [hubActive]);
-  useEffect(() => {
     if (!hasActivePostPipeline(gl)) {
-      applyStageToneMapping(gl, hubActiveRef.current);
+      applyStageToneMapping(gl, hubActive);
     }
-  }, [gl]);
+  }, [gl, hubActive]);
   // Only apply default stage tone mapping when PostEffects is inactive (e.g.
   // software rasterizer direct rendering) so we never fight PostEffects' own
   // TSL tone-mapping tail.
@@ -654,6 +651,12 @@ export function PersistentStage({
         frameloop={frameloop}
         style={{ background: HUB_SPACE_BG_HEX }}
         onCreated={({ gl }) => {
+          // R3F v9 root.configure() resets gl.toneMapping = ACESFilmicToneMapping
+          // after an async `gl` factory resolves; restore stage tone mapping here
+          // unless PostEffects has already locked NoToneMapping.
+          if (!hasActivePostPipeline(gl)) {
+            applyStageToneMapping(gl, hubVisible);
+          }
           const sw = !isCaptureMode() && isSoftwareRenderer(gl);
           setSoftwareGl(sw);
           usePreloadStore.getState().setFast(sw || isCaptureMode());
