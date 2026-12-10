@@ -1,15 +1,20 @@
-// Modular GPU shading helper for procedural geological outskirts (mountain chains,
-// conifer timberline, stepped canyon crags, continuous rivers & archipelago oceans)
-// backed by baked 512x512 normal / sun self-shadow / valley AO / biome DataTextures
-// and the isotropic water-wave / fractured-crag micro-atlas.
+// Dedicated standalone GPU material for procedural geological outskirts
+// (mountain chains, conifer timberline, stepped canyon crags, continuous rivers
+// & archipelago oceans): backed solely by baked 512x512 normal/self-shadow/AO/biome
+// DataTextures + the isotropic water-wave / fractured-crag micro-atlas, with ZERO
+// playfield DataArrayTexture or surfaceMap bindings.
 import * as THREE from 'three';
 import {
   cameraPosition,
+  cameraViewMatrix,
   clamp,
   dot,
   float,
+  Fn,
   max,
   mix,
+  modelWorldMatrix,
+  normalLocal,
   normalize,
   positionWorld,
   pow,
@@ -21,46 +26,58 @@ import {
   uniform,
   vec2,
   vec3,
+  vec4,
 } from 'three/tsl';
 import type { Node, UniformNode } from 'three/webgpu';
 import { getWaterWaveAtlasTexture } from '../../../render/micro-detail-atlas';
-import { ftdValueNoise, type FogUniforms } from '../../../render/shaders';
-import { evalPhysicalSkyRadiance } from '../../../render/theme/index';
+import {
+  applyFtdFog,
+  ftdValueNoise,
+  type FogUniforms,
+  type FtdStandardNodeMaterial,
+} from '../../../render/shaders';
+import { evalPhysicalSkyRadiance, type RenderVisual } from '../../../render/theme/index';
 import type { OutskirtsTextures } from './outskirts-field';
+import {
+  BASE_TERRAIN_ROUGHNESS,
+  instantiateTerrainStandardMaterial,
+  terEdgeDist,
+} from './themed-material';
 
-export interface OutskirtsShadingContext {
-  readonly oobMask: Node<'float'>;
-  readonly outWaterW: Node<'float'>;
-  readonly vTerNormal: Node<'vec3'>;
-  readonly applyOutskirtsColor: (inBoundsCol: Node<'vec3'>) => Node<'vec3'>;
-  readonly applyOutskirtsRoughness: (inBoundsRough: Node<'float'>) => Node<'float'>;
-  readonly applyOutskirtsWorldNormal: (inBoundsWorldN: Node<'vec3'>) => Node<'vec3'>;
-  readonly applyOutskirtsPreFog: (col: Node<'vec3'>, tacticalBlend: Node<'float'>) => Node<'vec3'>;
+export interface OutskirtsTerrainParams {
+  readonly heightMin: number;
+  readonly heightMax: number;
+  readonly mapWidth: number;
+  readonly mapHeight: number;
+  readonly fog: FogUniforms;
+  readonly outskirts: OutskirtsTextures;
 }
 
-export function createOutskirtsShading(params: {
-  outskirts?: OutskirtsTextures | undefined;
-  terP: Node<'vec2'>;
-  dOutAny: Node<'float'>;
-  vTerNormalRaw: Node<'vec3'>;
-  uTime: UniformNode<'float', number>;
-  fog: FogUniforms;
-}): OutskirtsShadingContext {
-  const { outskirts, terP, dOutAny, vTerNormalRaw, uTime, fog } = params;
-  const hasOutskirts = outskirts !== undefined;
-  if (!hasOutskirts) {
-    return {
-      oobMask: float(0),
-      outWaterW: float(0),
-      vTerNormal: vTerNormalRaw,
-      applyOutskirtsColor: (c) => c,
-      applyOutskirtsRoughness: (r) => r,
-      applyOutskirtsWorldNormal: (n) => n,
-      applyOutskirtsPreFog: (c) => c,
-    };
-  }
+export interface OutskirtsTerrainUniforms {
+  readonly uTime: UniformNode<'float', number>;
+  readonly uTacticalBlend: UniformNode<'float', number>;
+}
 
-  const outBounds = outskirts.bounds;
+export function createOutskirtsTerrainMaterial(
+  theme: RenderVisual,
+  params: OutskirtsTerrainParams,
+): { material: FtdStandardNodeMaterial; uniforms: OutskirtsTerrainUniforms } {
+  const t = theme.terrain;
+  const uniforms: OutskirtsTerrainUniforms = {
+    uTime: uniform(0),
+    uTacticalBlend: uniform(0),
+  };
+
+  const uRampLow = uniform(new THREE.Color(t.rampLow));
+  const uRampHigh = uniform(new THREE.Color(t.rampHigh));
+  const uCliffColor = uniform(new THREE.Color(t.cliffColor));
+  const uSlopeDarken = uniform(t.slopeDarken);
+  const uHRange = uniform(
+    new THREE.Vector2(params.heightMin, Math.max(params.heightMax, params.heightMin + 1e-3)),
+  );
+  const uMapSize = uniform(new THREE.Vector2(params.mapWidth, params.mapHeight));
+
+  const outBounds = params.outskirts.bounds;
   const uOutOrigin = uniform(new THREE.Vector2(outBounds.minX, outBounds.minZ));
   const uOutSpan = uniform(
     new THREE.Vector2(Math.max(1, outBounds.spanX), Math.max(1, outBounds.spanZ)),
@@ -84,9 +101,16 @@ export function createOutskirtsShading(params: {
   const uOutBankWet = uniform(new THREE.Color('#4b473b'));
   const uOutSandShore = uniform(new THREE.Color('#b0a484'));
 
-  const outGeoTexNode = texture(outskirts.geoTex);
-  const outBiomeTexNode = texture(outskirts.biomeTex);
+  const outGeoTexNode = texture(params.outskirts.geoTex);
+  const outBiomeTexNode = texture(params.outskirts.biomeTex);
   const waterWaveTexNode = texture(getWaterWaveAtlasTexture());
+
+  const terP = positionWorld.xz;
+  const vTerNormalRaw = normalLocal
+    .transformDirection(modelWorldMatrix)
+    .toVarying('vOutTerNormal')
+    .normalize();
+  const dOutAny = terEdgeDist(terP, uMapSize);
 
   const oobMask = smoothstep(0.0, 2.8, dOutAny).toVar('vTerOobMask');
   const outUv = clamp(terP.sub(uOutOrigin).div(uOutSpan), vec2(0.001), vec2(0.999));
@@ -114,13 +138,13 @@ export function createOutskirtsShading(params: {
     terP.y.mul(0.891).sub(terP.x.mul(0.454)),
   );
   const wMacroTap = waterWaveTexNode
-    .sample(terP.mul(0.032).add(uTime.mul(vec2(0.015, 0.011))))
+    .sample(terP.mul(0.032).add(uniforms.uTime.mul(vec2(0.015, 0.011))))
     .toVar('vOutWmTap');
   const wMidTap = waterWaveTexNode
-    .sample(wRotA.mul(0.115).add(uTime.mul(vec2(-0.036, 0.028))))
+    .sample(wRotA.mul(0.115).add(uniforms.uTime.mul(vec2(-0.036, 0.028))))
     .toVar('vOutWmidTap');
   const wFineTap = waterWaveTexNode
-    .sample(wRotB.mul(0.36).add(uTime.mul(vec2(0.068, -0.052))))
+    .sample(wRotB.mul(0.36).add(uniforms.uTime.mul(vec2(0.068, -0.052))))
     .toVar('vOutWfineTap');
   const wMacro = wMacroTap.xy.mul(2).sub(1);
   const wMid = wMidTap.xy.mul(2).sub(1);
@@ -156,7 +180,44 @@ export function createOutskirtsShading(params: {
   );
   const outDeepT = smoothstep(0.58, 0.92, outWaterRaw);
 
-  const applyOutskirtsColor = (inBoundsCol: Node<'vec3'>): Node<'vec3'> => {
+  // Synthesize the playfield-matched 0..22m border transition directly from
+  // `meadowTint` + `waterWaveTexNode` micro-detail + `outBiomeSample` without
+  // binding the 5-layer playfield `albedoArray` / `surfaceMap`.
+  const colorNode = Fn((): Node<'vec3'> => {
+    const hNorm = clamp(positionWorld.y.sub(uHRange.x).div(uHRange.y.sub(uHRange.x)), 0, 1);
+    const macro = ftdValueNoise(terP.div(36))
+      .mul(0.45)
+      .add(ftdValueNoise(terP.div(16).add(13.7)).mul(0.35))
+      .add(ftdValueNoise(terP.div(7.5).add(41.3)).mul(0.2));
+    const meadowTint = mix(uRampLow, uRampHigh, clamp(hNorm.mul(0.55).add(macro.mul(0.45)), 0, 1));
+    const grassMicro = mix(
+      vec3(0.225, 0.285, 0.155),
+      vec3(0.315, 0.375, 0.205),
+      outCanopy.w.mul(0.6).add(outFine.w.mul(0.4)),
+    );
+    const borderGrass = grassMicro.mul(mix(vec3(1.0), meadowTint.mul(1.85), 0.38));
+    const macroDirt = smoothstep(
+      0.55,
+      0.78,
+      ftdValueNoise(terP.div(12.5).add(91.3))
+        .mul(0.68)
+        .add(ftdValueNoise(terP.div(3.8).add(17.7)).mul(0.32)),
+    );
+    const borderDirt = vec3(0.33, 0.29, 0.23).mul(float(0.86).add(outFine.w.mul(0.28)));
+    const borderForest = vec3(0.16, 0.22, 0.12).mul(float(0.82).add(outCanopy.w.mul(0.36)));
+    const borderRock = vec3(0.34, 0.34, 0.32)
+      .mul(float(0.84).add(outCrag.w.mul(0.32)))
+      .mul(mix(vec3(1.0), uCliffColor.mul(1.65), 0.25));
+    const borderDry = mix(
+      mix(borderGrass, borderDirt, t.dirt !== undefined ? macroDirt.mul(0.45) : float(0)),
+      borderForest,
+      clamp(outBiomeSample.g.mul(1.15), 0.0, 1.0),
+    );
+    const nyBorder = clamp(vTerNormal.y, 0, 1);
+    const borderCol = mix(borderDry, borderRock, clamp(outBiomeSample.b.mul(1.1), 0.0, 1.0)).mul(
+      float(1).sub(uSlopeDarken.mul(float(1).sub(nyBorder)).mul(float(1).sub(oobMask))),
+    );
+
     const elev = outBiomeSample.a;
     const outForest = outBiomeSample.g;
     const outRock = outBiomeSample.b;
@@ -178,7 +239,7 @@ export function createOutskirtsShading(params: {
       smoothstep(0.3, 0.74, fieldPatch),
     ).mul(float(0.76).add(outCanopy.w.mul(0.28)).add(fieldPatch.mul(0.2)));
     const outBase = mix(
-      mix(inBoundsCol, pastoralValley, smoothstep(2.0, 22.0, dOutAny)),
+      mix(borderCol, pastoralValley, smoothstep(2.0, 22.0, dOutAny)),
       uOutDrySlope.mul(float(0.82).add(outFine.w.mul(0.36))),
       smoothstep(0.05, 0.3, elev).mul(float(0.42).add(geoMacro.mul(0.58))),
     ).toVar('vOutBaseCol');
@@ -232,7 +293,7 @@ export function createOutskirtsShading(params: {
       outDeepT,
     );
     const waterDepthCol = mix(nearRiverCol, farSeaCol, farWaterT);
-    const foamNoise = ftdValueNoise(terP.mul(0.85).add(uTime.mul(vec2(0.09, -0.06))))
+    const foamNoise = ftdValueNoise(terP.mul(0.85).add(uniforms.uTime.mul(vec2(0.09, -0.06))))
       .mul(0.55)
       .add(waterCrestH.mul(0.45));
     const foamBand = smoothstep(0.18, 0.38, outWaterW).mul(
@@ -244,17 +305,14 @@ export function createOutskirtsShading(params: {
     const waterFinalCol = mix(waterDepthCol, vec3(0.86, 0.94, 0.98), foamAmt);
     outBase.assign(mix(outBase, waterFinalCol, outWaterW));
 
-    const seamMask = max(oobMask, outWaterW);
-    return mix(inBoundsCol, outBase, seamMask);
-  };
+    return mix(borderCol, outBase, max(oobMask, outWaterW));
+  })();
 
-  const applyOutskirtsRoughness = (inBoundsRough: Node<'float'>): Node<'float'> => {
-    const dryRough = mix(float(0.88), float(0.32), outBankWet.mul(0.82));
-    const outRough = mix(dryRough, float(0.06), outWaterW);
-    return mix(inBoundsRough, outRough, max(oobMask, outWaterW));
-  };
+  const dryRough = mix(float(BASE_TERRAIN_ROUGHNESS), float(0.32), outBankWet.mul(0.82));
+  const outRough = mix(dryRough, float(0.06), outWaterW);
+  const roughnessNode = mix(float(BASE_TERRAIN_ROUGHNESS), outRough, max(oobMask, outWaterW));
 
-  const applyOutskirtsWorldNormal = (inBoundsWorldN: Node<'vec3'>): Node<'vec3'> => {
+  const normalNode = Fn(() => {
     const cragN = outCrag.xy.mul(2.0).sub(1.0);
     const fineN = outFine.xy.mul(2.0).sub(1.0);
     const canopyN = outCanopy.xy.mul(2.0).sub(1.0);
@@ -276,11 +334,12 @@ export function createOutskirtsShading(params: {
     const dryNormal = vTerNormal.add(vec3(outGeoNx, outGeoNy, outGeoNz)).normalize();
     const waterNormal = vec3(0, 1, 0).add(waterWaveOff).normalize();
     const outWorldN = mix(dryNormal, waterNormal, smoothstep(0.2, 0.48, outWaterW)).normalize();
-    return mix(inBoundsWorldN, outWorldN, max(oobMask, outWaterW)).normalize();
-  };
+    const worldN = mix(vTerNormal, outWorldN, max(oobMask, outWaterW)).normalize();
+    return worldN.transformNormalByViewMatrix(cameraViewMatrix);
+  })();
 
-  const applyOutskirtsPreFog = (col: Node<'vec3'>, tacticalBlend: Node<'float'>): Node<'vec3'> => {
-    const outCol = vec3(col).toVar('vOutPreFogCol');
+  const preFogOutput = (lit: Node<'vec4'>): Node<'vec4'> => {
+    const outCol = vec3(lit.rgb).toVar('vOutPreFogCol');
 
     const skyShadowCol = outCol.mul(vec3(0.19, 0.33, 0.6));
     const warmRidgeLit = outCol.mul(
@@ -298,7 +357,7 @@ export function createOutskirtsShading(params: {
     const fresnel = float(0.05).add(float(0.95).mul(pow(max(float(1.0).sub(nDotV), 1e-5), 4.0)));
     const reflDir = reflect(viewVec.negate(), waterN);
     const skyReflDir = normalize(vec3(reflDir.x, max(reflDir.y, float(0.018)), reflDir.z));
-    const skyRefl = evalPhysicalSkyRadiance(skyReflDir, fog.uFtdSunDir, float(0.0));
+    const skyRefl = evalPhysicalSkyRadiance(skyReflDir, params.fog.uFtdSunDir, float(0.0));
 
     const waveCrest = smoothstep(0.46, 0.78, waterCrestH);
     const sssTint = vec3(0.04, 0.16, 0.21)
@@ -308,7 +367,7 @@ export function createOutskirtsShading(params: {
       .mul(float(0.18).add(fresnel.mul(0.32)))
       .mul(vec3(0.55, 0.78, 0.96));
 
-    const halfVec = normalize(fog.uFtdSunDir.add(viewVec));
+    const halfVec = normalize(params.fog.uFtdSunDir.add(viewVec));
     const nDotH = max(dot(specN, halfVec), 1e-5);
     const sunSheen = pow(nDotH, 20.0).mul(0.34);
     const sunSparkle = pow(nDotH, 76.0).mul(0.85).add(pow(nDotH, 220.0).mul(2.1));
@@ -317,18 +376,24 @@ export function createOutskirtsShading(params: {
       .add(vec3(1.0, 0.96, 0.86).mul(sunSheen.add(sunSparkle).mul(outSunShadow)));
     const waterMask3d = outWaterW
       .mul(max(oobMask, smoothstep(float(0.0), float(0.25), dOutAny)))
-      .mul(float(1.0).sub(clamp(tacticalBlend, 0, 1)));
+      .mul(float(1.0).sub(clamp(uniforms.uTacticalBlend, 0, 1)));
     outCol.assign(mix(outCol, waterLit, waterMask3d));
-    return outCol;
+
+    const tacLuma = dot(outCol, vec3(0.2126, 0.7152, 0.0722));
+    const softCol = mix(outCol, mix(vec3(tacLuma), vec3(0.42), 0.14), 0.08);
+    outCol.assign(mix(outCol, softCol, clamp(uniforms.uTacticalBlend, 0, 1)));
+    return vec4(outCol, lit.a);
   };
 
-  return {
-    oobMask,
-    outWaterW,
-    vTerNormal,
-    applyOutskirtsColor,
-    applyOutskirtsRoughness,
-    applyOutskirtsWorldNormal,
-    applyOutskirtsPreFog,
-  };
+  const mat = instantiateTerrainStandardMaterial({
+    roughness: BASE_TERRAIN_ROUGHNESS,
+    metalness: 0,
+    colorNode,
+    roughnessNode,
+    normalNode,
+    preFogOutput,
+    cacheKeyTag: `terrain-outskirts-v6:r${t.dirt !== undefined ? 1 : 0}`,
+  });
+  applyFtdFog(mat, params.fog, undefined, { surfaceGraphics: true });
+  return { material: mat, uniforms };
 }
