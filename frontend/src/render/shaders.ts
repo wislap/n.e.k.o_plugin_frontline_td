@@ -99,9 +99,6 @@ export interface FogUniforms {
   uFtdFogMap: DataTextureSlot;
   uFtdFogTexel: UniformNode<'vec2'>;
   uFtdFogMapSize: UniformNode<'vec2'>;
-  uFtdFogColor: UniformNode<'color'>;
-  uFtdFogHaze: UniformNode<'color'>;
-  uFtdFogMieHaze: UniformNode<'color'>;
   uFtdFogHazeAmt: UniformNode<'float'>;
   uFtdFogExtraDist: UniformNode<'float'>;
   uFtdFogFocusDist: UniformNode<'float'>;
@@ -116,9 +113,6 @@ export function createFogUniforms(): FogUniforms {
     uFtdFogMap: createDataTextureSlot(EMPTY_FOG_TEX),
     uFtdFogTexel: uniform(new THREE.Vector2(1, 1)),
     uFtdFogMapSize: uniform(new THREE.Vector2(1, 1)),
-    uFtdFogColor: uniform(new THREE.Color('#384b62')),
-    uFtdFogHaze: uniform(new THREE.Color('#e6f0fa')),
-    uFtdFogMieHaze: uniform(new THREE.Color('#f5f2e8')),
     uFtdFogHazeAmt: uniform(1),
     uFtdFogExtraDist: uniform(0),
     uFtdFogFocusDist: uniform(26),

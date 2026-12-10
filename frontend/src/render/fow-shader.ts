@@ -42,7 +42,6 @@ export interface FogUniformBindings {
   readonly uFtdFogMap: { readonly node: TextureNode };
   readonly uFtdFogTexel: UniformNode<'vec2'>;
   readonly uFtdFogMapSize: UniformNode<'vec2'>;
-  readonly uFtdFogColor: UniformNode<'color'>;
   readonly uFtdFogHazeAmt: UniformNode<'float'>;
   readonly uFtdFogExtraDist: UniformNode<'float'>;
   readonly uFtdFogFocusDist: UniformNode<'float'>;

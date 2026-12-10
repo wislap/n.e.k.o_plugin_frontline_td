@@ -22,7 +22,6 @@ import {
   pow,
   smoothstep,
   step,
-  uniform,
   vec2,
   vec3,
 } from 'three/tsl';
@@ -146,8 +145,6 @@ function uploadFog(
   texture.needsUpdate = true;
 }
 
-const TACTICAL_FOG_COLOR = new THREE.Color('#1f2830');
-const spectateFogColor = new THREE.Color();
 const scratchFogSunDir = new THREE.Vector3();
 
 function syncFogUniforms(
@@ -163,10 +160,6 @@ function syncFogUniforms(
   uniforms.uFtdFogMapSize.value.set(map.grid.width, map.grid.height);
   const blend = cameraTransitionState.blend;
   uniforms.uFtdFogBlend.value = blend;
-  spectateFogColor.set(theme.fogColor);
-  uniforms.uFtdFogColor.value.copy(spectateFogColor).lerp(TACTICAL_FOG_COLOR, blend);
-  uniforms.uFtdFogHaze.value.set(theme.background.haze || theme.fogColor);
-  uniforms.uFtdFogMieHaze.value.set('#f5f2e8');
   uniforms.uFtdFogExtraDist.value = cameraTransitionState.extraDist;
   uniforms.uFtdFogFocusDist.value = camState.mode === 'spectate' ? camState.zoom : 26;
   const [sx, sy, sz] = theme.lighting.sunDir;
@@ -350,8 +343,8 @@ function buildColdMistGeometry(
   return geo;
 }
 
-function createColdMistMaterial(uniforms: FogUniforms) {
-  const uTime = uniform(renderNowMs() / 1000);
+function createColdMistMaterial(uniforms: FogUniforms): MeshBasicNodeMaterial {
+  const uTime = uniforms.uFtdTime;
   const driftA = uTime.mul(vec2(0.12, 0.08));
   const driftB = uTime.mul(vec2(-0.09, 0.13));
 
@@ -391,7 +384,7 @@ function createColdMistMaterial(uniforms: FogUniforms) {
   const halfTexel = uniforms.uFtdFogTexel.mul(0.5);
   const uvMax = vec2(1.0).sub(halfTexel);
   const sampleUv = clamp(worldXZ.div(uniforms.uFtdFogMapSize), halfTexel, uvMax);
-  const exactFog = uniforms.uFtdFogMap.node.sample(sampleUv).level(float(0));
+  const exactFog = uniforms.uFtdFogMap.node.sample(sampleUv).level(float(0)).toVar('mistExactFog');
 
   const outVec = max(vec2(0).sub(worldXZ), max(worldXZ.sub(uniforms.uFtdFogMapSize), vec2(0)));
   const outDist = length(outVec);
@@ -440,7 +433,7 @@ function createColdMistMaterial(uniforms: FogUniforms) {
     uniforms.uFtdFogMap.node.sample(clamp(uv, halfTexel, uvMax)).level(float(0)).r;
   const fM2 = tapR(sampleUv.sub(tanStep.mul(2.0)));
   const fM1 = tapR(sampleUv.sub(tanStep));
-  const f0 = tapR(sampleUv);
+  const f0 = exactFog.r;
   const fP1 = tapR(sampleUv.add(tanStep));
   const fP2 = tapR(sampleUv.add(tanStep.mul(2.0)));
   const oobOpen = smoothstep(0.4, 0.82, fM2.add(fM1).add(f0).add(fP1).add(fP2).mul(0.2)).mul(
@@ -475,11 +468,7 @@ function createColdMistMaterial(uniforms: FogUniforms) {
   mat.positionNode = displacedPos;
   mat.colorNode = finalCol;
   mat.opacityNode = totalAlpha;
-  return { material: mat, uTime };
-}
-
-function syncMistTime(uTime: { value: number }, nowSec: number): void {
-  uTime.value = nowSec;
+  return mat;
 }
 
 export function FogOfWar({ ctx }: SceneLayerProps): ReactElement | null {
@@ -509,8 +498,8 @@ export function FogOfWar({ ctx }: SceneLayerProps): ReactElement | null {
   }, [map]);
   useGpuResource(texture);
 
-  const mistBundle = useMemo(() => createColdMistMaterial(uniforms), [uniforms]);
-  useGpuResource(mistBundle.material);
+  const mistMaterial = useMemo(() => createColdMistMaterial(uniforms), [uniforms]);
+  useGpuResource(mistMaterial);
 
   useEffect(() => {
     return () => {
@@ -522,7 +511,6 @@ export function FogOfWar({ ctx }: SceneLayerProps): ReactElement | null {
 
   useFrame(() => {
     syncFogUniforms(uniforms, texture, map, heights);
-    syncMistTime(mistBundle.uTime, renderNowMs() / 1000);
     const latest = client.snapshots().latest;
     if (latest === null) {
       return;
@@ -550,7 +538,7 @@ export function FogOfWar({ ctx }: SceneLayerProps): ReactElement | null {
       renderOrder={12}
       frustumCulled={false}
       geometry={mistGeo}
-      material={mistBundle.material}
+      material={mistMaterial}
     />
   );
 }
