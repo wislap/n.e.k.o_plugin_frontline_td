@@ -27,7 +27,7 @@ import type { Snapshot } from '../core/index';
 import type { Intent } from '../input/intents';
 import type { PanTracker } from '../input/pan';
 import { installPointer } from '../input/pointer';
-import { prewarmBattleGroupAsync, prewarmHiddenBattleLayersAsync } from './battle-prewarm';
+import { prewarmBattleGroupAsync } from './battle-prewarm';
 import { CameraRig } from './camera/CameraRig';
 import { FRAME_PRIORITY, activeSceneCameraRef, getSceneCameras } from './composer-ref';
 import { installGpuInstrumentation, type GpuInstrumentation } from './gpu-instrument';
@@ -461,8 +461,6 @@ export function BattleSceneContent({
   const fogUniforms = useMemo(() => createFogUniforms(), []);
   const coverUniforms = useMemo(() => createCoverUniforms(), []);
   const hiddenLayers = useUiStore((s) => s.hiddenSceneLayers);
-  const transitionKind = useHubStageStore((s) => s.transition.kind);
-  const hiddenPrewarmDoneMatchRef = useRef(-1);
   const ctx = useMemo<SceneContext>(
     () => ({
       client: ctxClient,
@@ -574,41 +572,6 @@ export function BattleSceneContent({
     software,
     matchKey,
   ]);
-
-  // Phase 2 (deferred idle): once Deploy Dive finishes and Battle arrival frames
-  // settle, warm mode-gated/0-count overlay pipelines (`GhostPreview`,
-  // `CommandOrderLayer`, `LogisticsOverlay`, `SelectionHighlightLayer`,
-  // `CaptureLayer` arc, `MemoryLayer`, `RoadWorksLayer`, hidden roof glyphs)
-  // one subtree per idle slice without blocking arrival or steady frames.
-  useEffect(() => {
-    if (
-      !ready ||
-      !visible ||
-      transitionKind !== 'idle' ||
-      isCaptureMode() ||
-      software ||
-      contextLost ||
-      hiddenPrewarmDoneMatchRef.current === matchKey
-    ) {
-      return;
-    }
-    const abort = new AbortController();
-    const timerId = setTimeout(() => {
-      if (abort.signal.aborted) return;
-      hiddenPrewarmDoneMatchRef.current = matchKey;
-      const activeCam = activeSceneCameraRef.current ?? getSceneCameras(gl).persp;
-      void prewarmHiddenBattleLayersAsync(gl, mountedScene, activeCam, {
-        software,
-        signal: abort.signal,
-      }).catch(() => {
-        // Non-fatal; pipelines still compile on first mode entry if skipped.
-      });
-    }, 1500);
-    return () => {
-      abort.abort();
-      clearTimeout(timerId);
-    };
-  }, [contextLost, gl, matchKey, mountedScene, ready, software, transitionKind, visible]);
 
   return (
     <>
