@@ -2,7 +2,7 @@
 // in road mode, plus a dashed red overlay on intercepted links whenever
 // the logistics overlay is on. Dirty-gated per mesh with preallocated
 // lineDistance on the dashed intercept buffer.
-import { useEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { useInteractionStore } from '../../../client/interaction-store';
@@ -144,6 +144,22 @@ export function RoadToolLayer({ ctx }: SceneLayerProps) {
     heights: null,
     vertCount: 0,
   });
+
+  useLayoutEffect(() => {
+    const sel = selRef.current;
+    const hov = hovRef.current;
+    const int = intRef.current;
+    if (sel !== null && hov !== null && int !== null) {
+      bufsRef.current ??= {
+        sel: createLineBuffer(MAX_VERTS, false),
+        hov: createLineBuffer(MAX_VERTS, false),
+        int: createLineBuffer(MAX_VERTS, false, true),
+      };
+      bindLineBuffer(sel, bufsRef.current.sel);
+      bindLineBuffer(hov, bufsRef.current.hov);
+      bindLineBuffer(int, bufsRef.current.int);
+    }
+  }, []);
 
   useEffect(() => {
     return () => {

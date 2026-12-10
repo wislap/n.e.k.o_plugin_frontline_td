@@ -3,7 +3,7 @@
 // for terrain/road service-coverage tint, link polylines from pathCells
 // (brightness ∝ the 30 s EMA of outBp + inBp, red when either direction
 // saturates), and service-radius rings on nodes.
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import {
@@ -404,6 +404,13 @@ export function LogisticsOverlay({ ctx }: SceneLayerProps) {
     highlightsVisible: true,
     count: 0,
   });
+
+  useLayoutEffect(() => {
+    if (linkRef.current !== null) {
+      linkBufRef.current ??= createLineBuffer(MAX_LINK_VERTS, true, true);
+      bindLineBuffer(linkRef.current, linkBufRef.current);
+    }
+  }, []);
 
   useEffect(() => {
     return () => {

@@ -27,7 +27,7 @@ import {
   vec3,
 } from 'three/tsl';
 import type { Node, NodeBuilder, UniformNode } from 'three/webgpu';
-import { commitInstancedMesh } from '../../../render/instanced-mesh';
+import { commitInstancedMesh, ensureInstanceColor } from '../../../render/instanced-mesh';
 import { InstanceWriter } from '../../../render/instance-writer';
 import { getAovMode } from '../../../render/lookdev/aov-debug';
 import {
@@ -97,31 +97,13 @@ function isInstancedMeshNode(obj: unknown): obj is THREE.InstancedMesh {
   return obj instanceof THREE.InstancedMesh;
 }
 
-/**
- * Pre-allocates `instanceColor` before WebGPURenderer compiles the mesh's
- * RenderObject pipeline; lazily calling `setColorAt()` on a later frame after
- * compiling with `instanceColor === null` reuses a color-less pipeline in r187.
- */
-function ensureScatterInstanceColor(
-  mesh: Pick<THREE.InstancedMesh, 'instanceColor' | 'instanceMatrix'>,
-  capacity?: number,
-): void {
-  if (mesh.instanceColor !== null) {
-    return;
-  }
-  const count = Math.max(1, capacity ?? mesh.instanceMatrix.count);
-  const colors = new Float32Array(count * 3);
-  colors.fill(1);
-  mesh.instanceColor = new THREE.InstancedBufferAttribute(colors, 3);
-}
-
 export function ensureScatterInstanceColors(group: THREE.Group | null): void {
   if (group === null) {
     return;
   }
   group.traverse((child) => {
     if (isInstancedMeshNode(child) && child.name.startsWith(SCATTER_MESH_PREFIX)) {
-      ensureScatterInstanceColor(child);
+      ensureInstanceColor(child);
     }
   });
 }
@@ -155,7 +137,7 @@ export function applyScatter(
     if (mesh === undefined || !isInstancedMeshNode(mesh)) {
       continue;
     }
-    ensureScatterInstanceColor(mesh);
+    ensureInstanceColor(mesh);
     let count = 0;
     for (const p of props[kind]) {
       if (occupied[p.cell] !== 0) {

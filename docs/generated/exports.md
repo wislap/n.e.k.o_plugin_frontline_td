@@ -287,9 +287,8 @@
 
 | 名称 | 种类 | 说明 |
 |---|---|---|
+| `acquireSharedSilhouetteGeometries` | function | Reference-counted read-only `SilhouetteGeometries` for non-instanced consumers (Hub `FoundryShowcase` and Battle `GhostPreview`) that never mutate per-mesh attributes on the shared `BufferGeometry` instances. |
 | `constructionSceneLayers` | const |  |
-| `createSilhouetteGeometries` | function | Per-theme geometry set: `bevel` is the language's chamfer radius (RoundedBoxGeometry) applied to every MeshBuilder box part. |
-| `disposeSilhouetteGeometries` | function |  |
 | `renderStructureThumbnails` | function |  |
 
 ## src/features/construction/rules/index.ts

@@ -2,12 +2,16 @@
 // progress arc per capture point rendered via two GPU anti-aliased
 // DashRingMaterial InstancedMeshes, with snapshot/heights dirty-gating
 // and per-frame pulse only for contested points.
-import { useMemo, useRef } from 'react';
+import { useLayoutEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import type { SceneLayerProps } from '../../../render/scene';
 import { createDashRingMaterial } from '../../../render/dash-ring';
-import { commitInstancedAttr, commitInstancedMesh } from '../../../render/instanced-mesh';
+import {
+  commitInstancedAttr,
+  commitInstancedMesh,
+  ensureInstanceColor,
+} from '../../../render/instanced-mesh';
 import { InstanceWriter } from '../../../render/instance-writer';
 import { OVERLAY_Y } from '../../../render/overlay-elevation';
 import { VISUAL } from '../../../render/theme/index';
@@ -170,6 +174,12 @@ export function CaptureLayer({ ctx }: SceneLayerProps) {
     arcCount: 0,
     contestedSlots: [],
   });
+
+  useLayoutEffect(() => {
+    if (arcRingsRef.current !== null) {
+      ensureInstanceColor(arcRingsRef.current);
+    }
+  }, []);
 
   useFrame(() => {
     const baseRings = baseRingsRef.current;

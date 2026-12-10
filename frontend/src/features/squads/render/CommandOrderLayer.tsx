@@ -2,7 +2,7 @@
 // feather cone, micro-echelon density pips, and offset badge scene layer (ADR 0073).
 // Mounted in command mode only; dirty-gated so steady frames advance only shader uTime.
 import { useFrame } from '@react-three/fiber';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import * as THREE from 'three';
 import { useBoxStore } from '../../../client/box-store';
@@ -15,7 +15,11 @@ import { useRuntimeStore } from '../../../client/runtime-store';
 import { useSelectionStore } from '../../../client/selection-store';
 import { terrainY } from '../../../client/world';
 import { SPEED_STEPS } from '../../../protocol/index';
-import { commitInstancedAttr, commitInstancedMesh } from '../../../render/instanced-mesh';
+import {
+  commitInstancedAttr,
+  commitInstancedMesh,
+  ensureInstanceColor,
+} from '../../../render/instanced-mesh';
 import { InstanceWriter } from '../../../render/instance-writer';
 import { OVERLAY_Y } from '../../../render/overlay-elevation';
 import type { SceneLayerProps } from '../../../render/scene';
@@ -154,6 +158,20 @@ export function CommandOrderLayer({ ctx }: SceneLayerProps) {
   const lockStartMsRef = useRef(-1000);
   const marchSecRef = useRef(0);
   const lastFrameMsRef = useRef(renderNowMs());
+
+  useLayoutEffect(() => {
+    if (holoMeshRef.current !== null) {
+      holoBufRef.current ??= createHoloMeshBuffer();
+      bindHoloMeshBuffer(holoMeshRef.current, holoBufRef.current);
+    }
+    if (ribbonMeshRef.current !== null) {
+      ribbonBufRef.current ??= createRibbonMeshBuffer();
+      bindRibbonMeshBuffer(ribbonMeshRef.current, ribbonBufRef.current);
+    }
+    if (pipsRef.current !== null) {
+      ensureInstanceColor(pipsRef.current);
+    }
+  }, [pipCap]);
 
   useEffect(() => {
     const group = groupRef.current;

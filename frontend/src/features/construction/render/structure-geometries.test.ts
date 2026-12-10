@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { STRUCTURE_SILHOUETTES } from '../content';
 import {
+  acquireSharedSilhouetteGeometries,
   buildSilhouetteGeometryData,
   createSilhouetteGeometries,
   disposeSilhouetteGeometries,
@@ -162,5 +163,24 @@ describe('structure-geometries', () => {
       expect(geos[silhouette].userData['shared']).toBe(true);
     }
     disposeSilhouetteGeometries(geos);
+  });
+
+  it('caches typed-array tessellation per bevel and ref-counts shared non-instanced geometries cleanly', () => {
+    const d1 = buildSilhouetteGeometryData('hq_citadel', 0.04);
+    const d2 = buildSilhouetteGeometryData('hq_citadel', 0.04);
+    expect(d2).toBe(d1);
+
+    const leaseA = acquireSharedSilhouetteGeometries(0.04);
+    const leaseB = acquireSharedSilhouetteGeometries(0.04);
+    expect(leaseB.geometries.hq_citadel).toBe(leaseA.geometries.hq_citadel);
+
+    const disposeSpy = vi.spyOn(leaseA.geometries.hq_citadel, 'dispose');
+    leaseA.dispose();
+    // Idempotent second call on leaseA must not decrement leaseB's refCount.
+    leaseA.dispose();
+    expect(disposeSpy).not.toHaveBeenCalled();
+
+    leaseB.dispose();
+    expect(disposeSpy).toHaveBeenCalledTimes(1);
   });
 });

@@ -1,13 +1,13 @@
 // Shared HP-bar renderer (M3 D): instanced camera-facing quads over
 // damaged entities. Callers supply a collector that reads the latest
 // snapshot channels each frame; units and structures use the same layer.
-import { useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import type { SnapshotPair } from '../client/sim-client';
 import type { SimClient } from '../client/sim-client';
 import { activeSceneCameraRef } from './composer-ref';
-import { commitInstancedMesh } from './instanced-mesh';
+import { commitInstancedMesh, ensureInstanceColor } from './instanced-mesh';
 import { InstanceWriter } from './instance-writer';
 import { interpAlpha } from '../client/interpolate';
 import { terrainY } from '../client/world';
@@ -132,6 +132,12 @@ export function HpBars({
   const colorRef = useRef(new THREE.Color());
   const offsetRef = useRef(new THREE.Vector3());
   const sinkRef = useRef(new PooledHpBarSink());
+
+  useLayoutEffect(() => {
+    if (fgRef.current !== null) {
+      ensureInstanceColor(fgRef.current);
+    }
+  }, [capacity]);
 
   useFrame((state) => {
     const bg = bgRef.current;

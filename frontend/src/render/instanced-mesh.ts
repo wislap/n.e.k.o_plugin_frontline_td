@@ -69,6 +69,28 @@ export function commitInstancedMesh(
 }
 
 /**
+ * Pre-allocates `mesh.instanceColor` (`StaticDrawUsage`, white fill) at mount
+ * before WebGPURenderer prewarms or renders the mesh; lazily calling
+ * `setColorAt()` on a later frame after compiling with `instanceColor === null`
+ * mismatches `RenderObject.getCacheKey()` (`hasInstanceColor`) in r187.
+ */
+export function ensureInstanceColor(
+  mesh: Pick<THREE.InstancedMesh, 'instanceColor' | 'instanceMatrix'>,
+  capacity?: number,
+): THREE.InstancedBufferAttribute {
+  if (mesh.instanceColor !== null) {
+    return mesh.instanceColor;
+  }
+  const count = Math.max(1, capacity ?? mesh.instanceMatrix.count);
+  const colors = new Float32Array(count * 3);
+  colors.fill(1);
+  const attr = new THREE.InstancedBufferAttribute(colors, 3);
+  attr.setUsage(THREE.StaticDrawUsage);
+  mesh.instanceColor = attr;
+  return attr;
+}
+
+/**
  * Ensures an InstancedBufferAttribute named `name` with `capacity` instances
  * is attached to `mesh.geometry`, using `StaticDrawUsage` by default so
  * WebGPURenderer r187 only uploads on explicit `needsUpdate` version bumps.
@@ -92,9 +114,14 @@ export function ensureInstancedAttr(
         : null;
 
   if (attr === null || attr.count !== capacity || attr.itemSize !== itemSize) {
-    if (attr !== null && existingOnGeo === attr) {
-      // Release the overwritten GPU VBO before attaching the resized attribute.
-      mesh.geometry.dispose();
+    // Release ONLY the replaced instanced attribute's GPU VBO via
+    // BufferAttribute.dispose() — never mesh.geometry.dispose(), which destroys
+    // static position/normal/index VBOs on shared long-lived geometries.
+    if (existingOnGeo instanceof THREE.InstancedBufferAttribute) {
+      existingOnGeo.dispose();
+    }
+    if (attr !== null && attr !== existingOnGeo) {
+      attr.dispose();
     }
     const data = new Float32Array(capacity * itemSize);
     if (fill !== 0) {

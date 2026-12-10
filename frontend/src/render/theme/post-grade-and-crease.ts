@@ -8,6 +8,7 @@
 // flow before any conditional/output step so WGSL derivatives remain well-defined.
 import type { Node, TextureNode, UniformNode } from 'three/webgpu';
 import type * as THREE from 'three';
+import { isRttTextureNode } from '../three-r187-internals';
 import {
   abs,
   clamp,
@@ -174,23 +175,6 @@ export interface AgxOklabShaperOptions {
 export interface CasResult {
   readonly node: Node<'vec4'>;
   readonly ownedRttNode: TextureNode | null;
-}
-
-function isOwnedRttTexture(node: unknown): node is TextureNode {
-  return (
-    typeof node === 'object' &&
-    node !== null &&
-    'isRTTNode' in node &&
-    (node as { readonly isRTTNode?: unknown }).isRTTNode === true &&
-    'dispose' in node &&
-    typeof (node as { dispose?: unknown }).dispose === 'function'
-  );
-}
-
-export function disposeOwnedRttNode(node: unknown): void {
-  if (isOwnedRttTexture(node)) {
-    (node as unknown as { dispose: () => void }).dispose();
-  }
 }
 
 /**
@@ -398,7 +382,7 @@ export function buildCasAndIgnDitherNode(
   uInvResolution: UniformNode<'vec2', THREE.Vector2>,
 ): CasResult {
   const texNode = convertToTexture(inputNode);
-  const ownedRttNode = texNode !== inputNode && isOwnedRttTexture(texNode) ? texNode : null;
+  const ownedRttNode = texNode !== inputNode && isRttTextureNode(texNode) ? texNode : null;
 
   const node = Fn(() => {
     const uvCenter = clamp(screenUV, UV_MIN, UV_MAX).toConst('casUvCenter');

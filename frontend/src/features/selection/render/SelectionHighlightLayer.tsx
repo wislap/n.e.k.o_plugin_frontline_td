@@ -1,7 +1,7 @@
 // Selection, hover, pin, demolish, and range-circle overlay (F4, M2B 1.2c):
 // L-brackets stay in a dirty-gated LineBuffer; ground range/service/connect
 // circles render via a dirty-gated DashRingMaterial InstancedMesh.
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import {
@@ -14,7 +14,11 @@ import { useSelectionStore } from '../../../client/selection-store';
 import type { SnapshotPair } from '../../../client/sim-client';
 import { readChannel, type Snapshot } from '../../../core/index';
 import { createDashRingMaterial } from '../../../render/dash-ring';
-import { commitInstancedAttr, commitInstancedMesh } from '../../../render/instanced-mesh';
+import {
+  commitInstancedAttr,
+  commitInstancedMesh,
+  ensureInstanceColor,
+} from '../../../render/instanced-mesh';
 import { InstanceWriter } from '../../../render/instance-writer';
 import { OVERLAY_Y } from '../../../render/overlay-elevation';
 import {
@@ -346,6 +350,16 @@ export function SelectionHighlightLayer({ ctx }: SceneLayerProps) {
     bracketVerts: 0,
     circleCount: 0,
   });
+
+  useLayoutEffect(() => {
+    if (segsRef.current !== null) {
+      bufRef.current ??= createLineBuffer(INITIAL_CAPACITY_VERTICES, true);
+      bindLineBuffer(segsRef.current, bufRef.current);
+    }
+    if (ringsRef.current !== null) {
+      ensureInstanceColor(ringsRef.current);
+    }
+  }, [circleCap]);
 
   useEffect(() => {
     return () => {

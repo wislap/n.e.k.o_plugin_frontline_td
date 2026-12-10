@@ -17,6 +17,7 @@ import {
 } from 'three/tsl';
 import { MeshStandardNodeMaterial } from 'three/webgpu';
 import { freezeLightsShadowAutoUpdate } from '../stage-renderer';
+import { isRendererInPrecompilation } from '../three-r187-internals';
 import { mergeStaticGroupMeshes } from './merge-static-group';
 import type { BridgeFurnitureMaterials } from './orbital-bridge-materials';
 import {
@@ -85,8 +86,7 @@ export function guardBridgeReflectorNode(
   const origUpdateBefore = baseReflector.updateBefore.bind(baseReflector);
   baseReflector.updateBefore = (frame) => {
     // Never run a synchronous full-bridge reflection render inside renderer.compileAsync().
-    const renderer = frame.renderer as { _precompilationState?: unknown } | null | undefined;
-    if (renderer != null && renderer._precompilationState != null) {
+    if (isRendererInPrecompilation(frame.renderer)) {
       return undefined;
     }
     if (!reflectionGate.active) {
