@@ -72,6 +72,7 @@ export function createOutskirtsTerrainMaterial(
   const uRampHigh = uniform(new THREE.Color(t.rampHigh));
   const uCliffColor = uniform(new THREE.Color(t.cliffColor));
   const uSlopeDarken = uniform(t.slopeDarken);
+  const uEdgeOcc = uniform(t.edgeOcc);
   const uHRange = uniform(
     new THREE.Vector2(params.heightMin, Math.max(params.heightMax, params.heightMin + 1e-3)),
   );
@@ -204,19 +205,37 @@ export function createOutskirtsTerrainMaterial(
         .add(ftdValueNoise(terP.div(3.8).add(17.7)).mul(0.32)),
     );
     const borderDirt = vec3(0.33, 0.29, 0.23).mul(float(0.86).add(outFine.w.mul(0.28)));
+    const borderCobble = vec3(0.225, 0.22, 0.2)
+      .mul(float(0.84).add(outFine.w.mul(0.32)))
+      .mul(mix(1.05, 0.72, outBankWet));
     const borderForest = vec3(0.16, 0.22, 0.12).mul(float(0.82).add(outCanopy.w.mul(0.36)));
     const borderRock = vec3(0.34, 0.34, 0.32)
       .mul(float(0.84).add(outCrag.w.mul(0.32)))
       .mul(mix(vec3(1.0), uCliffColor.mul(1.65), 0.25));
+    const inBoundsSoft = float(1.0).sub(smoothstep(0.0, 0.55, dOutAny));
+    const borderWaterFade = float(1.0).sub(smoothstep(2.0, 14.0, dOutAny));
+    const borderCobbleW = outBankWet.mul(borderWaterFade);
+    const borderDirtW =
+      t.dirt !== undefined
+        ? smoothstep(0.22, 0.92, macroDirt).mul(0.16).mul(float(1.0).sub(borderCobbleW))
+        : float(0);
     const borderDry = mix(
-      mix(borderGrass, borderDirt, t.dirt !== undefined ? macroDirt.mul(0.45) : float(0)),
+      mix(mix(borderGrass, borderDirt, borderDirtW), borderCobble, borderCobbleW),
       borderForest,
-      clamp(outBiomeSample.g.mul(1.15), 0.0, 1.0),
+      clamp(outBiomeSample.g.mul(1.15), 0.0, 1.0).mul(inBoundsSoft),
     );
     const nyBorder = clamp(vTerNormal.y, 0, 1);
-    const borderCol = mix(borderDry, borderRock, clamp(outBiomeSample.b.mul(1.1), 0.0, 1.0)).mul(
-      float(1).sub(uSlopeDarken.mul(float(1).sub(nyBorder)).mul(float(1).sub(oobMask))),
-    );
+    const outWaterBedMask = smoothstep(0.16, 0.36, outWaterRaw);
+    const borderEdgeOcc = mix(float(1).sub(uEdgeOcc), float(1.0), max(oobMask, outWaterBedMask));
+    const borderCol = mix(
+      borderDry,
+      borderRock,
+      clamp(outBiomeSample.b.mul(1.1), 0.0, 1.0).mul(inBoundsSoft),
+    )
+      .mul(
+        float(1).sub(uSlopeDarken.mul(float(1).sub(nyBorder)).mul(1.45).mul(float(1).sub(oobMask))),
+      )
+      .mul(borderEdgeOcc);
 
     const elev = outBiomeSample.a;
     const outForest = outBiomeSample.g;
@@ -392,7 +411,7 @@ export function createOutskirtsTerrainMaterial(
     roughnessNode,
     normalNode,
     preFogOutput,
-    cacheKeyTag: `terrain-outskirts-v6:r${t.dirt !== undefined ? 1 : 0}`,
+    cacheKeyTag: `terrain-outskirts-v7:r${t.dirt !== undefined ? 1 : 0}`,
   });
   applyFtdFog(mat, params.fog, undefined, { surfaceGraphics: true });
   return { material: mat, uniforms };
