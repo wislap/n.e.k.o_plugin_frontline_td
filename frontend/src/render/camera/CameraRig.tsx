@@ -171,12 +171,17 @@ export function CameraRig({ ctx, panTracker }: SceneLayerProps & { panTracker: P
     orthoHeight: 30,
   });
 
-  // Activate the initial mode's camera synchronously before first paint/useFrame.
+  // Activate the initial mode's camera synchronously before first paint/useFrame
+  // only when Battle already owns the stage (e.g. direct ?capture= boot); while
+  // pre-warming off-screen during deploy-dive, leave Hub's active camera untouched.
   useLayoutEffect(() => {
     const { persp, ortho } = getSceneCameras(gl);
     const initialTactical = useCameraStore.getState().mode === 'tactical';
     blendRef.current = initialTactical ? 1 : 0;
     lastMode.current = initialTactical ? 'tactical' : 'spectate';
+    if (stageCameraOwnerState.owner !== 'battle') {
+      return;
+    }
     const initialCam = initialTactical ? ortho : persp;
     activeCamera.current = initialCam;
     set({ camera: initialCam });
@@ -184,18 +189,21 @@ export function CameraRig({ ctx, panTracker }: SceneLayerProps & { panTracker: P
     writeCameraTransitionState(blendRef.current, 0, initialTactical ? 90 : SPECTATE_PITCH_DEG, gl);
   }, [gl, set]);
 
-  // Keep the perspective aspect in sync with the canvas size.
+  // Keep the perspective aspect in sync with the canvas size when Battle owns the camera.
   useEffect(() => {
+    if (stageCameraOwnerState.owner !== 'battle') {
+      return;
+    }
     const { persp } = getSceneCameras(gl);
     const aspect = size.height > 0 ? size.width / size.height : 16 / 9;
     syncPerspAspect(persp, aspect);
   }, [gl, size.width, size.height]);
 
   useFrame((_, delta) => {
-    const s = smoothed.current;
-    if (s.initialized && stageCameraOwnerState.owner !== 'battle') {
+    if (stageCameraOwnerState.owner !== 'battle') {
       return;
     }
+    const s = smoothed.current;
     const { persp, ortho } = getSceneCameras(gl);
     const cam = useCameraStore.getState();
     const aspect = size.height > 0 ? size.width / size.height : 16 / 9;

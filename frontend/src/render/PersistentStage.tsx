@@ -3,7 +3,15 @@
 // Orbital Command Hub, and Level-3 Battle, coordinating cold-boot & deploy
 // shader pre-compilation behind LoadingOverlay and smooth Exit Rise.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { addAfterEffect, Canvas, createPortal, useFrame, useThree } from '@react-three/fiber';
+import {
+  addAfterEffect,
+  Canvas,
+  createPortal,
+  useFrame,
+  useThree,
+  type RenderCallback,
+  type RootState,
+} from '@react-three/fiber';
 import { useTranslation } from 'react-i18next';
 import * as THREE from 'three';
 import { WebGPURenderer } from 'three/webgpu';
@@ -29,6 +37,7 @@ import {
 } from './composer-ref';
 import { BattleSceneContent, CaptureProbe, ContextLossBridge, PerfProbe } from './GameCanvas';
 import styles from './GameCanvas.module.css';
+import { buildHubBridgeEnvRt } from './hub/hub-bridge-env';
 import { prewarmHubSceneAsync } from './hub/hub-prewarm';
 import { HubAvatarRig } from './hub/HubAvatarRig';
 import {
@@ -42,16 +51,15 @@ import type { SceneLayerDef } from './scene';
 import {
   applyStageShadowMap,
   extractAdapterSummary,
-  generatePmremFromScene,
   readWebGPUDevice,
   registerWebGPUAdapterInfo,
-  type StagePmremRenderTarget,
   type StageRenderer,
 } from './stage-renderer';
 import {
   invalidateStageBattleCompiled,
   resetStagePortalState,
   setStageDiveMatchTarget,
+  stageCameraOwnerState,
   stageMaterializeState,
 } from './stage-transition-state';
 import { setFlashElementOpacity, StageTransitionDirector } from './StageTransitionDirector';
@@ -149,21 +157,32 @@ function StageRendererResourcesSync() {
   return null;
 }
 
-function StageToneMappingSync({ hubActive }: { readonly hubActive: boolean }) {
+function StageToneMappingSync({
+  hubActive,
+  hasActiveMatch,
+}: {
+  readonly hubActive: boolean;
+  readonly hasActiveMatch: boolean;
+}) {
   const gl = useThree((s) => s.gl);
   const hubActiveRef = useRef(hubActive);
+  const hasMatchRef = useRef(hasActiveMatch);
   useLayoutEffect(() => {
     hubActiveRef.current = hubActive;
+    hasMatchRef.current = hasActiveMatch;
     if (!hasActivePostPipeline(gl)) {
       applyStageToneMapping(gl, hubActive);
     }
-  }, [gl, hubActive]);
+  }, [gl, hasActiveMatch, hubActive]);
   // Only apply default stage tone mapping when PostEffects is inactive (e.g.
   // software rasterizer direct rendering) so we never fight PostEffects' own
   // TSL tone-mapping tail.
   useFrame(() => {
     if (!hasActivePostPipeline(gl)) {
-      applyStageToneMapping(gl, hubActiveRef.current);
+      const liveHub = hasMatchRef.current
+        ? stageCameraOwnerState.owner !== 'battle'
+        : hubActiveRef.current;
+      applyStageToneMapping(gl, liveHub);
     }
   });
   return null;
@@ -171,12 +190,22 @@ function StageToneMappingSync({ hubActive }: { readonly hubActive: boolean }) {
 
 /**
  * Direct-render fallback for software renderers (e.g. CI SwiftShader) when
- * PostEffects is inactive, rendering whichever isolated world scene is active.
+ * PostEffects is inactive, rendering whichever isolated world scene owns the
+ * current frame synchronously via `stageCameraOwnerState.owner`.
  */
-function SoftwareDirectRender({ activeScene }: { readonly activeScene?: THREE.Scene | undefined }) {
+function SoftwareDirectRender({ battleScene }: { readonly battleScene: THREE.Scene | null }) {
+  const battleSceneRef = useRef(battleScene);
+  useLayoutEffect(() => {
+    battleSceneRef.current = battleScene;
+  }, [battleScene]);
   useFrame((state) => {
     if (!hasActivePostPipeline(state.gl)) {
-      state.gl.render(activeScene ?? state.scene, activeSceneCameraRef.current ?? state.camera);
+      const mountedBattle = battleSceneRef.current;
+      const targetScene =
+        mountedBattle !== null && stageCameraOwnerState.owner === 'battle'
+          ? mountedBattle
+          : state.scene;
+      state.gl.render(targetScene, activeSceneCameraRef.current ?? state.camera);
     }
   }, FRAME_PRIORITY.POST_RENDER);
   return null;
@@ -202,69 +231,6 @@ function applyHubRendererState(
     scene.fog = prevFog;
     scene.background = prevBackground;
   };
-}
-
-// V1 Dark-Titanium Orbital Bridge studio IBL: deep-space dark base with narrow
-// golden terminator horizon rim bar, twin thin overhead strip reflectors, and
-// a subtle cyan holographic table bounce sphere.
-function buildHubBridgeEnvRt(gl: StageRenderer): StagePmremRenderTarget | null {
-  const envScene = new THREE.Scene();
-  envScene.background = new THREE.Color(HUB_SPACE_BG_HEX);
-
-  const horizonGeo = new THREE.PlaneGeometry(24, 2.2);
-  const horizonMat = new THREE.MeshBasicMaterial({
-    name: 'PMREM_HubEnv',
-    color: new THREE.Color('#ffd4a6').multiplyScalar(0.55),
-    side: THREE.DoubleSide,
-  });
-  const horizonMesh = new THREE.Mesh(horizonGeo, horizonMat);
-  horizonMesh.position.set(0, 1.5, -16);
-  envScene.add(horizonMesh);
-
-  const stripGeo = new THREE.PlaneGeometry(0.45, 16);
-  const stripMat = new THREE.MeshBasicMaterial({
-    name: 'PMREM_HubEnv',
-    color: '#9cc8f0',
-    side: THREE.DoubleSide,
-  });
-  for (const sx of [-4.8, 4.8]) {
-    const strip = new THREE.Mesh(stripGeo, stripMat);
-    strip.position.set(sx, 8.5, 0);
-    strip.rotation.x = Math.PI / 2;
-    envScene.add(strip);
-  }
-
-  const holoGeo = new THREE.SphereGeometry(1.6, 12, 10);
-  const holoMat = new THREE.MeshBasicMaterial({
-    name: 'PMREM_HubEnv',
-    color: new THREE.Color('#54f0ff').multiplyScalar(0.72),
-  });
-  const holoMesh = new THREE.Mesh(holoGeo, holoMat);
-  holoMesh.position.set(0, -2, 0);
-  envScene.add(holoMesh);
-
-  const aftGeo = new THREE.PlaneGeometry(18, 4);
-  const aftMat = new THREE.MeshBasicMaterial({
-    name: 'PMREM_HubEnv',
-    color: new THREE.Color('#5a7ea8').multiplyScalar(0.45),
-    side: THREE.DoubleSide,
-  });
-  const aftMesh = new THREE.Mesh(aftGeo, aftMat);
-  aftMesh.position.set(0, 3.5, 14);
-  envScene.add(aftMesh);
-
-  try {
-    return generatePmremFromScene(gl, envScene, 0.04);
-  } finally {
-    horizonGeo.dispose();
-    horizonMat.dispose();
-    stripGeo.dispose();
-    stripMat.dispose();
-    holoGeo.dispose();
-    holoMat.dispose();
-    aftGeo.dispose();
-    aftMat.dispose();
-  }
 }
 
 function applyHubEnvironment(scene: THREE.Scene, envTexture: THREE.Texture | null): () => void {
@@ -306,7 +272,7 @@ function HubSceneSetup({ active }: { readonly active: boolean }) {
   }, [envRt, gl, hubFog, scene, software]);
 
   useFrame(() => {
-    if (active) {
+    if (active && stageCameraOwnerState.owner === 'hub') {
       writeCameraTransitionState(0, 0, 46, gl);
     }
   });
@@ -422,6 +388,43 @@ export function dispatchStageContextLost({
   }
 }
 
+const NOOP_FRAME_CALLBACK: RenderCallback = () => undefined;
+
+// Gates every `useFrame` subscriber inside the detached `battleScene` R3F portal on
+// synchronous `stageCameraOwnerState.owner === 'battle'` so hidden off-screen Battle
+// prewarm frames execute zero per-frame layer/CSM-camera work, while flipping active
+// on the exact midpoint frame (`-510`) without waiting 1 frame for React setState.
+function createBattlePortalGatedInternal(
+  parentInternal: RootState['internal'],
+): RootState['internal'] {
+  const gatedSubscribe: RootState['internal']['subscribe'] = (ref, priority, store) => {
+    const gatedRef: typeof ref = {
+      get current() {
+        return stageCameraOwnerState.owner === 'battle' ? ref.current : NOOP_FRAME_CALLBACK;
+      },
+    };
+    return parentInternal.subscribe(gatedRef, priority, store);
+  };
+  return Object.create(parentInternal, {
+    subscribe: { value: gatedSubscribe, enumerable: true },
+  }) as RootState['internal'];
+}
+
+function HubVisibilitySync({
+  hubGroupRef,
+  fallbackVisible,
+}: {
+  readonly hubGroupRef: { current: THREE.Group | null };
+  readonly fallbackVisible: boolean;
+}) {
+  useFrame(() => {
+    if (hubGroupRef.current !== null) {
+      hubGroupRef.current.visible = stageCameraOwnerState.owner === 'hub' && fallbackVisible;
+    }
+  }, FRAME_PRIORITY.HUB_CAMERA);
+  return null;
+}
+
 function BattleWorldPortal({
   activeMatch,
   battleVisible,
@@ -451,6 +454,11 @@ function BattleWorldPortal({
   readonly onPointerCancelReady: ((cancel: (() => void) | null) => void) | undefined;
   readonly contextLost: boolean;
 }) {
+  const parentInternal = useThree((s) => s.internal);
+  const gatedInternal = useMemo(
+    () => createBattlePortalGatedInternal(parentInternal),
+    [parentInternal],
+  );
   const battleScene = useMemo(() => {
     const s = new THREE.Scene();
     s.name = 'BattleStageScene';
@@ -462,11 +470,11 @@ function BattleWorldPortal({
     };
   }, [battleScene]);
 
+  const mountedBattleScene = activeMatch !== null ? battleScene : null;
+
   return (
     <>
-      {softwareGl && !isCaptureMode() && (
-        <SoftwareDirectRender activeScene={battleVisible ? battleScene : undefined} />
-      )}
+      {softwareGl && !isCaptureMode() && <SoftwareDirectRender battleScene={mountedBattleScene} />}
       {activeMatch !== null &&
         createPortal(
           <BattleSceneContent
@@ -486,8 +494,16 @@ function BattleWorldPortal({
             contextLost={contextLost}
           />,
           battleScene,
+          {
+            internal: gatedInternal,
+            events: { enabled: battleVisible },
+          },
         )}
-      <PostEffects hubActive={hubVisible} activeScene={battleVisible ? battleScene : undefined} />
+      <PostEffects
+        hubActive={hubVisible}
+        activeScene={battleVisible ? battleScene : undefined}
+        battleScene={mountedBattleScene}
+      />
     </>
   );
 }
@@ -530,6 +546,8 @@ export function PersistentStage({
   const [diveMidpointStartedAtMs, setDiveMidpointStartedAtMs] = useState<number | null>(null);
   const [exitMidpointStartedAtMs, setExitMidpointStartedAtMs] = useState<number | null>(null);
   const curtainRef = useRef<HTMLDivElement>(null);
+  const hubGroupRef = useRef<THREE.Group>(null);
+  const captureBattleOnly = isCaptureMode() && activeMatch !== null;
 
   const stageScreen = useHubStageStore((s) => s.screen);
   const transition = useHubStageStore((s) => s.transition);
@@ -538,12 +556,16 @@ export function PersistentStage({
   const nearbyStation = useHubStageStore((s) => s.nearbyStation);
 
   // Own Foundry showcase Three.js BufferGeometry lifecycle inside render/ (#16-B2).
+  // Skip allocating Hub showcase assets during headless Battle ?capture= runs.
   const showcaseBundle = useMemo(
-    () => createShowcaseGeometries(VISUAL.geometry.bevel),
-    [createShowcaseGeometries],
+    () => (captureBattleOnly ? null : createShowcaseGeometries(VISUAL.geometry.bevel)),
+    [captureBattleOnly, createShowcaseGeometries],
   );
   useGpuResource(showcaseBundle);
   const resolvedFoundryShowcase = useMemo((): readonly FoundryShowcaseItem[] => {
+    if (showcaseBundle === null) {
+      return [];
+    }
     const fallbackGeo =
       showcaseBundle.geometries['block'] ?? Object.values(showcaseBundle.geometries)[0];
     return foundryShowcase.flatMap((item) => {
@@ -637,7 +659,14 @@ export function PersistentStage({
     ((stageScreen === 'match' && transitionKind === 'idle') ||
       (transitionKind === 'deploy-dive' && diveMidpointReached) ||
       (transitionKind === 'exit-rise' && !exitMidpointReached));
-  const hubVisible = !battleVisible;
+  const hubVisible = !battleVisible && !captureBattleOnly;
+
+  // Seed synchronous frame ownership before first paint (e.g. direct ?capture= boot).
+  useLayoutEffect(() => {
+    if (transitionKind === 'idle') {
+      stageCameraOwnerState.owner = battleVisible ? 'battle' : 'hub';
+    }
+  }, [battleVisible, transitionKind]);
 
   return (
     <div className={styles['root']}>
@@ -665,15 +694,15 @@ export function PersistentStage({
         {...(effectiveDpr !== undefined ? { dpr: effectiveDpr } : {})}
       >
         <StageRendererResourcesSync />
-        <StageToneMappingSync hubActive={hubVisible} />
+        <StageToneMappingSync hubActive={hubVisible} hasActiveMatch={activeMatch !== null} />
         <ContextLossBridge
           client={client}
           onLost={handleContextLost}
           onRestored={handleContextRestored}
         />
         {!isCaptureMode() && <RenderWatchdogBridge contextLostRef={contextLostRef} />}
-        <HubSceneSetup active={hubVisible} />
-        <StagePreloadCoordinator contextLost={contextLost} />
+        {!captureBattleOnly && <HubSceneSetup active={hubVisible} />}
+        {!captureBattleOnly && <StagePreloadCoordinator contextLost={contextLost} />}
         <StageTransitionDirector
           activeMatchKey={activeMatch?.matchKey ?? -1}
           activeMapGrid={activeMatch?.map.grid ?? null}
@@ -685,19 +714,24 @@ export function PersistentStage({
           onExitRiseComplete={onExitRiseComplete}
         />
         {perfProbe && <PerfProbe />}
-        <group visible={hubVisible}>
-          <HubCommandRoom
-            active={hubVisible}
-            terrainData={terrainData}
-            foundryShowcase={resolvedFoundryShowcase}
-            equippedCorpsCounts={equippedCorpsCounts}
-            doctrinesEquippedCount={doctrinesEquippedCount}
-            unreadMailCount={unreadMailCount}
-            activeStation={activeStation}
-            nearbyStation={nearbyStation}
-          />
-          <HubAvatarRig />
-        </group>
+        {!captureBattleOnly && (
+          <>
+            <HubVisibilitySync hubGroupRef={hubGroupRef} fallbackVisible={!captureBattleOnly} />
+            <group ref={hubGroupRef} visible={hubVisible}>
+              <HubCommandRoom
+                active={hubVisible}
+                terrainData={terrainData}
+                foundryShowcase={resolvedFoundryShowcase}
+                equippedCorpsCounts={equippedCorpsCounts}
+                doctrinesEquippedCount={doctrinesEquippedCount}
+                unreadMailCount={unreadMailCount}
+                activeStation={activeStation}
+                nearbyStation={nearbyStation}
+              />
+              <HubAvatarRig />
+            </group>
+          </>
+        )}
         <BattleWorldPortal
           activeMatch={activeMatch}
           battleVisible={battleVisible}

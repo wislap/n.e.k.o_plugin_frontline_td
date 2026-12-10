@@ -603,7 +603,7 @@ export function BattleSceneContent({
           </>
         )}
       </group>
-      {visible && (!isCaptureMode() || ready) && <CameraRig ctx={ctx} panTracker={panTracker} />}
+      {(!isCaptureMode() || ready) && <CameraRig ctx={ctx} panTracker={panTracker} />}
     </>
   );
 }

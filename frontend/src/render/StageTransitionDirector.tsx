@@ -185,11 +185,13 @@ export function StageTransitionDirector({
         stageMaterializeState.value = DIVE_MAT_INITIAL;
       } else if (portalEligible && stagePortalState.captured) {
         // True GPU dual-buffer portal transition: full sunlit battlefield opens inside the
-        // expanding hexagonal holographic ring once React commits battleVisible = true.
+        // expanding hexagonal holographic ring on the exact midpoint frame (synchronized
+        // via stageCameraOwnerState.owner === 'battle' without waiting 1 frame for React state).
         stageMaterializeState.value = 1;
-        const portalU = battleVisible
-          ? clamp01((rawP - DIVE_MIDPOINT_RATIO) / (0.92 - DIVE_MIDPOINT_RATIO))
-          : 0;
+        const portalU =
+          activeMatchKey >= 0 || battleVisible
+            ? clamp01((rawP - DIVE_MIDPOINT_RATIO) / (0.92 - DIVE_MIDPOINT_RATIO))
+            : 0;
         stagePortalState.active = portalU < 1;
         stagePortalState.progress = easeOutCubic(portalU);
         const curDistScale = computeDeployArrivalOffsets(rawP).distScale;

@@ -12,6 +12,7 @@ import { useHubStageStore } from '../../client/hub-stage-store';
 import { useOverlayStore } from '../../client/overlay-store';
 import { usePreloadStore } from '../../client/preload-store';
 import { isSoftwareRenderer } from '../theme/software-gl';
+import { stageCameraOwnerState } from '../stage-transition-state';
 import {
   freezeLightsShadowAutoUpdate,
   requestShadowRefresh,
@@ -118,7 +119,10 @@ export function HubCommandRoom({
   const dirLightRef = useRef<THREE.DirectionalLight | null>(null);
   const lastFrameSecRef = useRef<number | null>(null);
   const software = useMemo(() => !isCaptureMode() && isSoftwareRenderer(gl), [gl]);
+  const stageScreen = useHubStageStore((s) => s.screen);
+  const avatarStatus = useHubStageStore((s) => s.avatarStatus);
   const transitionKind = useHubStageStore((s) => s.transition.kind);
+  const hasBlockingOverlay = useOverlayStore((s) => s.stack.some((e) => e.blocksInput));
 
   const vista = useMemo(() => createOrbitalSpaceVista(software), [software]);
   const furnitureMats = useMemo(
@@ -384,26 +388,47 @@ export function HubCommandRoom({
   const beaconRef = useRef<THREE.Mesh>(null);
 
   useEffect(() => {
+    // Disable full-bridge planar ReflectorNode on the static Title screen, behind
+    // blocking Hub modals, during transitions, and while focused on the War Table.
     bridgeShell.setReflectionActive(
-      active && activeStation !== 'war-table' && transitionKind === 'idle',
+      active &&
+        stageScreen === 'hub' &&
+        !hasBlockingOverlay &&
+        activeStation !== 'war-table' &&
+        transitionKind === 'idle',
     );
-  }, [active, activeStation, transitionKind, bridgeShell]);
+  }, [active, activeStation, bridgeShell, hasBlockingOverlay, stageScreen, transitionKind]);
+
+  const dynamicHubShadow =
+    active &&
+    !software &&
+    stageScreen === 'hub' &&
+    !hasBlockingOverlay &&
+    activeStation === null &&
+    transitionKind === 'idle';
 
   useEffect(() => {
     const light = dirLightRef.current;
     if (light === null) {
       return;
     }
-    if (active && !software) {
+    if (!active || software) {
+      return freezeLightsShadowAutoUpdate(light);
+    }
+    if (dynamicHubShadow) {
       setLightsShadowRefresh(light, { autoUpdate: true, needsUpdate: true });
       requestShadowRefresh(gl, light);
       return;
     }
-    return freezeLightsShadowAutoUpdate(light);
-  }, [active, gl, software]);
+    // Static view (Title screen, focused station, transition, or behind a blocking modal):
+    // render the 2048x2048 directional shadow map once whenever static assets settle, then freeze autoUpdate.
+    setLightsShadowRefresh(light, { autoUpdate: false, needsUpdate: true });
+    requestShadowRefresh(gl, light);
+    return undefined;
+  }, [active, avatarStatus, dynamicHubShadow, gl, software, warTableGlb]);
 
   useFrame((state) => {
-    if (!active) {
+    if (!active || stageCameraOwnerState.owner !== 'hub') {
       return;
     }
     cameraRef.current = state.camera;

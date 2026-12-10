@@ -4,8 +4,8 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
-import type { SnapshotPair } from '../client/sim-client';
-import type { SimClient } from '../client/sim-client';
+import type { Snapshot } from '../core/index';
+import type { SnapshotPair, SimClient } from '../client/sim-client';
 import { activeSceneCameraRef } from './composer-ref';
 import { commitInstancedMesh, ensureInstanceColor } from './instanced-mesh';
 import { InstanceWriter } from './instance-writer';
@@ -32,7 +32,7 @@ interface HpBarItem {
   bp: number;
 }
 
-class PooledHpBarSink implements HpBarSink {
+export class PooledHpBarSink implements HpBarSink {
   readonly items: HpBarItem[] = [];
   count = 0;
 
@@ -62,6 +62,48 @@ class PooledHpBarSink implements HpBarSink {
 const BAR_BG = '#1a1a1a';
 const BAR_HEIGHT = 0.12;
 const BAR_OFFSET = 0.25;
+const QUAT_EPSILON = 1e-5;
+
+export interface HpBarsCache {
+  latest: Snapshot | null;
+  prev: Snapshot | null;
+  alpha: number;
+  heights: ArrayLike<number> | null;
+  ramps: ArrayLike<number> | undefined;
+  capacity: number;
+  collect: HpBarCollector | null;
+  camQx: number;
+  camQy: number;
+  camQz: number;
+  camQw: number;
+  count: number;
+}
+
+export function makeHpBarsCache(): HpBarsCache {
+  return {
+    latest: null,
+    prev: null,
+    alpha: -1,
+    heights: null,
+    ramps: undefined,
+    capacity: 0,
+    collect: null,
+    camQx: NaN,
+    camQy: NaN,
+    camQz: NaN,
+    camQw: NaN,
+    count: 0,
+  };
+}
+
+function sameCameraQuat(cache: HpBarsCache, q: THREE.Quaternion): boolean {
+  return (
+    Math.abs(cache.camQx - q.x) <= QUAT_EPSILON &&
+    Math.abs(cache.camQy - q.y) <= QUAT_EPSILON &&
+    Math.abs(cache.camQz - q.z) <= QUAT_EPSILON &&
+    Math.abs(cache.camQw - q.w) <= QUAT_EPSILON
+  );
+}
 
 function writeHpBarInstances(
   bg: THREE.InstancedMesh,
@@ -109,6 +151,118 @@ function writeHpBarInstances(
   commitInstancedMesh(fg, count, { color: true });
 }
 
+export function stepHpBarsFrame(
+  bg: THREE.InstancedMesh,
+  fg: THREE.InstancedMesh,
+  pair: SnapshotPair,
+  alpha: number,
+  collect: HpBarCollector,
+  heights: ArrayLike<number>,
+  ramps: ArrayLike<number> | undefined,
+  mapWidth: number,
+  mapHeight: number,
+  capacity: number,
+  setCapacity: (next: number) => void,
+  cameraQuat: THREE.Quaternion,
+  sink: PooledHpBarSink,
+  writer: InstanceWriter,
+  color: THREE.Color,
+  offset: THREE.Vector3,
+  cache: HpBarsCache,
+): void {
+  if (pair.latest === null) {
+    if (cache.latest !== null || bg.visible || fg.visible) {
+      commitInstancedMesh(bg, 0);
+      commitInstancedMesh(fg, 0, { color: true });
+      cache.latest = null;
+      cache.prev = null;
+      cache.alpha = -1;
+      cache.count = 0;
+    }
+    return;
+  }
+
+  const sameWorld =
+    cache.latest === pair.latest &&
+    cache.prev === pair.previous &&
+    cache.alpha === 1 &&
+    alpha === 1 &&
+    cache.heights === heights &&
+    cache.ramps === ramps &&
+    cache.capacity === capacity &&
+    cache.collect === collect;
+
+  if (sameWorld) {
+    if (cache.count === 0) {
+      bg.visible = false;
+      fg.visible = false;
+      return;
+    }
+    if (sameCameraQuat(cache, cameraQuat)) {
+      bg.visible = true;
+      fg.visible = true;
+      return;
+    }
+    // Paused world with rotated camera: re-orient cached sink items without re-scanning snapshots.
+    writeHpBarInstances(
+      bg,
+      fg,
+      sink,
+      heights,
+      ramps,
+      mapWidth,
+      mapHeight,
+      cameraQuat,
+      writer,
+      color,
+      offset,
+    );
+    cache.camQx = cameraQuat.x;
+    cache.camQy = cameraQuat.y;
+    cache.camQz = cameraQuat.z;
+    cache.camQw = cameraQuat.w;
+    return;
+  }
+
+  sink.reset();
+  collect(pair, alpha, sink);
+  if (sink.count > capacity) {
+    bg.visible = false;
+    fg.visible = false;
+    let next = capacity;
+    while (next < sink.count) {
+      next *= 2;
+    }
+    setCapacity(next);
+    return;
+  }
+  writeHpBarInstances(
+    bg,
+    fg,
+    sink,
+    heights,
+    ramps,
+    mapWidth,
+    mapHeight,
+    cameraQuat,
+    writer,
+    color,
+    offset,
+  );
+  cache.latest = pair.latest;
+  cache.prev = pair.previous;
+  cache.alpha = alpha;
+  cache.heights = heights;
+  cache.ramps = ramps;
+  cache.capacity = capacity;
+  cache.collect = collect;
+  cache.camQx = cameraQuat.x;
+  cache.camQy = cameraQuat.y;
+  cache.camQz = cameraQuat.z;
+  cache.camQw = cameraQuat.w;
+  cache.count = sink.count;
+}
+
 export function HpBars({
   client,
   heights,
@@ -132,6 +286,7 @@ export function HpBars({
   const colorRef = useRef(new THREE.Color());
   const offsetRef = useRef(new THREE.Vector3());
   const sinkRef = useRef(new PooledHpBarSink());
+  const cacheRef = useRef<HpBarsCache>(makeHpBarsCache());
 
   useLayoutEffect(() => {
     if (fgRef.current !== null) {
@@ -147,30 +302,25 @@ export function HpBars({
     }
     const pair = client.snapshots();
     const alpha = interpAlpha(renderNowMs(), pair.receivedAt, pair.intervalMs);
-    const sink = sinkRef.current;
-    sink.reset();
-    collect(pair, alpha, sink);
-    if (sink.count > capacity) {
-      let next = capacity;
-      while (next < sink.count) {
-        next *= 2;
-      }
-      setCapacity(next);
-      return;
-    }
     const activeCamera = activeSceneCameraRef.current ?? state.camera;
-    writeHpBarInstances(
+    stepHpBarsFrame(
       bg,
       fg,
-      sink,
+      pair,
+      alpha,
+      collect,
       heights,
       ramps,
       mapWidth,
       mapHeight,
+      capacity,
+      setCapacity,
       activeCamera.quaternion,
+      sinkRef.current,
       writerRef.current,
       colorRef.current,
       offsetRef.current,
+      cacheRef.current,
     );
   });
 
