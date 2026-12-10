@@ -515,49 +515,59 @@ export function BattleSceneContent({
       return;
     }
     const abort = new AbortController();
+    let raf2 = 0;
+    // Wait two RAF ticks so any tick-0 `n > capacity` InstancedMesh resize on
+    // seed frame 1 has remounted and populated its buffers on seed frame 2
+    // before `prewarmBattleGroupAsync` collects visible scene variants.
     const raf1 = requestAnimationFrame(() => {
       if (abort.signal.aborted) return;
-      if (software) {
-        markStageBattleCompiled(matchKey);
-        return;
-      }
-      const { persp } = getSceneCameras(gl);
-      const mapDist = Math.max(40, Math.hypot(grid.width, grid.height) * 0.9);
-      const clip = perspectiveClipPlanes(mapDist, grid.width, grid.height);
-      const prewarmCam = new THREE.PerspectiveCamera(
-        SPECTATE_FOV_DEG,
-        persp.aspect > 0 ? persp.aspect : 16 / 9,
-        clip.near,
-        clip.far,
-      );
-      prewarmCam.rotation.order = 'YXZ';
-      const pose = orbitalCameraPose(
-        { x: grid.width * 0.5, y: grid.height * 0.5 },
-        0,
-        mapDist,
-        0,
-        SPECTATE_PITCH_DEG,
-      );
-      prewarmCam.position.set(pose.position.x, pose.position.y, pose.position.z);
-      prewarmCam.rotation.set(pose.eulerYXZ.x, pose.eulerYXZ.y, 0);
-      prewarmCam.updateProjectionMatrix();
-      prewarmCam.updateMatrixWorld();
-      void prewarmBattleGroupAsync(gl, mountedScene, prewarmCam, {
-        software,
-        signal: abort.signal,
-      })
-        .catch(() => {
-          // Prewarm failure is non-fatal; pipelines still compile lazily on first draw.
+      raf2 = requestAnimationFrame(() => {
+        if (abort.signal.aborted) return;
+        if (software) {
+          markStageBattleCompiled(matchKey);
+          return;
+        }
+        const { persp } = getSceneCameras(gl);
+        const mapDist = Math.max(40, Math.hypot(grid.width, grid.height) * 0.9);
+        const clip = perspectiveClipPlanes(mapDist, grid.width, grid.height);
+        const prewarmCam = new THREE.PerspectiveCamera(
+          SPECTATE_FOV_DEG,
+          persp.aspect > 0 ? persp.aspect : 16 / 9,
+          clip.near,
+          clip.far,
+        );
+        prewarmCam.rotation.order = 'YXZ';
+        const pose = orbitalCameraPose(
+          { x: grid.width * 0.5, y: grid.height * 0.5 },
+          0,
+          mapDist,
+          0,
+          SPECTATE_PITCH_DEG,
+        );
+        prewarmCam.position.set(pose.position.x, pose.position.y, pose.position.z);
+        prewarmCam.rotation.set(pose.eulerYXZ.x, pose.eulerYXZ.y, 0);
+        prewarmCam.updateProjectionMatrix();
+        prewarmCam.updateMatrixWorld();
+        void prewarmBattleGroupAsync(gl, mountedScene, prewarmCam, {
+          software,
+          signal: abort.signal,
         })
-        .finally(() => {
-          if (!abort.signal.aborted) {
-            markStageBattleCompiled(matchKey);
-          }
-        });
+          .catch(() => {
+            // Prewarm failure is non-fatal; pipelines still compile lazily on first draw.
+          })
+          .finally(() => {
+            if (!abort.signal.aborted) {
+              markStageBattleCompiled(matchKey);
+            }
+          });
+      });
     });
     return () => {
       abort.abort();
       cancelAnimationFrame(raf1);
+      if (raf2 !== 0) {
+        cancelAnimationFrame(raf2);
+      }
     };
   }, [
     ready,

@@ -224,3 +224,50 @@ export function stepDeployDiveProgress(
     completed: next >= 1,
   };
 }
+
+export interface PortalSubscribableInternal {
+  subscribe(ref: { current: () => void }, ...rest: never[]): () => void;
+}
+
+const NOOP_PORTAL_FRAME_CALLBACK = (): void => undefined;
+const MAX_HIDDEN_BATTLE_SEED_FRAMES = 2;
+
+/**
+ * Gates `useFrame` subscribers inside the detached `battleScene` R3F portal on
+ * synchronous `stageCameraOwnerState.owner === 'battle'` after at most two initial
+ * tick-0 seed passes per mounted subscriber (frame 1 detects any `n > capacity`
+ * growth and calls `setCapacity`, frame 2 populates the resized `<instancedMesh>`
+ * buffers before `prewarmBattleGroupAsync`), while pinning `hiddenSeeds` once
+ * Battle has owned the stage so post-`exit-rise`-midpoint executes 0 Battle frames.
+ */
+export function createBattlePortalGatedInternal<TInternal extends PortalSubscribableInternal>(
+  parentInternal: TInternal,
+): TInternal {
+  const rawSubscribe = parentInternal.subscribe.bind(parentInternal) as unknown as (
+    ref: { readonly current: () => void },
+    ...rest: readonly unknown[]
+  ) => () => void;
+  const gatedSubscribe = (
+    ref: { readonly current: () => void },
+    ...rest: readonly unknown[]
+  ): (() => void) => {
+    let hiddenSeeds = 0;
+    const gatedRef = {
+      get current() {
+        if (stageCameraOwnerState.owner === 'battle') {
+          hiddenSeeds = MAX_HIDDEN_BATTLE_SEED_FRAMES;
+          return ref.current;
+        }
+        if (hiddenSeeds < MAX_HIDDEN_BATTLE_SEED_FRAMES) {
+          hiddenSeeds += 1;
+          return ref.current;
+        }
+        return NOOP_PORTAL_FRAME_CALLBACK;
+      },
+    };
+    return rawSubscribe(gatedRef, ...rest);
+  };
+  return Object.create(parentInternal, {
+    subscribe: { value: gatedSubscribe, enumerable: true },
+  }) as TInternal;
+}

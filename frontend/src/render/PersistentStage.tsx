@@ -3,15 +3,7 @@
 // Orbital Command Hub, and Level-3 Battle, coordinating cold-boot & deploy
 // shader pre-compilation behind LoadingOverlay and smooth Exit Rise.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import {
-  addAfterEffect,
-  Canvas,
-  createPortal,
-  useFrame,
-  useThree,
-  type RenderCallback,
-  type RootState,
-} from '@react-three/fiber';
+import { addAfterEffect, Canvas, createPortal, useFrame, useThree } from '@react-three/fiber';
 import { useTranslation } from 'react-i18next';
 import * as THREE from 'three';
 import { WebGPURenderer } from 'three/webgpu';
@@ -56,6 +48,7 @@ import {
   type StageRenderer,
 } from './stage-renderer';
 import {
+  createBattlePortalGatedInternal,
   invalidateStageBattleCompiled,
   resetStagePortalState,
   setStageDiveMatchTarget,
@@ -385,38 +378,6 @@ export function dispatchStageContextLost({
   } else if (transitionKind === 'exit-rise') {
     onExitRiseComplete();
   }
-}
-
-const NOOP_FRAME_CALLBACK: RenderCallback = () => undefined;
-
-// Gates `useFrame` subscribers inside the detached `battleScene` R3F portal on
-// synchronous `stageCameraOwnerState.owner === 'battle'` after one initial tick-0
-// seed pass per mounted subscriber (populating initial InstancedMesh counts/buffers
-// for `prewarmBattleGroupAsync`), so hidden off-screen Battle frames execute zero
-// ongoing 60Hz work while flipping active on the exact midpoint frame (`-510`).
-function createBattlePortalGatedInternal(
-  parentInternal: RootState['internal'],
-): RootState['internal'] {
-  const gatedSubscribe: RootState['internal']['subscribe'] = (ref, priority, store) => {
-    let seededWhileHidden = false;
-    const gatedRef: typeof ref = {
-      get current() {
-        if (stageCameraOwnerState.owner === 'battle') {
-          seededWhileHidden = true;
-          return ref.current;
-        }
-        if (!seededWhileHidden) {
-          seededWhileHidden = true;
-          return ref.current;
-        }
-        return NOOP_FRAME_CALLBACK;
-      },
-    };
-    return parentInternal.subscribe(gatedRef, priority, store);
-  };
-  return Object.create(parentInternal, {
-    subscribe: { value: gatedSubscribe, enumerable: true },
-  }) as RootState['internal'];
 }
 
 function HubVisibilitySync({

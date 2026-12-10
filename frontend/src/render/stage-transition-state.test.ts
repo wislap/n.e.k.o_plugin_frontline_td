@@ -5,9 +5,11 @@ import {
   HANDOFF_PITCH_ADD_DEG,
   computeDeployArrivalOffsets,
   computeHubDiveHandoffPose,
+  createBattlePortalGatedInternal,
   markStageBattleCompiled,
   resetStageDiveState,
   resetStagePortalState,
+  stageCameraOwnerState,
   stageDiveState,
   stagePortalState,
   stepDeployDiveProgress,
@@ -133,5 +135,82 @@ describe('stage-transition-state', () => {
     expect(stagePortalState.captured).toBe(false);
     expect(stagePortalState.active).toBe(false);
     expect(stagePortalState.progress).toBe(0);
+  });
+
+  it('gates detached Battle portal useFrame across deploy-dive capacity resize, battle, exit-rise midpoint, and remount', () => {
+    const activeSubscribers = new Set<{ current: () => void }>();
+    const parentInternal = {
+      active: true,
+      subscribe(ref: { current: () => void }) {
+        activeSubscribers.add(ref);
+        return () => {
+          activeSubscribers.delete(ref);
+        };
+      },
+    };
+    const stepFrame = () => {
+      for (const sub of activeSubscribers) {
+        sub.current();
+      }
+    };
+
+    const gated = createBattlePortalGatedInternal(parentInternal);
+    expect(gated.active).toBe(true);
+
+    // Match 1 mounts during pre-midpoint deploy-dive (`owner === 'hub'`) with `n > capacity` resize on frame 1.
+    stageCameraOwnerState.owner = 'hub';
+    let capacity = 64;
+    let populatedCount = 0;
+    let frameRuns = 0;
+    const unsubMatch1 = gated.subscribe({
+      current: () => {
+        frameRuns += 1;
+        if (100 > capacity) {
+          capacity = 128;
+          return;
+        }
+        populatedCount = 100;
+      },
+    });
+
+    // Seed frame 1 resizes capacity; seed frame 2 populates resized buffers; frame 3+ is gated off while hidden.
+    stepFrame();
+    expect(frameRuns).toBe(1);
+    expect(capacity).toBe(128);
+    expect(populatedCount).toBe(0);
+
+    stepFrame();
+    expect(frameRuns).toBe(2);
+    expect(populatedCount).toBe(100);
+
+    stepFrame();
+    stepFrame();
+    expect(frameRuns).toBe(2);
+
+    // Midpoint deploy-dive -> active Battle (`owner === 'battle'`): executes every frame.
+    stageCameraOwnerState.owner = 'battle';
+    stepFrame();
+    stepFrame();
+    expect(frameRuns).toBe(4);
+
+    // Post-midpoint exit-rise (`owner` flips back to `'hub'`): executes ZERO stale Battle frames!
+    stageCameraOwnerState.owner = 'hub';
+    stepFrame();
+    stepFrame();
+    expect(frameRuns).toBe(4);
+
+    // Match 1 unmounts after exit-rise completes; Match 2 mounts with fresh `matchKey` during next deploy-dive.
+    unsubMatch1();
+    let match2Runs = 0;
+    const unsubMatch2 = gated.subscribe({
+      current: () => {
+        match2Runs += 1;
+      },
+    });
+    stepFrame();
+    stepFrame();
+    stepFrame();
+    expect(match2Runs).toBe(2);
+    unsubMatch2();
   });
 });
