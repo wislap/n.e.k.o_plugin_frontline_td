@@ -13,6 +13,7 @@ import {
   Fn,
   fract,
   fwidth,
+  If,
   length,
   max,
   min,
@@ -72,7 +73,15 @@ function evalMinSectorEdgeDist(worldXZ: Node<'vec2'>, mapSize: Node<'vec2'>): No
   return min(min(worldXZ.x, mapSize.x.sub(worldXZ.x)), min(worldXZ.y, mapSize.y.sub(worldXZ.y)));
 }
 
-function evalVisionKernel9Tap(worldXZ: Node<'vec2'>, fog: FogUniformBindings): Node<'vec4'> {
+interface VisionKernelSample {
+  readonly kernel: Node<'vec4'>;
+  readonly centerR: Node<'float'>;
+  readonly halfTexel: Node<'vec2'>;
+  readonly uvMax: Node<'vec2'>;
+  readonly sampleUv: Node<'vec2'>;
+}
+
+function evalVisionKernel9Tap(worldXZ: Node<'vec2'>, fog: FogUniformBindings): VisionKernelSample {
   const halfTexel = fog.uFtdFogTexel.mul(0.5);
   const uvMax = vec2(1.0).sub(halfTexel);
   const sampleUv = clamp(worldXZ.div(fog.uFtdFogMapSize), halfTexel, uvMax);
@@ -80,9 +89,9 @@ function evalVisionKernel9Tap(worldXZ: Node<'vec2'>, fog: FogUniformBindings): N
   const o = fog.uFtdFogTexel.mul(blurR);
   const d = o.mul(FOG_DIAG_OFFSET);
   const lod0 = float(0);
+  const s0 = fog.uFtdFogMap.node.sample(sampleUv).level(lod0).toConst('fowTap0');
   const tap = (uv: Node<'vec2'>) =>
     fog.uFtdFogMap.node.sample(clamp(uv, halfTexel, uvMax)).level(lod0);
-  const s0 = tap(sampleUv);
   const sPx = tap(sampleUv.add(vec2(o.x, 0)));
   const sNx = tap(sampleUv.sub(vec2(o.x, 0)));
   const sPy = tap(sampleUv.add(vec2(0, o.y)));
@@ -91,32 +100,39 @@ function evalVisionKernel9Tap(worldXZ: Node<'vec2'>, fog: FogUniformBindings): N
   const sPN = tap(sampleUv.add(vec2(d.x, d.y.negate())));
   const sNP = tap(sampleUv.add(vec2(d.x.negate(), d.y)));
   const sNN = tap(sampleUv.sub(d));
-  return s0
+  const kernel = s0
     .mul(FOG_KERNEL_CENTER)
     .add(sPx.add(sNx).add(sPy).add(sNy).mul(FOG_KERNEL_AXIAL))
     .add(sPP.add(sPN).add(sNP).add(sNN).mul(FOG_KERNEL_DIAG));
+  return { kernel, centerR: s0.r, halfTexel, uvMax, sampleUv };
 }
 
-/** Instanced vertex-stage FoW collapse: tucks unexplored scatter cleanly beneath datum Y = 0. */
+/**
+ * Instanced vertex-stage FoW collapse: scales each instance around its own
+ * local-to-mesh pivot (`instanceMatrix * (0,0,0,1)`, since `NodeMaterial.setupPosition`
+ * applies `instanceMatrix` before `positionNode`) and tucks unexplored scatter
+ * cleanly beneath its own ground cell instead of pulling toward world origin.
+ */
 export function createInstancedFogCollapsePositionNode(
   fog: FogUniformBindings,
   windOffset?: (rootXZ: Node<'vec2'>, reveal: Node<'float'>) => Node<'vec3'>,
 ): Node<'vec3'> {
   return Fn((builder: NodeBuilder) => {
     const obj = builder.object as { readonly isInstancedMesh?: boolean } | null | undefined;
-    const rootXZ =
+    const pivotLocal =
       obj?.isInstancedMesh === true
-        ? modelWorldMatrix.mul(
-            (referenceAttribute('instanceMatrix', 'mat4') as unknown as Node<'mat4'>).mul(
-              vec4(0, 0, 0, 1),
-            ),
-          ).xz
-        : modelWorldMatrix.mul(vec4(0, 0, 0, 1)).xz;
+        ? (referenceAttribute('instanceMatrix', 'mat4') as unknown as Node<'mat4'>)
+            .mul(vec4(0, 0, 0, 1))
+            .xyz.toConst('fowInstPivot')
+        : vec3(0, 0, 0);
+    const rootXZ = modelWorldMatrix.mul(vec4(pivotLocal, 1)).xz;
     const reveal =
       getAovMode() === 'beauty'
         ? smoothstep(0.22, 0.58, sampleFogExpBlended(rootXZ, fog))
         : float(1.0);
-    const collapsed = positionLocal.mul(reveal).toVar('vScatterColPos');
+    const collapsed = pivotLocal
+      .add(positionLocal.sub(pivotLocal).mul(reveal))
+      .toVar('vScatterColPos');
     collapsed.y.subAssign(float(1.0).sub(reveal).mul(0.28));
     return windOffset !== undefined ? collapsed.add(windOffset(rootXZ, reveal)) : collapsed;
   })();
@@ -321,7 +337,13 @@ export function buildFowApplyFn(fog: FogUniformBindings, options: FowApplyBuildO
       const yFw = max(fwidth(worldPos.y), float(1e-4)).toConst('fowYFw');
       const verticalWall = smoothstep(1.2, 3.0, yFw.div(max(fwMax, 1e-3))).toConst('fowVertW');
 
-      const rawRGBA = evalVisionKernel9Tap(worldXZ, fog);
+      const {
+        kernel: rawRGBA,
+        centerR,
+        halfTexel,
+        uvMax,
+        sampleUv,
+      } = evalVisionKernel9Tap(worldXZ, fog);
       const tacCurve = smoothstep(0.0, 0.72, fog.uFtdFogBlend).toConst('fowTacCurve');
       const spectateAmt = float(1.0).sub(tacCurve).toConst('fowSpecAmt');
 
@@ -344,21 +366,23 @@ export function buildFowApplyFn(fog: FogUniformBindings, options: FowApplyBuildO
 
       // Tangential border exploration probe so unexplored playfield borders extend seamlessly
       // into dark outskirts shroud while explored coastlines open into sunlit terrain.
-      const halfTexel = fog.uFtdFogTexel.mul(0.5);
-      const uvMax = vec2(1.0).sub(halfTexel);
-      const clampedUv = clamp(worldXZ.div(fog.uFtdFogMapSize), halfTexel, uvMax);
-      const isOutX = step(outVec.y, outVec.x);
-      const tanAxis = vec2(float(1.0).sub(isOutX), isOutX);
-      const tanStep = tanAxis.mul(fog.uFtdFogTexel);
-      const tapR = (uv: Node<'vec2'>) =>
-        fog.uFtdFogMap.node.sample(clamp(uv, halfTexel, uvMax)).level(float(0)).r;
-      const b0 = tapR(clampedUv);
-      const bM1 = tapR(clampedUv.sub(tanStep.mul(3.6)));
-      const bP1 = tapR(clampedUv.add(tanStep.mul(3.6)));
-      const bM2 = tapR(clampedUv.sub(tanStep.mul(7.2)));
-      const bP2 = tapR(clampedUv.add(tanStep.mul(7.2)));
-      const bTan = b0.mul(0.32).add(bM1.add(bP1).mul(0.22)).add(bM2.add(bP2).mul(0.12));
-      const borderExpRaw = mix(b0, bTan, smoothstep(float(0.0), float(5.0), outDist));
+      // Reuse centerR (`s0.r`) and skip the 4 explicit LOD-0 tangential fetches inside the
+      // playfield (`outDist == 0`), where `smoothstep(0, 5, outDist) == 0` yields `centerR`.
+      const borderExpRaw = centerR.toVar('fowBorderExpRaw');
+      If(outDist.greaterThan(0.0), () => {
+        const isOutX = step(outVec.y, outVec.x);
+        const tanAxis = vec2(float(1.0).sub(isOutX), isOutX);
+        const tanStep = tanAxis.mul(fog.uFtdFogTexel);
+        const lod0 = float(0);
+        const tapR = (uv: Node<'vec2'>) =>
+          fog.uFtdFogMap.node.sample(clamp(uv, halfTexel, uvMax)).level(lod0).r;
+        const bM1 = tapR(sampleUv.sub(tanStep.mul(3.6)));
+        const bP1 = tapR(sampleUv.add(tanStep.mul(3.6)));
+        const bM2 = tapR(sampleUv.sub(tanStep.mul(7.2)));
+        const bP2 = tapR(sampleUv.add(tanStep.mul(7.2)));
+        const bTan = centerR.mul(0.32).add(bM1.add(bP1).mul(0.22)).add(bM2.add(bP2).mul(0.12));
+        borderExpRaw.assign(mix(centerR, bTan, smoothstep(float(0.0), float(5.0), outDist)));
+      });
       const borderExp = smoothstep(float(0.22), float(0.68), borderExpRaw).toConst('fowBorderExp');
 
       // State 2 — Live Vision: warm sunlit PBR + subtle drifting cloud shadow.
