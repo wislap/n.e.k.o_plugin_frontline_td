@@ -192,8 +192,8 @@ export function createOutskirtsTerrainMaterial(
       .add(ftdValueNoise(terP.div(7.5).add(41.3)).mul(0.2));
     const meadowTint = mix(uRampLow, uRampHigh, clamp(hNorm.mul(0.55).add(macro.mul(0.45)), 0, 1));
     const grassMicro = mix(
-      vec3(0.225, 0.285, 0.155),
-      vec3(0.315, 0.375, 0.205),
+      vec3(0.212, 0.268, 0.146),
+      vec3(0.294, 0.35, 0.192),
       outCanopy.w.mul(0.6).add(outFine.w.mul(0.4)),
     );
     const borderGrass = grassMicro.mul(mix(vec3(1.0), meadowTint.mul(1.85), 0.38));
@@ -328,8 +328,7 @@ export function createOutskirtsTerrainMaterial(
   })();
 
   const dryRough = mix(float(BASE_TERRAIN_ROUGHNESS), float(0.32), outBankWet.mul(0.82));
-  const outRough = mix(dryRough, float(0.06), outWaterW);
-  const roughnessNode = mix(float(BASE_TERRAIN_ROUGHNESS), outRough, max(oobMask, outWaterW));
+  const roughnessNode = mix(dryRough, float(0.06), outWaterW);
 
   const normalNode = Fn(() => {
     const cragN = outCrag.xy.mul(2.0).sub(1.0);

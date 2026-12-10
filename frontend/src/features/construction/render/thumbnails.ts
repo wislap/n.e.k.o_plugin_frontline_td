@@ -43,7 +43,6 @@ interface BakedMesh {
   readonly halfY: number;
   readonly halfZ: number;
   readonly centerY: number;
-  readonly radius: number;
 }
 
 const PLINTH_BOX: SilhouetteGeometryData = (() => {
@@ -234,7 +233,6 @@ function bakeSilhouetteMesh(data: SilhouetteGeometryData): BakedMesh {
   const halfY = hasBounds ? (maxY - minY) * 0.5 : 0.5;
   const halfZ = hasBounds ? (maxZ - minZ) * 0.5 : 0.5;
   const centerY = hasBounds ? (minY + maxY) * 0.5 : 0.5;
-  const radius = Math.hypot(halfX, halfY, halfZ);
 
   return {
     positions: data.positions,
@@ -246,7 +244,6 @@ function bakeSilhouetteMesh(data: SilhouetteGeometryData): BakedMesh {
     halfY,
     halfZ,
     centerY,
-    radius,
   };
 }
 
@@ -411,6 +408,7 @@ function rasterizeScaledMesh(
   roughness: number,
   metalness: number,
   cam: CameraBasis,
+  nearZ: number,
 ): void {
   const vertCount = geo.positions.length / 3;
   const invSx = 1 / Math.max(sx, 1e-5);
@@ -430,7 +428,7 @@ function rasterizeScaledMesh(
     const dy = wy - cam.eyeY;
     const dz = wz - cam.eyeZ;
     const vz = dx * cam.fwdX + dy * cam.fwdY + dz * cam.fwdZ;
-    if (vz <= NEAR_Z) {
+    if (vz <= nearZ) {
       rt.vInvZ[i] = -1;
       continue;
     }
@@ -671,21 +669,32 @@ export function renderStructureThumbnails(
       }
 
       // Scale unit-box silhouette by true footprint & visual height, then
-      // normalize so the largest axis fits cleanly inside the studio frustum.
-      const maxDim = Math.max(kind.footprint.w, kind.footprint.h, kind.visual.height, 0.5);
+      // normalize so the largest axis fits cleanly inside the studio frustum
+      // (including tiny <0.5m and extreme aspect-ratio custom footprints).
+      const rawW = Math.max(kind.footprint.w, 1e-3);
+      const rawH = Math.max(kind.footprint.h, 1e-3);
+      const rawHgt = Math.max(kind.visual.height, 1e-3);
+      const maxDim = Math.max(rawW, rawH, rawHgt);
       const scale = 1 / maxDim;
-      const sx = kind.footprint.w * scale;
-      const sy = kind.visual.height * scale;
-      const sz = kind.footprint.h * scale;
+      const sx = rawW * scale;
+      const sy = rawHgt * scale;
+      const sz = rawH * scale;
 
-      const plinthH = Math.max(0.03, VISUAL.pad.height * scale);
-      const plinthW = Math.max(0.1, (kind.footprint.w + VISUAL.pad.margin * 2) * scale);
-      const plinthD = Math.max(0.1, (kind.footprint.h + VISUAL.pad.margin * 2) * scale);
+      const padScale = Math.min(1, maxDim);
+      const plinthH = Math.max(0.03, VISUAL.pad.height * padScale * scale);
+      const plinthW = Math.max(0.1, (rawW + VISUAL.pad.margin * padScale * 2) * scale);
+      const plinthD = Math.max(0.1, (rawH + VISUAL.pad.margin * padScale * 2) * scale);
 
-      const scaledRadius = Math.hypot(baked.halfX * sx, baked.halfY * sy, baked.halfZ * sz);
-      const radius = Math.max(scaledRadius, baked.radius * Math.max(sx, sy, sz), 0.001);
-      const d = radius / TAN_HALF_FOV;
       const lookY = baked.centerY * sy * 0.4;
+      const plinthHalfDiag = Math.hypot(
+        plinthW * 0.5,
+        Math.max(Math.abs(lookY), Math.abs(lookY + plinthH)),
+        plinthD * 0.5,
+      );
+      const scaledRadius = Math.hypot(baked.halfX * sx, baked.halfY * sy, baked.halfZ * sz);
+      const radius = Math.max(scaledRadius, plinthHalfDiag * 0.82, 0.001);
+      const d = radius / TAN_HALF_FOV;
+      const nearZ = Math.min(NEAR_Z, d * 0.1);
       const cam = computeCameraBasis(d * 0.95, lookY + d * 0.8, d * 0.95, lookY);
 
       rt.zbuf.fill(0);
@@ -704,8 +713,9 @@ export function renderStructureThumbnails(
         VISUAL.pad.roughness,
         VISUAL.pad.metalness,
         cam,
+        nearZ,
       );
-      rasterizeScaledMesh(rt, baked, sx, sy, sz, 0, STRUCT_ROUGHNESS, STRUCT_METALNESS, cam);
+      rasterizeScaledMesh(rt, baked, sx, sy, sz, 0, STRUCT_ROUGHNESS, STRUCT_METALNESS, cam, nearZ);
 
       resolveSupersampledImage(rt, outRgba);
       const img =

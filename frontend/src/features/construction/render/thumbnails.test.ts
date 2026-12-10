@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
 import { loadContent } from '../../../content/index';
 import { VISUAL } from '../../../render/theme/index';
+import { acquireSharedSilhouetteGeometries } from './structure-geometries';
 import { bakeThumbnailSlotColors, renderStructureThumbnails } from './thumbnails';
 
 interface CapturedFrame {
@@ -182,5 +183,79 @@ describe('renderStructureThumbnails (pure 2D canvas SSAA rasterizer, zero WebGLR
     throwInToDataUrl = true;
     expect(renderStructureThumbnails(db).size).toBe(0);
     expect(lastCanvasSize).toEqual({ width: 0, height: 0 });
+  });
+
+  it('frames extreme aspect-ratio (1x6, height 0.05) and tiny (0.05x0.05) footprints and normalizes negative bevel without near-plane clipping or border overflow', () => {
+    const buildables = db.structures.list.filter((s) => s.build !== undefined);
+    const firstStruct = buildables[0];
+    const secondStruct = buildables[1];
+    expect(firstStruct).toBeDefined();
+    expect(secondStruct).toBeDefined();
+    if (firstStruct === undefined || secondStruct === undefined) return;
+
+    const customDb = {
+      ...db,
+      structures: {
+        ...db.structures,
+        list: [
+          {
+            ...firstStruct,
+            footprint: { w: 1, h: 6 },
+            visual: { ...firstStruct.visual, height: 0.05 },
+          },
+          {
+            ...secondStruct,
+            footprint: { w: 0.05, h: 0.05 },
+            visual: { ...secondStruct.visual, height: 0.05 },
+          },
+        ],
+      },
+    };
+
+    const thumbs = renderStructureThumbnails(customDb, -0.05);
+    expect(thumbs.size).toBe(2);
+    expect(frames).toHaveLength(2);
+
+    const [stripFrame, microFrame] = frames;
+    expect(stripFrame).toBeDefined();
+    expect(microFrame).toBeDefined();
+    if (stripFrame === undefined || microFrame === undefined) return;
+
+    const measureCoverage = (frame: CapturedFrame) => {
+      let coveredPixels = 0;
+      let borderTouchPixels = 0;
+      let minX = frame.width;
+      let maxX = -1;
+      for (let y = 0; y < frame.height; y++) {
+        for (let x = 0; x < frame.width; x++) {
+          const a = frame.data[(y * frame.width + x) * 4 + 3] ?? 0;
+          if (a > 0) {
+            coveredPixels += 1;
+            if (x < minX) minX = x;
+            if (x > maxX) maxX = x;
+            if (x === 0 || x === frame.width - 1 || y === 0 || y === frame.height - 1) {
+              borderTouchPixels += 1;
+            }
+          }
+        }
+      }
+      return { coveredPixels, borderTouchPixels, spanX: maxX >= minX ? maxX - minX + 1 : 0 };
+    };
+
+    const stripStats = measureCoverage(stripFrame);
+    expect(stripStats.coveredPixels).toBeGreaterThan(80);
+    expect(stripStats.spanX).toBeGreaterThanOrEqual(25);
+    expect(stripStats.borderTouchPixels).toBe(0);
+
+    const microStats = measureCoverage(microFrame);
+    expect(microStats.coveredPixels).toBeGreaterThan(250);
+    expect(microStats.borderTouchPixels).toBe(0);
+
+    // Negative bevel normalizes to 0 and shares the ref-counted 0-bevel geometry lease.
+    const leaseNeg = acquireSharedSilhouetteGeometries(-0.05);
+    const leaseZero = acquireSharedSilhouetteGeometries(0);
+    expect(leaseNeg.geometries.hq_citadel).toBe(leaseZero.geometries.hq_citadel);
+    leaseNeg.dispose();
+    leaseZero.dispose();
   });
 });

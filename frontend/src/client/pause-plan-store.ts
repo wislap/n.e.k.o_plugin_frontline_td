@@ -96,7 +96,7 @@ interface PausePlanAdapter {
 
 let pausePlanAdapter: PausePlanAdapter | null = null;
 
-export function configurePausePlanAdapter(adapter: PausePlanAdapter): void {
+export function configurePausePlanAdapter(adapter: PausePlanAdapter | null): void {
   pausePlanAdapter = adapter;
 }
 
@@ -485,7 +485,10 @@ export const usePausePlanStore = create<PausePlanStore>((set, get) => ({
     ) {
       return;
     }
-    pausePlanAdapter?.submitFlushCommands(client, {
+    if (pausePlanAdapter === null) {
+      throw new Error('PausePlanStore.flush requires configurePausePlanAdapter');
+    }
+    pausePlanAdapter.submitFlushCommands(client, {
       cancels: s.cancels,
       placements,
       activates: s.activates,

@@ -374,21 +374,26 @@ const cachedDataByBevel = new Map<
   Readonly<Record<StructureSilhouette, SilhouetteGeometryData>>
 >();
 
+function normalizeBevel(bevel: number): number {
+  return Number.isFinite(bevel) && bevel > 0 ? bevel : 0;
+}
+
 function getOrBuildSilhouetteDataRecord(
   bevel: number,
 ): Readonly<Record<StructureSilhouette, SilhouetteGeometryData>> {
-  const existing = cachedDataByBevel.get(bevel);
+  const safeBevel = normalizeBevel(bevel);
+  const existing = cachedDataByBevel.get(safeBevel);
   if (existing !== undefined) {
     return existing;
   }
   const record: Partial<Record<StructureSilhouette, SilhouetteGeometryData>> = {};
   for (const silhouette of STRUCTURE_SILHOUETTES) {
-    const builder = new MeshBuilder(bevel);
+    const builder = new MeshBuilder(safeBevel);
     populateSilhouette(builder, silhouette);
     record[silhouette] = builder.finish();
   }
   const built = record as Readonly<Record<StructureSilhouette, SilhouetteGeometryData>>;
-  cachedDataByBevel.set(bevel, built);
+  cachedDataByBevel.set(safeBevel, built);
   return built;
 }
 
@@ -447,10 +452,11 @@ const sharedGeosByBevel = new Map<number, SharedGeoEntry>();
  * attributes on the shared `BufferGeometry` instances.
  */
 export function acquireSharedSilhouetteGeometries(bevel = 0): SharedSilhouetteGeometryLease {
-  let entry = sharedGeosByBevel.get(bevel);
+  const safeBevel = normalizeBevel(bevel);
+  let entry = sharedGeosByBevel.get(safeBevel);
   if (entry === undefined) {
-    entry = { geometries: createSilhouetteGeometries(bevel), refCount: 0 };
-    sharedGeosByBevel.set(bevel, entry);
+    entry = { geometries: createSilhouetteGeometries(safeBevel), refCount: 0 };
+    sharedGeosByBevel.set(safeBevel, entry);
   }
   entry.refCount += 1;
   const leased = entry;
@@ -461,8 +467,8 @@ export function acquireSharedSilhouetteGeometries(bevel = 0): SharedSilhouetteGe
       if (released) return;
       released = true;
       leased.refCount -= 1;
-      if (leased.refCount <= 0 && sharedGeosByBevel.get(bevel) === leased) {
-        sharedGeosByBevel.delete(bevel);
+      if (leased.refCount <= 0 && sharedGeosByBevel.get(safeBevel) === leased) {
+        sharedGeosByBevel.delete(safeBevel);
         disposeSilhouetteGeometries(leased.geometries);
       }
     },

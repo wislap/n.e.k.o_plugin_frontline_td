@@ -81,7 +81,7 @@ interface PauseCommandAdapter {
 
 let pauseCommandAdapter: PauseCommandAdapter | null = null;
 
-export function configurePauseCommandAdapter(adapter: PauseCommandAdapter): void {
+export function configurePauseCommandAdapter(adapter: PauseCommandAdapter | null): void {
   pauseCommandAdapter = adapter;
 }
 
@@ -285,7 +285,10 @@ export const usePauseCommandStore = create<PauseCommandStore>((set, get) => ({
     if (pendingSquads.length === 0 && pendingUnits.length === 0) {
       return;
     }
-    pauseCommandAdapter?.submitFlushCommands(client, pendingSquads, pendingUnits);
+    if (pauseCommandAdapter === null) {
+      throw new Error('PauseCommandStore.flush requires configurePauseCommandAdapter');
+    }
+    pauseCommandAdapter.submitFlushCommands(client, pendingSquads, pendingUnits);
     const flushTick = Number(client.snapshots().latest?.tick ?? 0);
     set({
       revision: s.revision + 1,
