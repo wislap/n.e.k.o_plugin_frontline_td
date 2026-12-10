@@ -21,7 +21,6 @@ import {
   positionWorld,
   pow,
   smoothstep,
-  step,
   vec2,
   vec3,
 } from 'three/tsl';
@@ -33,7 +32,7 @@ import { readLayer } from '../../../core/index';
 import { cameraTransitionState } from '../../../render/camera-transition';
 import { getAovMode } from '../../../render/lookdev/aov-debug';
 import type { SceneLayerProps } from '../../../render/scene';
-import { ftdValueNoise, type FogUniforms } from '../../../render/shaders';
+import { ftdValueNoise, sampleFogMap, type FogUniforms } from '../../../render/shaders';
 import {
   evalAnalyticalHeightFog,
   evalPhysicalSkyRadiance,
@@ -42,7 +41,17 @@ import {
 import { markBuilt, useGpuResource } from '../../../render/use-gpu-resource';
 import { VISION_STATE_LAYER_ID } from '../protocol';
 
-interface FogScratchBuffers {
+// Zero-bordered outskirts pad around [0..W) x [0..H): in-bounds cells stay
+// Dirichlet-pinned to exact sim truth while the 20-cell pad solves a 2D
+// screened harmonic extension (whose level sets across any border chord are
+// circular arcs) with a strict 0 outer boundary, completing clipped border
+// vision circles without flat border cutoffs or 1D ClampToEdge ray spikes.
+export const FOG_PAD_CELLS = 20;
+const HARMONIC_EXP_PASSES = 34;
+const HARMONIC_VIS_PASSES = 24;
+const HARMONIC_DECAY = 0.984;
+
+export interface FogScratchBuffers {
   readonly expA: Float32Array;
   readonly expB: Float32Array;
   readonly visA: Float32Array;
@@ -110,37 +119,118 @@ function applyCaptureFowDemoOverlay(
   return out;
 }
 
-function uploadFog(
+function relaxOutskirtsHarmonicPad(
+  field: Float32Array,
+  scratch: Float32Array,
+  texW: number,
+  texH: number,
+  pad: number,
+  passes: number,
+): void {
+  if (pad <= 1 || passes <= 0) {
+    return;
+  }
+  const inX0 = pad;
+  const inX1 = texW - pad;
+  const inY0 = pad;
+  const inY1 = texH - pad;
+  const inv6 = 1 / 6;
+  scratch.set(field);
+
+  const stepPadRow = (
+    src: Float32Array,
+    dst: Float32Array,
+    py: number,
+    xStart: number,
+    xEnd: number,
+  ): void => {
+    const row = py * texW;
+    const rowU = (py - 1) * texW;
+    const rowD = (py + 1) * texW;
+    for (let px = xStart; px < xEnd; px++) {
+      const axial =
+        (src[row + px - 1] ?? 0) +
+        (src[row + px + 1] ?? 0) +
+        (src[rowU + px] ?? 0) +
+        (src[rowD + px] ?? 0);
+      const diag =
+        (src[rowU + px - 1] ?? 0) +
+        (src[rowU + px + 1] ?? 0) +
+        (src[rowD + px - 1] ?? 0) +
+        (src[rowD + px + 1] ?? 0);
+      dst[row + px] = (axial + diag * 0.5) * inv6 * HARMONIC_DECAY;
+    }
+  };
+
+  let src = field;
+  let dst = scratch;
+  for (let p = 0; p < passes; p++) {
+    for (let py = 1; py < inY0; py++) {
+      stepPadRow(src, dst, py, 1, texW - 1);
+    }
+    for (let py = inY0; py < inY1; py++) {
+      stepPadRow(src, dst, py, 1, inX0);
+      stepPadRow(src, dst, py, inX1, texW - 1);
+    }
+    for (let py = inY1; py < texH - 1; py++) {
+      stepPadRow(src, dst, py, 1, texW - 1);
+    }
+    const tmp = src;
+    src = dst;
+    dst = tmp;
+  }
+  if (src !== field) {
+    field.set(src);
+  }
+}
+
+export function uploadFog(
   texture: THREE.DataTexture,
   rawLayer: ArrayLike<number>,
   width: number,
   height: number,
   scratch: FogScratchBuffers,
+  pad: number = FOG_PAD_CELLS,
 ): void {
   const layer =
     getCapture()?.fowDemo === true ? applyCaptureFowDemoOverlay(rawLayer, width, height) : rawLayer;
-  const cells = width * height;
+  const texW = width + pad * 2;
+  const texH = height + pad * 2;
   const data = texture.image.data as Uint8Array;
-  for (let i = 0; i < cells; i++) {
-    const state = layer[i] ?? 0;
-    const expState = state >= 1 ? 1 : 0;
-    const visState = state === 2 ? 1 : 0;
-    scratch.expA[i] = expState;
-    scratch.visA[i] = visState;
-    const base = i * 4;
-    data[base + 2] = expState * 255;
-    data[base + 3] = visState * 255;
+  scratch.expA.fill(0);
+  scratch.visA.fill(0);
+  data.fill(0);
+  for (let y = 0; y < height; y++) {
+    const srcRow = y * width;
+    const dstRow = (y + pad) * texW + pad;
+    for (let x = 0; x < width; x++) {
+      const state = layer[srcRow + x] ?? 0;
+      const expState = state >= 1 ? 1 : 0;
+      const visState = state === 2 ? 1 : 0;
+      const dstIdx = dstRow + x;
+      scratch.expA[dstIdx] = expState;
+      scratch.visA[dstIdx] = visState;
+      const base = dstIdx * 4;
+      data[base + 2] = expState * 255;
+      data[base + 3] = visState * 255;
+    }
   }
-  binomialBlurPass(scratch.expA, scratch.expB, width, height);
-  binomialBlurPass(scratch.expA, scratch.expB, width, height);
-  binomialBlurPass(scratch.expA, scratch.expB, width, height);
-  binomialBlurPass(scratch.expA, scratch.expB, width, height);
-  binomialBlurPass(scratch.visA, scratch.visB, width, height);
-  binomialBlurPass(scratch.visA, scratch.visB, width, height);
-  for (let i = 0; i < cells; i++) {
-    const base = i * 4;
-    data[base] = Math.round(Math.min(1, Math.max(0, scratch.expA[i] ?? 0)) * 255);
-    data[base + 1] = Math.round(Math.min(1, Math.max(0, scratch.visA[i] ?? 0)) * 255);
+  relaxOutskirtsHarmonicPad(scratch.expA, scratch.expB, texW, texH, pad, HARMONIC_EXP_PASSES);
+  relaxOutskirtsHarmonicPad(scratch.visA, scratch.visB, texW, texH, pad, HARMONIC_VIS_PASSES);
+  binomialBlurPass(scratch.expA, scratch.expB, texW, texH);
+  binomialBlurPass(scratch.expA, scratch.expB, texW, texH);
+  binomialBlurPass(scratch.expA, scratch.expB, texW, texH);
+  binomialBlurPass(scratch.expA, scratch.expB, texW, texH);
+  binomialBlurPass(scratch.visA, scratch.visB, texW, texH);
+  binomialBlurPass(scratch.visA, scratch.visB, texW, texH);
+  for (let py = 2; py < texH - 2; py++) {
+    const row = py * texW;
+    for (let px = 2; px < texW - 2; px++) {
+      const i = row + px;
+      const base = i * 4;
+      data[base] = Math.round(Math.min(1, Math.max(0, scratch.expA[i] ?? 0)) * 255);
+      data[base + 1] = Math.round(Math.min(1, Math.max(0, scratch.visA[i] ?? 0)) * 255);
+    }
   }
   texture.needsUpdate = true;
 }
@@ -155,9 +245,12 @@ function syncFogUniforms(
 ): void {
   const theme = VISUAL;
   const camState = useCameraStore.getState();
+  const texW = map.grid.width + FOG_PAD_CELLS * 2;
+  const texH = map.grid.height + FOG_PAD_CELLS * 2;
   uniforms.uFtdFogMap.value = texture;
-  uniforms.uFtdFogTexel.value.set(1 / map.grid.width, 1 / map.grid.height);
+  uniforms.uFtdFogTexel.value.set(1 / texW, 1 / texH);
   uniforms.uFtdFogMapSize.value.set(map.grid.width, map.grid.height);
+  uniforms.uFtdFogPad.value = FOG_PAD_CELLS;
   const blend = cameraTransitionState.blend;
   uniforms.uFtdFogBlend.value = blend;
   uniforms.uFtdFogExtraDist.value = cameraTransitionState.extraDist;
@@ -178,6 +271,8 @@ function syncFogUniforms(
 
 function clearFogUniforms(uniforms: FogUniforms): void {
   uniforms.uFtdFogMap.value = null;
+  uniforms.uFtdFogPad.value = 0;
+  uniforms.uFtdFogTexel.value.set(1, 1);
 }
 
 const MIST_PAD = 28;
@@ -230,15 +325,18 @@ function sampleExpBilinear(
 
 function updateMistLiftAttribute(
   geo: THREE.BufferGeometry,
-  expField: Float32Array,
+  paddedExpField: Float32Array,
   mapWidth: number,
   mapHeight: number,
+  pad: number = FOG_PAD_CELLS,
 ): void {
   const pos = geo.getAttribute('position');
   const liftAttr = geo.getAttribute('aMistLift');
   if (!(pos instanceof THREE.BufferAttribute) || !(liftAttr instanceof THREE.BufferAttribute)) {
     return;
   }
+  const texW = mapWidth + pad * 2;
+  const texH = mapHeight + pad * 2;
   const cx = mapWidth * 0.5;
   const cz = mapHeight * 0.5;
   for (let i = 0; i < pos.count; i++) {
@@ -248,25 +346,8 @@ function updateMistLiftAttribute(
     const dOutZ = wz < 0 ? -wz : wz > mapHeight ? wz - mapHeight : 0;
     const dOut = Math.hypot(dOutX, dOutZ);
     const horizonFade = 1 - smoothstepCpu(12, MIST_PAD, dOut);
-    const rawExp = sampleExpBilinear(expField, mapWidth, mapHeight, wx, wz);
-    let oobOpen = 0;
-    if (dOut > 0) {
-      const horiz = dOutX >= dOutZ;
-      let sumF = 0;
-      for (let k = -2; k <= 2; k++) {
-        const offset = k * 4.2;
-        sumF += sampleExpBilinear(
-          expField,
-          mapWidth,
-          mapHeight,
-          horiz ? wx : wx + offset,
-          horiz ? wz + offset : wz,
-        );
-      }
-      oobOpen = smoothstepCpu(0.4, 0.82, sumF * 0.2);
-    }
-    const inMapExp = 1 - smoothstepCpu(0, 4.0, dOut);
-    const expMask = Math.max(smoothstepCpu(0.14, 0.64, rawExp * inMapExp), oobOpen);
+    const rawExp = sampleExpBilinear(paddedExpField, texW, texH, wx + pad, wz + pad);
+    const expMask = smoothstepCpu(0.14, 0.64, rawExp);
     const liftRamp = smoothstepCpu(0.15, 0.9, (1 - expMask) * horizonFade);
     liftAttr.setX(i, liftRamp * liftRamp);
   }
@@ -380,11 +461,7 @@ function createColdMistMaterial(uniforms: FogUniforms): MeshBasicNodeMaterial {
   const displacedPos = vec3(positionGeometry.x, positionGeometry.y.add(vLift), positionGeometry.z);
 
   const worldXZ = positionWorld.xz;
-  // Touch fwidth silently nowhere extra — keep uniforms clean and minimal.
-  const halfTexel = uniforms.uFtdFogTexel.mul(0.5);
-  const uvMax = vec2(1.0).sub(halfTexel);
-  const sampleUv = clamp(worldXZ.div(uniforms.uFtdFogMapSize), halfTexel, uvMax);
-  const exactFog = uniforms.uFtdFogMap.node.sample(sampleUv).level(float(0)).toVar('mistExactFog');
+  const exactFog = sampleFogMap(worldXZ, uniforms).toVar('mistExactFog');
 
   const outVec = max(vec2(0).sub(worldXZ), max(worldXZ.sub(uniforms.uFtdFogMapSize), vec2(0)));
   const outDist = length(outVec);
@@ -426,24 +503,10 @@ function createColdMistMaterial(uniforms: FogUniforms): MeshBasicNodeMaterial {
     smoothstep(0.5, 0.92, ridgeLight),
   );
 
-  const isOutX = step(outVec.y, outVec.x);
-  const tanAxis = vec2(float(1.0).sub(isOutX), isOutX);
-  const tanStep = tanAxis.mul(uniforms.uFtdFogTexel).mul(4.2);
-  const tapR = (uv: Node<'vec2'>) =>
-    uniforms.uFtdFogMap.node.sample(clamp(uv, halfTexel, uvMax)).level(float(0)).r;
-  const fM2 = tapR(sampleUv.sub(tanStep.mul(2.0)));
-  const fM1 = tapR(sampleUv.sub(tanStep));
-  const f0 = exactFog.r;
-  const fP1 = tapR(sampleUv.add(tanStep));
-  const fP2 = tapR(sampleUv.add(tanStep.mul(2.0)));
-  const oobOpen = smoothstep(0.4, 0.82, fM2.add(fM1).add(f0).add(fP1).add(fP2).mul(0.2)).mul(
-    smoothstep(float(0.0), float(1.2), outDist),
-  );
-  const inMapExp = float(1.0).sub(smoothstep(float(0.0), float(4.0), outDist));
   const microWave = ftdValueNoise(worldXZ.mul(0.2).add(vec2(3.1, 7.7)))
     .sub(0.5)
     .mul(0.045);
-  const rawExp = clamp(max(exactFog.r.mul(inMapExp), oobOpen).add(microWave), 0.0, 1.0);
+  const rawExp = clamp(exactFog.r.add(microWave), 0.0, 1.0);
   const arenaFade = float(1.0).sub(smoothstep(float(12.0), float(MIST_PAD), outDist));
   const unexpMist = float(1.0)
     .sub(smoothstep(float(0.14), float(0.64), rawExp))
@@ -481,9 +544,10 @@ export function FogOfWar({ ctx }: SceneLayerProps): ReactElement | null {
   useGpuResource(mistGeo);
 
   const { texture, scratch } = useMemo(() => {
-    const { width, height } = map.grid;
-    const cells = width * height;
-    const tex = new THREE.DataTexture(new Uint8Array(cells * 4), width, height);
+    const texW = map.grid.width + FOG_PAD_CELLS * 2;
+    const texH = map.grid.height + FOG_PAD_CELLS * 2;
+    const cells = texW * texH;
+    const tex = new THREE.DataTexture(new Uint8Array(cells * 4), texW, texH);
     tex.magFilter = THREE.LinearFilter;
     tex.minFilter = THREE.LinearFilter;
     tex.generateMipmaps = false;

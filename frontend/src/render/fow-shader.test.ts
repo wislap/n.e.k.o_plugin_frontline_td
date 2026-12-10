@@ -7,6 +7,7 @@ import {
   createInstancedFogCollapsePositionNode,
   evalTerrainFlattenFactor,
   evalTerrainFlattenTargetY,
+  worldXZToFogUv,
 } from './fow-shader';
 import { createFogUniforms, FtdStandardNodeMaterial } from './shaders';
 
@@ -58,10 +59,10 @@ describe('canonical FoW shader WGSL compilation', () => {
       builder.build();
 
       expect(builder.fragmentShader).toContain('@fragment');
-      // 9-tap vision kernel + 4 out-of-bounds tangential border taps gated behind fowOutDist > 0.
+      // Pure 9-tap isotropic kernel over the zero-padded FoW DataTexture (zero tangential OOB branch taps).
       const lod0Taps = [...builder.fragmentShader.matchAll(/\btextureSampleLevel\s*\(/g)].length;
-      expect(lod0Taps).toBeLessThanOrEqual(13);
-      expect(builder.fragmentShader).toContain('fowOutDist > 0.0');
+      expect(lod0Taps).toBeLessThanOrEqual(9);
+      expect(builder.fragmentShader).not.toContain('fowBorderExpRaw');
       const varyingsMatch = builder.vertexShader.match(/struct\s+VaryingsStruct\s*\{[\s\S]*?\};/);
       const locations = [...(varyingsMatch?.[0] ?? '').matchAll(/@location\(\s*\d+\s*\)/g)].length;
       expect(locations).toBeLessThanOrEqual(15);
@@ -99,6 +100,7 @@ describe('canonical FoW shader WGSL compilation', () => {
 
     expect(builder.vertexShader).toContain('fowInstPivot');
     expect(builder.vertexShader).toMatch(/positionLocal\s*-\s*fowInstPivot/);
+    expect(worldXZToFogUv(positionWorld.xz, fog)).toBeDefined();
 
     geo.dispose();
     mat.dispose();

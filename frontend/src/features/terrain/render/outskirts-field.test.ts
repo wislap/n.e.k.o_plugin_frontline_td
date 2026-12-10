@@ -259,8 +259,10 @@ describe('createOutskirtsField', () => {
       expect(out.fragmentShader).toContain('@fragment');
       expect(out.fragmentShader).toMatch(/fn evalPhysicalSkyRadiance\s*\(/);
       expect(out.fragmentShader).toMatch(/fn evalAnalyticalHeightFog\s*\(/);
-      // Outskirts shader must never bind playfield 5-layer DataArrayTexture splats.
+      // Outskirts shader must never bind playfield 5-layer DataArrayTexture splats
+      // or inject legacy double-counted Blinn-Phong water sunSparkle (`220.0`).
       expect(out.fragmentShader).not.toContain('texture_2d_array');
+      expect(out.fragmentShader).not.toContain('220.0');
       expect(out.locationCount).toBeLessThanOrEqual(15);
       expect(out.fragTextureCount).toBeLessThanOrEqual(8);
     } finally {

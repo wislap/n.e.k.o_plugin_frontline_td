@@ -15,10 +15,7 @@ import {
   mix,
   modelWorldMatrix,
   normalLocal,
-  normalize,
   positionWorld,
-  pow,
-  reflect,
   sin,
   smoothstep,
   sqrt,
@@ -36,7 +33,7 @@ import {
   type FogUniforms,
   type FtdStandardNodeMaterial,
 } from '../../../render/shaders';
-import { evalPhysicalSkyRadiance, type RenderVisual } from '../../../render/theme/index';
+import type { RenderVisual } from '../../../render/theme/index';
 import type { OutskirtsTextures } from './outskirts-field';
 import {
   BASE_TERRAIN_ROUGHNESS,
@@ -95,10 +92,10 @@ export function createOutskirtsTerrainMaterial(
   const uOutRockWarm = uniform(new THREE.Color('#a0937f'));
   const uOutRockHigh = uniform(new THREE.Color('#b0a89b'));
   const uOutAlpinePeak = uniform(new THREE.Color('#dde5ef'));
-  const uOutRiverShallow = uniform(new THREE.Color('#1f5664'));
-  const uOutRiverDeep = uniform(new THREE.Color('#0f3144'));
-  const uOutOceanShoal = uniform(new THREE.Color('#1c92ac'));
-  const uOutOceanDeep = uniform(new THREE.Color('#082a4c'));
+  const uOutRiverShallow = uniform(new THREE.Color('#2e6372'));
+  const uOutRiverDeep = uniform(new THREE.Color('#235164'));
+  const uOutOceanShoal = uniform(new THREE.Color('#2a6f82'));
+  const uOutOceanDeep = uniform(new THREE.Color('#143c54'));
   const uOutBankWet = uniform(new THREE.Color('#4b473b'));
   const uOutSandShore = uniform(new THREE.Color('#b0a484'));
 
@@ -150,16 +147,11 @@ export function createOutskirtsTerrainMaterial(
   const wMacro = wMacroTap.xy.mul(2).sub(1);
   const wMid = wMidTap.xy.mul(2).sub(1);
   const wFine = wFineTap.xy.mul(2).sub(1);
-  const swellScale = mix(float(0.075), float(0.135), farWaterT);
-  const midScale = mix(float(0.145), float(0.11), farWaterT);
-  const waveX = wMacro.x
-    .mul(swellScale)
-    .add(wMid.x.mul(midScale))
-    .add(wFine.x.mul(0.125).mul(capFade));
-  const waveZ = wMacro.y
-    .mul(swellScale)
-    .add(wMid.y.mul(midScale))
-    .add(wFine.y.mul(0.125).mul(capFade));
+  const swellScale = mix(float(0.09), float(0.135), farWaterT);
+  const midScale = mix(float(0.125), float(0.095), farWaterT);
+  const fineScale = mix(float(0.075), float(0.045), farWaterT).mul(capFade);
+  const waveX = wMacro.x.mul(swellScale).add(wMid.x.mul(midScale)).add(wFine.x.mul(fineScale));
+  const waveZ = wMacro.y.mul(swellScale).add(wMid.y.mul(midScale)).add(wFine.y.mul(fineScale));
   const waterWaveOff = vec3(waveX, 0, waveZ).toVar('vOutWaveOff');
   const waterCrestH = wMidTap.z
     .mul(0.55)
@@ -328,7 +320,7 @@ export function createOutskirtsTerrainMaterial(
   })();
 
   const dryRough = mix(float(BASE_TERRAIN_ROUGHNESS), float(0.32), outBankWet.mul(0.82));
-  const roughnessNode = mix(dryRough, float(0.06), outWaterW);
+  const roughnessNode = mix(dryRough, float(0.055), outWaterW);
 
   const normalNode = Fn(() => {
     const cragN = outCrag.xy.mul(2.0).sub(1.0);
@@ -359,43 +351,23 @@ export function createOutskirtsTerrainMaterial(
   const preFogOutput = (lit: Node<'vec4'>): Node<'vec4'> => {
     const outCol = vec3(lit.rgb).toVar('vOutPreFogCol');
 
+    // Baked macro heightfield sun self-shadow applies strictly to dry terrain;
+    // water relies solely on single-pass FtdStandardNodeMaterial GGX + PMREM IBL
+    // matching `water-material.ts` across the sector border without double-lighting.
     const skyShadowCol = outCol.mul(vec3(0.19, 0.33, 0.6));
     const warmRidgeLit = outCol.mul(
       mix(vec3(1.0), vec3(1.12, 1.06, 0.96), outBiomeSample.b.mul(outSunShadow)),
     );
     const selfShadowed = mix(skyShadowCol, warmRidgeLit, outSunShadow);
-    const dryOutMask = oobMask.mul(float(1.0).sub(outWaterW.mul(0.85)));
+    const dryOutMask = oobMask.mul(float(1.0).sub(outWaterW));
     outCol.assign(mix(outCol, selfShadowed, dryOutMask));
 
-    // Outskirts river/ocean Schlick Fresnel physical sky reflection & wave sparkle.
-    const viewVec = normalize(cameraPosition.sub(positionWorld));
-    const waterN = normalize(vec3(0, 1, 0).add(waterWaveOff.mul(1.45)));
-    const specN = normalize(vec3(0, 1, 0).add(waterWaveOff.mul(2.15)));
-    const nDotV = clamp(dot(waterN, viewVec), 0.0, 1.0);
-    const fresnel = float(0.05).add(float(0.95).mul(pow(max(float(1.0).sub(nDotV), 1e-5), 4.0)));
-    const reflDir = reflect(viewVec.negate(), waterN);
-    const skyReflDir = normalize(vec3(reflDir.x, max(reflDir.y, float(0.018)), reflDir.z));
-    const skyRefl = evalPhysicalSkyRadiance(skyReflDir, params.fog.uFtdSunDir, float(0.0));
-
-    const waveCrest = smoothstep(0.46, 0.78, waterCrestH);
-    const sssTint = vec3(0.04, 0.16, 0.21)
+    const waveCrest = smoothstep(0.48, 0.82, waterCrestH);
+    const sssTint = vec3(0.018, 0.065, 0.085)
       .mul(waveCrest)
-      .mul(float(1.0).sub(fresnel.mul(0.55)));
-    const rippleCatch = smoothstep(0.52, 0.88, waterCrestH)
-      .mul(float(0.18).add(fresnel.mul(0.32)))
-      .mul(vec3(0.55, 0.78, 0.96));
-
-    const halfVec = normalize(params.fog.uFtdSunDir.add(viewVec));
-    const nDotH = max(dot(specN, halfVec), 1e-5);
-    const sunSheen = pow(nDotH, 20.0).mul(0.34);
-    const sunSparkle = pow(nDotH, 76.0).mul(0.85).add(pow(nDotH, 220.0).mul(2.1));
-    const waterLit = mix(outCol.add(sssTint), skyRefl, fresnel.mul(0.82))
-      .add(rippleCatch)
-      .add(vec3(1.0, 0.96, 0.86).mul(sunSheen.add(sunSparkle).mul(outSunShadow)));
-    const waterMask3d = outWaterW
-      .mul(max(oobMask, smoothstep(float(0.0), float(0.25), dOutAny)))
+      .mul(outWaterW)
       .mul(float(1.0).sub(clamp(uniforms.uTacticalBlend, 0, 1)));
-    outCol.assign(mix(outCol, waterLit, waterMask3d));
+    outCol.addAssign(sssTint);
 
     const tacLuma = dot(outCol, vec3(0.2126, 0.7152, 0.0722));
     const softCol = mix(outCol, mix(vec3(tacLuma), vec3(0.42), 0.14), 0.08);
@@ -410,7 +382,7 @@ export function createOutskirtsTerrainMaterial(
     roughnessNode,
     normalNode,
     preFogOutput,
-    cacheKeyTag: `terrain-outskirts-v7:r${t.dirt !== undefined ? 1 : 0}`,
+    cacheKeyTag: `terrain-outskirts-v8:r${t.dirt !== undefined ? 1 : 0}`,
   });
   applyFtdFog(mat, params.fog, undefined, { surfaceGraphics: true });
   return { material: mat, uniforms };

@@ -13,7 +13,6 @@ import {
   Fn,
   fract,
   fwidth,
-  If,
   length,
   max,
   min,
@@ -25,7 +24,6 @@ import {
   referenceAttribute,
   select,
   smoothstep,
-  step,
   vec2,
   vec3,
   vec4,
@@ -43,6 +41,7 @@ export interface FogUniformBindings {
   readonly uFtdFogMap: { readonly node: TextureNode };
   readonly uFtdFogTexel: UniformNode<'vec2'>;
   readonly uFtdFogMapSize: UniformNode<'vec2'>;
+  readonly uFtdFogPad: UniformNode<'float'>;
   readonly uFtdFogHazeAmt: UniformNode<'float'>;
   readonly uFtdFogExtraDist: UniformNode<'float'>;
   readonly uFtdFogFocusDist: UniformNode<'float'>;
@@ -62,10 +61,18 @@ const FOG_DIAG_OFFSET = 0.70710678;
 const TACTICAL_SLATE_LINEAR = vec3(0.013, 0.021, 0.03);
 const TACTICAL_VOID_LINEAR = vec3(0.0065, 0.0105, 0.0155);
 
-export function sampleFogExpBlended(worldXZ: Node<'vec2'>, fog: FogUniformBindings): Node<'float'> {
+export function worldXZToFogUv(worldXZ: Node<'vec2'>, fog: FogUniformBindings): Node<'vec2'> {
   const halfTexel = fog.uFtdFogTexel.mul(0.5);
-  const clampedUv = clamp(worldXZ.div(fog.uFtdFogMapSize), halfTexel, vec2(1.0).sub(halfTexel));
-  const s = fog.uFtdFogMap.node.sample(clampedUv).level(float(0));
+  const rawUv = worldXZ.add(vec2(fog.uFtdFogPad)).mul(fog.uFtdFogTexel);
+  return clamp(rawUv, halfTexel, vec2(1.0).sub(halfTexel));
+}
+
+export function sampleFogMap(worldXZ: Node<'vec2'>, fog: FogUniformBindings): Node<'vec4'> {
+  return fog.uFtdFogMap.node.sample(worldXZToFogUv(worldXZ, fog)).level(float(0));
+}
+
+export function sampleFogExpBlended(worldXZ: Node<'vec2'>, fog: FogUniformBindings): Node<'float'> {
+  const s = sampleFogMap(worldXZ, fog);
   return mix(s.r, s.b, smoothstep(0.0, 0.72, fog.uFtdFogBlend));
 }
 
@@ -73,18 +80,10 @@ function evalMinSectorEdgeDist(worldXZ: Node<'vec2'>, mapSize: Node<'vec2'>): No
   return min(min(worldXZ.x, mapSize.x.sub(worldXZ.x)), min(worldXZ.y, mapSize.y.sub(worldXZ.y)));
 }
 
-interface VisionKernelSample {
-  readonly kernel: Node<'vec4'>;
-  readonly centerR: Node<'float'>;
-  readonly halfTexel: Node<'vec2'>;
-  readonly uvMax: Node<'vec2'>;
-  readonly sampleUv: Node<'vec2'>;
-}
-
-function evalVisionKernel9Tap(worldXZ: Node<'vec2'>, fog: FogUniformBindings): VisionKernelSample {
+function evalVisionKernel9Tap(worldXZ: Node<'vec2'>, fog: FogUniformBindings): Node<'vec4'> {
   const halfTexel = fog.uFtdFogTexel.mul(0.5);
   const uvMax = vec2(1.0).sub(halfTexel);
-  const sampleUv = clamp(worldXZ.div(fog.uFtdFogMapSize), halfTexel, uvMax);
+  const sampleUv = clamp(worldXZ.add(vec2(fog.uFtdFogPad)).mul(fog.uFtdFogTexel), halfTexel, uvMax);
   const blurR = mix(FOG_BLUR_SPECTATE, FOG_BLUR_TACTICAL, fog.uFtdFogBlend);
   const o = fog.uFtdFogTexel.mul(blurR);
   const d = o.mul(FOG_DIAG_OFFSET);
@@ -100,11 +99,10 @@ function evalVisionKernel9Tap(worldXZ: Node<'vec2'>, fog: FogUniformBindings): V
   const sPN = tap(sampleUv.add(vec2(d.x, d.y.negate())));
   const sNP = tap(sampleUv.add(vec2(d.x.negate(), d.y)));
   const sNN = tap(sampleUv.sub(d));
-  const kernel = s0
+  return s0
     .mul(FOG_KERNEL_CENTER)
     .add(sPx.add(sNx).add(sPy).add(sNy).mul(FOG_KERNEL_AXIAL))
     .add(sPP.add(sPN).add(sNP).add(sNN).mul(FOG_KERNEL_DIAG));
-  return { kernel, centerR: s0.r, halfTexel, uvMax, sampleUv };
 }
 
 /**
@@ -337,13 +335,7 @@ export function buildFowApplyFn(fog: FogUniformBindings, options: FowApplyBuildO
       const yFw = max(fwidth(worldPos.y), float(1e-4)).toConst('fowYFw');
       const verticalWall = smoothstep(1.2, 3.0, yFw.div(max(fwMax, 1e-3))).toConst('fowVertW');
 
-      const {
-        kernel: rawRGBA,
-        centerR,
-        halfTexel,
-        uvMax,
-        sampleUv,
-      } = evalVisionKernel9Tap(worldXZ, fog);
+      const rawRGBA = evalVisionKernel9Tap(worldXZ, fog);
       const tacCurve = smoothstep(0.0, 0.72, fog.uFtdFogBlend).toConst('fowTacCurve');
       const spectateAmt = float(1.0).sub(tacCurve).toConst('fowSpecAmt');
 
@@ -363,27 +355,6 @@ export function buildFowApplyFn(fog: FogUniformBindings, options: FowApplyBuildO
       const expField = clamp(rawExp.add(microOrganic), 0.0, 1.0).toConst('fowExpField');
       const visField = clamp(rawVis, 0.0, 1.0).toConst('fowVisField');
       const expFw = max(fwidth(expField), float(1e-4)).toConst('fowExpFw');
-
-      // Tangential border exploration probe so unexplored playfield borders extend seamlessly
-      // into dark outskirts shroud while explored coastlines open into sunlit terrain.
-      // Reuse centerR (`s0.r`) and skip the 4 explicit LOD-0 tangential fetches inside the
-      // playfield (`outDist == 0`), where `smoothstep(0, 5, outDist) == 0` yields `centerR`.
-      const borderExpRaw = centerR.toVar('fowBorderExpRaw');
-      If(outDist.greaterThan(0.0), () => {
-        const isOutX = step(outVec.y, outVec.x);
-        const tanAxis = vec2(float(1.0).sub(isOutX), isOutX);
-        const tanStep = tanAxis.mul(fog.uFtdFogTexel);
-        const lod0 = float(0);
-        const tapR = (uv: Node<'vec2'>) =>
-          fog.uFtdFogMap.node.sample(clamp(uv, halfTexel, uvMax)).level(lod0).r;
-        const bM1 = tapR(sampleUv.sub(tanStep.mul(3.6)));
-        const bP1 = tapR(sampleUv.add(tanStep.mul(3.6)));
-        const bM2 = tapR(sampleUv.sub(tanStep.mul(7.2)));
-        const bP2 = tapR(sampleUv.add(tanStep.mul(7.2)));
-        const bTan = centerR.mul(0.32).add(bM1.add(bP1).mul(0.22)).add(bM2.add(bP2).mul(0.12));
-        borderExpRaw.assign(mix(centerR, bTan, smoothstep(float(0.0), float(5.0), outDist)));
-      });
-      const borderExp = smoothstep(float(0.22), float(0.68), borderExpRaw).toConst('fowBorderExp');
 
       // State 2 — Live Vision: warm sunlit PBR + subtle drifting cloud shadow.
       const sunDir = normalize(fog.uFtdSunDir);
@@ -424,10 +395,14 @@ export function buildFowApplyFn(fog: FogUniformBindings, options: FowApplyBuildO
       const hemi = clamp(normalWorld.y, 0.0, 1.0).mul(0.24);
       const key = clamp(dot(normalWorld, sunDir), 0.0, 1.0).mul(0.22);
       const reliefMul = mix(float(0.74).add(hemi).add(key), float(1.0), tacCurve);
+      // Preserve a whisper of compressed fragment-normal / wave-ripple tonal variation
+      // on flat oceans & rivers without leaking bright highlights or unexplored intel.
+      const veiledRipple = rawLuma.div(float(1.0).add(rawLuma)).mul(0.018).mul(spectateAmt);
       const shroudCore = vec3(0.024, 0.037, 0.055)
         .add(vec3(breath.mul(0.5), breath.mul(0.75), breath.mul(0.95)))
         .add(vec3(tooth.mul(0.75)))
-        .mul(reliefMul);
+        .mul(reliefMul)
+        .add(vec3(veiledRipple.mul(0.62), veiledRipple.mul(0.84), veiledRipple));
       const shroudBase3d = mix(shroudCore, vec3(0.046, 0.065, 0.09), depthLift).toConst(
         'fowShroudBase',
       );
@@ -454,19 +429,16 @@ export function buildFowApplyFn(fog: FogUniformBindings, options: FowApplyBuildO
       const after2dVoid = mix(frontierApplied, TACTICAL_VOID_LINEAR, outVoidWeight);
 
       const outMask3d = float(1.0).sub(inSector).mul(spectateAmt);
-      const outRecede = smoothstep(0.0, 14.0, outDist).mul(0.78).add(0.22).mul(outMask3d);
-      const outLuma = dot(sunlitColor, vec3(0.2126, 0.7152, 0.0722));
-      const outSoftCol = mix(sunlitColor, vec3(outLuma), outRecede.mul(0.46)).mul(
+      const outRecede = smoothstep(0.0, 18.0, outDist).mul(outMask3d);
+      const outLuma = dot(afterSeen, vec3(0.2126, 0.7152, 0.0722));
+      const outSoftCol = mix(afterSeen, vec3(outLuma), outRecede.mul(0.46)).mul(
         mix(vec3(1.0), vec3(0.92, 0.96, 1.04), outRecede.mul(0.52)),
       );
       const distEmerge = smoothstep(55.0, 155.0, outDist);
       const elevEmerge = smoothstep(3.0, 14.0, worldPos.y.sub(fog.uFtdFogHeightBase));
-      const mountainPierce = clamp(
-        max(smoothstep(85.0, 165.0, outDist), distEmerge.mul(elevEmerge)),
-        0.0,
-        1.0,
-      );
-      const outShroudFrac = float(1.0).sub(borderExp).mul(float(1.0).sub(mountainPierce));
+      const horizonEmerge = smoothstep(95.0, 210.0, outDist).mul(0.38);
+      const mountainPierce = clamp(max(horizonEmerge, distEmerge.mul(elevEmerge)), 0.0, 1.0);
+      const outShroudFrac = float(1.0).sub(expMask3d).mul(float(1.0).sub(mountainPierce));
       const outShroudWeight = outShroudFrac.mul(outMask3d).toConst('fowOutShroudW');
       const outBlended = mix(outSoftCol, shroudBase3d, outShroudFrac);
       const afterOutskirts = mix(after2dVoid, outBlended, outMask3d);
