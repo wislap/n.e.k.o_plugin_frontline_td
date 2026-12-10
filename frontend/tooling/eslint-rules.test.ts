@@ -349,6 +349,14 @@ describe('DynamicDrawUsage ban across src/', () => {
       const goodStatic =
         "// Comment mentioning DynamicDrawUsage is fine.\nimport * as THREE from 'three';\nexport const u = THREE.StaticDrawUsage;\n";
       expect(await ruleIdsFor(filePath, goodStatic)).not.toContain('no-restricted-syntax');
+
+      const badWebgl =
+        "import * as THREE from 'three';\nexport const make = () => new THREE.WebGLRenderer();\n";
+      expect(await ruleIdsFor(filePath, badWebgl)).toContain('no-restricted-syntax');
+
+      const goodWebglType =
+        "import type * as THREE from 'three';\nexport type R = THREE.WebGLRenderer;\n";
+      expect(await ruleIdsFor(filePath, goodWebglType)).not.toContain('no-restricted-syntax');
     },
   );
 });

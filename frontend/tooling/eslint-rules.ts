@@ -113,6 +113,11 @@ const DYNAMIC_DRAW_USAGE_SYNTAX = [
     selector: 'Identifier[name="DynamicDrawUsage"]',
     message: DYNAMIC_DRAW_USAGE_MESSAGE,
   },
+  {
+    selector: 'NewExpression:has(Identifier[name="WebGLRenderer"])',
+    message:
+      'THREE.WebGLRenderer is banned in src/; use the unified WebGPURenderer stage or 2D canvas utilities so legacy GLSL ShaderLib stays tree-shaken.',
+  },
 ];
 
 // Mode UI is client-side: excluded from the purity zone but still under

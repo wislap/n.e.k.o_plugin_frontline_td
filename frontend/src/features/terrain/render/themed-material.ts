@@ -1,9 +1,10 @@
-// Themed terrain material: FtdStandardNodeMaterial with 4x-supersampled
+// Playfield themed terrain material: FtdStandardNodeMaterial with 4x-supersampled
 // domain-warped biome splatting, 5-layer tileable PBR height-lerp blending
 // (olive meadow, compacted soil/gravel, stratified slate cliff, wet riverbed
 // cobble, shaded forest humus), plateau crest soft-bevel normals, cliff-foot
 // talus, engineered ramp tread ribs, subtle tactical blend, and holographic
-// survey grids.
+// survey grids. Out-of-bounds geological outskirts use their own dedicated
+// material graph in `outskirts-shading.ts` (zero shared DataArrayTexture taps).
 import * as THREE from 'three';
 import {
   abs,
@@ -46,15 +47,14 @@ import {
   ftdValueNoise,
   sampleFogExpBlended,
   type FogUniforms,
+  type FtdStandardNodeMaterialParameters,
 } from '../../../render/shaders';
 import type { RenderVisual } from '../../../render/theme/index';
-import type { OutskirtsTextures } from './outskirts-field';
-import { createOutskirtsShading } from './outskirts-shading';
 import { getTerrainPbrArrays, TERRAIN_LAYER } from './terrain-pbr-atlas';
 import { buildTerrainOverlayPass } from './terrain-overlays';
 
 export const HEIGHT_RAMP_LEVELS = 3;
-const BASE_TERRAIN_ROUGHNESS = 0.88;
+export const BASE_TERRAIN_ROUGHNESS = 0.88;
 
 export interface ThemedTerrainParams {
   heightMin: number;
@@ -62,7 +62,7 @@ export interface ThemedTerrainParams {
   mapWidth: number;
   mapHeight: number;
   fog: FogUniforms;
-  // Shared logistics service-coverage uniforms (omitted on outskirts-only materials).
+  // Shared logistics service-coverage uniforms.
   cover?: CoverUniforms | undefined;
   // 4x-supersampled warped RGBA biome texture (R=ore, G=waterDepth, B=rock, A=forest).
   surfaceMap?: THREE.DataTexture | undefined;
@@ -72,8 +72,6 @@ export interface ThemedTerrainParams {
   rampMap?: THREE.DataTexture | undefined;
   // Dynamic RedFormat deposit mask uploaded when placing requiresDeposit structures.
   depositMap?: THREE.DataTexture | undefined;
-  // Precomputed 512x512 outskirts geological normal/self-shadow/AO & macro biome textures.
-  outskirts?: OutskirtsTextures | undefined;
 }
 
 export interface ThemedTerrainUniforms {
@@ -87,11 +85,21 @@ export interface ThemedTerrainUniforms {
   materializeOrigin: UniformNode<'vec2', THREE.Vector2>;
 }
 
-const terEdgeDist = Fn(([p, size]: [Node<'vec2'>, Node<'vec2'>]): Node<'float'> => {
+export const terEdgeDist = Fn(([p, size]: [Node<'vec2'>, Node<'vec2'>]): Node<'float'> => {
   const a = min(p, vec2(0));
   const b = max(p.sub(size), vec2(0));
   return length(a.add(b));
 });
+
+/**
+ * Shared terrain `FtdStandardNodeMaterial` constructor entry used by both the
+ * playfield splat material and the dedicated geological outskirts material.
+ */
+export function instantiateTerrainStandardMaterial(
+  params: FtdStandardNodeMaterialParameters,
+): FtdStandardNodeMaterial {
+  return new FtdStandardNodeMaterial(params);
+}
 
 function buildSampledCellRim(
   texNode: TextureNode,
@@ -153,8 +161,6 @@ export function createThemedTerrainMaterial(
   const hasDeposit = params.depositMap !== undefined;
   const hasCover = params.cover !== undefined;
   const hasDirt = t.dirt !== undefined;
-  const hasOutskirts = params.outskirts !== undefined;
-  const useNrhPbr = !hasOutskirts;
 
   const uRampLow = uniform(new THREE.Color(t.rampLow));
   const uRampHigh = uniform(new THREE.Color(t.rampHigh));
@@ -178,24 +184,14 @@ export function createThemedTerrainMaterial(
 
   const { albedoArray, nrhArray } = getTerrainPbrArrays();
   const albedoArrNode = texture(albedoArray);
-  const nrhArrNode = useNrhPbr ? texture(nrhArray) : null;
+  const nrhArrNode = texture(nrhArray);
 
   const terP = positionWorld.xz;
-  const vTerNormalRaw = normalLocal
+  const vTerNormal = normalLocal
     .transformDirection(modelWorldMatrix)
     .toVarying('vTerNormal')
     .normalize();
-  const dOutSurf = hasSurface || hasOutskirts ? terEdgeDist(terP, uMapSize) : float(0);
-  const outShading = createOutskirtsShading({
-    outskirts: params.outskirts,
-    terP,
-    dOutAny: dOutSurf,
-    vTerNormalRaw,
-    uTime: uniforms.uTime,
-    fog: params.fog,
-  });
-  const vTerNormal = outShading.vTerNormal;
-  const oobMask = outShading.oobMask;
+  const dOutSurf = hasSurface ? terEdgeDist(terP, uMapSize) : float(0);
 
   // Dual-scale anti-tiling UVs for planar layers + wall-projected UV for vertical cliffs.
   const uvPrimary = terP.mul(0.36).toVar('tUvA');
@@ -217,20 +213,15 @@ export function createThemedTerrainMaterial(
   );
 
   // Sample 5 PBR terrain layers (0=grass, 1=dirt, 2=rock, 3=cobble, 4=forest).
-  // Outskirts material skips nrhArray to keep fragment texture bindings well within 16.
-  const neutralNrh = vec4(0.5, 0.5, BASE_TERRAIN_ROUGHNESS, 0.5);
   const sampleLayerPbr = (layerIdx: number, uvCoordA: Node<'vec2'>, uvCoordB: Node<'vec2'>) => {
     const layerNode = float(layerIdx);
     const albA = albedoArrNode.sample(uvCoordA).depth(layerNode).rgb;
     const albB = albedoArrNode.sample(uvCoordB).depth(layerNode).rgb;
-    const nrh =
-      nrhArrNode !== null
-        ? mix(
-            nrhArrNode.sample(uvCoordA).depth(layerNode),
-            nrhArrNode.sample(uvCoordB).depth(layerNode),
-            antiTileMix,
-          ).toVar(`tNrh${layerIdx}`)
-        : neutralNrh;
+    const nrh = mix(
+      nrhArrNode.sample(uvCoordA).depth(layerNode),
+      nrhArrNode.sample(uvCoordB).depth(layerNode),
+      antiTileMix,
+    ).toVar(`tNrh${layerIdx}`);
     return {
       albedo: mix(albA, albB, antiTileMix).toVar(`tAlb${layerIdx}`),
       nrh,
@@ -241,10 +232,7 @@ export function createThemedTerrainMaterial(
   const pbrDirt = sampleLayerPbr(TERRAIN_LAYER.DIRT, uvPrimary.mul(1.15), uvRotated.mul(1.15));
   const pbrRockFlat = sampleLayerPbr(TERRAIN_LAYER.ROCK, uvPrimary.mul(0.85), uvRotated.mul(0.85));
   const pbrRockWallAlb = albedoArrNode.sample(cliffProjUV).depth(float(TERRAIN_LAYER.ROCK)).rgb;
-  const pbrRockWallNrh =
-    nrhArrNode !== null
-      ? nrhArrNode.sample(cliffProjUV).depth(float(TERRAIN_LAYER.ROCK))
-      : neutralNrh;
+  const pbrRockWallNrh = nrhArrNode.sample(cliffProjUV).depth(float(TERRAIN_LAYER.ROCK));
   const pbrCobble = sampleLayerPbr(TERRAIN_LAYER.COBBLE, uvPrimary.mul(1.2), uvRotated.mul(1.2));
   const pbrForest = sampleLayerPbr(TERRAIN_LAYER.FOREST, uvPrimary.mul(0.95), uvRotated.mul(0.95));
 
@@ -313,7 +301,6 @@ export function createThemedTerrainMaterial(
   const cliffW = float(1)
     .sub(smoothstep(uCliffStart, uCliffEnd, ny))
     .mul(float(1).sub(rampW))
-    .mul(float(1).sub(oobMask))
     .toVar('tCliffW');
   const rampAlongX = abs(vTerNormal.x).greaterThan(abs(vTerNormal.z));
   const rampAxisCoord = select(rampAlongX, terP.x, terP.y);
@@ -444,27 +431,21 @@ export function createThemedTerrainMaterial(
     // Cliff-foot talus ambient darkening where plateau walls meet valley ground.
     col.mulAssign(float(1).sub(talusCrevice.mul(0.22)));
     col.mulAssign(
-      float(1).sub(
-        uSlopeDarken
-          .mul(float(1).sub(ny))
-          .mul(float(1).sub(cliffFactor).add(0.45))
-          .mul(float(1).sub(oobMask)),
-      ),
+      float(1).sub(uSlopeDarken.mul(float(1).sub(ny)).mul(float(1).sub(cliffFactor).add(0.45))),
     );
 
     const dEdge = min(min(terP.x, terP.y), min(uMapSize.x.sub(terP.x), uMapSize.y.sub(terP.y)));
     const edgeOccAmt = mix(float(1).sub(uEdgeOcc), 1, smoothstep(0, uEdgeFade, dEdge));
-    col.mulAssign(mix(edgeOccAmt, float(1.0), max(oobMask, waterBedMask)));
+    col.mulAssign(mix(edgeOccAmt, float(1.0), waterBedMask));
 
-    return outShading.applyOutskirtsColor(col);
+    return col;
   })();
 
   // Roughness from height-splatted NRH map: wet shore drops to glossy ~0.24; dry land stays matte 0.78..0.94.
   const splatRough = clamp(splatNrh.z, 0.18, 0.96);
   const rampRough = mix(0.68, 0.42, ribMask);
   const landRough = mix(splatRough, rampRough, rampW);
-  const inBoundsRough = mix(landRough, float(0.22), bankWet.mul(0.75).mul(float(1).sub(cliffW)));
-  const roughnessNode = outShading.applyOutskirtsRoughness(inBoundsRough);
+  const roughnessNode = mix(landRough, float(0.22), bankWet.mul(0.75).mul(float(1).sub(cliffW)));
 
   const normalNode = Fn(() => {
     const tangentOff = splatNrh.xy.mul(2.0).sub(1.0);
@@ -517,17 +498,15 @@ export function createThemedTerrainMaterial(
     );
     const normalFlattenW = smoothstep(0.46, 0.16, sampleFogExpBlended(terP, params.fog));
     const inBoundsWorldN =
-      !hasOutskirts && getAovMode() === 'beauty'
+      getAovMode() === 'beauty'
         ? normalize(mix(inBoundsWorldNRaw, flatTargetN, normalFlattenW))
         : inBoundsWorldNRaw;
-    return outShading
-      .applyOutskirtsWorldNormal(inBoundsWorldN)
-      .transformNormalByViewMatrix(cameraViewMatrix);
+    return inBoundsWorldN.transformNormalByViewMatrix(cameraViewMatrix);
   })();
 
   const preFogOutput = (lit: Node<'vec4'>): Node<'vec4'> => {
     const fw = depositTexNode !== null ? max(fwidth(terP).mul(1.6), vec2(0.03)).toVar() : null;
-    const col = vec3(outShading.applyOutskirtsPreFog(lit.rgb, uniforms.uTacticalBlend)).toVar();
+    const col = vec3(lit.rgb).toVar();
 
     const tacLuma = dot(col, vec3(0.2126, 0.7152, 0.0722));
     const softCol = mix(col, mix(vec3(tacLuma), vec3(0.42), 0.14), 0.08);
@@ -569,7 +548,7 @@ export function createThemedTerrainMaterial(
 
   // Flatten interior terrain cleanly when blending into 2D tactical view (3D preserves macro relief).
   const flattenPositionNode =
-    !hasOutskirts && getAovMode() === 'beauty'
+    getAovMode() === 'beauty'
       ? Fn(() => {
           const flattenW = evalTerrainFlattenFactor(positionLocal.xz, params.fog, positionLocal.y);
           const targetY = evalTerrainFlattenTargetY(positionLocal.xz, positionLocal.y, params.fog);
@@ -577,7 +556,7 @@ export function createThemedTerrainMaterial(
         })()
       : null;
 
-  const mat = new FtdStandardNodeMaterial({
+  const mat = instantiateTerrainStandardMaterial({
     roughness: BASE_TERRAIN_ROUGHNESS,
     metalness: 0,
     colorNode,
@@ -585,18 +564,16 @@ export function createThemedTerrainMaterial(
     normalNode,
     positionNode: flattenPositionNode,
     preFogOutput,
-    cacheKeyTag: `terrain-pbr-v5:s${hasSurface ? 1 : 0}:g${hasGeoField ? 1 : 0}:rm${hasRampMap ? 1 : 0}:d${hasDeposit ? 1 : 0}:c${hasCover ? 1 : 0}:r${hasDirt ? 1 : 0}:o${hasOutskirts ? 1 : 0}`,
+    cacheKeyTag: `terrain-playfield-v6:s${hasSurface ? 1 : 0}:g${hasGeoField ? 1 : 0}:rm${hasRampMap ? 1 : 0}:d${hasDeposit ? 1 : 0}:c${hasCover ? 1 : 0}:r${hasDirt ? 1 : 0}`,
   });
 
-  const postSceneFog = !hasOutskirts
-    ? buildTerrainOverlayPass({
-        terP,
-        vTerNormal,
-        uMapSize,
-        fog: params.fog,
-        uniforms,
-      })
-    : undefined;
+  const postSceneFog = buildTerrainOverlayPass({
+    terP,
+    vTerNormal,
+    uMapSize,
+    fog: params.fog,
+    uniforms,
+  });
 
   applyFtdFog(mat, params.fog, postSceneFog, { surfaceGraphics: true });
   return { material: mat, uniforms };

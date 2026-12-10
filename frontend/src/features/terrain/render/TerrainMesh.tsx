@@ -21,6 +21,7 @@ import type { SceneLayerProps } from '../../../render/scene';
 import { useGpuResource } from '../../../render/use-gpu-resource';
 import { buildOutskirtsGeometry, buildTerrainGeometry } from './geometry';
 import { createOutskirtsField } from './outskirts-field';
+import { createOutskirtsTerrainMaterial, type OutskirtsTerrainUniforms } from './outskirts-shading';
 import { sculptTerrainFeatures } from './terrain-sculpt';
 import {
   buildDepositMask,
@@ -55,6 +56,14 @@ function updateTerrainDynamicUniforms(uniforms: ThemedTerrainUniforms | null): v
   } else {
     uniforms.uCursorGridStrength.value = 0;
   }
+}
+
+function updateOutskirtsDynamicUniforms(uniforms: OutskirtsTerrainUniforms | null): void {
+  if (uniforms === null) {
+    return;
+  }
+  uniforms.uTime.value = renderNowMs() / 1000;
+  uniforms.uTacticalBlend.value = cameraTransitionState.blend;
 }
 
 function updateMaterializeUniform(
@@ -318,19 +327,18 @@ export function TerrainMesh({ ctx }: SceneLayerProps) {
   }, [hasHeights, superMaps, theme, width, height, fog, cover, rampTex, depositTex]);
 
   const outskirtsThemed = useMemo(() => {
-    if (!hasHeights || superMaps === null || outskirtsTextures === null) {
+    if (!hasHeights || outskirtsTextures === null) {
       return null;
     }
-    return createThemedTerrainMaterial(theme, {
+    return createOutskirtsTerrainMaterial(theme, {
       heightMin: 0,
       heightMax: HEIGHT_RAMP_LEVELS * HEIGHT_STEP,
       mapWidth: width,
       mapHeight: height,
       fog,
-      surfaceMap: superMaps.biomeTex,
       outskirts: outskirtsTextures,
     });
-  }, [hasHeights, superMaps, theme, width, height, fog, outskirtsTextures]);
+  }, [hasHeights, theme, width, height, fog, outskirtsTextures]);
 
   useGpuResource(themed?.material);
   useGpuResource(outskirtsThemed?.material);
@@ -362,7 +370,7 @@ export function TerrainMesh({ ctx }: SceneLayerProps) {
       db,
     );
     if (outskirtsThemed !== null) {
-      updateTerrainDynamicUniforms(outskirtsThemed.uniforms);
+      updateOutskirtsDynamicUniforms(outskirtsThemed.uniforms);
     }
     syncWaterUniforms(waterBundle, renderNowMs() / 1000, cameraTransitionState.blend);
   });

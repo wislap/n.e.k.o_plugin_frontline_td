@@ -5,6 +5,7 @@ import { createCoverUniforms } from '../../../render/cover-uniforms';
 import { createFogUniforms } from '../../../render/shaders';
 import { VISUAL } from '../../../render/theme/index';
 import { createOutskirtsField, OUTSKIRTS_TEX_SIZE, OUTSKIRTS_WATER_LEVEL } from './outskirts-field';
+import { createOutskirtsTerrainMaterial } from './outskirts-shading';
 import { createThemedTerrainMaterial } from './themed-material';
 
 function makeFlatMap(width: number, height: number) {
@@ -199,13 +200,12 @@ describe('createOutskirtsField', () => {
       rampMap: rampTex,
       depositMap: depositTex,
     }).material;
-    const outskirtsMat = createThemedTerrainMaterial(VISUAL, {
+    const outskirtsMat = createOutskirtsTerrainMaterial(VISUAL, {
       heightMin: 0,
       heightMax: 1.5,
       mapWidth: w,
       mapHeight: h,
       fog,
-      surfaceMap: surfaceTex,
       outskirts,
     }).material;
 
@@ -259,8 +259,10 @@ describe('createOutskirtsField', () => {
       expect(out.fragmentShader).toContain('@fragment');
       expect(out.fragmentShader).toMatch(/fn evalPhysicalSkyRadiance\s*\(/);
       expect(out.fragmentShader).toMatch(/fn evalAnalyticalHeightFog\s*\(/);
+      // Outskirts shader must never bind playfield 5-layer DataArrayTexture splats.
+      expect(out.fragmentShader).not.toContain('texture_2d_array');
       expect(out.locationCount).toBeLessThanOrEqual(15);
-      expect(out.fragTextureCount).toBeLessThanOrEqual(16);
+      expect(out.fragTextureCount).toBeLessThanOrEqual(8);
     } finally {
       playfieldMat.dispose();
       outskirtsMat.dispose();
