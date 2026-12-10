@@ -14,7 +14,7 @@ export default defineConfig({
   testDir: './e2e',
   fullyParallel: true,
   // Native WebGPU locally defaults to 2 workers (matching shots.ts SHOT_CONCURRENCY = 2)
-  // so 4 concurrent Dawn D3D12 + offscreen WebGL thumbnail renderers do not contend on
+  // so 4 concurrent Dawn D3D12 browser processes + SimWorkers do not contend on
   // single-iGPU drivers for >2.5s and self-trip RenderWatchdog; WebGL2 uses 4 workers.
   // CI keeps 1 worker: concurrent SwiftShader + SimWorker browsers starve
   // main-thread timers and input events on 4-vCPU runners.

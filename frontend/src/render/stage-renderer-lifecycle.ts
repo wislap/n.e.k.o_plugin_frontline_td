@@ -56,6 +56,8 @@ interface RendererErrorHub {
 }
 
 const compileQueueByRenderer = new WeakMap<WebGPURenderer, Promise<void>>();
+const inFlightCompileCountByRenderer = new WeakMap<WebGPURenderer, number>();
+const disposedPassNodes = new WeakSet<PassNode>();
 const baseContextNodeByRenderer = new WeakMap<WebGPURenderer, WebGPURenderer['contextNode']>();
 const mergedContextCache = new WeakMap<object, WeakMap<object, WebGPURenderer['contextNode']>>();
 const lossHubByRenderer = new WeakMap<WebGPURenderer, RendererLossHub>();
@@ -160,7 +162,11 @@ async function runCompileWithPassNodeOnce(
   passNode: PassNode | null,
   options?: CompileWithPassNodeOptions,
 ): Promise<void> {
-  if (options?.signal?.aborted === true || isRendererContextLost(renderer)) {
+  if (
+    options?.signal?.aborted === true ||
+    isRendererContextLost(renderer) ||
+    (passNode !== null && disposedPassNodes.has(passNode))
+  ) {
     return;
   }
 
@@ -288,19 +294,59 @@ export function compileWithPassNodeAsync(
   passNode: PassNode | null,
   options?: CompileWithPassNodeOptions,
 ): Promise<void> {
-  if (options?.signal?.aborted === true || isRendererContextLost(renderer)) {
+  if (
+    options?.signal?.aborted === true ||
+    isRendererContextLost(renderer) ||
+    (passNode !== null && disposedPassNodes.has(passNode))
+  ) {
     return Promise.resolve();
   }
   // Serialize compileAsync per renderer so overlapping prewarms never clobber
   // shared RT/MRT/contextNode state or Three.js's non-reentrant _precompilationState.
+  inFlightCompileCountByRenderer.set(
+    renderer,
+    (inFlightCompileCountByRenderer.get(renderer) ?? 0) + 1,
+  );
   const prev = compileQueueByRenderer.get(renderer) ?? Promise.resolve();
   const next = prev
     .catch(() => {})
-    .then(() =>
-      runCompileWithPassNodeOnce(renderer, scene, camera, targetScene, passNode, options),
-    );
+    .then(() => runCompileWithPassNodeOnce(renderer, scene, camera, targetScene, passNode, options))
+    .finally(() => {
+      const remaining = (inFlightCompileCountByRenderer.get(renderer) ?? 1) - 1;
+      if (remaining <= 0) {
+        inFlightCompileCountByRenderer.delete(renderer);
+      } else {
+        inFlightCompileCountByRenderer.set(renderer, remaining);
+      }
+    });
   compileQueueByRenderer.set(renderer, next);
   return next;
+}
+
+/**
+ * Disposes PassNodes (and dependent pipeline teardown) synchronously when no
+ * `compileWithPassNodeAsync` is in flight on `renderer`, or defers GPU render-target
+ * destruction until the active `compileAsync` queue drains so toggling post-FX
+ * (Bloom / GTAO / SMAA) mid-prewarm never invalidates `renderContext.depthTexture`
+ * during `GPUDevice.createRenderPipelineAsync`.
+ */
+export function schedulePassNodeDisposal(
+  renderer: WebGPURenderer,
+  passNodes: readonly (PassNode | null | undefined)[],
+  disposeNow: () => void,
+): void {
+  for (const passNode of passNodes) {
+    if (passNode != null) {
+      disposedPassNodes.add(passNode);
+    }
+  }
+  const inFlight = inFlightCompileCountByRenderer.get(renderer) ?? 0;
+  const activeQueue = compileQueueByRenderer.get(renderer);
+  if (inFlight <= 0 || activeQueue === undefined) {
+    disposeNow();
+    return;
+  }
+  void activeQueue.catch(() => {}).then(disposeNow);
 }
 
 export function isRendererContextLost(renderer: StageRenderer): boolean {

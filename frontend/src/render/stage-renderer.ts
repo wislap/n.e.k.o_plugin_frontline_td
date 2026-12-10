@@ -21,6 +21,7 @@ export {
   isRendererContextLost,
   isWebGPURenderer,
   readRendererErrorCode,
+  schedulePassNodeDisposal,
   subscribeRendererError,
   subscribeRendererLoss,
   type StageRenderer,

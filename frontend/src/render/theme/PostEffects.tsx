@@ -51,6 +51,7 @@ import {
 import {
   getBaseRendererContextNode,
   isWebGPURenderer,
+  schedulePassNodeDisposal,
   type StageRenderer,
 } from '../stage-renderer';
 import { stageCameraOwnerState } from '../stage-transition-state';
@@ -359,9 +360,11 @@ export function createStagePipelineBundle(
       }
       bloomPass?.dispose();
       aoPass?.dispose();
-      prePass?.dispose();
-      scenePass.dispose();
-      pipeline.dispose();
+      schedulePassNodeDisposal(renderer, [prePass, scenePass], () => {
+        prePass?.dispose();
+        scenePass.dispose();
+        pipeline.dispose();
+      });
     },
   };
 
