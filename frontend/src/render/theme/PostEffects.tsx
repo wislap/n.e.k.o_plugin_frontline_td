@@ -53,6 +53,7 @@ import {
   isWebGPURenderer,
   type StageRenderer,
 } from '../stage-renderer';
+import { stageCameraOwnerState } from '../stage-transition-state';
 import { disposeOwnedRttNode, disposeSmaaPassWithInternalRtt } from '../three-r187-internals';
 import { getAovMode, type AovMode } from '../lookdev/aov-debug';
 import { deployPortal, type DeployPortalNode } from './deploy-portal-pass';
@@ -433,6 +434,8 @@ function PostEffectsPipeline({
   aaMode,
   hubActive,
   activeScene,
+  hubScene,
+  battleScene,
 }: {
   readonly renderer: WebGPURenderer;
   readonly cameras: SceneCameras;
@@ -441,14 +444,22 @@ function PostEffectsPipeline({
   readonly aaMode: StageAntialiasMode;
   readonly hubActive: boolean;
   readonly activeScene: THREE.Scene;
+  readonly hubScene: THREE.Scene;
+  readonly battleScene: THREE.Scene | null | undefined;
 }) {
   const bundleRef = useRef<PipelineBundle | null>(null);
   const hubActiveRef = useRef(hubActive);
   const activeSceneRef = useRef(activeScene);
+  const hubSceneRef = useRef(hubScene);
+  const battleSceneRef = useRef(battleScene);
   const initialSceneRef = useRef(activeScene);
   useLayoutEffect(() => {
     hubActiveRef.current = hubActive;
   }, [hubActive]);
+  useLayoutEffect(() => {
+    hubSceneRef.current = hubScene;
+    battleSceneRef.current = battleScene;
+  }, [battleScene, hubScene]);
   useLayoutEffect(() => {
     activeSceneRef.current = activeScene;
     bundleRef.current?.handle.setScene?.(activeScene);
@@ -480,14 +491,25 @@ function PostEffectsPipeline({
   // FRAME_PRIORITY.POST_RENDER (1) owns the frame render (disabling R3F's
   // built-in gl.render) after StageTransitionDirector (-510), CameraRig (-500),
   // and HubAvatarRig (-490) have synced cameras and portal uniforms.
+  // Resolve the live scene & tone mode synchronously from stageCameraOwnerState
+  // when `battleScene` is provided so deploy-dive and exit-rise midpoints switch
+  // camera and world on the exact same frame without a 1-frame React state lag.
   useFrame(() => {
     if (isBootPrewarmRenderGated(usePreloadStore.getState())) {
       return;
     }
     const bundle = bundleRef.current;
     if (bundle === null) return;
-    bundle.handle.setScene?.(activeSceneRef.current);
-    bundle.syncFrameState(cameraTransitionState.blend, hubActiveRef.current);
+    const mountedBattle = battleSceneRef.current;
+    let frameScene = activeSceneRef.current;
+    let frameHubActive = hubActiveRef.current;
+    if (mountedBattle !== undefined) {
+      const battleOwnsFrame = mountedBattle !== null && stageCameraOwnerState.owner === 'battle';
+      frameScene = battleOwnsFrame ? mountedBattle : hubSceneRef.current;
+      frameHubActive = !battleOwnsFrame;
+    }
+    bundle.handle.setScene?.(frameScene);
+    bundle.syncFrameState(cameraTransitionState.blend, frameHubActive);
     bundle.portalNode?.syncBeforeRender();
     renderIsolatedPipeline(renderer, bundle.handle.pipeline);
   }, FRAME_PRIORITY.POST_RENDER);
@@ -498,9 +520,11 @@ function PostEffectsPipeline({
 export function PostEffects({
   hubActive = false,
   activeScene,
+  battleScene,
 }: {
   readonly hubActive?: boolean;
   readonly activeScene?: THREE.Scene | undefined;
+  readonly battleScene?: THREE.Scene | null | undefined;
 }) {
   const gl = useThree((s) => s.gl);
   const rootScene = useThree((s) => s.scene);
@@ -537,6 +561,8 @@ export function PostEffects({
       aaMode={aaMode}
       hubActive={hubActive}
       activeScene={activeScene ?? rootScene}
+      hubScene={rootScene}
+      battleScene={battleScene}
     />
   );
 }

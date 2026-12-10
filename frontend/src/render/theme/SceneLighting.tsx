@@ -34,12 +34,6 @@ const CSM_PERSP_MAX_FAR = 165;
 const CSM_ORTHO_MAX_FAR = 260;
 const CSM_NEAR_CASCADE_RANGE = 44;
 
-// Module-scope scratch vectors for zero-allocation per-frame shadow texel snapping.
-const WORLD_UP = new THREE.Vector3(0, 1, 0);
-const scratchSunDir = new THREE.Vector3();
-const scratchLightRight = new THREE.Vector3();
-const scratchLightUp = new THREE.Vector3();
-const scratchFocus = new THREE.Vector3();
 let holoVoidColor: THREE.Color | null = null;
 let tacticalBgColor: THREE.Color | null = null;
 const cachedHexColors = new Map<string, THREE.Color>();
@@ -126,92 +120,40 @@ function computeFittedShadowHalfExtent(diag: number, aspect: number): number {
   return clamped + SHADOW_UPWIND_CASTER_MARGIN;
 }
 
-function syncFittedShadowBox(
-  light: THREE.DirectionalLight | null,
-  target: THREE.Object3D,
-  sunDir: readonly [number, number, number],
-  mapWidth: number,
-  mapHeight: number,
-  diag: number,
-  aspect: number,
-): void {
-  if (light === null) {
-    return;
-  }
-  const camState = useCameraStore.getState();
-  const focusX = Math.min(mapWidth, Math.max(0, camState.center.x));
-  const focusZ = Math.min(mapHeight, Math.max(0, camState.center.y));
-  const halfExtent = computeFittedShadowHalfExtent(diag, aspect);
-  const texelSize = (halfExtent * 2) / SHADOW_MAP_SIZE;
-
-  // Orthonormal light-view basis matching Three.js Matrix4.lookAt(eye, target, WORLD_UP).
-  scratchSunDir.set(sunDir[0], sunDir[1], sunDir[2]).normalize();
-  scratchLightRight.crossVectors(WORLD_UP, scratchSunDir);
-  if (scratchLightRight.lengthSq() < 1e-6) {
-    scratchLightRight.set(1, 0, 0);
-  } else {
-    scratchLightRight.normalize();
-  }
-  scratchLightUp.crossVectors(scratchSunDir, scratchLightRight).normalize();
-
-  scratchFocus.set(focusX, 0, focusZ);
-  const u = scratchFocus.dot(scratchLightRight);
-  const v = scratchFocus.dot(scratchLightUp);
-  const w = scratchFocus.dot(scratchSunDir);
-  const uSnapped = Math.round(u / texelSize) * texelSize;
-  const vSnapped = Math.round(v / texelSize) * texelSize;
-
-  target.position
-    .set(0, 0, 0)
-    .addScaledVector(scratchLightRight, uSnapped)
-    .addScaledVector(scratchLightUp, vSnapped)
-    .addScaledVector(scratchSunDir, w);
-  target.updateMatrixWorld();
-
-  const lightDist = Math.max(60, halfExtent * 2.0);
-  light.position.copy(target.position).addScaledVector(scratchSunDir, lightDist);
-  light.updateMatrixWorld();
-
-  const shadowCam = light.shadow.camera;
-  const near = 2;
-  const far = Math.max(120, halfExtent * 4.0);
-  if (
-    Math.abs(shadowCam.right - halfExtent) > 1e-4 ||
-    Math.abs(shadowCam.left + halfExtent) > 1e-4 ||
-    Math.abs(shadowCam.top - halfExtent) > 1e-4 ||
-    Math.abs(shadowCam.bottom + halfExtent) > 1e-4 ||
-    Math.abs(shadowCam.near - near) > 1e-4 ||
-    Math.abs(shadowCam.far - far) > 1e-4
-  ) {
-    shadowCam.left = -halfExtent;
-    shadowCam.right = halfExtent;
-    shadowCam.top = halfExtent;
-    shadowCam.bottom = -halfExtent;
-    shadowCam.near = near;
-    shadowCam.far = far;
-    shadowCam.updateProjectionMatrix();
-  }
-}
-
 function initSunLightRig(
   light: THREE.DirectionalLight,
   target: THREE.Object3D,
-  initialSunPos: readonly [number, number, number],
-  initialExtent: number,
+  sunDir: readonly [number, number, number],
+  centerX: number,
+  centerZ: number,
+  halfExtent: number,
   castShadow: boolean,
 ): void {
+  const dirLen = Math.hypot(sunDir[0], sunDir[1], sunDir[2]) || 1;
+  const dx = sunDir[0] / dirLen;
+  const dy = sunDir[1] / dirLen;
+  const dz = sunDir[2] / dirLen;
+  const lightDist = Math.max(60, halfExtent * 2.0);
+
+  target.position.set(centerX, 0, centerZ);
+  target.updateMatrixWorld();
+
   light.castShadow = castShadow;
   light.target = target;
-  light.position.set(initialSunPos[0], initialSunPos[1], initialSunPos[2]);
+  light.position.set(centerX + dx * lightDist, dy * lightDist, centerZ + dz * lightDist);
+  light.updateMatrixWorld();
+
+  // CSMShadowNode._init() clones `light.shadow` once on first build, retaining
+  // `near` and `far` for cascade depth range while managing cascade frustum bounds.
   light.shadow.mapSize.set(SHADOW_MAP_SIZE, SHADOW_MAP_SIZE);
   light.shadow.bias = -0.00015;
   light.shadow.normalBias = 0.008;
-  light.shadow.camera.left = -initialExtent;
-  light.shadow.camera.right = initialExtent;
-  light.shadow.camera.top = initialExtent;
-  light.shadow.camera.bottom = -initialExtent;
+  light.shadow.camera.left = -halfExtent;
+  light.shadow.camera.right = halfExtent;
+  light.shadow.camera.top = halfExtent;
+  light.shadow.camera.bottom = -halfExtent;
   light.shadow.camera.near = 2;
-  light.shadow.camera.far = Math.max(120, initialExtent * 4.0);
+  light.shadow.camera.far = Math.max(120, halfExtent * 4.0);
   light.shadow.camera.updateProjectionMatrix();
 }
 
@@ -259,17 +201,35 @@ function syncShadowTransition(
   }
 }
 
-interface CsmCamCache {
+export interface CsmCamCache {
   cam: THREE.Camera | null;
   near: number;
   far: number;
   fov: number;
   aspect: number;
+  orthoWidth: number;
+  orthoHeight: number;
   isOrtho: boolean;
 }
 
-function syncCsmCamera(
-  csmNode: CSMShadowNode | null,
+export function makeCsmCamCache(): CsmCamCache {
+  return {
+    cam: null,
+    near: 0,
+    far: 0,
+    fov: 0,
+    aspect: 0,
+    orthoWidth: 0,
+    orthoHeight: 0,
+    isOrtho: false,
+  };
+}
+
+export function syncCsmCamera(
+  csmNode: Pick<
+    CSMShadowNode,
+    'camera' | 'lights' | 'maxFar' | 'frustums' | 'mainFrustum' | 'updateFrustums'
+  > | null,
   activeCam: THREE.Camera,
   cache: CsmCamCache,
 ): void {
@@ -281,6 +241,8 @@ function syncCsmCamera(
   const far = 'far' in activeCam && typeof activeCam.far === 'number' ? activeCam.far : 500;
   const fov = activeCam instanceof THREE.PerspectiveCamera ? activeCam.fov : 0;
   const aspect = activeCam instanceof THREE.PerspectiveCamera ? activeCam.aspect : 0;
+  const orthoWidth = isOrtho ? activeCam.right - activeCam.left : 0;
+  const orthoHeight = isOrtho ? activeCam.top - activeCam.bottom : 0;
   const maxFar = isOrtho ? CSM_ORTHO_MAX_FAR : CSM_PERSP_MAX_FAR;
   const camChanged =
     cache.cam !== activeCam ||
@@ -288,7 +250,9 @@ function syncCsmCamera(
     Math.abs(cache.near - near) > 0.25 ||
     Math.abs(cache.far - far) > 4.0 ||
     Math.abs(cache.fov - fov) > 0.5 ||
-    Math.abs(cache.aspect - aspect) > 1e-3;
+    Math.abs(cache.aspect - aspect) > 1e-3 ||
+    Math.abs(cache.orthoWidth - orthoWidth) > 0.25 ||
+    Math.abs(cache.orthoHeight - orthoHeight) > 0.25;
   if (!camChanged) return;
   cache.cam = activeCam;
   cache.isOrtho = isOrtho;
@@ -296,6 +260,8 @@ function syncCsmCamera(
   cache.far = far;
   cache.fov = fov;
   cache.aspect = aspect;
+  cache.orthoWidth = orthoWidth;
+  cache.orthoHeight = orthoHeight;
   csmNode.camera = activeCam;
   csmNode.maxFar = maxFar;
   if (csmNode.frustums.length > 0 || csmNode.mainFrustum !== null) {
@@ -389,21 +355,6 @@ export function SceneLighting({ ctx }: SceneLayerProps) {
   const cx = mapWidth / 2;
   const cz = mapHeight / 2;
   const initialTargetPos = useMemo((): [number, number, number] => [cx, 0, cz], [cx, cz]);
-  const initialExtent = useMemo(
-    () =>
-      Math.min(diag * SHADOW_MAX_DIAG_RATIO, Math.max(SHADOW_MIN_HALF_EXTENT, 26)) +
-      SHADOW_UPWIND_CASTER_MARGIN,
-    [diag],
-  );
-  const initialSunPos = useMemo((): [number, number, number] => {
-    const dir = new THREE.Vector3(
-      lighting.sunDir[0],
-      lighting.sunDir[1],
-      lighting.sunDir[2],
-    ).normalize();
-    const dist = Math.max(60, initialExtent * 2.0);
-    return [cx + dir.x * dist, dir.y * dist, cz + dir.z * dist];
-  }, [cx, cz, initialExtent, lighting.sunDir]);
   const rimPos: [number, number, number] = [
     cx + lighting.rimDir[0] * diag,
     lighting.rimDir[1] * diag,
@@ -437,10 +388,7 @@ export function SceneLighting({ ctx }: SceneLayerProps) {
     return csm;
   }, [sunLight, effectiveShadows]);
 
-  const csmCache = useMemo<CsmCamCache>(
-    () => ({ cam: null, near: 0, far: 0, fov: 0, aspect: 0, isOrtho: false }),
-    [],
-  );
+  const csmCache = useMemo<CsmCamCache>(() => makeCsmCamCache(), []);
 
   useLayoutEffect(() => {
     attachCsmShadowNode(sunLight, csmNode);
@@ -456,27 +404,15 @@ export function SceneLighting({ ctx }: SceneLayerProps) {
   }, [sunLight]);
 
   useLayoutEffect(() => {
-    initSunLightRig(sunLight, target, initialSunPos, initialExtent, effectiveShadows);
-    syncFittedShadowBox(sunLight, target, lighting.sunDir, mapWidth, mapHeight, diag, aspect);
-  }, [
-    sunLight,
-    target,
-    initialSunPos,
-    initialExtent,
-    effectiveShadows,
-    lighting.sunDir,
-    mapWidth,
-    mapHeight,
-    diag,
-    aspect,
-  ]);
+    const halfExtent = computeFittedShadowHalfExtent(diag, aspect);
+    initSunLightRig(sunLight, target, lighting.sunDir, cx, cz, halfExtent, effectiveShadows);
+  }, [aspect, cx, cz, diag, effectiveShadows, lighting.sunDir, sunLight, target]);
 
-  // Sync background, fitted texel-snapped shadow box, CSM frustums, and
-  // directional shadow intensity/autoUpdate with the per-frame camera state.
+  // Sync background, CSM cascade frustums (perspective + orthographic zoom/resize),
+  // and directional shadow intensity/autoUpdate with the per-frame camera state.
   useFrame(({ camera }) => {
     updateSceneBackground(scene, theme.background.bottom, theme.background.horizon);
     syncSunShadowState(sunLight, effectiveShadows);
-    syncFittedShadowBox(sunLight, target, lighting.sunDir, mapWidth, mapHeight, diag, aspect);
     syncCsmCamera(csmNode, activeSceneCameraRef.current ?? camera, csmCache);
     syncShadowTransition(gl, sunLight, csmNode, effectiveShadows, cameraTransitionState.blend);
   });
