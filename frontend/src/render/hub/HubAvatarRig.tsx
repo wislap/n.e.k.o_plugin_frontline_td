@@ -10,10 +10,11 @@ import * as THREE from 'three';
 import { isCaptureMode, renderNowMs } from '../../client/capture-mode';
 import { SPECTATE_FOV_DEG } from '../../client/camera-math';
 import { useHubStageStore } from '../../client/hub-stage-store';
+import { useKeybindingStore } from '../../client/keybinding-store';
 import { useOverlayStore } from '../../client/overlay-store';
 import { usePreloadStore } from '../../client/preload-store';
 import { loadCustomVrm } from '../../host/vrm-storage';
-import { isTextEntryTarget } from '../../input/pan';
+import { createPanTracker, installPanTracking } from '../../input/pan';
 import {
   FRAME_PRIORITY,
   getSceneCameras,
@@ -40,6 +41,7 @@ import {
   MAX_HUB_ORBIT_STEP_RAD,
   createInitialCharacterState,
   findNearbyStation,
+  hubMoveFromPanVector,
   orbitThirdPersonCamera,
   stepCharacterController,
   teleportCharacterToStation,
@@ -124,16 +126,6 @@ function crossFadeVrmClips(
   }
 }
 
-function readMoveInput(held: ReadonlySet<string>): { right: number; forward: number } {
-  let right = 0;
-  let forward = 0;
-  if (held.has('KeyD') || held.has('ArrowRight')) right += 1;
-  if (held.has('KeyA') || held.has('ArrowLeft')) right -= 1;
-  if (held.has('KeyW') || held.has('ArrowUp')) forward += 1;
-  if (held.has('KeyS') || held.has('ArrowDown')) forward -= 1;
-  return { right, forward };
-}
-
 export function HubAvatarRig() {
   const gl = useThree((s) => s.gl);
   const scene = useThree((s) => s.scene);
@@ -163,7 +155,7 @@ export function HubAvatarRig() {
 
   const vrmBundleRef = useRef<LoadedVrmBundle | null>(null);
   const ctrlRef = useRef<CharacterControllerState>(createInitialCharacterState());
-  const keysHeldRef = useRef<Set<string>>(new Set());
+  const panTrackerRef = useRef(createPanTracker(() => useKeybindingStore.getState().resolved.pan));
   const dragPointerIdRef = useRef<number | null>(null);
   const dragLastPosRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const activeClipRef = useRef<'idle' | 'walk'>('idle');
@@ -300,6 +292,7 @@ export function HubAvatarRig() {
 
   useEffect(() => {
     const dom = gl.domElement;
+    const panTracker = panTrackerRef.current;
     const isHubInteractive = (): boolean => {
       const s = useHubStageStore.getState();
       return (
@@ -321,25 +314,6 @@ export function HubAvatarRig() {
         } catch {
           // Ignore synthetic or already-released captures.
         }
-      }
-    };
-    const clearInput = (): void => {
-      keysHeldRef.current.clear();
-      releaseDragCapture();
-    };
-    const onKeyDown = (ev: KeyboardEvent): void => {
-      if (ev.code === 'ContextMenu' || ev.key === 'Meta') {
-        clearInput();
-        return;
-      }
-      if (
-        isRoamAllowed() &&
-        !isTextEntryTarget(ev.target) &&
-        !ev.ctrlKey &&
-        !ev.metaKey &&
-        !ev.altKey
-      ) {
-        keysHeldRef.current.add(ev.code);
       }
     };
     const onPointerDown = (ev: PointerEvent): void => {
@@ -389,39 +363,19 @@ export function HubAvatarRig() {
     };
     const onStageOrOverlayChange = (): void => {
       if (!isRoamAllowed()) {
+        panTracker.reset();
         releaseDragCapture();
       }
     };
 
+    const removePanTracking = installPanTracking(window, panTracker, () => !isRoamAllowed());
     const unsubStage = useHubStageStore.subscribe(onStageOrOverlayChange);
     const unsubOverlay = useOverlayStore.subscribe(onStageOrOverlayChange);
+    const unsubKeymap = useKeybindingStore.subscribe(() => {
+      panTracker.reset();
+    });
     const ac = new AbortController();
     const { signal } = ac;
-    window.addEventListener('keydown', onKeyDown, { signal });
-    window.addEventListener(
-      'keyup',
-      (ev) => {
-        keysHeldRef.current.delete(ev.code);
-      },
-      { signal },
-    );
-    window.addEventListener('blur', clearInput, { signal });
-    window.addEventListener(
-      'contextmenu',
-      (ev) => {
-        if (!ev.defaultPrevented) clearInput();
-      },
-      { signal },
-    );
-    if (typeof document !== 'undefined') {
-      document.addEventListener(
-        'visibilitychange',
-        () => {
-          if (document.hidden) clearInput();
-        },
-        { signal },
-      );
-    }
     dom.addEventListener(
       'contextmenu',
       (ev) => {
@@ -436,9 +390,12 @@ export function HubAvatarRig() {
     window.addEventListener('pointercancel', onPointerUp, { signal });
     dom.addEventListener('wheel', onWheel, { passive: true, signal });
     return () => {
+      panTracker.reset();
+      removePanTracking();
       releaseDragCapture();
       unsubStage();
       unsubOverlay();
+      unsubKeymap();
       ac.abort();
     };
   }, [gl]);
@@ -455,7 +412,7 @@ export function HubAvatarRig() {
       transition.kind === 'exit-rise';
 
     if (!isHubVisible) {
-      keysHeldRef.current.clear();
+      panTrackerRef.current.reset();
       return;
     }
 
@@ -487,8 +444,10 @@ export function HubAvatarRig() {
       transition.kind !== 'idle' ||
       activeStation !== null ||
       useOverlayStore.getState().hasInputBlocker();
-    if (blocked) keysHeldRef.current.clear();
-    const move = blocked ? { right: 0, forward: 0 } : readMoveInput(keysHeldRef.current);
+    if (blocked) panTrackerRef.current.reset();
+    const move = blocked
+      ? { right: 0, forward: 0 }
+      : hubMoveFromPanVector(panTrackerRef.current.panVector());
     ctrlRef.current = stepCharacterController(ctrlRef.current, move, dt);
     updateAvatarTransform(avatarRoot, ctrlRef.current);
 

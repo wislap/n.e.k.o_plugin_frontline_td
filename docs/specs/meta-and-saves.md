@@ -32,4 +32,4 @@
   - `sanitizeProfile()` 拒绝 `schemaVersion > 1` 未来版本并锁定为只读保护模式；
   - 损坏槽位（`corrupted: true`）保留在列表供恢复备份或删除，锁定部署与档案修改；
   - 清洗丢弃旧 ID 写盘前先生成 `pre_migrate` 备份，战后生成 `match_end` 备份，竣工或放弃工程前生成 `campaign_end` 备份；偏好设置（语言、画质、改键）统一经同一异步端口持久化并在 `pagehide` 刷新（合并写入期入队的新写入自动续泵）。
-- **宿主侧持久化待接入**：当前本地存储与自定义 VRM IndexedDB 仍附着于 iframe 源，后续接入 NEKO 宿主插件数据目录/zip 时只需替换 `SaveStorage` 适配器。
+- **永久纯前端本地存储边界（已定架构决策）**：`SaveStorage` 本地分槽存档与 `host/vrm-storage.ts` 自定义 VRM IndexedDB 永久保持纯浏览器侧本地持久化，不回接 N.E.K.O 宿主本体或服务端存储目录。

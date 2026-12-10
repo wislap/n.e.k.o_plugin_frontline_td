@@ -140,7 +140,6 @@ export function AppRoot({
           foundryShowcase={hubData.foundryShowcase}
           createShowcaseGeometries={createShowcaseGeometries}
           equippedCorpsCounts={hubData.equippedCorpsCounts}
-          doctrinesEquippedCount={hubData.doctrinesEquippedCount}
           unreadMailCount={hubData.hubModel.unreadMailCount}
           onDeployDiveComplete={match.handleDeployDiveComplete}
           onExitRiseComplete={match.handleExitRiseComplete}

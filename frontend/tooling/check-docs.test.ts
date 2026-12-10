@@ -73,6 +73,34 @@ describe('checkDocs', () => {
     expect(checkDocs(root).join('\n')).toMatch('broken link');
   });
 
+  it('allows refactored non-.md source links in archived ADRs while still checking .md links and active ADRs', () => {
+    stage('docs/specs/stage-and-render.md', '# spec\n');
+    stage(
+      'docs/adr/0080-archived.md',
+      [
+        '# 0080. Archived',
+        '',
+        '- 状态：已归档（见 docs/specs/stage-and-render.md）',
+        '',
+        'Historical [deleted.ts](../../frontend/src/deleted.ts) and [spec](../specs/stage-and-render.md) and [missing-doc](./9999-missing.md).',
+      ].join('\n'),
+    );
+    stage(
+      'docs/adr/0084-active.md',
+      [
+        '# 0084. Active',
+        '',
+        '- 状态：已采纳',
+        '',
+        'Active [deleted.ts](../../frontend/src/deleted.ts).',
+      ].join('\n'),
+    );
+    const errors = checkDocs(root).join('\n');
+    expect(errors).not.toMatch("0080-archived.md: broken link '../../frontend/src/deleted.ts'");
+    expect(errors).toMatch("0080-archived.md: broken link './9999-missing.md'");
+    expect(errors).toMatch("0084-active.md: broken link '../../frontend/src/deleted.ts'");
+  });
+
   it('accepts existing links, anchors, directory links and external links', () => {
     stage(
       'docs/design/architecture.md',

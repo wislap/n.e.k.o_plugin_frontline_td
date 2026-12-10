@@ -73,6 +73,18 @@ export function shortestAngleDelta(fromRad: number, toRad: number): number {
   return normalizeAngle(toRad - fromRad);
 }
 
+// Converts screen-space PanTracker direction (+x right, +y down/backward)
+// into 3rd-person Hub character movement (+right, +forward).
+export function hubMoveFromPanVector(pan: {
+  readonly x: number;
+  readonly y: number;
+}): CharacterMoveInput {
+  return {
+    right: pan.x === 0 ? 0 : pan.x,
+    forward: pan.y === 0 ? 0 : -pan.y,
+  };
+}
+
 export function createInitialCharacterState(): CharacterControllerState {
   return {
     x: DEFAULT_AVATAR_SPAWN[0],

@@ -110,7 +110,6 @@ export interface PersistentStageProps {
   readonly foundryShowcase: readonly FoundryShowcaseDescriptor[];
   readonly createShowcaseGeometries: (bevel: number) => ShowcaseGeometryBundle;
   readonly equippedCorpsCounts: EquippedCorpsCounts;
-  readonly doctrinesEquippedCount: number;
   readonly unreadMailCount: number;
   readonly onDeployDiveComplete: () => void;
   readonly onExitRiseComplete: () => void;
@@ -525,7 +524,6 @@ export function PersistentStage({
   foundryShowcase,
   createShowcaseGeometries,
   equippedCorpsCounts,
-  doctrinesEquippedCount,
   unreadMailCount,
   onDeployDiveComplete,
   onExitRiseComplete,
@@ -723,7 +721,6 @@ export function PersistentStage({
                 terrainData={terrainData}
                 foundryShowcase={resolvedFoundryShowcase}
                 equippedCorpsCounts={equippedCorpsCounts}
-                doctrinesEquippedCount={doctrinesEquippedCount}
                 unreadMailCount={unreadMailCount}
                 activeStation={activeStation}
                 nearbyStation={nearbyStation}

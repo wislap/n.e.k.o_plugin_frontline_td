@@ -10,11 +10,11 @@
   `PlaceCommand`/`ActivateCommand`/`DeactivateCommand`/`CancelCommand`/`UpgradeLinksCommand`、`ConstructionCompleted`、`StructuresChannel`、
   `SalvageChannel`/`RoadWorksChannel` 与等待/状态码。
 - `rules/index.ts`：`checkFootprint`/`checkRange`、`FOOTPRINT_CODES`/`RANGE_CODES`、`makePlacementView`（迷雾安全占位且排除空中单位）/`evaluateFootprintCells`、
-  取消分类与退款规则。
+  取消分类与暂停规划草案重叠/释放句柄查询（`freedHandlesForSnapshot`/`findPausedPlacementAt`/`findOverlappingDraftIdForHandle`）。
 - `content.ts`：结构基础字段、`BUILD_CATEGORIES`、`STRUCTURE_SILHOUETTES`/`STRUCTURE_GLYPHS`。
 - `render/index.ts`：`constructionSceneLayers`（4 槽位风化 PBR 建筑、钢边混凝土底座及共享碎石接地裙边、
   战略屋顶徽章、蓝图、HP、RoadWorks、Ghost、禁建圈 ExclusionLayer、拆除覆盖与爆环 `DemolishOverlayCache`）、
-  `createSilhouetteGeometries`/`disposeSilhouetteGeometries`、`renderStructureThumbnails`（同步离屏 `AgX` 4 槽位+底座烘焙特例）。
+  `acquireSharedSilhouetteGeometries`（按 `bevel` 引用计数共享几何）、`renderStructureThumbnails`（纯 2D `<canvas>` 2× SSAA Z-buffer + `AgX` 4 槽位+底座烘焙，零离屏 `WebGLRenderer`）。
 - `ui/index.tsx`：`createConstructionHudPanels`、`constructionInspectorSubjects`、`constructionCanvasIntents`、
   `constructionMinimapMarks`、`usePausePlanStore`/`findPausedPlacementAt`、`subscribeGhostSync`（保留 3D 拆除悬停，ADR 0081）。
 - 导出全表见 [exports.md](../../../../docs/generated/exports.md) 与 [contracts.md](../../../../docs/generated/contracts.md)。

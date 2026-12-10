@@ -5,17 +5,21 @@
 // transforms for Blender-sculpted ore clusters and forest groves.
 import * as THREE from 'three';
 import {
+  DIORAMA_BASE_Y as HOLO_BASE_Y,
+  DIORAMA_MAX_RADIUS as MAX_DIORAMA_RADIUS,
+  DIORAMA_PLATEAU_STEP_M as PLATEAU_STEP_M,
+  HUB_SURFACE_DEEP_WATER,
+  HUB_SURFACE_FOREST,
+  HUB_SURFACE_GROUND,
+  HUB_SURFACE_ORE,
+  HUB_SURFACE_ROCK,
+  HUB_SURFACE_SHALLOW_WATER,
+} from '../stage-transition-state';
+import {
   buildWaterSurfaceGeometry,
   finalizeSpireGeometry,
   pushTiltedCrystalPrism,
 } from './war-table-hologram-water';
-
-const HUB_SURFACE_GROUND = 0;
-const HUB_SURFACE_DEEP_WATER = 1;
-const HUB_SURFACE_SHALLOW_WATER = 2;
-const HUB_SURFACE_FOREST = 3;
-const HUB_SURFACE_ROCK = 4;
-const HUB_SURFACE_ORE = 5;
 
 export interface HubTacticalMarker {
   readonly x: number;
@@ -65,10 +69,7 @@ export interface HoloDioramaGeometries {
   readonly layout: HoloDioramaLayout;
 }
 
-const MAX_DIORAMA_RADIUS = 0.9;
 const DATUM_Y = -0.082;
-const HOLO_BASE_Y = 0.995;
-const PLATEAU_STEP_M = 0.062;
 
 function cellHash(x: number, y: number, salt: number): number {
   let h = (x * 374761393) ^ (y * 668265263) ^ (salt * 2147483647);

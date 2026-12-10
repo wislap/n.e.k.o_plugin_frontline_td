@@ -54,7 +54,6 @@ export const HOLO_AMBER = '#ffb248';
 export const HOLO_MINT = '#4ef5be';
 export const HOLO_DANGER = '#ff6b42';
 export const HOLO_GOLD = '#ffd166';
-export const DIORAMA_BASE_Y = 0.995;
 
 // Shared immutable 1x1 placeholder surface DataTexture so terrain & water
 // hologram materials never allocate per-call disposable placeholder textures

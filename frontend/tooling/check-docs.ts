@@ -246,9 +246,16 @@ function isInsideRoot(rootDir: string, resolved: string): boolean {
   return rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
 }
 
+const INACTIVE_ADR_STATUS_RE = /^-\s*状态：\s*(?:已归档|已取代|已废弃)/m;
+
+function isInactiveAdr(repoRelativePath: string, text: string): boolean {
+  return /^docs\/adr\/[^/]+\.md$/.test(repoRelativePath) && INACTIVE_ADR_STATUS_RE.test(text);
+}
+
 function findBrokenLinks(root: string, repoRelativePath: string): string[] {
   const filePath = path.join(root, repoRelativePath);
   const text = readFileSync(filePath, 'utf8');
+  const inactiveAdr = isInactiveAdr(repoRelativePath, text);
   const broken: string[] = [];
   let selfSlugs: Set<string> | null = null;
   for (const match of stripCode(text).matchAll(LINK_RE)) {
@@ -277,7 +284,17 @@ function findBrokenLinks(root: string, repoRelativePath: string): string[] {
       continue;
     }
     const resolved = path.resolve(path.dirname(filePath), decodedTarget);
-    if (!isInsideRoot(root, resolved) || !existsSync(resolved)) {
+    if (!isInsideRoot(root, resolved)) {
+      broken.push(raw);
+      continue;
+    }
+    if (!existsSync(resolved)) {
+      // Archived/superseded/deprecated ADRs freeze historical body prose verbatim
+      // (ADR 0083): still validate all Markdown doc links, while allowing historical
+      // non-.md source-file links that were later refactored or removed.
+      if (inactiveAdr && !resolved.endsWith('.md')) {
+        continue;
+      }
       broken.push(raw);
       continue;
     }
