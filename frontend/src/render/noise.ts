@@ -37,7 +37,7 @@ export function clampByte(v: number): number {
   return Math.max(0, Math.min(255, Math.round(v)));
 }
 
-export function hashPeriodic2D(ix: number, iy: number, period: number, seed: number): number {
+function hashPeriodic2D(ix: number, iy: number, period: number, seed: number): number {
   const wx = ((ix % period) + period) % period;
   const wy = ((iy % period) + period) % period;
   let h = (wx * 374761393 + wy * 668265263 + seed * 1442695041) | 0;
