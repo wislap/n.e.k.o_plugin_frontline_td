@@ -313,11 +313,13 @@ describe('stage prewarm cross-module invariants', () => {
 
     const activeLayer = new THREE.Group();
     activeLayer.userData['sceneLayerId'] = 'squads.commandOrder';
+    const glyphTex = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
+    const glyphTex2 = new THREE.DataTexture(new Uint8Array([128, 200, 255, 255]), 1, 1);
     const hiddenParent = new THREE.Group();
     hiddenParent.visible = false;
     const hiddenMesh = new THREE.Mesh(
       new THREE.BoxGeometry(1, 1, 1),
-      new THREE.MeshBasicMaterial({ visible: false, transparent: true }),
+      new THREE.MeshBasicMaterial({ visible: false, transparent: true, map: glyphTex }),
     );
     hiddenMesh.visible = false;
     hiddenMesh.frustumCulled = true;
@@ -328,11 +330,34 @@ describe('stage prewarm cross-module invariants', () => {
       hiddenMesh.material,
     );
     duplicateSiblingMesh.visible = true;
-    hiddenParent.add(hiddenMesh, duplicateSiblingMesh);
+    // Distinct material instance with identical textured MeshBasicMaterial program flags
+    // inside hiddenParent must ALSO stay suppressed (shader-program deduplication, not just UUID).
+    const cloneProgramSiblingMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(1, 1, 1),
+      new THREE.MeshBasicMaterial({ transparent: true, map: glyphTex2 }),
+    );
+    cloneProgramSiblingMesh.visible = true;
+    hiddenParent.add(hiddenMesh, duplicateSiblingMesh, cloneProgramSiblingMesh);
+
+    const opaqueHiddenGroup = new THREE.Group();
+    opaqueHiddenGroup.visible = false;
+    const opaqueHiddenMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(1, 1, 1),
+      new THREE.MeshStandardMaterial({ transparent: false, map: glyphTex }),
+    );
+    opaqueHiddenMesh.visible = false;
+    opaqueHiddenGroup.add(opaqueHiddenMesh);
+
+    // Trivial flat unlit primitives stay skipped so Deploy Dive only compiles heavy TSL/textured hidden variants.
+    const flatUnlitHiddenMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(1, 1, 1),
+      new THREE.MeshBasicMaterial({ transparent: true, color: 0xff0000 }),
+    );
+    flatUnlitHiddenMesh.visible = false;
 
     const emptyGeoMesh = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial());
     emptyGeoMesh.visible = false;
-    activeLayer.add(hiddenParent, emptyGeoMesh);
+    activeLayer.add(hiddenParent, opaqueHiddenGroup, flatUnlitHiddenMesh, emptyGeoMesh);
 
     const debugHiddenLayer = new THREE.Group();
     debugHiddenLayer.userData['sceneLayerId'] = 'logistics.overlay';
@@ -381,6 +406,10 @@ describe('stage prewarm cross-module invariants', () => {
       matVis: boolean;
       culled: boolean;
       dupSiblingVis: boolean;
+      cloneSiblingVis: boolean;
+      opaqueGroupVis: boolean;
+      opaqueMeshVis: boolean;
+      flatUnlitVis: boolean;
       emptyVis: boolean;
       debugVis: boolean;
     }> = [];
@@ -393,41 +422,69 @@ describe('stage prewarm cross-module invariants', () => {
         matVis: hiddenMesh.material.visible,
         culled: hiddenMesh.frustumCulled,
         dupSiblingVis: duplicateSiblingMesh.visible,
+        cloneSiblingVis: cloneProgramSiblingMesh.visible,
+        opaqueGroupVis: opaqueHiddenGroup.visible,
+        opaqueMeshVis: opaqueHiddenMesh.visible,
+        flatUnlitVis: flatUnlitHiddenMesh.visible,
         emptyVis: emptyGeoMesh.visible,
         debugVis: debugHiddenChild.visible,
       });
-      return snapshotsPerPass.length === 1 ? deferred.promise : Promise.resolve();
+      return snapshotsPerPass.length === 3 ? deferred.promise : Promise.resolve();
     });
 
-    // Default arrival-critical mode keeps mode-hidden subtrees un-revealed while disabling frustumCulled on visibleMesh.
-    let arrivalSnapshot: { visibleMeshCulled: boolean; parentVis: boolean } | null = null;
+    // Explicit opt-out (`includeHiddenLayers: false`) keeps mode-hidden subtrees un-revealed while disabling frustumCulled on visibleMesh.
+    let arrivalSnapshot: {
+      visibleMeshCulled: boolean;
+      parentVis: boolean;
+      opaqueGroupVis: boolean;
+    } | null = null;
     const arrivalMock = makeContractRenderer(() => {
       arrivalSnapshot ??= {
         visibleMeshCulled: visibleMesh.frustumCulled,
         parentVis: hiddenParent.visible,
+        opaqueGroupVis: opaqueHiddenGroup.visible,
       };
       return Promise.resolve();
     });
     await prewarmBattleGroupAsync(arrivalMock.gl, battleScene, new THREE.PerspectiveCamera(), {
       software: false,
+      includeHiddenLayers: false,
     });
-    expect(arrivalSnapshot).toEqual({ visibleMeshCulled: false, parentVis: false });
+    expect(arrivalSnapshot).toEqual({
+      visibleMeshCulled: false,
+      parentVis: false,
+      opaqueGroupVis: false,
+    });
     expect(visibleMesh.frustumCulled).toBe(true);
 
+    // Default (`includeHiddenLayers` omitted -> true) runs two-phase priority prewarm:
+    // Phase 1 warms arrival-critical visible meshes across [scenePass, normalPre] FIRST,
+    // then Phase 2 warms deduplicated heavy hidden variants across [scenePass, normalPre].
     const p = prewarmBattleGroupAsync(mock.gl, battleScene, new THREE.PerspectiveCamera(), {
       software: false,
-      includeHiddenLayers: true,
     });
-    await flushMicrotasks();
+    for (let tick = 0; tick < 20 && snapshotsPerPass.length < 3; tick += 1) {
+      await flushMicrotasks();
+    }
 
-    // Pass 1 (scenePass): reveals hiddenMesh, suppresses duplicateSiblingMesh, skips empty & debug-hidden.
-    expect(snapshotsPerPass[0]).toEqual({
+    // Phase 1 (passes 0 & 1): arrival-critical visible meshes only (`frustumCulled = false`), hidden untouched.
+    expect(snapshotsPerPass[0]?.parentVis).toBe(false);
+    expect(snapshotsPerPass[0]?.visibleMeshCulled).toBe(false);
+    expect(snapshotsPerPass[1]?.parentVis).toBe(false);
+    expect(snapshotsPerPass[1]?.visibleMeshCulled).toBe(false);
+
+    // Phase 2 Pass 3 (scenePass): reveals hiddenMesh + opaqueHiddenMesh, suppresses duplicate & same-program siblings, skips flatUnlit, empty & debug-hidden.
+    expect(snapshotsPerPass[2]).toEqual({
       visibleMeshCulled: false,
       parentVis: true,
       meshVis: true,
       matVis: true,
       culled: false,
       dupSiblingVis: false,
+      cloneSiblingVis: false,
+      opaqueGroupVis: true,
+      opaqueMeshVis: true,
+      flatUnlitVis: false,
       emptyVis: false,
       debugVis: false,
     });
@@ -437,24 +494,41 @@ describe('stage prewarm cross-module invariants', () => {
     expect(hiddenMesh.material.visible).toBe(false);
     expect(hiddenMesh.frustumCulled).toBe(true);
     expect(duplicateSiblingMesh.visible).toBe(true);
+    expect(cloneProgramSiblingMesh.visible).toBe(true);
+    expect(opaqueHiddenGroup.visible).toBe(false);
+    expect(opaqueHiddenMesh.visible).toBe(false);
     expect(visibleMesh.frustumCulled).toBe(true);
 
     deferred.resolve();
     await p;
 
-    // Pass 2 (normalPre, transparent === false): keeps hiddenParent/hiddenMesh un-revealed while disabling frustumCulled on visibleMesh.
-    expect(snapshotsPerPass[1]).toEqual({
+    // Phase 2 Pass 4 (normalPre, transparent === false): skips transparent hiddenParent/hiddenMesh while revealing opaqueHiddenMesh!
+    expect(snapshotsPerPass[3]).toEqual({
       visibleMeshCulled: false,
       parentVis: false,
       meshVis: false,
       matVis: false,
       culled: true,
       dupSiblingVis: true,
+      cloneSiblingVis: true,
+      opaqueGroupVis: true,
+      opaqueMeshVis: true,
+      flatUnlitVis: false,
       emptyVis: false,
       debugVis: false,
     });
-    expect(mock.compileAsync).toHaveBeenCalledTimes(2);
+    expect(opaqueHiddenGroup.visible).toBe(false);
+    expect(opaqueHiddenMesh.visible).toBe(false);
+    expect(mock.compileAsync).toHaveBeenCalledTimes(4);
 
+    glyphTex.dispose();
+    glyphTex2.dispose();
+    flatUnlitHiddenMesh.geometry.dispose();
+    flatUnlitHiddenMesh.material.dispose();
+    cloneProgramSiblingMesh.geometry.dispose();
+    cloneProgramSiblingMesh.material.dispose();
+    opaqueHiddenMesh.geometry.dispose();
+    opaqueHiddenMesh.material.dispose();
     duplicateSiblingMesh.geometry.dispose();
     sceneRt.dispose();
     normalRt.dispose();
@@ -483,11 +557,24 @@ describe('stage prewarm cross-module invariants', () => {
     });
     expect(idleDisposed).toBe(true);
 
-    const deferred = makeDeferred();
-    const busyMock = makeContractRenderer(() => deferred.promise);
+    const deferred1 = makeDeferred();
+    const deferred2 = makeDeferred();
+    let compileCallIdx = 0;
+    const busyMock = makeContractRenderer(() => {
+      compileCallIdx += 1;
+      return compileCallIdx === 1 ? deferred1.promise : deferred2.promise;
+    });
     const busyRt = new THREE.RenderTarget(8, 8);
+    const nextRt = new THREE.RenderTarget(8, 8);
     const busyPass = {
       renderTarget: busyRt,
+      contextNode: null,
+      options: {},
+      getMRT: () => null,
+      setSize: vi.fn(),
+    } as unknown as PassNode;
+    const nextPass = {
+      renderTarget: nextRt,
       contextNode: null,
       options: {},
       getMRT: () => null,
@@ -504,15 +591,16 @@ describe('stage prewarm cross-module invariants', () => {
     await flushMicrotasks();
     expect(busyMock.compileAsync).toHaveBeenCalledTimes(1);
 
-    let busyDisposed = false;
+    let busyDisposedCount = 0;
     schedulePassNodeDisposal(busyMock.gl, [busyPass], () => {
-      busyDisposed = true;
+      busyDisposedCount += 1;
       busyRt.dispose();
     });
     // Must NOT destroy renderTarget depthTexture while compileAsync is still in flight!
-    expect(busyDisposed).toBe(false);
+    expect(busyDisposedCount).toBe(0);
 
-    // Any subsequent compile targeting a retired PassNode is skipped cleanly.
+    // Enqueue a second compile on a newly-built pipeline (rapid post-FX toggle mid-prewarm)
+    // plus a skipped compile targeting the retired PassNode.
     const skippedCompile = compileWithPassNodeAsync(
       busyMock.gl,
       new THREE.Scene(),
@@ -520,13 +608,28 @@ describe('stage prewarm cross-module invariants', () => {
       null,
       busyPass,
     );
+    const chainedCompile = compileWithPassNodeAsync(
+      busyMock.gl,
+      new THREE.Scene(),
+      new THREE.PerspectiveCamera(),
+      null,
+      nextPass,
+    );
 
-    deferred.resolve();
+    deferred1.resolve();
     await firstCompile;
     await skippedCompile;
     await flushMicrotasks();
 
-    expect(busyMock.compileAsync).toHaveBeenCalledTimes(1);
-    expect(busyDisposed).toBe(true);
+    // Queue still has `chainedCompile` in flight — disposal waits until full queue drain!
+    expect(busyMock.compileAsync).toHaveBeenCalledTimes(2);
+    expect(busyDisposedCount).toBe(0);
+
+    deferred2.resolve();
+    await chainedCompile;
+    await flushMicrotasks();
+
+    expect(busyDisposedCount).toBe(1);
+    nextRt.dispose();
   });
 });

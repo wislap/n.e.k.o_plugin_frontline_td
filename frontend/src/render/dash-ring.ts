@@ -165,6 +165,8 @@ export function createDashRingMaterial(color: string, options?: DashRingOptions)
     colorNode,
     opacityNode,
   });
+  const cacheKey = `ftd-dash-ring:a${useArc ? 1 : 0}:d${useInstancedDash ? 1 : 0}`;
+  mat.customProgramCacheKey = () => cacheKey;
 
   const uniforms: DashRingUniforms = {
     uColor,

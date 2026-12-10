@@ -82,6 +82,7 @@ export function createHoloMaterial(accent: string, invalid: string): HoloMateria
   const badCol = mix(uBadColor.mul(0.55), uBadColor, hazard);
 
   const mat = createUnlitHoloBase(mix(okCol, badCol, uBad), alpha.add(uBad.mul(0.12)));
+  mat.customProgramCacheKey = () => 'ftd-holo-placement';
 
   const uniforms: HoloUniforms = {
     uColor,
@@ -113,6 +114,7 @@ export function createMemoryHoloMaterial(fog: FogUniforms): MemoryHoloMaterial {
   const opacityNode = clamp(float(0.14).add(fresSq.mul(0.32)).add(edgeLine.mul(0.66)), 0.0, 0.88);
 
   const mat = createUnlitHoloBase(colorNode, opacityNode);
+  mat.customProgramCacheKey = () => 'ftd-holo-memory';
   applyFtdFog(mat, fog, undefined, { fadeAlphaWithExplored: true });
   return Object.assign(mat, { uniforms: { uTime } });
 }

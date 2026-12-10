@@ -351,16 +351,21 @@ export function createStagePipelineBundle(
       return prePass !== null ? [scenePass, prePass] : [scenePass];
     },
     dispose() {
-      portalNode?.dispose();
-      if (casResult !== null && casResult.ownedRttNode !== null) {
-        disposeOwnedRttNode(casResult.ownedRttNode);
-      }
-      if (smaaPass !== null) {
-        disposeSmaaPassWithInternalRtt(smaaPass);
-      }
-      bloomPass?.dispose();
-      aoPass?.dispose();
+      let disposed = false;
       schedulePassNodeDisposal(renderer, [prePass, scenePass], () => {
+        if (disposed) {
+          return;
+        }
+        disposed = true;
+        portalNode?.dispose();
+        if (casResult !== null && casResult.ownedRttNode !== null) {
+          disposeOwnedRttNode(casResult.ownedRttNode);
+        }
+        if (smaaPass !== null) {
+          disposeSmaaPassWithInternalRtt(smaaPass);
+        }
+        bloomPass?.dispose();
+        aoPass?.dispose();
         prePass?.dispose();
         scenePass.dispose();
         pipeline.dispose();

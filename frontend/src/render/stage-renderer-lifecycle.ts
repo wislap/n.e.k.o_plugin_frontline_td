@@ -340,13 +340,21 @@ export function schedulePassNodeDisposal(
       disposedPassNodes.add(passNode);
     }
   }
-  const inFlight = inFlightCompileCountByRenderer.get(renderer) ?? 0;
-  const activeQueue = compileQueueByRenderer.get(renderer);
-  if (inFlight <= 0 || activeQueue === undefined) {
-    disposeNow();
-    return;
-  }
-  void activeQueue.catch(() => {}).then(disposeNow);
+  let disposed = false;
+  const drainAndDispose = (): void => {
+    if (disposed) {
+      return;
+    }
+    const inFlight = inFlightCompileCountByRenderer.get(renderer) ?? 0;
+    const activeQueue = compileQueueByRenderer.get(renderer);
+    if (inFlight <= 0 || activeQueue === undefined) {
+      disposed = true;
+      disposeNow();
+      return;
+    }
+    void activeQueue.catch(() => {}).then(drainAndDispose);
+  };
+  drainAndDispose();
 }
 
 export function isRendererContextLost(renderer: StageRenderer): boolean {
