@@ -60,6 +60,22 @@ describe('line-buffer', () => {
     buf.geometry.dispose();
   });
 
+  it('commits caller-written lineDistances slice when options.lineDistances is true', () => {
+    const buf = createLineBuffer(8, true, true);
+    const distAttr = buf.geometry.getAttribute('lineDistance') as THREE.BufferAttribute;
+    const initialVer = distAttr.version;
+
+    commitLineBuffer(buf, 0, { lineDistances: true });
+    expect(distAttr.version).toBe(initialVer);
+    expect(distAttr.updateRanges).toEqual([]);
+
+    commitLineBuffer(buf, 4, { lineDistances: true });
+    expect(distAttr.version).toBe(initialVer + 1);
+    expect(distAttr.updateRanges).toEqual([{ start: 0, count: 4 }]);
+
+    buf.geometry.dispose();
+  });
+
   it('preserves boundingSphere and reallocates lineDistances on ensureLineCapacity', () => {
     const buf = createLineBuffer(4, false, true);
     const oldGeo = buf.geometry;

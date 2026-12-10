@@ -35,6 +35,7 @@ import {
 import { NodeMaterialInstance, type MeshBasicNodeMaterial, type Node } from 'three/webgpu';
 import {
   DIORAMA_BASE_Y,
+  EMPTY_HOLO_SURFACE_TEX,
   HOLO_CYAN,
   createWarTableHoloMaterial,
   registerUserDataFloats,
@@ -43,17 +44,9 @@ import {
 } from './war-table-hologram-shaders';
 
 export function createHoloWaterShaderMaterial(): MeshBasicNodeMaterial {
-  const placeholderTex = new THREE.DataTexture(
-    new Uint8Array([0, 0, 0, 0]),
-    1,
-    1,
-    THREE.RGBAFormat,
-  );
-  placeholderTex.needsUpdate = true;
-
   const uTime = uniform(0);
   const uReveal = uniform(1);
-  const uSurfaceTexNode = texture(placeholderTex, uv());
+  const uSurfaceTexNode = texture(EMPTY_HOLO_SURFACE_TEX, uv());
   const uCyan = uniform(new THREE.Color(HOLO_CYAN));
 
   const vDepth = varying(attribute<'float'>('aWaterDepth', 'float'), 'vWaterDepth');

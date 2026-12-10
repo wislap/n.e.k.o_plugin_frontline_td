@@ -96,8 +96,17 @@ export function bindLineBuffer(lines: THREE.LineSegments, buf: LineBuffer): void
   }
 }
 
+export interface CommitLineBufferOptions {
+  /** Also mark the `[0, count)` slice of preallocated `lineDistance` dirty (default: false). */
+  readonly lineDistances?: boolean | undefined;
+}
+
 // Call after writing `vertices` xyz triples into the arrays.
-export function commitLineBuffer(buf: LineBuffer, vertices: number): void {
+export function commitLineBuffer(
+  buf: LineBuffer,
+  vertices: number,
+  options?: CommitLineBufferOptions,
+): void {
   const count = Math.max(0, Math.min(vertices, buf.capacity));
   buf.geometry.setDrawRange(0, count);
   if (count === 0) {
@@ -115,6 +124,14 @@ export function commitLineBuffer(buf: LineBuffer, vertices: number): void {
     color.clearUpdateRanges();
     color.addUpdateRange(0, floatCount);
     color.needsUpdate = true;
+  }
+  if (options?.lineDistances === true) {
+    const dist = buf.geometry.getAttribute('lineDistance');
+    if (dist instanceof THREE.BufferAttribute) {
+      dist.clearUpdateRanges();
+      dist.addUpdateRange(0, count);
+      dist.needsUpdate = true;
+    }
   }
 }
 

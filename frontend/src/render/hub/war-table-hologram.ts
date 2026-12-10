@@ -5,6 +5,7 @@
 // touchdown shockwave ring, patrolling CAP craft, enemy gunships, and scanner.
 import * as THREE from 'three';
 import type { WarTableLayer, WarTablePoiIntel } from '../../client/war-table-store';
+import { commitInstancedMesh } from '../instanced-mesh';
 import type { HoloPropsLibrary } from './holo-props-glb';
 import {
   buildCornerBracketFrame,
@@ -45,7 +46,6 @@ import {
   createProjectionBeamMaterial,
   createRisingMotesSystem,
   createTerrainHoloShaderMaterial,
-  getUniformTexture,
   setUniformFloat,
   setUniformTexture,
   setUniformVec2,
@@ -120,10 +120,6 @@ export function createWarTableHologramSystem(software: boolean): WarTableHologra
 
   const terrainMat = createTerrainHoloShaderMaterial();
   const waterMat = createHoloWaterShaderMaterial();
-  const terrainPlaceholder = getUniformTexture(terrainMat, 'uSurfaceTex');
-  const waterPlaceholder = getUniformTexture(waterMat, 'uSurfaceTex');
-  if (terrainPlaceholder !== undefined) staticDisposables.push(terrainPlaceholder);
-  if (waterPlaceholder !== undefined) staticDisposables.push(waterPlaceholder);
 
   const addBasic = (color: string, opacity: number) =>
     new THREE.MeshBasicMaterial({
@@ -550,7 +546,7 @@ export function createWarTableHologramSystem(software: boolean): WarTableHologra
       craftDummy.updateMatrix();
       inst.setMatrixAt(i, craftDummy.matrix);
     }
-    inst.instanceMatrix.needsUpdate = true;
+    commitInstancedMesh(inst, actors.length, { color: false });
   };
 
   return {

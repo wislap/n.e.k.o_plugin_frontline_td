@@ -221,15 +221,7 @@ function updateLinks(
       }
     }
   }
-  commitLineBuffer(linkBuf, verts);
-  if (verts > 0) {
-    const distAttr = linkBuf.geometry.getAttribute('lineDistance');
-    if (distAttr instanceof THREE.BufferAttribute) {
-      distAttr.clearUpdateRanges();
-      distAttr.addUpdateRange(0, verts);
-      distAttr.needsUpdate = true;
-    }
-  }
+  commitLineBuffer(linkBuf, verts, { lineDistances: true });
   linkLines.visible = verts > 0;
   cache.latest = latest;
   cache.network = network;

@@ -7,7 +7,7 @@
 import { useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
-import { MeshBasicNodeMaterial, MeshLambertNodeMaterial } from 'three/webgpu';
+import { MeshBasicNodeMaterial } from 'three/webgpu';
 import type { SnapshotPair } from '../../../client/sim-client';
 import type { HpBarSink } from '../../../render/hp-bars';
 import { HpBars } from '../../../render/hp-bars';
@@ -15,7 +15,7 @@ import { commitInstancedMesh } from '../../../render/instanced-mesh';
 import { InstanceWriter } from '../../../render/instance-writer';
 import { OVERLAY_Y } from '../../../render/overlay-elevation';
 import type { SceneLayerProps } from '../../../render/scene';
-import { applyFtdFog } from '../../../render/shaders';
+import { applyFtdFog, FtdStandardNodeMaterial } from '../../../render/shaders';
 import { useGpuResource } from '../../../render/use-gpu-resource';
 import { terrainY } from '../../../client/world';
 import { RoadWorksChannel, type RoadWorks } from '../protocol';
@@ -98,12 +98,18 @@ export function RoadWorksLayer({ ctx }: SceneLayerProps) {
       transparent: true,
       opacity: PLANNED_OPACITY,
       depthWrite: false,
+      fog: false,
     });
     applyFtdFog(mat, fog);
     return mat;
   }, [fog]);
   const segsMat = useMemo(() => {
-    const mat = new MeshLambertNodeMaterial({ color: MARKER_COLOR });
+    const mat = new FtdStandardNodeMaterial({
+      color: MARKER_COLOR,
+      roughness: 0.82,
+      metalness: 0.08,
+      cacheKeyTag: 'roadworks-segment',
+    });
     applyFtdFog(mat, fog);
     return mat;
   }, [fog]);
