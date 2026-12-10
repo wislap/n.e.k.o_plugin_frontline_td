@@ -1,9 +1,8 @@
-// Fog-of-war state texture owner + sculpted 3D cumulus cloud-sea canopy:
-//   - Uploads per-observer vision layer into an RGBA DataTexture (R/G smoothed for
-//     3D atmospheric penumbra, B/A crisp single-cell binary for 2D tactical grid).
-//   - Renders a terrain-hugging, vertex-displaced, directionally-lit 3D cumulus
-//     cloud-sea canopy extending seamlessly to the horizon in 3D spectate mode
-//     (zero rectangular map-border cutoff, zero parallax double-halo), fading cleanly in 2D tactical.
+// Fog-of-war state texture owner + terrain-hugging borderless cold-mist veil:
+//   - Uploads per-observer vision layer into the shared RGBA DataTexture
+//     (R 4-pass / G 2-pass binomial-smoothed for 3D transitions, B/A binary crisp for ADR 0069 2D).
+//   - Renders a whisper-thin matte cold-slate mist veil conforming to 3D macro relief
+//     inside [0..W] x [0..H] with 28m borderless horizon fade, fading cleanly in 2D tactical.
 import { useEffect, useMemo, useRef, type ReactElement } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
@@ -29,7 +28,7 @@ import {
 } from 'three/tsl';
 import { useCameraStore } from '../../../client/camera-store';
 import { getCapture, renderNowMs } from '../../../client/capture-mode';
-import { getCameraElevationField, terrainY } from '../../../client/world';
+import { getCameraElevationField, HEIGHT_STEP, sampleCameraElevation } from '../../../client/world';
 import type { ResolvedMap } from '../../../content/index';
 import { readLayer } from '../../../core/index';
 import { cameraTransitionState } from '../../../render/camera-transition';
@@ -125,13 +124,13 @@ function uploadFog(
   const data = texture.image.data as Uint8Array;
   for (let i = 0; i < cells; i++) {
     const state = layer[i] ?? 0;
-    const exp = state >= 1 ? 1 : 0;
-    const vis = state === 2 ? 1 : 0;
-    scratch.expA[i] = exp;
-    scratch.visA[i] = vis;
+    const expState = state >= 1 ? 1 : 0;
+    const visState = state === 2 ? 1 : 0;
+    scratch.expA[i] = expState;
+    scratch.visA[i] = visState;
     const base = i * 4;
-    data[base + 2] = exp * 255;
-    data[base + 3] = vis * 255;
+    data[base + 2] = expState * 255;
+    data[base + 3] = visState * 255;
   }
   binomialBlurPass(scratch.expA, scratch.expB, width, height);
   binomialBlurPass(scratch.expA, scratch.expB, width, height);
@@ -188,23 +187,23 @@ function clearFogUniforms(uniforms: FogUniforms): void {
   uniforms.uFtdFogMap.value = null;
 }
 
-const CLOUD_PAD = 56;
-const CLOUD_INNER_STEP = 0.65;
-const CLOUD_GRASS_CLEARANCE = 0.42;
+const MIST_PAD = 28;
+const MIST_STEP = 0.85;
+const MIST_BASE_CLEARANCE = 0.14;
 
-function buildProgressiveAxis(span: number, pad: number, innerStep: number): number[] {
-  const outDist: number[] = [1, 2.5, 4.5, 7.5, 11.5, 17, 24, 33, 44, pad];
+function buildProgressivePaddedAxis(span: number): number[] {
+  const outDist: readonly number[] = [0.7, 2, 4.5, 8, 13, 20, MIST_PAD];
   const coords: number[] = [];
   for (let i = outDist.length - 1; i >= 0; i--) {
-    const d = outDist[i] ?? pad;
-    if (d <= pad) coords.push(-d);
+    const d = outDist[i] ?? MIST_PAD;
+    if (d <= MIST_PAD) coords.push(-d);
   }
-  const steps = Math.max(8, Math.round(span / innerStep));
+  const steps = Math.max(8, Math.round(span / MIST_STEP));
   for (let i = 0; i <= steps; i++) {
     coords.push((i / steps) * span);
   }
   for (const d of outDist) {
-    if (d <= pad) coords.push(span + d);
+    if (d <= MIST_PAD) coords.push(span + d);
   }
   return coords;
 }
@@ -236,14 +235,14 @@ function sampleExpBilinear(
   return a + (b - a) * tx + (c - a) * tz + (a - b - c + d) * tx * tz;
 }
 
-function updateCloudLiftAttribute(
+function updateMistLiftAttribute(
   geo: THREE.BufferGeometry,
   expField: Float32Array,
   mapWidth: number,
   mapHeight: number,
 ): void {
   const pos = geo.getAttribute('position');
-  const liftAttr = geo.getAttribute('aCloudLift');
+  const liftAttr = geo.getAttribute('aMistLift');
   if (!(pos instanceof THREE.BufferAttribute) || !(liftAttr instanceof THREE.BufferAttribute)) {
     return;
   }
@@ -255,10 +254,9 @@ function updateCloudLiftAttribute(
     const dOutX = wx < 0 ? -wx : wx > mapWidth ? wx - mapWidth : 0;
     const dOutZ = wz < 0 ? -wz : wz > mapHeight ? wz - mapHeight : 0;
     const dOut = Math.hypot(dOutX, dOutZ);
-    const inMapExp = 1 - smoothstepCpu(0, 4.5, dOut);
-    const horizonFlatten = 1 - smoothstepCpu(14, 42, dOut);
+    const horizonFade = 1 - smoothstepCpu(12, MIST_PAD, dOut);
     const rawExp = sampleExpBilinear(expField, mapWidth, mapHeight, wx, wz);
-    let oobFrontierOpen = 0;
+    let oobOpen = 0;
     if (dOut > 0) {
       const horiz = dOutX >= dOutZ;
       let sumF = 0;
@@ -272,55 +270,61 @@ function updateCloudLiftAttribute(
           horiz ? wz + offset : wz,
         );
       }
-      oobFrontierOpen = smoothstepCpu(0.56, 0.9, sumF * 0.2);
+      oobOpen = smoothstepCpu(0.4, 0.82, sumF * 0.2);
     }
-    const expMask = Math.max(smoothstepCpu(0.08, 0.84, rawExp * inMapExp), oobFrontierOpen);
-    const unexpCore = (1 - expMask) * horizonFlatten;
-    const liftRamp = smoothstepCpu(0.28, 0.96, unexpCore);
+    const inMapExp = 1 - smoothstepCpu(0, 4.0, dOut);
+    const expMask = Math.max(smoothstepCpu(0.14, 0.64, rawExp * inMapExp), oobOpen);
+    const liftRamp = smoothstepCpu(0.15, 0.9, (1 - expMask) * horizonFade);
     liftAttr.setX(i, liftRamp * liftRamp);
   }
   liftAttr.needsUpdate = true;
 }
 
-function buildCloudBaseGeometry(
+/** Terrain-hugging volumetric mist mesh covering [0..W]x[0..H] with 28m progressive outskirts pad. */
+function buildColdMistGeometry(
   mapWidth: number,
   mapHeight: number,
   heights: ArrayLike<number>,
-  ramps: ArrayLike<number>,
 ): THREE.BufferGeometry {
-  const xs = buildProgressiveAxis(mapWidth, CLOUD_PAD, CLOUD_INNER_STEP);
-  const zs = buildProgressiveAxis(mapHeight, CLOUD_PAD, CLOUD_INNER_STEP);
+  const xs = buildProgressivePaddedAxis(mapWidth);
+  const zs = buildProgressivePaddedAxis(mapHeight);
   const nx = xs.length;
   const nz = zs.length;
   const positions = new Float32Array(nx * nz * 3);
   const indices: number[] = [];
   const cx = mapWidth * 0.5;
   const cz = mapHeight * 0.5;
-
-  const sampleAt = (wx: number, wz: number): number => {
-    const sx = Math.min(mapWidth - 0.01, Math.max(0.01, wx));
-    const sz = Math.min(mapHeight - 0.01, Math.max(0.01, wz));
-    return terrainY(heights, mapWidth, mapHeight, sx, sz, ramps);
-  };
+  const elevField =
+    mapWidth > 0 && mapHeight > 0 ? getCameraElevationField(heights, mapWidth, mapHeight) : null;
 
   for (let iz = 0; iz < nz; iz++) {
     const wz = zs[iz] ?? 0;
     for (let ix = 0; ix < nx; ix++) {
       const wx = xs[ix] ?? 0;
-      const dOutX = wx < 0 ? -wx : wx > mapWidth ? wx - mapWidth : 0;
-      const dOutZ = wz < 0 ? -wz : wz > mapHeight ? wz - mapHeight : 0;
-      const dOut = Math.hypot(dOutX, dOutZ);
-      const outHillClearance = dOut > 0 ? Math.min(0.45, dOut * 0.03) : 0;
-      const h00 = sampleAt(wx, wz);
-      const hL = sampleAt(wx - 0.9, wz);
-      const hR = sampleAt(wx + 0.9, wz);
-      const hU = sampleAt(wx, wz - 0.9);
-      const hD = sampleAt(wx, wz + 0.9);
-      const hAvg = (h00 * 2 + hL + hR + hU + hD) / 6;
-      const hMax = Math.max(h00, hL, hR, hU, hD);
       const vIdx = (iz * nx + ix) * 3;
+      let baseY = MIST_BASE_CLEARANCE;
+      if (elevField !== null) {
+        const dOutX = wx < 0 ? -wx : wx > mapWidth ? wx - mapWidth : 0;
+        const dOutZ = wz < 0 ? -wz : wz > mapHeight ? wz - mapHeight : 0;
+        const dOut = Math.hypot(dOutX, dOutZ);
+        const oobFade = 1 - smoothstepCpu(0, 12, dOut);
+        const smoothH = sampleCameraElevation(elevField, wx, wz);
+        const cellX = Math.min(mapWidth - 1, Math.max(0, Math.floor(wx)));
+        const cellZ = Math.min(mapHeight - 1, Math.max(0, Math.floor(wz)));
+        let localMaxH = 0;
+        for (let dz = -1; dz <= 1; dz++) {
+          const rz = Math.min(mapHeight - 1, Math.max(0, cellZ + dz));
+          const row = rz * mapWidth;
+          for (let dx = -1; dx <= 1; dx++) {
+            const rx = Math.min(mapWidth - 1, Math.max(0, cellX + dx));
+            const h = (heights[row + rx] ?? 0) * HEIGHT_STEP;
+            if (h > localMaxH) localMaxH = h;
+          }
+        }
+        baseY = Math.max(0, Math.max(smoothH, localMaxH)) * oobFade + MIST_BASE_CLEARANCE;
+      }
       positions[vIdx] = wx - cx;
-      positions[vIdx + 1] = hMax * 0.72 + hAvg * 0.28 + outHillClearance + CLOUD_GRASS_CLEARANCE;
+      positions[vIdx + 1] = baseY;
       positions[vIdx + 2] = wz - cz;
     }
   }
@@ -342,149 +346,73 @@ function buildCloudBaseGeometry(
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
   geo.setIndex(indices);
-  geo.setAttribute('aCloudLift', new THREE.BufferAttribute(new Float32Array(nx * nz), 1));
+  geo.setAttribute('aMistLift', new THREE.BufferAttribute(new Float32Array(nx * nz), 1));
   return geo;
 }
 
-function createSpatialFogCloudMaterial(uniforms: FogUniforms) {
+function createColdMistMaterial(uniforms: FogUniforms) {
   const uTime = uniform(renderNowMs() / 1000);
-  const driftA = uTime.mul(vec2(0.16, 0.1));
-  const driftB = uTime.mul(vec2(-0.1, 0.14));
+  const driftA = uTime.mul(vec2(0.12, 0.08));
+  const driftB = uTime.mul(vec2(-0.09, 0.13));
 
   const rot2 = (v: Node<'vec2'>, c: number, s: number) =>
     vec2(v.x.mul(c).sub(v.y.mul(s)), v.x.mul(s).add(v.y.mul(c)));
 
-  const evalCloudField = (xz: Node<'vec2'>) => {
-    const warpX = ftdValueNoise(xz.mul(0.036).add(driftA)).sub(0.5).mul(6.8);
-    const warpZ = ftdValueNoise(xz.mul(0.036).add(vec2(19.4, 7.1)).add(driftB))
+  const evalMistField = (xz: Node<'vec2'>) => {
+    const warpX = ftdValueNoise(xz.mul(0.055).add(driftA)).sub(0.5).mul(4.6);
+    const warpZ = ftdValueNoise(xz.mul(0.055).add(vec2(17.3, 9.1)).add(driftB))
       .sub(0.5)
-      .mul(6.8);
+      .mul(4.6);
     const p = xz.add(vec2(warpX, warpZ));
-    // Sculpted C1-continuous multi-scale cumulus ridges with rotated octaves (zero lattice alignment).
-    const macro = ftdValueNoise(rot2(p, 0.94, 0.34).mul(0.022).add(driftA.mul(0.2)));
-    const n0 = ftdValueNoise(rot2(p, 0.8, -0.6).mul(0.044).add(driftA.mul(0.35)));
-    const n1 = ftdValueNoise(rot2(p, 0.56, 0.83).mul(0.095).add(driftA.mul(0.65)));
-    const n2 = ftdValueNoise(rot2(p, 0.88, 0.47).mul(0.21).add(driftB));
-    const n3 = ftdValueNoise(rot2(p, 0.42, -0.91).mul(0.42).add(driftA.mul(1.1)));
-    const detail = n0.mul(0.46).add(n1.mul(0.3)).add(n2.mul(0.16)).add(n3.mul(0.08));
-    const combined = macro.mul(0.34).add(detail.mul(0.66));
-    const ridge = smoothstep(0.24, 0.8, combined);
-    return pow(ridge, 1.28);
+    const n0 = ftdValueNoise(rot2(p, 0.82, -0.57).mul(0.068).add(driftA.mul(0.5)));
+    const n1 = ftdValueNoise(rot2(p, 0.54, 0.84).mul(0.14).add(driftB.mul(0.8)));
+    const n2 = ftdValueNoise(rot2(p, 0.91, 0.41).mul(0.32).add(driftA.mul(1.2)));
+    const raw = n0.mul(0.48).add(n1.mul(0.34)).add(n2.mul(0.18));
+    return pow(smoothstep(0.18, 0.82, raw), 1.15);
   };
 
-  // Vertex shader: smooth quadratic-launch CPU lift + GPU billowing cumulus domes.
+  // Vertex displacement lifts the whisper-thin mist above unexplored macro terrain.
   const vWorldXZ = positionGeometry.xz.add(uniforms.uFtdFogMapSize.mul(0.5));
-  const vUnexpLift = attribute('aCloudLift', 'float');
-  const vBillow = evalCloudField(vWorldXZ);
+  const vLiftAttr = attribute('aMistLift', 'float');
+  const vTurbulence = evalMistField(vWorldXZ);
   const vBaseWorld = vec3(vWorldXZ.x, positionGeometry.y, vWorldXZ.y);
   const vToCam = cameraPosition.sub(vBaseWorld);
   const vSinElev = clamp(vToCam.y.div(max(length(vToCam), float(1.0))), float(0.0), float(1.0));
-  // Keep full 3D cumulus volume at RTS angles (>34°), smoothly flattening into a
-  // low-lying valley cloud blanket at 13°-20° panorama angles so no steep white
-  // snow-walls or depthWrite:false fold creases intrude into the foreground.
   const vGrazingScale = mix(
-    float(0.18),
+    float(0.28),
     float(1.0),
-    smoothstep(float(0.24), float(0.56), vSinElev),
+    smoothstep(float(0.22), float(0.54), vSinElev),
   );
-  const vLift = vUnexpLift.mul(float(0.12).add(vBillow.mul(1.45))).mul(vGrazingScale);
+  const vLift = vLiftAttr.mul(float(0.14).add(vTurbulence.mul(0.5))).mul(vGrazingScale);
   const displacedPos = vec3(positionGeometry.x, positionGeometry.y.add(vLift), positionGeometry.z);
 
-  // Fragment shader: 3D finite-difference cloud normals + warm-silver sunlit crests vs deep cool indigo-slate troughs.
   const worldXZ = positionWorld.xz;
-  const outVec = max(vec2(0).sub(worldXZ), max(worldXZ.sub(uniforms.uFtdFogMapSize), vec2(0)));
-  const outDist = length(outVec);
-  const inMapExp = float(1).sub(smoothstep(float(0.0), float(4.5), outDist));
-
-  const warpFx = ftdValueNoise(worldXZ.mul(0.055).add(driftA)).sub(0.5).mul(2.2);
-  const warpFz = ftdValueNoise(worldXZ.mul(0.055).add(vec2(19.4, 7.1)).add(driftB))
-    .sub(0.5)
-    .mul(2.2);
-  const exactUv = worldXZ.div(uniforms.uFtdFogMapSize);
-  const exactFog = uniforms.uFtdFogMap.node.sample(exactUv).level(float(0));
-  const warpedUv = worldXZ.add(vec2(warpFx, warpFz).mul(0.45)).div(uniforms.uFtdFogMapSize);
-  const warpedFog = uniforms.uFtdFogMap.node.sample(warpedUv).level(float(0));
-
-  // Tangential frontier openness: explored coastlines, canyons, and river exits open outward
-  // seamlessly without ClampToEdge streaks or cloud walls blocking the geological outskirts.
+  // Touch fwidth silently nowhere extra — keep uniforms clean and minimal.
   const halfTexel = uniforms.uFtdFogTexel.mul(0.5);
   const uvMax = vec2(1.0).sub(halfTexel);
-  const clampedUv = clamp(exactUv, halfTexel, uvMax);
-  const isOutX = step(outVec.y, outVec.x);
-  const tanAxis = vec2(float(1.0).sub(isOutX), isOutX);
-  const tanStep = tanAxis.mul(uniforms.uFtdFogTexel).mul(4.2);
-  const fM2 = uniforms.uFtdFogMap.node
-    .sample(clamp(clampedUv.sub(tanStep.mul(2.0)), halfTexel, uvMax))
-    .level(float(0)).r;
-  const fM1 = uniforms.uFtdFogMap.node
-    .sample(clamp(clampedUv.sub(tanStep), halfTexel, uvMax))
-    .level(float(0)).r;
-  const f0 = uniforms.uFtdFogMap.node.sample(clampedUv).level(float(0)).r;
-  const fP1 = uniforms.uFtdFogMap.node
-    .sample(clamp(clampedUv.add(tanStep), halfTexel, uvMax))
-    .level(float(0)).r;
-  const fP2 = uniforms.uFtdFogMap.node
-    .sample(clamp(clampedUv.add(tanStep.mul(2.0)), halfTexel, uvMax))
-    .level(float(0)).r;
-  const frontierWide = smoothstep(0.56, 0.9, fM2.add(fM1).add(f0).add(fP1).add(fP2).mul(0.2)).mul(
-    smoothstep(float(0.0), float(1.2), outDist),
-  );
+  const sampleUv = clamp(worldXZ.div(uniforms.uFtdFogMapSize), halfTexel, uvMax);
+  const exactFog = uniforms.uFtdFogMap.node.sample(sampleUv).level(float(0));
 
-  const h0 = evalCloudField(worldXZ).toVar('fowH0');
-  const arenaMask = float(1).sub(
-    smoothstep(float(14.0), float(44.0), outDist.add(h0.sub(0.5).mul(14.0))),
-  );
-  const eps = float(0.68);
-  const hx = evalCloudField(worldXZ.add(vec2(eps, 0.0))).toVar('fowHx');
-  const hz = evalCloudField(worldXZ.add(vec2(0.0, eps))).toVar('fowHz');
-  const slopeGain = float(5.2);
-  const cloudNormal = normalize(
-    vec3(h0.sub(hx).mul(slopeGain), float(1.0), h0.sub(hz).mul(slopeGain)),
-  );
+  const outVec = max(vec2(0).sub(worldXZ), max(worldXZ.sub(uniforms.uFtdFogMapSize), vec2(0)));
+  const outDist = length(outVec);
 
-  const sunDot = clamp(dot(cloudNormal, uniforms.uFtdSunDir), 0.0, 1.0);
-  const sunRim = smoothstep(0.18, 0.86, sunDot);
-  const domeHeight = smoothstep(0.14, 0.82, h0);
-  const sunScatter = clamp(sunRim.mul(0.52).add(domeHeight.mul(0.48)), 0.0, 1.0);
-
-  const shadowTrough = vec3(0.2, 0.28, 0.42);
-  const midCloud = vec3(0.43, 0.51, 0.64);
-  const sunlitCrest = vec3(0.69, 0.73, 0.77);
-  const cloudLit = mix(
-    mix(shadowTrough, midCloud, smoothstep(0.12, 0.54, sunScatter)),
-    sunlitCrest,
-    smoothstep(0.5, 0.92, sunScatter),
-  );
-
-  // Softly feathered wisp-eroded frontier aligned with ground vision (zero dark gap ring) + airy valleys between dense cumulus banks.
-  const wispMod = max(h0.sub(0.32), float(0.0)).mul(0.18);
-  const rawExp = max(mix(exactFog.x, warpedFog.x, 0.52).mul(inMapExp), frontierWide).sub(wispMod);
-  const expSmooth = smoothstep(float(0.16), float(0.86), rawExp);
-  const unexpWeight = float(1).sub(expSmooth).mul(arenaMask);
+  const h0 = evalMistField(worldXZ).toVar('mistH0');
+  const eps = float(0.55);
+  const hx = evalMistField(worldXZ.add(vec2(eps, 0.0))).toVar('mistHx');
+  const hz = evalMistField(worldXZ.add(vec2(0.0, eps))).toVar('mistHz');
+  const mistNormal = normalize(vec3(h0.sub(hx).mul(4.5), float(1.0), h0.sub(hz).mul(4.5)));
 
   const viewVec = positionWorld.sub(cameraPosition);
   const viewDist = length(viewVec);
   const viewDir = normalize(viewVec);
-  // Feather outer cloud skirts at low-pitch panorama angles while keeping interior FoW opaque.
-  const lowPitchOutFade = float(1).sub(
-    smoothstep(float(4.0), float(32.0), outDist)
-      .mul(smoothstep(float(0.42), float(0.14), max(viewDir.y.negate(), float(0.0))))
-      .mul(0.62),
+  const fresnel = pow(float(1.0).sub(clamp(dot(mistNormal, viewDir.negate()), 0.0, 1.0)), 3.0);
+  const ridgeLight = clamp(
+    dot(mistNormal, uniforms.uFtdSunDir).mul(0.22).add(h0.mul(0.62)).add(fresnel.mul(0.24)),
+    0.0,
+    1.0,
   );
 
-  const puffDensity = smoothstep(float(0.08), float(0.76), h0);
-  const coreAlpha = smoothstep(float(0.08), float(0.44), unexpWeight).mul(
-    mix(float(0.54), float(0.93), puffDensity),
-  );
-  const edgeAlpha = smoothstep(float(0.0), float(0.38), unexpWeight).mul(
-    mix(float(0.06), float(0.54), puffDensity),
-  );
-  const cloudAlpha = max(coreAlpha, edgeAlpha).mul(lowPitchOutFade);
-
-  const spectateWeight = smoothstep(float(0.72), float(0.04), uniforms.uFtdFogBlend);
-  const totalAlpha = clamp(cloudAlpha.mul(spectateWeight), 0.0, 1.0);
-
-  // Match outer cloud dissolution color to physical sky radiance via analytical height fog.
+  const spectateWeight = smoothstep(float(0.68), float(0.04), uniforms.uFtdFogBlend);
   const horizDir = normalize(vec3(viewDir.x, max(viewDir.y, float(0.012)), viewDir.z));
   const skyHaze = evalPhysicalSkyRadiance(horizDir, uniforms.uFtdSunDir, float(0.0));
   const aerialFrac = evalAnalyticalHeightFog(
@@ -495,14 +423,42 @@ function createSpatialFogCloudMaterial(uniforms: FogUniforms) {
     uniforms.uFtdFogFocusDist,
     outDist,
   );
-  const finalCol = mix(
-    cloudLit,
-    skyHaze,
-    clamp(max(aerialFrac, smoothstep(float(22.0), float(52.0), outDist).mul(0.42)), 0.0, 1.0),
+
+  const mistTrough = vec3(0.028, 0.045, 0.072);
+  const mistMid = vec3(0.056, 0.086, 0.126);
+  const mistCrest = vec3(0.088, 0.13, 0.18);
+  const mistBody = mix(
+    mix(mistTrough, mistMid, smoothstep(0.14, 0.56, ridgeLight)),
+    mistCrest,
+    smoothstep(0.5, 0.92, ridgeLight),
   );
 
-  // Preserve & attenuate sceneColor.a (expMask) by (1 - totalAlpha) so post
-  // Depth-Laplacian crease & contact shadows never leak from hidden terrain/grass onto clouds.
+  const isOutX = step(outVec.y, outVec.x);
+  const tanAxis = vec2(float(1.0).sub(isOutX), isOutX);
+  const tanStep = tanAxis.mul(uniforms.uFtdFogTexel).mul(4.2);
+  const tapR = (uv: Node<'vec2'>) =>
+    uniforms.uFtdFogMap.node.sample(clamp(uv, halfTexel, uvMax)).level(float(0)).r;
+  const fM2 = tapR(sampleUv.sub(tanStep.mul(2.0)));
+  const fM1 = tapR(sampleUv.sub(tanStep));
+  const f0 = tapR(sampleUv);
+  const fP1 = tapR(sampleUv.add(tanStep));
+  const fP2 = tapR(sampleUv.add(tanStep.mul(2.0)));
+  const oobOpen = smoothstep(0.4, 0.82, fM2.add(fM1).add(f0).add(fP1).add(fP2).mul(0.2)).mul(
+    smoothstep(float(0.0), float(1.2), outDist),
+  );
+  const inMapExp = float(1.0).sub(smoothstep(float(0.0), float(4.0), outDist));
+  const microWave = ftdValueNoise(worldXZ.mul(0.2).add(vec2(3.1, 7.7)))
+    .sub(0.5)
+    .mul(0.045);
+  const rawExp = clamp(max(exactFog.r.mul(inMapExp), oobOpen).add(microWave), 0.0, 1.0);
+  const arenaFade = float(1.0).sub(smoothstep(float(12.0), float(MIST_PAD), outDist));
+  const unexpMist = float(1.0)
+    .sub(smoothstep(float(0.14), float(0.64), rawExp))
+    .mul(arenaFade);
+  const densityAlpha = mix(float(0.22), float(0.48), smoothstep(0.12, 0.78, h0));
+  const totalAlpha = clamp(unexpMist.mul(densityAlpha).mul(spectateWeight), 0.0, 0.48);
+  const finalCol = mix(mistBody, skyHaze, clamp(aerialFrac, 0.0, 0.42));
+
   const mat = new MeshBasicNodeMaterial({
     transparent: true,
     depthWrite: false,
@@ -522,17 +478,18 @@ function createSpatialFogCloudMaterial(uniforms: FogUniforms) {
   return { material: mat, uTime };
 }
 
-function syncCloudTime(uTime: { value: number }, nowSec: number): void {
+function syncMistTime(uTime: { value: number }, nowSec: number): void {
   uTime.value = nowSec;
 }
 
 export function FogOfWar({ ctx }: SceneLayerProps): ReactElement | null {
   const { client, map, heights, fog: uniforms } = ctx;
-  const cloudGeo = useMemo(
-    () => buildCloudBaseGeometry(map.grid.width, map.grid.height, heights, map.grid.ramps),
-    [map.grid.width, map.grid.height, heights, map.grid.ramps],
+
+  const mistGeo = useMemo(
+    () => buildColdMistGeometry(map.grid.width, map.grid.height, heights),
+    [map.grid.width, map.grid.height, heights],
   );
-  useGpuResource(cloudGeo);
+  useGpuResource(mistGeo);
 
   const { texture, scratch } = useMemo(() => {
     const { width, height } = map.grid;
@@ -552,8 +509,8 @@ export function FogOfWar({ ctx }: SceneLayerProps): ReactElement | null {
   }, [map]);
   useGpuResource(texture);
 
-  const cloudBundle = useMemo(() => createSpatialFogCloudMaterial(uniforms), [uniforms]);
-  useGpuResource(cloudBundle.material);
+  const mistBundle = useMemo(() => createColdMistMaterial(uniforms), [uniforms]);
+  useGpuResource(mistBundle.material);
 
   useEffect(() => {
     return () => {
@@ -565,7 +522,7 @@ export function FogOfWar({ ctx }: SceneLayerProps): ReactElement | null {
 
   useFrame(() => {
     syncFogUniforms(uniforms, texture, map, heights);
-    syncCloudTime(cloudBundle.uTime, renderNowMs() / 1000);
+    syncMistTime(mistBundle.uTime, renderNowMs() / 1000);
     const latest = client.snapshots().latest;
     if (latest === null) {
       return;
@@ -580,7 +537,7 @@ export function FogOfWar({ ctx }: SceneLayerProps): ReactElement | null {
       return;
     }
     uploadFog(texture, layer, map.grid.width, map.grid.height, scratch);
-    updateCloudLiftAttribute(cloudGeo, scratch.expA, map.grid.width, map.grid.height);
+    updateMistLiftAttribute(mistGeo, scratch.expA, map.grid.width, map.grid.height);
   });
 
   if (getAovMode() !== 'beauty') {
@@ -592,8 +549,8 @@ export function FogOfWar({ ctx }: SceneLayerProps): ReactElement | null {
       position={[map.grid.width * 0.5, 0, map.grid.height * 0.5]}
       renderOrder={12}
       frustumCulled={false}
-      geometry={cloudGeo}
-      material={cloudBundle.material}
+      geometry={mistGeo}
+      material={mistBundle.material}
     />
   );
 }

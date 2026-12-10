@@ -23,6 +23,7 @@ import {
   modelWorldMatrix,
   normalLocal,
   normalize,
+  positionLocal,
   positionWorld,
   select,
   sin,
@@ -36,10 +37,14 @@ import {
 } from 'three/tsl';
 import type { Node, TextureNode, UniformNode } from 'three/webgpu';
 import { ftdCoverApply, type CoverUniforms } from '../../../render/cover-uniforms';
+import { getAovMode } from '../../../render/lookdev/aov-debug';
 import {
   applyFtdFog,
+  evalTerrainFlattenFactor,
+  evalTerrainFlattenTargetY,
   FtdStandardNodeMaterial,
   ftdValueNoise,
+  sampleFogExpBlended,
   type FogUniforms,
 } from '../../../render/shaders';
 import type { RenderVisual } from '../../../render/theme/index';
@@ -308,13 +313,17 @@ export function createThemedTerrainMaterial(
         .mul(0.18)
         .add(ftdValueNoise(terP.mul(7.4).add(63.4)).sub(0.5).mul(0.1))
     : float(0);
-  const oreFogExp = hasSurface
-    ? smoothstep(
-        0.15,
-        0.55,
-        params.fog.uFtdFogMap.node.sample(terP.div(params.fog.uFtdFogMapSize)).level(float(0)).r,
-      )
-    : float(0);
+  const oreFogSample = hasSurface
+    ? params.fog.uFtdFogMap.node.sample(terP.div(params.fog.uFtdFogMapSize)).level(float(0))
+    : null;
+  const oreFogExp =
+    oreFogSample !== null
+      ? smoothstep(
+          0.32,
+          0.56,
+          mix(oreFogSample.r, oreFogSample.b, smoothstep(0.0, 0.72, params.fog.uFtdFogBlend)),
+        )
+      : float(0);
   const oreRaw = surf !== null ? surf.r.mul(inBoundsSoft).mul(oreFogExp) : float(0);
   const oreApron = hasSurface
     ? smoothstep(0.24, 0.68, oreRaw.add(oreGrit)).mul(inBoundsSoft)
@@ -527,11 +536,21 @@ export function createThemedTerrainMaterial(
       vec3(0, 0, ribWave.mul(0.2).mul(rampW)),
     );
 
-    const inBoundsWorldN = beveledBase
+    const inBoundsWorldNRaw = beveledBase
       .add(detailOff)
       .add(macroSwellOff)
       .add(rampNormalDir)
       .normalize();
+    // Preserve smooth 3D macro relief while dampening unexplored micro-detail normal noise
+    // toward beveledBase in spectate view and flattening normals cleanly to +Y in 2D tactical.
+    const flatTargetN = normalize(
+      mix(beveledBase, vec3(0, 1, 0), smoothstep(0.0, 0.72, params.fog.uFtdFogBlend)),
+    );
+    const normalFlattenW = smoothstep(0.46, 0.16, sampleFogExpBlended(terP, params.fog));
+    const inBoundsWorldN =
+      !hasOutskirts && getAovMode() === 'beauty'
+        ? normalize(mix(inBoundsWorldNRaw, flatTargetN, normalFlattenW))
+        : inBoundsWorldNRaw;
     return outShading
       .applyOutskirtsWorldNormal(inBoundsWorldN)
       .transformNormalByViewMatrix(cameraViewMatrix);
@@ -579,14 +598,25 @@ export function createThemedTerrainMaterial(
     return vec4(col, lit.a);
   };
 
+  // Flatten interior terrain cleanly when blending into 2D tactical view (3D preserves macro relief).
+  const flattenPositionNode =
+    !hasOutskirts && getAovMode() === 'beauty'
+      ? Fn(() => {
+          const flattenW = evalTerrainFlattenFactor(positionLocal.xz, params.fog, positionLocal.y);
+          const targetY = evalTerrainFlattenTargetY(positionLocal.xz, positionLocal.y, params.fog);
+          return vec3(positionLocal.x, mix(positionLocal.y, targetY, flattenW), positionLocal.z);
+        })()
+      : null;
+
   const mat = new FtdStandardNodeMaterial({
     roughness: BASE_TERRAIN_ROUGHNESS,
     metalness: 0,
     colorNode,
     roughnessNode,
     normalNode,
+    positionNode: flattenPositionNode,
     preFogOutput,
-    cacheKeyTag: `terrain-pbr-v4:s${hasSurface ? 1 : 0}:g${hasGeoField ? 1 : 0}:rm${hasRampMap ? 1 : 0}:d${hasDeposit ? 1 : 0}:c${hasCover ? 1 : 0}:r${hasDirt ? 1 : 0}:o${hasOutskirts ? 1 : 0}`,
+    cacheKeyTag: `terrain-pbr-v5:s${hasSurface ? 1 : 0}:g${hasGeoField ? 1 : 0}:rm${hasRampMap ? 1 : 0}:d${hasDeposit ? 1 : 0}:c${hasCover ? 1 : 0}:r${hasDirt ? 1 : 0}:o${hasOutskirts ? 1 : 0}`,
   });
 
   const postSceneFog = !hasOutskirts
@@ -599,6 +629,6 @@ export function createThemedTerrainMaterial(
       })
     : undefined;
 
-  applyFtdFog(mat, params.fog, postSceneFog);
+  applyFtdFog(mat, params.fog, postSceneFog, { surfaceGraphics: true });
   return { material: mat, uniforms };
 }

@@ -208,7 +208,7 @@ function createRoadMaterial(fog: FogUniforms, cover: CoverUniforms): FtdStandard
     preFogOutput: (lit) => vec4(ftdCoverApply(lit.rgb, positionWorld.xz, cover), lit.a),
     cacheKeyTag: 'road-connected-pbr-v3',
   });
-  applyFtdFog(mat, fog);
+  applyFtdFog(mat, fog, undefined, { surfaceGraphics: true });
   return mat;
 }
 

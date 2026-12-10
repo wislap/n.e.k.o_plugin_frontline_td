@@ -7,24 +7,16 @@ import {
   diffuseColor,
   dot,
   float,
-  floor,
-  fract,
-  Fn,
-  length,
   materialColor,
   materialOpacity,
-  max,
-  mix,
   normalView,
   normalWorld,
-  normalize,
   output,
   positionWorld,
   roughness,
   smoothstep,
   texture,
   uniform,
-  vec2,
   vec3,
   vec4,
 } from 'three/tsl';
@@ -37,12 +29,24 @@ import {
   type TextureNode,
   type UniformNode,
 } from 'three/webgpu';
-import { getAovMode } from './lookdev/aov-debug';
 import {
-  evalAnalyticalHeightFog,
-  evalGroundCloudShadow,
-  evalPhysicalSkyRadiance,
-} from './theme/atmosphere';
+  buildFowApplyFn,
+  createInstancedFogCollapsePositionNode,
+  evalTerrainFlattenFactor,
+  evalTerrainFlattenTargetY,
+  sampleFogExpBlended,
+} from './fow-shader';
+import { getAovMode } from './lookdev/aov-debug';
+import { ftdHash, ftdValueNoise } from './noise';
+
+export {
+  createInstancedFogCollapsePositionNode,
+  evalTerrainFlattenFactor,
+  evalTerrainFlattenTargetY,
+  ftdHash,
+  ftdValueNoise,
+  sampleFogExpBlended,
+};
 
 /**
  * Mutable DataTexture wrapper backed by a non-null 1x1 placeholder so TSL
@@ -72,46 +76,10 @@ export function createDataTextureSlot(placeholder: THREE.DataTexture): DataTextu
   };
 }
 
-/** Sine-free deterministic 2D hash -> [0, 1) (safe across ANGLE/D3D11 WebGL2 and WebGPU). */
-export const ftdHash = Fn(([p]: [Node<'vec2'>]): Node<'float'> => {
-  const p3 = fract(vec3(p.x, p.y, p.x).mul(0.1031)).toVar('hP3');
-  p3.addAssign(dot(p3, vec3(p3.y, p3.z, p3.x).add(33.33)));
-  return fract(p3.x.add(p3.y).mul(p3.z));
-}).setLayout({
-  name: 'ftdHash',
-  type: 'float',
-  inputs: [{ name: 'p', type: 'vec2' }],
-});
-
-/** Bilinear 2D value noise built on `ftdHash`. Named WGSL function via setLayout. */
-export const ftdValueNoise = Fn(([p]: [Node<'vec2'>]): Node<'float'> => {
-  const i = floor(p);
-  const fRaw = fract(p);
-  const f = fRaw.mul(fRaw).mul(float(3).sub(fRaw.mul(2)));
-  const a = mix(ftdHash(i), ftdHash(i.add(vec2(1, 0))), f.x);
-  const b = mix(ftdHash(i.add(vec2(0, 1))), ftdHash(i.add(vec2(1, 1))), f.x);
-  return mix(a, b, f.y);
-}).setLayout({
-  name: 'ftdValueNoise',
-  type: 'float',
-  inputs: [{ name: 'p', type: 'vec2' }],
-});
-
 // ── Fog of war & Rayleigh atmosphere ───────────────────────────────
 // Dual-mode vision lives in the DataTexture RGBA channels (R = 4-pass and
-// G = 2-pass binomial-smoothed explored/visible for organic 3D cloud-shadow
-// penumbra, B/A = crisp binary explored/visible for single-cell ADR 0069 2D tactical).
-// Smooth 9-tap circular sampling blends unexplored -> seen -> visible via
-// natural illumination dimming in 3D, with far aerial perspective (105..332m)
-// fading distant hills cleanly into the blue-white sky horizon.
-const FOG_BLUR_SPECTATE = 0.85;
-const FOG_BLUR_TACTICAL = 0.42;
-const FOG_KERNEL_CENTER = 0.28;
-const FOG_KERNEL_AXIAL = 0.11;
-const FOG_KERNEL_DIAG = 0.07;
-const FOG_DIAG_OFFSET = 0.70710678;
-const FOG_MASK_LO = 0.2;
-const FOG_MASK_HI = 0.8;
+// G = 2-pass binomial-smoothed explored/visible for organic 3D transitions,
+// B/A = crisp binary explored/visible for single-cell ADR 0069 2D tactical).
 
 const EMPTY_FOG_TEX = (() => {
   const tex = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
@@ -161,95 +129,10 @@ export function createFogUniforms(): FogUniforms {
   };
 }
 
-function buildFogApplyFn(fog: FogUniforms) {
-  return Fn(
-    ([color, worldPos, vDist]: [Node<'vec3'>, Node<'vec3'>, Node<'float'>]): Node<'vec4'> => {
-      const worldXZ = worldPos.xz;
-      const sampleUv = worldXZ.div(fog.uFtdFogMapSize);
-      const blurR = mix(FOG_BLUR_SPECTATE, FOG_BLUR_TACTICAL, fog.uFtdFogBlend);
-      const o = fog.uFtdFogTexel.mul(blurR);
-      const d = o.mul(FOG_DIAG_OFFSET);
-      const lod0 = float(0);
-
-      // 9-tap circular isotropy kernel reading R/G (smoothed) and B/A (binary crisp) at LOD 0.
-      const s0 = fog.uFtdFogMap.node.sample(sampleUv).level(lod0);
-      const sPx = fog.uFtdFogMap.node.sample(sampleUv.add(vec2(o.x, 0))).level(lod0);
-      const sNx = fog.uFtdFogMap.node.sample(sampleUv.sub(vec2(o.x, 0))).level(lod0);
-      const sPy = fog.uFtdFogMap.node.sample(sampleUv.add(vec2(0, o.y))).level(lod0);
-      const sNy = fog.uFtdFogMap.node.sample(sampleUv.sub(vec2(0, o.y))).level(lod0);
-      const sPP = fog.uFtdFogMap.node.sample(sampleUv.add(d)).level(lod0);
-      const sPN = fog.uFtdFogMap.node.sample(sampleUv.add(vec2(d.x, d.y.negate()))).level(lod0);
-      const sNP = fog.uFtdFogMap.node.sample(sampleUv.add(vec2(d.x.negate(), d.y))).level(lod0);
-      const sNN = fog.uFtdFogMap.node.sample(sampleUv.sub(d)).level(lod0);
-
-      const rawRGBA = s0
-        .mul(FOG_KERNEL_CENTER)
-        .add(sPx.add(sNx).add(sPy).add(sNy).mul(FOG_KERNEL_AXIAL))
-        .add(sPP.add(sPN).add(sNP).add(sNN).mul(FOG_KERNEL_DIAG));
-
-      const modeRG = mix(rawRGBA.xy, rawRGBA.zw, fog.uFtdFogBlend);
-      const outVec = max(vec2(0).sub(worldXZ), max(worldXZ.sub(fog.uFtdFogMapSize), vec2(0)));
-      const outDist = length(outVec);
-      // Preserve explored border continuity past the map rect until oobSunlit has blended
-      // ground into daylight (avoiding a dark unexplored moat along river mouths/coastlines),
-      // while 2D tactical still clips sharply at 1m outside the map.
-      const oobRgFade3d = smoothstep(float(18.0), float(30.0), outDist);
-      const oobRgFadeTac = smoothstep(float(0.0), float(1.0), outDist);
-      const rg = mix(modeRG, vec2(0, 0), mix(oobRgFade3d, oobRgFadeTac, fog.uFtdFogBlend));
-
-      const expMask = smoothstep(FOG_MASK_LO, FOG_MASK_HI, rg.x);
-      const visMask = smoothstep(FOG_MASK_LO, FOG_MASK_HI, rg.y);
-
-      const sunDir = normalize(fog.uFtdSunDir);
-      const cloudSun = evalGroundCloudShadow(worldXZ, sunDir, fog.uFtdTime);
-      const cloudTint = mix(vec3(0.88, 0.93, 1.01), vec3(1.04, 1.02, 0.97), cloudSun);
-      const sunlitColor = mix(color, color.mul(cloudTint), float(1.0).sub(fog.uFtdFogBlend));
-
-      const luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
-      const seenDesat = mix(float(0.16), float(0.36), fog.uFtdFogBlend);
-      const seenDim = mix(float(0.88), float(0.66), fog.uFtdFogBlend);
-      const seenTint = mix(float(0.08), float(0.2), fog.uFtdFogBlend);
-      const seenCol = mix(
-        mix(color, vec3(luma), seenDesat).mul(seenDim),
-        fog.uFtdFogColor,
-        seenTint,
-      );
-      const afterSeen = mix(seenCol, sunlitColor, visMask);
-
-      // Unexplored land in 3D uses uniform cool-slate overcast shading under the sculpted 3D
-      // cloud-sea canopy (concealing terrain silhouettes through airy valleys); 2D tactical keeps crisp dark slate.
-      const unexpDesat = mix(float(0.88), float(0.66), fog.uFtdFogBlend);
-      const unexpDim = mix(float(0.52), float(0.4), fog.uFtdFogBlend);
-      const unexpTintMix = mix(float(0.84), float(0.86), fog.uFtdFogBlend);
-      const unexpTerrain = mix(color, vec3(luma), unexpDesat).mul(unexpDim);
-      const unexpTarget = mix(unexpTerrain, fog.uFtdFogColor, unexpTintMix);
-      const afterMapFow = mix(unexpTarget, afterSeen, expMask);
-      const oobSunlit = smoothstep(float(0.0), float(18.0), outDist).mul(
-        float(1).sub(fog.uFtdFogBlend),
-      );
-      const afterFow = mix(afterMapFow, sunlitColor, oobSunlit);
-
-      // Closed-form analytical exponential height fog whose in-scattering matches ThemeBackground.
-      const effDist = max(0, vDist.sub(fog.uFtdFogExtraDist));
-      const viewDir = normalize(worldPos.sub(cameraPosition));
-      const horizonViewDir = normalize(vec3(viewDir.x, max(viewDir.y, float(0.012)), viewDir.z));
-      const physHazeCol = evalPhysicalSkyRadiance(horizonViewDir, sunDir, float(0.0));
-      const aerialFrac = evalAnalyticalHeightFog(
-        cameraPosition.y,
-        worldPos.y,
-        fog.uFtdFogHeightBase,
-        effDist,
-        fog.uFtdFogFocusDist,
-        outDist,
-      ).mul(fog.uFtdFogHazeAmt);
-      const finalRgb = mix(afterFow, physHazeCol, aerialFrac);
-      return vec4(finalRgb, expMask);
-    },
-  );
-}
-
-type FogApplyFn = ReturnType<typeof buildFogApplyFn>;
-const fogApplyCache = new WeakMap<FogUniforms, FogApplyFn>();
+type FogApplyFn = ReturnType<typeof buildFowApplyFn>;
+const fogApplyPlainCache = new WeakMap<FogUniforms, FogApplyFn>();
+const fogApplySurfaceCache = new WeakMap<FogUniforms, FogApplyFn>();
+const fogApplyPerimeterCache = new WeakMap<FogUniforms, FogApplyFn>();
 
 /**
  * Branchless fog-of-war + Rayleigh atmosphere blend in Linear working space,
@@ -261,13 +144,39 @@ function ftdFogApply(
   worldPos: Node<'vec3'>,
   vDist: Node<'float'>,
   fog: FogUniforms,
+  surfaceGraphics: boolean,
+  perimeterFrame: boolean,
 ): Node<'vec4'> {
-  let fn = fogApplyCache.get(fog);
+  const cache = surfaceGraphics
+    ? fogApplySurfaceCache
+    : perimeterFrame
+      ? fogApplyPerimeterCache
+      : fogApplyPlainCache;
+  let fn = cache.get(fog);
   if (fn === undefined) {
-    fn = buildFogApplyFn(fog);
-    fogApplyCache.set(fog, fn);
+    fn = buildFowApplyFn(fog, { surfaceGraphics, perimeterFrame });
+    cache.set(fog, fn);
   }
   return fn(color, worldPos, vDist);
+}
+
+export interface ApplyFtdFogOptions {
+  /**
+   * When true (ground, roads), draws sector-level tactical cartography in 2D and
+   * the dimmed battlefield perimeter frame along [0..W] x [0..H]. Objects
+   * leave this false so terrain lines never paint across 3D meshes.
+   */
+  readonly surfaceGraphics?: boolean;
+  /**
+   * When true without `surfaceGraphics` (e.g. transparent water), draws only the
+   * sector perimeter frame where explored water crosses map borders.
+   */
+  readonly perimeterFrame?: boolean;
+  /**
+   * When true on transparent overlays (e.g. MemoryLayer holograms), multiplies alpha
+   * by the explored mask so remembered volumes never leave ghost boxes inside Unexplored.
+   */
+  readonly fadeAlphaWithExplored?: boolean;
 }
 
 /**
@@ -281,6 +190,7 @@ export function applyFtdFog(
   material: NodeMaterial,
   fog: FogUniforms,
   baseOutput?: Node<'vec4'>,
+  options?: ApplyFtdFogOptions,
 ): void {
   if (getAovMode() !== 'beauty') {
     if (baseOutput !== undefined) {
@@ -292,8 +202,19 @@ export function applyFtdFog(
   const existingOutput = material.outputNode as Node<'vec4'> | null;
   const baseVar = (baseOutput ?? existingOutput ?? output).toVar('vFtdPreFogOut');
   const fogDist = positionWorld.distance(cameraPosition);
-  const fogged = ftdFogApply(baseVar.rgb, positionWorld, fogDist, fog).toVar('vFtdFoggedOut');
-  const outAlpha = material.transparent ? baseVar.a : fogged.a;
+  const fogged = ftdFogApply(
+    baseVar.rgb,
+    positionWorld,
+    fogDist,
+    fog,
+    options?.surfaceGraphics === true,
+    options?.perimeterFrame === true,
+  ).toVar('vFtdFoggedOut');
+  const transparentAlpha =
+    options?.fadeAlphaWithExplored === true
+      ? baseVar.a.mul(smoothstep(0.18, 0.62, fogged.a))
+      : baseVar.a;
+  const outAlpha = material.transparent ? transparentAlpha : fogged.a;
   material.outputNode = vec4(fogged.rgb, outAlpha);
 }
 
