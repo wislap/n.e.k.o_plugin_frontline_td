@@ -23,7 +23,7 @@ import {
   vec4,
 } from 'three/tsl';
 import type { Node, UniformNode } from 'three/webgpu';
-import type { FogUniforms } from '../../../render/shaders';
+import { sampleFogExpBlended, type FogUniforms } from '../../../render/shaders';
 
 interface TerrainOverlayUniforms {
   uTacticalGridOpacity: UniformNode<'float', number>;
@@ -69,12 +69,7 @@ export function buildTerrainOverlayPass({
     const secCase = float(1)
       .sub(smoothstep(0.85, 2.35, min(secDist.x, secDist.y)))
       .toVar('vPostSecCase');
-    const gridFogSample = fog.uFtdFogMap.node.sample(terP.div(fog.uFtdFogMapSize)).level(float(0));
-    const gridFogR = mix(
-      gridFogSample.r,
-      gridFogSample.b,
-      smoothstep(0.0, 0.72, fog.uFtdFogBlend),
-    ).toVar('vPostFogR');
+    const gridFogR = sampleFogExpBlended(terP, fog).toVar('vPostFogR');
     const col = vec3(output.rgb).toVar('vPostCol');
 
     const gridInBounds = step(0, terP.x)

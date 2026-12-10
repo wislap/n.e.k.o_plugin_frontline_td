@@ -38,6 +38,7 @@ import {
   evalTerrainFlattenFactor,
   evalTerrainFlattenTargetY,
   sampleFogExpBlended,
+  sampleFogMap,
 } from './fow-shader';
 import { getAovMode } from './lookdev/aov-debug';
 import { ftdHash, ftdValueNoise } from './noise';
@@ -49,6 +50,7 @@ export {
   ftdHash,
   ftdValueNoise,
   sampleFogExpBlended,
+  sampleFogMap,
 };
 
 /**
@@ -117,6 +119,7 @@ export interface FogUniforms {
   uFtdFogMap: DataTextureSlot;
   uFtdFogTexel: UniformNode<'vec2'>;
   uFtdFogMapSize: UniformNode<'vec2'>;
+  uFtdFogPad: UniformNode<'float'>;
   uFtdFogHazeAmt: UniformNode<'float'>;
   uFtdFogExtraDist: UniformNode<'float'>;
   uFtdFogFocusDist: UniformNode<'float'>;
@@ -131,6 +134,7 @@ export function createFogUniforms(): FogUniforms {
     uFtdFogMap: createDataTextureSlot(EMPTY_FOG_TEX),
     uFtdFogTexel: uniform(new THREE.Vector2(1, 1)),
     uFtdFogMapSize: uniform(new THREE.Vector2(1, 1)),
+    uFtdFogPad: uniform(0),
     uFtdFogHazeAmt: uniform(1),
     uFtdFogExtraDist: uniform(0),
     uFtdFogFocusDist: uniform(26),

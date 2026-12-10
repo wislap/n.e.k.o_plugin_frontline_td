@@ -31,6 +31,7 @@ import {
   applyFtdFog,
   FtdStandardNodeMaterial,
   ftdValueNoise,
+  sampleFogExpBlended,
   type FogUniforms,
 } from '../../../render/shaders';
 import { getTerrainPbrArrays, TERRAIN_LAYER } from './terrain-pbr-atlas';
@@ -126,19 +127,11 @@ export function createWaterMaterial(params: WaterMaterialParams): WaterMaterialB
     .toVar('wBodyCol');
 
   // Soft organic shoreline ripples & smooth FoW penumbra alpha attenuation.
-  const waterFogSample =
-    getAovMode() === 'beauty'
-      ? params.fog.uFtdFogMap.node.sample(terP.div(params.fog.uFtdFogMapSize)).level(float(0))
-      : null;
   const fogExp =
-    waterFogSample !== null
-      ? smoothstep(
-          0.18,
-          0.65,
-          mix(waterFogSample.r, waterFogSample.b, smoothstep(0.0, 0.72, params.fog.uFtdFogBlend)),
-        )
+    getAovMode() === 'beauty'
+      ? smoothstep(0.18, 0.65, sampleFogExpBlended(terP, params.fog))
       : float(1.0);
-  const waterFowReveal = waterFogSample !== null ? smoothstep(0.28, 0.62, fogExp) : float(1.0);
+  const waterFowReveal = getAovMode() === 'beauty' ? smoothstep(0.28, 0.62, fogExp) : float(1.0);
   const foamNoiseA = ftdValueNoise(terP.mul(2.8).add(uTime.mul(vec2(0.1, 0.18)))).toVar('wFoamNA');
   const foamNoiseB = ftdValueNoise(terP.mul(6.4).sub(uTime.mul(vec2(0.08, 0.14)))).toVar('wFoamNB');
   const shoreBand = smoothstep(0.19, 0.28, waterRaw)

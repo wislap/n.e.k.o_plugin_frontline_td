@@ -46,6 +46,7 @@ import {
   FtdStandardNodeMaterial,
   ftdValueNoise,
   sampleFogExpBlended,
+  sampleFogMap,
   type FogUniforms,
   type FtdStandardNodeMaterialParameters,
 } from '../../../render/shaders';
@@ -269,17 +270,9 @@ export function createThemedTerrainMaterial(
         .mul(0.18)
         .add(ftdValueNoise(terP.mul(7.4).add(63.4)).sub(0.5).mul(0.1))
     : float(0);
-  const oreFogSample = hasSurface
-    ? params.fog.uFtdFogMap.node.sample(terP.div(params.fog.uFtdFogMapSize)).level(float(0))
-    : null;
-  const oreFogExp =
-    oreFogSample !== null
-      ? smoothstep(
-          0.32,
-          0.56,
-          mix(oreFogSample.r, oreFogSample.b, smoothstep(0.0, 0.72, params.fog.uFtdFogBlend)),
-        )
-      : float(0);
+  const oreFogExp = hasSurface
+    ? smoothstep(0.32, 0.56, sampleFogExpBlended(terP, params.fog))
+    : float(0);
   const oreRaw = surf !== null ? surf.r.mul(inBoundsSoft).mul(oreFogExp) : float(0);
   const oreApron = hasSurface
     ? smoothstep(0.24, 0.68, oreRaw.add(oreGrit)).mul(inBoundsSoft)
@@ -531,9 +524,7 @@ export function createThemedTerrainMaterial(
         If(depCell.greaterThan(0.5), () => {
           const dcf = fract(terP);
           const depRim = buildSampledCellRim(depositTexNode, depCellCoord, dcf, fw, uMapSize);
-          const fogR = params.fog.uFtdFogMap.node
-            .sample(terP.div(params.fog.uFtdFogMapSize))
-            .level(lod0).r;
+          const fogR = sampleFogMap(terP, params.fog).r;
           const exploredMask = smoothstep(0.25, 0.5, fogR);
           const depAlpha = max(0.16, depRim.mul(0.9))
             .mul(exploredMask)
