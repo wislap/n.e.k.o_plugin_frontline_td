@@ -15,19 +15,16 @@ import {
   materialEmissive,
   max,
   mix,
-  modelWorldMatrix,
   normalWorld,
   normalize,
   positionGeometry,
   positionLocal,
   positionWorld,
   pow,
-  referenceAttribute,
   sin,
   smoothstep,
   uniform,
   vec3,
-  vec4,
 } from 'three/tsl';
 import type { Node, NodeBuilder, UniformNode } from 'three/webgpu';
 import { commitInstancedMesh } from '../../../render/instanced-mesh';
@@ -35,6 +32,7 @@ import { InstanceWriter } from '../../../render/instance-writer';
 import { getAovMode } from '../../../render/lookdev/aov-debug';
 import {
   applyFtdFog,
+  createInstancedFogCollapsePositionNode,
   FtdStandardNodeMaterial,
   type FogUniforms,
   type FtdStandardNodeMaterialParameters,
@@ -652,24 +650,18 @@ export function createGrassMaterial(
 ): GrassMaterialResult {
   const uTime = uniform(renderNowMs() / 1000);
   const uSink = uniform(0.03);
-  const swayPositionNode = Fn((builder: NodeBuilder) => {
-    const rootXZ = isInstancedMeshNode(builder.object)
-      ? modelWorldMatrix.mul(
-          (referenceAttribute('instanceMatrix', 'mat4') as unknown as Node<'mat4'>).mul(
-            vec4(0, 0, 0, 1),
-          ),
-        ).xz
-      : modelWorldMatrix.mul(vec4(0, 0, 0, 1)).xz;
+  const swayPositionNode = createInstancedFogCollapsePositionNode(fog, (rootXZ, reveal) => {
     const swayPh = rootXZ.x.mul(2.31).add(rootXZ.y.mul(1.73));
     const swayW = smoothstep(0.05, 0.25, positionGeometry.y)
       .mul(transition.presence)
-      .mul(transition.presence);
+      .mul(transition.presence)
+      .mul(reveal);
     const swayX = sin(uTime.mul(1.9).add(swayPh)).mul(0.07).mul(swayW);
     const swayZ = cos(uTime.mul(1.35).add(swayPh.mul(1.7)))
       .mul(0.05)
       .mul(swayW);
-    return positionLocal.add(vec3(swayX, 0, swayZ));
-  })();
+    return vec3(swayX, 0, swayZ);
+  });
 
   // Upward-blended foliage normal (eliminates dark backface origami spikes on double-sided blades)
   // paired with warm sun backlight subsurface translucency.
@@ -748,12 +740,14 @@ export function createPropMaterials(
       : null;
 
     const uSink = uniform(spec.sink);
+    const fowCollapsePos = createInstancedFogCollapsePositionNode(fog);
     const mat = new ScatterStandardNodeMaterial({
       roughness: spec.roughness,
       metalness: spec.metalness ?? 0,
       vertexColors: spec.vertexColors === true,
       preInstancePositionNode:
         spec.decorative === true ? makeShrinkSinkPrePosition(transition.presence, uSink) : null,
+      positionNode: fowCollapsePos,
       roughnessNode: ftdCrystal !== null ? mix(0.88, 0.14, ftdCrystal) : null,
       metalnessNode: ftdCrystal !== null ? mix(0.02, 0.14, ftdCrystal) : null,
       normalNode: shrubNormal,

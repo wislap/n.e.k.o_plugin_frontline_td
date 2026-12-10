@@ -125,16 +125,20 @@ export function createWaterMaterial(params: WaterMaterialParams): WaterMaterialB
     .add(scatterCol.mul(vec3(1.0).sub(transmittance)))
     .toVar('wBodyCol');
 
-  // Soft organic shoreline ripples (avoiding jagged high-contrast white edge rings)
-  // attenuated cleanly in unexplored FoW so no bright shoreline leaks through clouds.
-  const fogExp =
+  // Soft organic shoreline ripples & smooth FoW penumbra alpha attenuation.
+  const waterFogSample =
     getAovMode() === 'beauty'
+      ? params.fog.uFtdFogMap.node.sample(terP.div(params.fog.uFtdFogMapSize)).level(float(0))
+      : null;
+  const fogExp =
+    waterFogSample !== null
       ? smoothstep(
           0.18,
           0.65,
-          params.fog.uFtdFogMap.node.sample(terP.div(params.fog.uFtdFogMapSize)).level(float(0)).r,
+          mix(waterFogSample.r, waterFogSample.b, smoothstep(0.0, 0.72, params.fog.uFtdFogBlend)),
         )
       : float(1.0);
+  const waterFowReveal = waterFogSample !== null ? smoothstep(0.28, 0.62, fogExp) : float(1.0);
   const foamNoiseA = ftdValueNoise(terP.mul(2.8).add(uTime.mul(vec2(0.1, 0.18)))).toVar('wFoamNA');
   const foamNoiseB = ftdValueNoise(terP.mul(6.4).sub(uTime.mul(vec2(0.08, 0.14)))).toVar('wFoamNB');
   const shoreBand = smoothstep(0.19, 0.28, waterRaw)
@@ -151,7 +155,9 @@ export function createWaterMaterial(params: WaterMaterialParams): WaterMaterialB
   const colorNode = mix(bodyCol, vec3(0.76, 0.83, 0.87), foamMask.mul(0.42));
   const roughnessNode = mix(float(0.055), float(0.46), foamMask);
   const opacityNode = clamp(
-    smoothstep(0.16, 0.34, waterRaw).mul(mix(0.76, 0.96, deepT)),
+    smoothstep(0.16, 0.34, waterRaw)
+      .mul(mix(0.76, 0.96, deepT))
+      .mul(waterFowReveal),
     0.0,
     0.96,
   );
@@ -179,6 +185,6 @@ export function createWaterMaterial(params: WaterMaterialParams): WaterMaterialB
     cacheKeyTag: 'water-physical-v1',
   });
 
-  applyFtdFog(mat, params.fog);
+  applyFtdFog(mat, params.fog, undefined, { surfaceGraphics: false, perimeterFrame: true });
   return { material: mat, uTime, uTacticalBlend };
 }
