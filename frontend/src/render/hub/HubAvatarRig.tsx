@@ -30,6 +30,7 @@ import {
 import {
   DIVE_MIDPOINT_RATIO,
   computeHubDiveHandoffPose,
+  stageCameraOwnerState,
   stageDiveState,
   stageDiveTarget,
   stagePortalState,
@@ -427,6 +428,12 @@ export function HubAvatarRig() {
         target: [camRig.target.x, camRig.target.y, camRig.target.z],
       };
       camRig.lastTransitionKind = transition.kind;
+    }
+
+    if (stageCameraOwnerState.owner !== 'hub') {
+      panTrackerRef.current.reset();
+      setAvatarVisualVisible(avatarModelSlot, contactShadow.mesh, avatarFaceFill, false);
+      return;
     }
 
     const bundle = vrmBundleRef.current;
