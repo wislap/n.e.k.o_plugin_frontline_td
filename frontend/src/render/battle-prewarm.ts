@@ -5,12 +5,13 @@
 // still detached during Deploy Dive — never running `compileAsync` concurrently
 // against an actively-rendered live `battleScene`.
 //
-// On `scenePass`, temporarily reveals at most ONE representative mesh per unique
-// unseen `(material, isInstancedMesh, hasInstanceColor)` variant across 0-count
-// and mode-hidden layers (`GhostPreview`, `CommandOrderLayer`, `LogisticsOverlay`,
-// `SelectionHighlightLayer`, `CaptureLayer` arc variant, `MemoryLayer`,
-// `RoadWorksLayer`, hidden roof glyphs), while keeping `normalPre` strictly to
-// tick-0 visible opaque meshes so prewarm finishes well inside `DIVE_COMPILE_SAFETY_CAP_MS`.
+// Temporarily reveals at most ONE representative mesh per unique unseen shader
+// pipeline signature across 0-count and mode-hidden layers (`GhostPreview`,
+// `CommandOrderLayer`, `LogisticsOverlay`, `SelectionHighlightLayer`,
+// `CaptureLayer` arc variant, `MemoryLayer`, `RoadLayer`, `RoadWorksLayer`,
+// hidden roof glyphs) — exposing all unique variants on `scenePass` and only
+// opaque variants on `normalPre` so prewarm finishes well inside
+// `DIVE_COMPILE_SAFETY_CAP_MS` without first-use gameplay shader hitches.
 import type * as THREE from 'three';
 import { getPrewarmPassNodes } from './composer-ref';
 import {
@@ -29,6 +30,7 @@ export interface PrewarmBattleOptions {
 
 interface VisibleMaterialLike {
   visible: boolean;
+  readonly transparent?: boolean;
 }
 
 function isObjectRecord(value: unknown): value is Record<string, unknown> {
@@ -68,15 +70,98 @@ function readObjectMaterials(obj: THREE.Object3D): readonly VisibleMaterialLike[
   return out;
 }
 
-function meshVariantKey(obj: THREE.Object3D, mat: VisibleMaterialLike): object | string {
-  const isInstanced = (obj as { readonly isInstancedMesh?: unknown }).isInstancedMesh === true;
-  if (!isInstanced) {
-    return mat;
+function geometryLayoutKey(obj: THREE.Object3D): string {
+  const geo: unknown = (obj as { readonly geometry?: unknown }).geometry;
+  if (!isObjectRecord(geo)) {
+    return 'nogeo';
   }
-  const hasColor = (obj as { readonly instanceColor?: unknown }).instanceColor != null;
-  const matId =
-    isObjectRecord(mat) && typeof mat['uuid'] === 'string' ? mat['uuid'] : 'instanced-mat';
-  return `${matId}:inst:${hasColor ? 'c1' : 'c0'}`;
+  const hasIdx = geo['index'] != null ? 'i1' : 'i0';
+  const attrs: unknown = geo['attributes'];
+  if (!isObjectRecord(attrs)) {
+    return hasIdx;
+  }
+  const names = Object.keys(attrs).sort();
+  let sig = hasIdx;
+  for (const name of names) {
+    const attr = attrs[name];
+    const size =
+      isObjectRecord(attr) && typeof attr['itemSize'] === 'number' ? attr['itemSize'] : 0;
+    const inst = isObjectRecord(attr) && attr['isInstancedBufferAttribute'] === true ? 'I' : 'V';
+    sig += `,${name}:${size}${inst}`;
+  }
+  return sig;
+}
+
+const NODE_GRAPH_PROPS = [
+  'colorNode',
+  'opacityNode',
+  'outputNode',
+  'positionNode',
+  'normalNode',
+  'roughnessNode',
+  'metalnessNode',
+  'emissiveNode',
+  'aoNode',
+  'backdropNode',
+  'vertexNode',
+  'fragmentNode',
+] as const;
+
+function hasCustomTslNodes(mat: Record<string, unknown>): boolean {
+  if (mat['isNodeMaterial'] === true) {
+    for (const prop of NODE_GRAPH_PROPS) {
+      if (mat[prop] != null) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function materialProgramKey(mat: VisibleMaterialLike): string {
+  if (!isObjectRecord(mat)) {
+    return 'unknown-mat';
+  }
+  const type = typeof mat['type'] === 'string' ? mat['type'] : 'Material';
+  const customKeyFn = mat['customProgramCacheKey'];
+  const customKey =
+    typeof customKeyFn === 'function' ? String((customKeyFn as () => unknown).call(mat)) : '';
+  const flags =
+    `t${mat['transparent'] === true ? 1 : 0}` +
+    `:dt${mat['depthTest'] !== false ? 1 : 0}` +
+    `:dw${mat['depthWrite'] !== false ? 1 : 0}` +
+    `:b${typeof mat['blending'] === 'number' ? mat['blending'] : 1}` +
+    `:s${typeof mat['side'] === 'number' ? mat['side'] : 0}` +
+    `:vc${mat['vertexColors'] === true ? 1 : 0}` +
+    `:tm${mat['toneMapped'] !== false ? 1 : 0}` +
+    `:fg${mat['fog'] === true ? 1 : 0}` +
+    `:mp${mat['map'] != null ? 1 : 0}`;
+  if (customKey.length > 0) {
+    return `${type}:${customKey}:${flags}`;
+  }
+  if (hasCustomTslNodes(mat)) {
+    const uuid = typeof mat['uuid'] === 'string' ? mat['uuid'] : 'node-mat';
+    return `${type}:uuid:${uuid}:${flags}`;
+  }
+  return `${type}:std:${flags}`;
+}
+
+function meshVariantKey(obj: THREE.Object3D, mat: VisibleMaterialLike): string {
+  const rec = obj as unknown as Record<string, unknown>;
+  const prim =
+    rec['isLineSegments'] === true
+      ? 'lineseg'
+      : rec['isLine'] === true
+        ? 'line'
+        : rec['isPoints'] === true
+          ? 'pts'
+          : rec['isSprite'] === true
+            ? 'spr'
+            : 'mesh';
+  const isInstanced = rec['isInstancedMesh'] === true;
+  const hasColor = isInstanced && rec['instanceColor'] != null;
+  const recvShadow = obj.receiveShadow;
+  return `${prim}:${isInstanced ? (hasColor ? 'ic1' : 'ic0') : 's'}:sh${recvShadow ? 1 : 0}:${geometryLayoutKey(obj)}:${materialProgramKey(mat)}`;
 }
 
 function disableVisibleFrustumCulling(scene: THREE.Object3D): () => void {
@@ -104,8 +189,63 @@ function disableVisibleFrustumCulling(scene: THREE.Object3D): () => void {
   };
 }
 
-function revealUniqueHiddenBattlePrewarmTargets(scene: THREE.Object3D): () => void {
-  const seenVariants = new Set<object | string>();
+function isHeavyHiddenPrewarmMaterial(mat: VisibleMaterialLike): boolean {
+  if (!isObjectRecord(mat)) {
+    return false;
+  }
+  return hasCustomTslNodes(mat) || mat['map'] != null;
+}
+
+function hasUnseenHeavyHiddenTargets(scene: THREE.Object3D, opaqueOnly: boolean): boolean {
+  const seenVariants = new Set<string>();
+  const collectVisible = (obj: THREE.Object3D): void => {
+    if (!obj.visible || !hasPositionAttribute(obj)) {
+      return;
+    }
+    for (const mat of readObjectMaterials(obj)) {
+      if (mat.visible && (!opaqueOnly || mat.transparent !== true)) {
+        seenVariants.add(meshVariantKey(obj, mat));
+      }
+    }
+    for (const child of obj.children) {
+      collectVisible(child);
+    }
+  };
+  collectVisible(scene);
+
+  const searchHidden = (obj: THREE.Object3D, ancestorHidden: boolean): boolean => {
+    if (obj.userData['sceneLayerId'] !== undefined && !obj.visible) {
+      return false;
+    }
+    if (!hasPositionAttribute(obj)) {
+      return false;
+    }
+    const selfHidden = ancestorHidden || !obj.visible;
+    for (const mat of readObjectMaterials(obj)) {
+      if (opaqueOnly && mat.transparent === true) {
+        continue;
+      }
+      if ((selfHidden || !mat.visible) && isHeavyHiddenPrewarmMaterial(mat)) {
+        if (!seenVariants.has(meshVariantKey(obj, mat))) {
+          return true;
+        }
+      }
+    }
+    for (const child of obj.children) {
+      if (searchHidden(child, selfHidden)) {
+        return true;
+      }
+    }
+    return false;
+  };
+  return searchHidden(scene, false);
+}
+
+function revealUniqueHiddenBattlePrewarmTargets(
+  scene: THREE.Object3D,
+  opaqueOnly = false,
+): () => void {
+  const seenVariants = new Set<string>();
   const hiddenObjects: THREE.Object3D[] = [];
   const hiddenObjectSet = new Set<THREE.Object3D>();
   const suppressedSiblings: THREE.Object3D[] = [];
@@ -123,7 +263,7 @@ function revealUniqueHiddenBattlePrewarmTargets(scene: THREE.Object3D): () => vo
       obj.frustumCulled = false;
     }
     for (const mat of readObjectMaterials(obj)) {
-      if (mat.visible) {
+      if (mat.visible && (!opaqueOnly || mat.transparent !== true)) {
         seenVariants.add(meshVariantKey(obj, mat));
       }
     }
@@ -133,9 +273,9 @@ function revealUniqueHiddenBattlePrewarmTargets(scene: THREE.Object3D): () => vo
   };
   collectVisible(scene);
 
-  // 2. Select at most ONE representative hidden mesh per unseen variant, skipping
-  //    debug-hidden `sceneLayerId` layers and empty geometries, and keeping sibling
-  //    duplicate-variant hidden meshes un-revealed so only the minimal subtree opens.
+  // 2. Select at most ONE representative hidden mesh per unseen heavy shader variant
+  //    (custom TSL NodeMaterial graphs and textured glyph materials), skipping trivial
+  //    flat unlit primitives, debug-hidden `sceneLayerId` layers, and empty geometries.
   const selectedHiddenMeshes: THREE.Object3D[] = [];
   const collectCandidates = (obj: THREE.Object3D, ancestorHidden: boolean): void => {
     if (obj.userData['sceneLayerId'] !== undefined && !obj.visible) {
@@ -149,6 +289,12 @@ function revealUniqueHiddenBattlePrewarmTargets(scene: THREE.Object3D): () => vo
     if (mats.length > 0) {
       let selected = false;
       for (const mat of mats) {
+        if (opaqueOnly && mat.transparent === true) {
+          continue;
+        }
+        if (!isHeavyHiddenPrewarmMaterial(mat)) {
+          continue;
+        }
         if (selfHidden || !mat.visible) {
           const key = meshVariantKey(obj, mat);
           if (!seenVariants.has(key)) {
@@ -208,6 +354,9 @@ function revealUniqueHiddenBattlePrewarmTargets(scene: THREE.Object3D): () => vo
         mesh.frustumCulled = false;
       }
       for (const mat of readObjectMaterials(mesh)) {
+        if (opaqueOnly && mat.transparent === true) {
+          continue;
+        }
         if (!mat.visible && !hiddenMaterialSet.has(mat)) {
           hiddenMaterialSet.add(mat);
           hiddenMaterials.push(mat);
@@ -267,11 +416,16 @@ export async function prewarmBattleGroupAsync(
     return;
   }
 
-  // Default to arrival-critical tick-0 visible meshes (`includeHiddenLayers === true`
-  // opts into revealing deduplicated 0-count / mode-hidden variants on `scenePass`) so
-  // Deploy Dive compiles only the 26 arrival-critical pipelines (`58` shaders) without
-  // blowing past `DIVE_COMPILE_SAFETY_CAP_MS` or starving concurrent D3D12 queues.
-  const includeHidden = options.includeHiddenLayers === true;
+  // Two-phase priority prewarm during Deploy Dive:
+  // 1. Always compile all tick-0 arrival-critical visible meshes across BOTH
+  //    `[scenePass, normalPre]` FIRST so `normalPre` (`ScatterStandard` / `FtdStandard`)
+  //    never gets starved behind hidden overlays or cut off by `DIVE_COMPILE_SAFETY_CAP_MS`.
+  // 2. When `includeHiddenLayers !== false` (default), compile one deduplicated
+  //    representative per unseen heavy hidden variant (custom TSL `NodeMaterial`s and
+  //    textured glyph materials across `GhostPreview`, `CommandOrderLayer`,
+  //    `LogisticsOverlay`, `SelectionHighlightLayer`, `CaptureLayer` arc, `MemoryLayer`,
+  //    `RoadLayer`, `RoadWorksLayer`, and roof glyphs).
+  const includeHidden = options.includeHiddenLayers !== false;
   const targets = getPrewarmPassNodes();
   const passes = targets.length > 0 ? targets : [null];
   const restoreRef: { fn: (() => void) | null } = { fn: null };
@@ -280,18 +434,41 @@ export async function prewarmBattleGroupAsync(
     restoreRef.fn = null;
     fn?.();
   };
+
   for (const passNode of passes) {
     if (isSignalAborted(options.signal)) {
       return;
     }
-    const revealHiddenForPass = includeHidden && (passNode === null || passNode.transparent);
     try {
       await compileWithPassNodeAsync(gl, battleScene, camera, null, passNode, {
         signal: options.signal,
         beforeSyncCompile: () => {
-          restoreRef.fn = revealHiddenForPass
-            ? revealUniqueHiddenBattlePrewarmTargets(battleScene)
-            : disableVisibleFrustumCulling(battleScene);
+          restoreRef.fn = disableVisibleFrustumCulling(battleScene);
+        },
+        afterSyncCompile: restoreNow,
+      });
+    } finally {
+      restoreNow();
+    }
+  }
+
+  if (!includeHidden) {
+    return;
+  }
+
+  for (const passNode of passes) {
+    if (isSignalAborted(options.signal)) {
+      return;
+    }
+    const opaqueOnly = passNode !== null && !passNode.transparent;
+    if (!hasUnseenHeavyHiddenTargets(battleScene, opaqueOnly)) {
+      continue;
+    }
+    try {
+      await compileWithPassNodeAsync(gl, battleScene, camera, null, passNode, {
+        signal: options.signal,
+        beforeSyncCompile: () => {
+          restoreRef.fn = revealUniqueHiddenBattlePrewarmTargets(battleScene, opaqueOnly);
         },
         afterSyncCompile: restoreNow,
       });
