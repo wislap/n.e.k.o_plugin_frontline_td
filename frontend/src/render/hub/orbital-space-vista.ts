@@ -31,6 +31,7 @@ import {
   vec3,
 } from 'three/tsl';
 import { MeshBasicNodeMaterial, type Node } from 'three/webgpu';
+import { createSkyDomeMaterial } from '../theme/atmosphere';
 import { createPlanetTextureSuite, type PlanetTexturePalette } from './orbital-planet-textures';
 
 export interface OrbitalSpaceVista {
@@ -95,12 +96,7 @@ function createStarfieldMaterial(): TimeMaterialHandle {
   const baseCol = vec3(0.008, 0.012, 0.022).add(vec3(0.014, 0.022, 0.038).mul(band));
   const starLum = s1.mul(1.1).add(s2.mul(0.75)).add(s3.mul(1.6));
 
-  const material = new MeshBasicNodeMaterial({
-    side: THREE.BackSide,
-    depthWrite: false,
-    fog: false,
-  });
-  material.colorNode = baseCol.add(starTint.mul(starLum));
+  const material = createSkyDomeMaterial(baseCol.add(starTint.mul(starLum)));
 
   return {
     material,

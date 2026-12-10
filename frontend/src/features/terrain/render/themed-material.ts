@@ -526,7 +526,7 @@ export function createThemedTerrainMaterial(
   })();
 
   const preFogOutput = (lit: Node<'vec4'>): Node<'vec4'> => {
-    const fw = max(fwidth(terP).mul(1.6), vec2(0.03)).toVar();
+    const fw = depositTexNode !== null ? max(fwidth(terP).mul(1.6), vec2(0.03)).toVar() : null;
     const col = vec3(outShading.applyOutskirtsPreFog(lit.rgb, uniforms.uTacticalBlend)).toVar();
 
     const tacLuma = dot(col, vec3(0.2126, 0.7152, 0.0722));
@@ -537,7 +537,7 @@ export function createThemedTerrainMaterial(
       col.assign(ftdCoverApply(col, terP, params.cover));
     }
 
-    if (depositTexNode !== null) {
+    if (depositTexNode !== null && fw !== null) {
       If(uniforms.depositHighlight.greaterThan(0.001), () => {
         const lod0 = float(0);
         const depCellCoord = floor(terP);

@@ -15,15 +15,13 @@ import {
   normalWorld,
   positionGeometry,
   positionWorld,
-  referenceAttribute,
   smoothstep,
   step,
   texture,
   uniform,
   vec2,
-  vec4,
 } from 'three/tsl';
-import { type Node, type NodeBuilder } from 'three/webgpu';
+import { type NodeBuilder } from 'three/webgpu';
 import {
   createGroundSkirtMaterial,
   DEFAULT_SKIRT_MARGIN,
@@ -32,7 +30,12 @@ import {
   getIndustrialMicroDetailTexture,
   sampleTriplanarMicroDetail,
 } from '../../../render/micro-detail-atlas';
-import { applyFtdFog, FtdStandardNodeMaterial, type FogUniforms } from '../../../render/shaders';
+import {
+  applyFtdFog,
+  evalInstancedScaleXZ,
+  FtdStandardNodeMaterial,
+  type FogUniforms,
+} from '../../../render/shaders';
 import type { RenderVisual } from '../../../render/theme/index';
 
 const CURB_WIDTH = 0.08;
@@ -47,17 +50,9 @@ export function createPadMaterial(theme: RenderVisual, fog?: FogUniforms): FtdSt
   const microTexNode = texture(getIndustrialMicroDetailTexture());
 
   const vLocal = positionGeometry.toVarying('vPadLocal');
-  const vScale = Fn((builder: NodeBuilder) => {
-    const obj = builder.object;
-    if (obj instanceof THREE.InstancedMesh) {
-      const instMat = referenceAttribute('instanceMatrix', 'mat4') as unknown as Node<'mat4'>;
-      return vec2(
-        length(instMat.mul(vec4(1, 0, 0, 0)).xyz),
-        length(instMat.mul(vec4(0, 0, 1, 0)).xyz),
-      );
-    }
-    return vec2(1, 1);
-  })().toVarying('vPadScale');
+  const vScale = Fn((builder: NodeBuilder) => evalInstancedScaleXZ(builder))().toVarying(
+    'vPadScale',
+  );
 
   // Evaluate edge distances and derivatives in uniform control flow for WGSL.
   const edgeDist = float(0.5).sub(abs(vLocal.xz)).mul(vScale).toVar('vPadEdgeDist');

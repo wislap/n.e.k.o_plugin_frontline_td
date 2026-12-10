@@ -47,6 +47,7 @@ import {
   viewportSize,
 } from 'three/tsl';
 import { MeshBasicNodeMaterial, type Node, type TextureNode, type UniformNode } from 'three/webgpu';
+import { commitInstancedMesh } from '../instanced-mesh';
 
 export const HOLO_CYAN = '#4ee8ff';
 export const HOLO_AMBER = '#ffb248';
@@ -54,6 +55,15 @@ export const HOLO_MINT = '#4ef5be';
 export const HOLO_DANGER = '#ff6b42';
 export const HOLO_GOLD = '#ffd166';
 export const DIORAMA_BASE_Y = 0.995;
+
+// Shared immutable 1x1 placeholder surface DataTexture so terrain & water
+// hologram materials never allocate per-call disposable placeholder textures
+// before a sector diorama uploads its live surface map.
+export const EMPTY_HOLO_SURFACE_TEX = (() => {
+  const tex = new THREE.DataTexture(new Uint8Array([0, 0, 0, 0]), 1, 1, THREE.RGBAFormat);
+  tex.needsUpdate = true;
+  return tex;
+})();
 
 // Ascending transparent render-order ladder across the War Table hologram stack
 // so depthWrite:false overlays always draw after the smoked glass reticle (2)
@@ -381,28 +391,20 @@ export function createRisingMotesSystem(software: boolean): {
   for (let i = 0; i < count; i += 1) {
     points.setMatrixAt(i, identity);
   }
-  points.instanceMatrix.needsUpdate = true;
+  commitInstancedMesh(points, count, { color: false });
   points.frustumCulled = false;
   points.renderOrder = HOLO_RENDER_ORDER.PROPS;
   return { points, material, geometry };
 }
 
 export function createTerrainHoloShaderMaterial(): MeshBasicNodeMaterial {
-  const placeholderTex = new THREE.DataTexture(
-    new Uint8Array([0, 0, 0, 0]),
-    1,
-    1,
-    THREE.RGBAFormat,
-  );
-  placeholderTex.needsUpdate = true;
-
   const uTime = uniform(0);
   const uReveal = uniform(1);
   const uLayerMode = uniform(0);
   const uFocusLocal = uniform(new THREE.Vector2(0, 0));
   const uFocusStrength = uniform(0);
   const uHqLocal = uniform(new THREE.Vector2(-0.52, 0.3));
-  const uSurfaceTexNode = texture(placeholderTex, uv());
+  const uSurfaceTexNode = texture(EMPTY_HOLO_SURFACE_TEX, uv());
   const uCyan = uniform(new THREE.Color(HOLO_CYAN));
   const uAmber = uniform(new THREE.Color(HOLO_AMBER));
   const uMint = uniform(new THREE.Color(HOLO_MINT));

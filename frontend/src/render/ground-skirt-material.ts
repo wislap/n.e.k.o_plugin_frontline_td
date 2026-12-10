@@ -1,6 +1,5 @@
 // Feathered compacted-gravel & weathered soil grounding apron material
 // shared by structure foundation pads and the LookDev calibration plinth.
-import * as THREE from 'three';
 import {
   abs,
   clamp,
@@ -12,14 +11,18 @@ import {
   mix,
   positionGeometry,
   positionWorld,
-  referenceAttribute,
   smoothstep,
   vec2,
   vec3,
-  vec4,
 } from 'three/tsl';
-import { type Node, type NodeBuilder } from 'three/webgpu';
-import { applyFtdFog, ftdValueNoise, FtdStandardNodeMaterial, type FogUniforms } from './shaders';
+import { type NodeBuilder } from 'three/webgpu';
+import {
+  applyFtdFog,
+  evalInstancedScaleXZ,
+  ftdValueNoise,
+  FtdStandardNodeMaterial,
+  type FogUniforms,
+} from './shaders';
 
 export const DEFAULT_SKIRT_MARGIN = 0.72;
 
@@ -35,20 +38,9 @@ export function createGroundSkirtMaterial(
   const margin = options.margin ?? DEFAULT_SKIRT_MARGIN;
   const fixed = options.fixedSize;
   const vLocal = positionGeometry.toVarying('vSkirtLocal');
-  const vScale = Fn((builder: NodeBuilder) => {
-    if (fixed !== undefined) {
-      return vec2(fixed[0], fixed[1]);
-    }
-    const obj = builder.object;
-    if (obj instanceof THREE.InstancedMesh) {
-      const instMat = referenceAttribute('instanceMatrix', 'mat4') as unknown as Node<'mat4'>;
-      return vec2(
-        length(instMat.mul(vec4(1, 0, 0, 0)).xyz),
-        length(instMat.mul(vec4(0, 0, 1, 0)).xyz),
-      );
-    }
-    return vec2(1, 1);
-  })().toVarying('vSkirtScale');
+  const vScale = Fn((builder: NodeBuilder) =>
+    fixed !== undefined ? vec2(fixed[0], fixed[1]) : evalInstancedScaleXZ(builder),
+  )().toVarying('vSkirtScale');
 
   const halfExt = vScale.mul(0.5);
   const innerHalf = max(halfExt.sub(vec2(margin)), vec2(0.1));

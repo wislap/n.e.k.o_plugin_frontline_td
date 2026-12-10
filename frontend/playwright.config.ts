@@ -3,17 +3,22 @@ import { resolveChromiumGpuConfig } from './tooling/browser-gl.ts';
 
 const isCI = process.env['CI'] !== undefined;
 const gpu = resolveChromiumGpuConfig();
+const envWorkers = Number(process.env['FTD_E2E_WORKERS'] ?? '');
+const defaultLocalWorkers = gpu.mode === 'webgpu' ? 2 : 4;
+const resolvedWorkers =
+  Number.isInteger(envWorkers) && envWorkers >= 1 ? envWorkers : isCI ? 1 : defaultLocalWorkers;
 
 // Serves the real production build in static/ (npm run build output)
 // via `vite preview` — the e2e suite never uses the dev server.
 export default defineConfig({
   testDir: './e2e',
   fullyParallel: true,
-  // 4 workers locally avoid 9-way D3D11 GPU context contention during
-  // WEBGL_lose_context recovery tests while keeping runs around 15s.
+  // Native WebGPU locally defaults to 2 workers (matching shots.ts SHOT_CONCURRENCY = 2)
+  // so 4 concurrent Dawn D3D12 + offscreen WebGL thumbnail renderers do not contend on
+  // single-iGPU drivers for >2.5s and self-trip RenderWatchdog; WebGL2 uses 4 workers.
   // CI keeps 1 worker: concurrent SwiftShader + SimWorker browsers starve
   // main-thread timers and input events on 4-vCPU runners.
-  workers: isCI ? 1 : 4,
+  workers: resolvedWorkers,
   retries: isCI ? 1 : 0,
   // Software rendering on shared 4-vCPU CI VMs is ~2.5-3x slower than desktop CPUs.
   timeout: isCI ? 90_000 : 60_000,

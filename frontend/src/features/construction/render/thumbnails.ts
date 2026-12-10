@@ -113,13 +113,36 @@ export function renderStructureThumbnails(
 
     const rawGeometries = createSilhouetteGeometries(bevel);
     const baked: Partial<SilhouetteGeometries> = {};
+    const boundsBySilhouette = new Map<
+      string,
+      {
+        readonly halfX: number;
+        readonly halfY: number;
+        readonly halfZ: number;
+        readonly hasBbox: boolean;
+        readonly centerY: number;
+        readonly radius: number;
+      }
+    >();
+    const sphere = new THREE.Sphere();
     for (const silhouette of STRUCTURE_SILHOUETTES) {
-      baked[silhouette] = bakeThumbnailSlotColors(rawGeometries[silhouette]);
+      const geo = bakeThumbnailSlotColors(rawGeometries[silhouette]);
+      baked[silhouette] = geo;
+      geo.computeBoundingBox();
+      const bbox = geo.boundingBox;
+      bbox?.getBoundingSphere(sphere);
+      boundsBySilhouette.set(silhouette, {
+        halfX: bbox !== null ? (bbox.max.x - bbox.min.x) * 0.5 : 0,
+        halfY: bbox !== null ? (bbox.max.y - bbox.min.y) * 0.5 : 0,
+        halfZ: bbox !== null ? (bbox.max.z - bbox.min.z) * 0.5 : 0,
+        hasBbox: bbox !== null,
+        centerY: sphere.center.y,
+        radius: sphere.radius,
+      });
     }
     disposeSilhouetteGeometries(rawGeometries);
     geometries = baked as SilhouetteGeometries;
 
-    const sphere = new THREE.Sphere();
     mesh = new THREE.Mesh(geometries.block, material);
     scene.add(mesh);
     plinthMesh = new THREE.Mesh(plinthGeo, plinthMat);
@@ -131,9 +154,7 @@ export function renderStructureThumbnails(
       }
       const geometry = geometries[kind.visual.silhouette];
       mesh.geometry = geometry;
-      geometry.computeBoundingBox();
-      const bbox = geometry.boundingBox;
-      bbox?.getBoundingSphere(sphere);
+      const bounds = boundsBySilhouette.get(kind.visual.silhouette);
       // Scale unit-box silhouette by true footprint & visual height, then
       // normalize so the largest axis fits cleanly inside the studio frustum.
       const maxDim = Math.max(kind.footprint.w, kind.footprint.h, kind.visual.height, 0.5);
@@ -150,16 +171,12 @@ export function renderStructureThumbnails(
       plinthMesh.position.set(0, -plinthH * 0.5, 0);
 
       const scaledRadius =
-        bbox !== null
-          ? Math.hypot(
-              (bbox.max.x - bbox.min.x) * sx * 0.5,
-              (bbox.max.y - bbox.min.y) * sy * 0.5,
-              (bbox.max.z - bbox.min.z) * sz * 0.5,
-            )
-          : sphere.radius * Math.max(sx, sy, sz);
+        bounds !== undefined && bounds.hasBbox
+          ? Math.hypot(bounds.halfX * sx, bounds.halfY * sy, bounds.halfZ * sz)
+          : (bounds?.radius ?? 1) * Math.max(sx, sy, sz);
       const radius = Math.max(scaledRadius, 0.001);
       const d = radius / Math.tan((camera.fov * Math.PI) / 360);
-      const lookY = sphere.center.y * sy * 0.4;
+      const lookY = (bounds?.centerY ?? 0.5) * sy * 0.4;
       camera.position.set(d * 0.95, lookY + d * 0.8, d * 0.95);
       camera.lookAt(0, lookY, 0);
       thumbRenderer.render(scene, camera);

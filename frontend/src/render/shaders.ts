@@ -7,16 +7,19 @@ import {
   diffuseColor,
   dot,
   float,
+  length,
   materialColor,
   materialOpacity,
   normalView,
   normalWorld,
   output,
   positionWorld,
+  referenceAttribute,
   roughness,
   smoothstep,
   texture,
   uniform,
+  vec2,
   vec3,
   vec4,
 } from 'three/tsl';
@@ -47,6 +50,21 @@ export {
   ftdValueNoise,
   sampleFogExpBlended,
 };
+
+/**
+ * Extracts per-instance world XZ scale `(sx, sz)` from `instanceMatrix` when
+ * compiling for an `InstancedMesh`, falling back to `(1, 1)` on regular meshes.
+ */
+export function evalInstancedScaleXZ(builder: NodeBuilder): Node<'vec2'> {
+  if (builder.object instanceof THREE.InstancedMesh) {
+    const instMat = referenceAttribute('instanceMatrix', 'mat4') as unknown as Node<'mat4'>;
+    return vec2(
+      length(instMat.mul(vec4(1, 0, 0, 0)).xyz),
+      length(instMat.mul(vec4(0, 0, 1, 0)).xyz),
+    );
+  }
+  return vec2(1, 1);
+}
 
 /**
  * Mutable DataTexture wrapper backed by a non-null 1x1 placeholder so TSL
