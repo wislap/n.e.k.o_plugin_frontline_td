@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -75,5 +75,15 @@ describe('check-styles', () => {
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
+  });
+
+  it('isolates self-backed HUD chips (Kbd, RateBadge) from inherited container text-shadow', () => {
+    const kitDir = path.resolve(import.meta.dirname, '..', 'src', 'ui', 'kit');
+    const kbdCss = stripCssComments(readFileSync(path.join(kitDir, 'Kbd.module.css'), 'utf-8'));
+    const rateCss = stripCssComments(
+      readFileSync(path.join(kitDir, 'RateBadge.module.css'), 'utf-8'),
+    );
+    expect(kbdCss).toMatch(/text-shadow:\s*none\s*;/);
+    expect(rateCss).toMatch(/text-shadow:\s*none\s*;/);
   });
 });

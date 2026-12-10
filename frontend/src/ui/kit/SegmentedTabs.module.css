@@ -1,11 +1,15 @@
+/* Field look: frosted-scrim capsule tabs when floating over the 3D world
+   (default `surface="scrim"`), or flat transparent tabs when already housed
+   inside an opaque dark HUD card (`surface="inline"`, e.g. GaugePill). */
 .list {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
-  padding: 2px;
-  border-radius: var(--radius-panel);
-  border: 1px solid var(--border-subtle);
-  background: var(--surface-inset);
+  flex-wrap: wrap;
+  max-width: 100%;
+  padding: 0;
+  gap: var(--space-1) var(--space-2);
+  border: none;
+  background: transparent;
 }
 
 .tab {
@@ -16,18 +20,27 @@
   gap: var(--space-2);
   border: 1px solid transparent;
   border-radius: var(--radius-btn);
-  background: transparent;
-  color: var(--text-muted);
+  background: var(--surface-hud-scrim);
+  backdrop-filter: var(--backdrop-blur);
+  color: var(--ink);
   font-family: var(--font-sans);
   font-weight: 500;
   letter-spacing: 0.03em;
   white-space: nowrap;
+  text-shadow: var(--text-shadow-scrim);
   cursor: pointer;
   transition:
     color 120ms var(--ease-snap),
     background-color 140ms var(--ease-snap),
     border-color 140ms var(--ease-snap),
     box-shadow 140ms var(--ease-snap);
+}
+
+:where(.inline) .tab {
+  background: transparent;
+  backdrop-filter: none;
+  color: var(--text-secondary);
+  text-shadow: none;
 }
 
 .sm .tab {
@@ -43,52 +56,26 @@
 }
 
 .tab:hover:not(:disabled):not(.active) {
-  background: var(--surface-hover);
-  color: var(--text-primary);
-}
-
-.active {
-  border-color: var(--mode-accent);
-  background: var(--mode-accent-dim);
-  color: var(--text-primary);
-  box-shadow: 0 0 10px var(--mode-accent-glow);
-}
-
-.tab:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
-}
-
-/* Field look: text tabs floating on the world — the active one is a
-   signal-yellow pill with dark ink, the rest are white text. */
-.list {
-  flex-wrap: wrap;
-  max-width: 100%;
-  padding: 0;
-  gap: var(--space-1) var(--space-2);
-  border: none;
-  background: transparent;
-}
-
-.tab {
-  border-radius: var(--radius-btn);
-  background: var(--surface-hud-scrim);
-  backdrop-filter: var(--backdrop-blur);
-  color: var(--ink);
-  text-shadow: var(--text-shadow-world);
-}
-
-.tab:hover:not(:disabled):not(.active) {
-  background: var(--ink-veil);
+  background: var(--surface-hud-scrim-hover);
   color: var(--ink-white);
 }
 
-.active {
+:where(.inline) .tab:hover:not(:disabled):not(.active) {
+  background: var(--surface-hover);
+  color: var(--ink-white);
+}
+
+.tab.active {
   border-color: transparent;
   background: var(--surface-pill);
   color: var(--ink-dark);
   box-shadow: 0 2px 10px var(--shadow-drop);
   text-shadow: none;
+}
+
+.tab:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
 }
 
 @media (max-width: 920px) {

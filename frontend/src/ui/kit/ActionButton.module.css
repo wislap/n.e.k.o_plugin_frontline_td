@@ -13,6 +13,7 @@
   letter-spacing: 0.02em;
   line-height: 1.2;
   white-space: nowrap;
+  text-shadow: none;
   cursor: pointer;
   transition:
     transform 120ms var(--ease-snap),

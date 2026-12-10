@@ -8,6 +8,7 @@ export function SegmentedTabs<T extends string>({
   value,
   onChange,
   size = 'md',
+  surface = 'scrim',
   className,
   ariaLabel,
 }: {
@@ -20,6 +21,7 @@ export function SegmentedTabs<T extends string>({
   value: T;
   onChange: (value: T) => void;
   size?: 'sm' | 'md' | undefined;
+  surface?: 'scrim' | 'inline' | undefined;
   className?: string | undefined;
   ariaLabel?: string | undefined;
 }) {
@@ -81,7 +83,12 @@ export function SegmentedTabs<T extends string>({
     <div
       role="tablist"
       aria-label={ariaLabel}
-      className={cx(styles['list'], styles[size], className)}
+      className={cx(
+        styles['list'],
+        styles[size],
+        surface === 'inline' && styles['inline'],
+        className,
+      )}
     >
       {items.map((item, index) => {
         const active = item.value === value;

@@ -64,6 +64,7 @@ export function GaugePill() {
           </ActionButton>
           <SegmentedTabs
             size="sm"
+            surface="inline"
             ariaLabel={t('dev.speed')}
             value={speedValue}
             items={SPEED_OPTIONS.map((step) => ({
