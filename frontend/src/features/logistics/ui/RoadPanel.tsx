@@ -9,7 +9,7 @@ import { useIntentRouter } from '../../../client/intent';
 import { useInteractionStore } from '../../../client/interaction-store';
 import { primaryKeyForAction, useKeybindingStore } from '../../../client/keybinding-store';
 import { formatActionKeys } from '../../../input/keymap';
-import { useRoadToolStore } from './road-tool-store';
+import { useRoadToolStore } from '../../../client/road-tool-store';
 import type { SnapshotPair } from '../../../client/sim-client';
 import type { HudPanelProps } from '../../../ui/hud-panels';
 import { useSnapshotValue } from '../../../client/use-snapshot';
@@ -33,7 +33,7 @@ import { lowestBuildableRoadLevel } from '../content';
 import { LogisticsNetworkChannel, ROAD_LAYER_ID, type LogisticsNetwork } from '../protocol';
 import styles from './RoadPanel.module.css';
 import { roadPreview, type RoadPreviewLink } from './road-preview';
-import { linkIndices } from './road-select';
+import { linkIndices } from '../rules/index';
 
 const BASIS_POINTS_ONE = 10000;
 const TOOLTIP_OFFSET_X = 12;

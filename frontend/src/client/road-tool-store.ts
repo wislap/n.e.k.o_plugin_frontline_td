@@ -1,19 +1,20 @@
-// Road-tool selection state (ADR 0062 step 4b): the road link selection
-// and hover index used to live on the interaction store's tool-transient
-// block; they moved here with the road tool itself. The store clears
-// whenever the interaction tool changes (every setMode / enter* /
-// exitTool / reset call produces a fresh tool object), mirroring the old
-// toolTransientClear() behaviour, and on session reset.
+// Road-tool selection state (ADR 0062 step 4b): holds road link selection and
+// hover index in the shared client shell so both render layers and HUD/intent
+// handlers observe one source of truth without render -> ui imports.
 import { create } from 'zustand';
-import { useInteractionStore } from '../../../client/interaction-store';
-import { registerSessionReset } from '../../../client/session';
-import type { RoadLinkKey } from '../protocol';
+import { useInteractionStore } from './interaction-store';
+import { registerSessionReset } from './session';
 
-export interface RoadToolState {
-  roadSel: RoadLinkKey[];
+interface RoadToolLinkKey {
+  readonly a: number;
+  readonly b: number;
+}
+
+interface RoadToolState {
+  roadSel: RoadToolLinkKey[];
   roadHover: number;
-  setRoadSel(links: RoadLinkKey[]): void;
-  toggleRoadLink(key: RoadLinkKey): void;
+  setRoadSel(links: RoadToolLinkKey[]): void;
+  toggleRoadLink(key: RoadToolLinkKey): void;
   setRoadHover(index: number): void;
   reset(): void;
 }

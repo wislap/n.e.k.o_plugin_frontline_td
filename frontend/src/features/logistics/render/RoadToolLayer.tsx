@@ -6,7 +6,7 @@ import { useEffect, useLayoutEffect, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { useInteractionStore } from '../../../client/interaction-store';
-import { useRoadToolStore } from '../ui/road-tool-store';
+import { useRoadToolStore } from '../../../client/road-tool-store';
 import { useUiStore } from '../../../client/ui-store';
 import {
   bindLineBuffer,
@@ -20,7 +20,7 @@ import type { SceneLayerProps } from '../../../render/scene';
 import { VISUAL } from '../../../render/theme/index';
 import { terrainY } from '../../../client/world';
 import { LogisticsNetworkChannel, type LogisticsNetwork } from '../protocol';
-import { linkIndices } from '../ui/road-select';
+import { linkIndices } from '../rules/index';
 import { readChannel } from '../../../core/index';
 
 const HOVER_COLOR = '#ffffff';

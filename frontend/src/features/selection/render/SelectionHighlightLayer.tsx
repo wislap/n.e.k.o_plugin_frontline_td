@@ -42,7 +42,7 @@ import {
   type HighlightCircle,
 } from './selection-highlights';
 import { DenseUnitsChannel, type DenseUnits } from '../../units/protocol';
-import { usePausePlanStore, type PausedPlacement } from '../../construction/ui/index';
+import { usePausePlanStore, type PausedPlacement } from '../../../client/pause-plan-store';
 import { terrainY } from '../../../client/world';
 import { renderNowMs } from '../../../client/capture-mode';
 

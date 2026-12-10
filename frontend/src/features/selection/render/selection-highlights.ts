@@ -16,7 +16,7 @@ import {
   type ConstructionStructures,
   type RoadWorks,
 } from '../../construction/protocol';
-import type { PausedPlacement } from '../../construction/ui/index';
+import type { PausedPlacement } from '../../../client/pause-plan-store';
 import { DenseUnitsChannel } from '../../units/protocol';
 import {
   VISION_STATE_LAYER_ID,

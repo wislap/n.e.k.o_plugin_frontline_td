@@ -26,15 +26,15 @@ import { bindGeometry, useGpuResource } from '../../../render/use-gpu-resource';
 import { terrainY } from '../../../client/world';
 import { WeaponRange } from '../../combat/protocol';
 import { STATE_OPERATIONAL, StructuresChannel } from '../protocol';
-import { evaluateFootprintCells, evaluatePlacement } from '../rules/index';
+import { evaluateFootprintCells, evaluatePlacement, freedHandlesForSnapshot } from '../rules/index';
 import {
   acquireSharedSilhouetteGeometries,
   type SilhouetteGeometries,
 } from './structure-geometries';
 import { commitMeshBuffers, structureKindHeight } from './structure-gpu';
 import { renderNowMs } from '../../../client/capture-mode';
+import { usePausePlanStore } from '../../../client/pause-plan-store';
 import { readChannel, snapshotFactionStat, type Snapshot } from '../../../core/index';
-import { freedHandlesForSnapshot, usePausePlanStore } from '../ui/pause-plan';
 
 const ATTACH_MATERIAL = 'material';
 

@@ -4,14 +4,8 @@ import { toFactionId, toTick, type Snapshot } from '../../../core/index';
 import { must } from '../../../testing/index';
 import { StructuresChannel, type ConstructionStructures } from '../../construction/protocol';
 import { LogisticsNetworkChannel, type LogisticsNetwork } from '../protocol';
-import {
-  extendRoadSelection,
-  extendRoute,
-  linkIndices,
-  linkKey,
-  nearestLink,
-  type RoadLinkInfo,
-} from './road-select';
+import { extendRoute, linkIndices, linkKey, nearestLink, type RoadLinkInfo } from '../rules/index';
+import { extendRoadSelection } from './road-select';
 
 function linksOf(edges: [number, number][], flows: number[]): RoadLinkInfo[] {
   return edges.map(([a, b], i) => ({ a, b, flow: flows[i] ?? 0 }));

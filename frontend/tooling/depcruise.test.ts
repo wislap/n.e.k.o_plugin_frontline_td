@@ -280,6 +280,54 @@ describe('dependency rules on the fixture tree', () => {
     }
   });
 
+  it('flags render-not-to-ui when render or feature render imports UI modules', async () => {
+    const tmp = mkdtempSync(path.join(tmpdir(), 'depcruise-render-ui-'));
+    try {
+      mkdirSync(path.join(tmp, 'src', 'render'), { recursive: true });
+      mkdirSync(path.join(tmp, 'src', 'ui'), { recursive: true });
+      mkdirSync(path.join(tmp, 'src', 'features', 'f1', 'render'), { recursive: true });
+      mkdirSync(path.join(tmp, 'src', 'features', 'f1', 'ui'), { recursive: true });
+      mkdirSync(path.join(tmp, 'src', 'modes', 'm1', 'ui'), { recursive: true });
+
+      writeFileSync(path.join(tmp, 'src', 'ui', 'widget.ts'), 'export const w = 1;\n');
+      writeFileSync(
+        path.join(tmp, 'src', 'features', 'f1', 'ui', 'index.ts'),
+        'export const fu = 1;\n',
+      );
+      writeFileSync(
+        path.join(tmp, 'src', 'modes', 'm1', 'ui', 'panel.ts'),
+        'export const mp = 1;\n',
+      );
+      writeFileSync(
+        path.join(tmp, 'src', 'render', 'bad_ui.ts'),
+        "import { w } from '../ui/widget';\nexport const bad = w;\n",
+      );
+      writeFileSync(
+        path.join(tmp, 'src', 'features', 'f1', 'render', 'bad_feat_ui.ts'),
+        "import { fu } from '../ui/index';\nexport const bad = fu;\n",
+      );
+      writeFileSync(
+        path.join(tmp, 'src', 'features', 'f1', 'render', 'bad_mode_ui.ts'),
+        "import { mp } from '../../../modes/m1/ui/panel';\nexport const bad = mp;\n",
+      );
+
+      const { cruise } = await import('dependency-cruiser');
+      const result = await cruise(['src'], {
+        ruleSet: loadedConfig,
+        validate: true,
+        baseDir: tmp,
+      });
+      const all = (result.output as ICruiseResult).summary.violations;
+      const rulesFor = (file: string) => all.filter((v) => v.from === file).map((v) => v.rule.name);
+
+      expect(rulesFor('src/render/bad_ui.ts')).toContain('render-not-to-ui');
+      expect(rulesFor('src/features/f1/render/bad_feat_ui.ts')).toContain('render-not-to-ui');
+      expect(rulesFor('src/features/f1/render/bad_mode_ui.ts')).toContain('render-not-to-ui');
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
   it('exercises every declared forbidden rule in dependency-cruiser.config.ts', () => {
     const tested = new Set([
       ...FIXTURE_RULE_CASES.map(([ruleName]) => ruleName),
@@ -288,6 +336,7 @@ describe('dependency rules on the fixture tree', () => {
       'no-vrm-reachable-outside-render-hub',
       'no-dev-deps-in-src',
       'app-features-public-only',
+      'render-not-to-ui',
     ]);
     const declared = (loadedConfig.forbidden ?? []).map((rule) => rule.name ?? '');
     const untested = declared.filter((name) => !tested.has(name));

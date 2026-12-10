@@ -11,6 +11,8 @@ import { cursorState } from '../../../client/cursor';
 import { useInspectorStore } from '../../../client/inspector-store';
 import { useInteractionStore } from '../../../client/interaction-store';
 import { ChannelPositionInterpolator, interpAlpha } from '../../../client/interpolate';
+import { usePauseCommandStore } from '../../../client/pause-command-store';
+import { usePausePlanStore } from '../../../client/pause-plan-store';
 import { useRuntimeStore } from '../../../client/runtime-store';
 import { useSelectionStore } from '../../../client/selection-store';
 import { terrainY } from '../../../client/world';
@@ -24,9 +26,13 @@ import { InstanceWriter } from '../../../render/instance-writer';
 import { OVERLAY_Y } from '../../../render/overlay-elevation';
 import type { SceneLayerProps } from '../../../render/scene';
 import { useGpuResource } from '../../../render/use-gpu-resource';
-import { usePausePlanStore } from '../../construction/ui/index';
 import { DenseUnitsChannel } from '../../units/protocol';
-import { usePauseCommandStore } from '../ui/index';
+import {
+  collectCommandOverlay,
+  createCommandRouteCache,
+  selectionKey,
+  type CommandWorldLabel,
+} from '../rules/index';
 import {
   bindHoloMeshBuffer,
   bindRibbonMeshBuffer,
@@ -37,12 +43,6 @@ import {
   type HoloMeshBuffer,
   type RibbonMeshBuffer,
 } from './command-order-buffers';
-import {
-  collectCommandOverlay,
-  createCommandRouteCache,
-  type CommandWorldLabel,
-} from './command-order-geometry';
-import { selectionKey } from './command-order-route';
 import {
   createCommandHoloFillMaterial,
   createCommandPipMaterial,
