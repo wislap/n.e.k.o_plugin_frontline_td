@@ -32,7 +32,6 @@ interface VisualTerrain {
   // normal.y smoothstep range over which the cliff color blends in.
   cliffStart: number;
   cliffEnd: number;
-  gridStrength: number;
   slopeDarken: number;
   // Dirt/gravel macro patches blended over the ramp (undefined = off).
   dirt?: string | undefined;
@@ -70,8 +69,6 @@ interface VisualMaterials {
   structureEmissive: 'faction' | (string & {});
   // Emissive intensity multiplier so the detail clears the bloom threshold.
   emissiveBoost: number;
-  roughness: number;
-  metalness: number;
   // Per-material-slot [body, trim, accent, emissive] PBR roughness/metalness.
   slotRoughness: readonly [number, number, number, number];
   slotMetalness: readonly [number, number, number, number];
@@ -104,12 +101,6 @@ interface VisualBackground {
   top: string;
   horizon: string;
   bottom: string;
-  // Far ground platform under/around the map, fading out radially.
-  platform: string;
-  platformFadeStart: number;
-  platformFadeEnd: number;
-  // Scene fog color for distance haze toward the horizon ('' = none).
-  haze: string;
 }
 
 interface VisualGeometry {
@@ -130,15 +121,10 @@ interface VisualPad {
   // Margin applied on each side of the logical footprint, in cells (negative insets cleanly).
   margin: number;
   height: number;
-  emissiveBoost: number;
 }
 
 export interface RenderVisual {
   accent: string;
-  fogColor: string;
-  // Horizon haze: scene-fog near/far in map-diagonal units.
-  hazeNear: number;
-  hazeFar: number;
   lighting: VisualLighting;
   terrain: VisualTerrain;
   post: VisualPost;
@@ -153,11 +139,6 @@ export interface RenderVisual {
 // Calibrated for Battle Zero-Toe PBR Neutral + environmentIntensity 0.56.
 export const VISUAL: RenderVisual = {
   accent: '#FFE600',
-  fogColor: '#384b62',
-  // Distance haze starts inside the playfield at overview distance —
-  // the far fog merges into the horizon.
-  hazeNear: 0.68,
-  hazeFar: 1.75,
   lighting: {
     // Clear cool-azure sky fill vs warm golden-white afternoon sun (~4.2:1 key/fill contrast).
     hemiSky: '#74b0ec',
@@ -178,7 +159,6 @@ export const VISUAL: RenderVisual = {
     cliffColor: '#7a756b',
     cliffStart: 0.56,
     cliffEnd: 0.84,
-    gridStrength: 0.07,
     dirt: '#746858',
     slopeDarken: 0.16,
     edgeOcc: 0.08,
@@ -204,8 +184,6 @@ export const VISUAL: RenderVisual = {
     unitEmissive: 'faction',
     structureEmissive: '#ff9d2e',
     emissiveBoost: 1.85,
-    roughness: 0.36,
-    metalness: 0.06,
     slotRoughness: [0.3, 0.36, 0.32, 0.22],
     slotMetalness: [0.06, 0.6, 0.18, 0.0],
     detail: 1,
@@ -233,10 +211,6 @@ export const VISUAL: RenderVisual = {
     top: '#2a76d8',
     horizon: '#edf4fb',
     bottom: '#dce9f6',
-    platform: '#edf4fb',
-    platformFadeStart: 0.5,
-    platformFadeEnd: 1.05,
-    haze: '#e6f0fa',
   },
   geometry: { bevel: 0.04 },
   pad: {
@@ -247,6 +221,5 @@ export const VISUAL: RenderVisual = {
     envMapIntensity: 1.15,
     margin: -0.02,
     height: 0.12,
-    emissiveBoost: 0,
   },
 };
