@@ -30,7 +30,7 @@
 - 模拟层（`core/`、`kernel/`、`features/*/sim/`、`features/*/rules/`）是无头核心，只通过命令、快照、事件与外界交互。
 - `src/meta/` 仅可被 `app/`、`meta/` 自身与 `eval/` 引用；`sim-worker` 与 `content/index.ts` 禁止传递触达局外数据，局外内容经 `content/meta.ts` 导出。
 - 客户端层（`features/*/render`、`features/*/ui`、`modes/*/ui`、`client/`、`input/`、`render/`、`ui/`、`host/`、`i18n/`、`dev/`）**禁止 import 任何 `sim/`、`kernel/`、`runtime/`**。
-- 共享纯规则下沉到 `features/*/rules/`；`ui/`、`features/*/ui/`、`modes/` 禁止依赖 `render/` 与 `features/*/render/`；`@pixiv/three-vrm*` 仅限 `render/hub/**`。
+- 共享纯规则下沉到 `features/*/rules/`；`ui/` 与 `render/`（含 `features/*/{ui,render}`）双向互禁依赖；`@pixiv/three-vrm*` 仅限 `render/hub/**`。
 - 跨功能引用及 `app/ -> features/*` 只能走公共入口（`sim/index.ts`、`rules/index.ts`、`render/index.ts(x)`、`ui/index.ts(x)`、`protocol.ts`、`content.ts`），禁止循环依赖。
 - 客户端壳层（`render/`、`ui/`、`client/`、`input/`、`dev/`、`host/`、`i18n/`）**禁止 import 任何 `features/*`**（含类型导入与测试），各功能由 `app/` 装配。
 - 玩法专属代码放在 `modes/<mode>/`，只有 `app/` 可以引用它；通用模块禁止按玩法 ID 写特判（ADR 0019）。

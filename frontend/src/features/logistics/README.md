@@ -10,6 +10,7 @@
   `SetPrioritiesCommand`、`ConsumeIntent`/`DepositIntent`、unmet 原因码、`LogisticsNetworkChannel`（稳态 `prodRate`/`consRate`/`netRate`）、
   `LogisticsBurstConsumedEvent`、`SERVICE_LAYER_ID`/`ROAD_LAYER_ID`、`LOGISTICS_INSPECTOR_ID`。
 - `content.ts`：货物、store、node 与全局配置 schema（含 `emptySpeedBp`、`roadLevels`、`'surplus'` 档位）、`lowestBuildableRoadLevel`。
+- `rules/index.ts`：纯道路选路与链路键归一辅助（`extendRoute` / `nearestLink` / `linkKey` / `sameKey` / `linkIndices`）。
 - `render/`：`logisticsSceneLayers`（RoadLayer、LogisticsOverlay、RoadToolLayer）。
 - `ui/`：`logisticsHudPanels`（StockPanel 经内部 `burst-rates.ts` 叠加客户端 5s 突发流率 / RoadPanel）、
   `logisticsCanvasIntents`、`logisticsMinimapRasters`、`LogisticsSection`、道路选路辅助（`useRoadToolStore` / `submitRoadOrder` / `nearestLink`）。

@@ -33,8 +33,8 @@ import {
   vec4,
 } from 'three/tsl';
 import { NodeMaterialInstance, type MeshBasicNodeMaterial, type Node } from 'three/webgpu';
+import { DIORAMA_BASE_Y } from '../stage-transition-state';
 import {
-  DIORAMA_BASE_Y,
   EMPTY_HOLO_SURFACE_TEX,
   HOLO_CYAN,
   createWarTableHoloMaterial,

@@ -43,7 +43,7 @@ M2、M3 是团队后续开发时 AI 和人都会模仿的参考实现，逐行�
 - **内容扩充**：更多据点类型（目标一局 6–10 次攻占）、更多防御建筑与兵种、玩家可建据点、对拍机器人学会占点（见 §13）。
 - **ADR 缺口**：[ADR 索引](../generated/adr-index.md)「实现」列中标为"部分"或"未实现"的条目。
 - **低优先级工程项**：命令日志随对局只增不减且参与存档与哈希；性能评估缺"大量建造与阻挡变化"场景，其他性能推断等有数据再决定；NEKO 宿主隐藏面板时是否触发 `visibilitychange`（§3.1）。
-- **待事后蒸馏的高复杂度区**（仅在确实改动或难以维护时顺手重写瘦身，不做无业务产出的盲目重构）：`squads/render/command-order-*`（客户端自建轨迹模拟）、`render/hub/` 过重纯代码 3D 场景、以及 `PersistentStage` / `app/` 间散落的生命周期胶水。
+- **待事后蒸馏的高复杂度区**（仅在确实改动或难以维护时顺手重写瘦身，不做无业务产出的盲目重构）：`render/hub/` 纯代码 3D 场景资产，以及 `PersistentStage` / `app/` 间散落的生命周期胶水（原 `squads/render/command-order-*` 已提取蒸馏入纯规则层 `squads/rules/command-order-*`）。
 
 ---
 
@@ -90,7 +90,7 @@ M2、M3 是团队后续开发时 AI 和人都会模仿的参考实现，逐行�
 - 插件元数据的 i18n（`plugin.toml` 的 `[plugin.i18n]`）在有需要时再加。
 
 ### 3.7 存档与版本
-- 跨局玩家档案、教条/指令进度与偏好已通过异步 `SaveStorage` 端口落地为本地分槽存档 + 自动滚动备份（`frontline_td.v2.*`，[ADR 0071](../adr/0071-meta-foundation-hub-lifecycle-and-local-saves.md)）；对局内中途存盘暂未开放，但模拟状态必须始终可完整序列化，保证后续接入对局中途存档或宿主插件数据目录/zip 持久化只涉及存储适配器与 UI 层。
+- 跨局玩家档案、教条/指令进度与偏好已通过异步 `SaveStorage` 端口落地为永久纯浏览器本地分槽存档 + 自动滚动备份（`frontline_td.v2.*`，[ADR 0071](../adr/0071-meta-foundation-hub-lifecycle-and-local-saves.md)；已定永久保留在前端本地，不回接 N.E.K.O 宿主本体存储）；对局内中途存盘暂未开放，但模拟状态必须始终可完整序列化，保证后续接入对局中途存档只涉及存储适配器与 UI 层。
 - 地图、内容、回放格式契约要求带 `formatVersion`（原型现状：地图 `mapSchema` 与开局描述 `MatchSetup` 已带 `formatVersion: 1`，内容包 `PackManifest` 仅带 `version`/`contentHash`、回放格式尚未实现，见 ADR 0015）。存档跨版本需迁移或声明不兼容（未来版本 `schemaVersion > 1` 触发只读隔离）。
 
 ### 3.8 许可证
@@ -218,7 +218,7 @@ frontend/src/
 - `features/*/rules`（`rules-deps`）只依赖 `core`、`content`（不含根 `protocol/`）、本功能 `rules/`，以及各功能的 `rules/index.ts`、`protocol.ts`、`content.ts`。这是"客户端不得依赖模拟层"的**有意例外**：用于消除 UI 与 sim 重复实现同一规则（例如可否建造、是否买得起）。
 - 客户端层（`client-not-to-sim` / `client-test-not-to-sim`：`features/*/render`、`features/*/ui`、`modes/*/ui`、`client/`、`input/`、`render/`、`ui/`、`host/`、`i18n/`、`dev/`）**禁止依赖任何 `features/*/sim/`、`kernel/`、`runtime/` 及非 UI `modes/*/`**。
 - 跨功能引用及 `app/ -> features/*`（`cross-feature-public-only`、`app-features-public-only`）只能经由公共文件（`sim/index.ts`、`rules/index.ts`、`render/index.ts(x)`、`ui/index.ts(x)`、`protocol.ts`、`content.ts`）；禁止循环依赖；只有 `app/` 可以装配全部模块；客户端壳层（`shell-not-to-features`：`render/`、`ui/`、`client/`、`input/`、`dev/`、`host/`、`i18n/`）禁止依赖 `features/*`（含类型导入与测试，ADR 0062、0063、0082）。
-- 渲染与 UI 分离（`ui-not-to-render`、`no-cross-feature-render`、`three-only-in-render`、`no-three-reachable-outside-render`、`vrm-only-in-render-hub`、`no-vrm-reachable-outside-render-hub`）：`ui/`、`features/*/ui/`、`modes/` 禁止依赖 `render/` 与 `features/*/render/`；跨功能 `render/` 间互禁；只有 `render/`、`features/*/render/` 与 `app/` 可直接或传递依赖 `three` / `@react-three` / `@pixiv/three-vrm*`，且 `@pixiv/three-vrm*` 仅限 `render/hub/**` 及舞台根节点（`PersistentStage`/`AppRoot`/`main`）传递可达（[ADR 0082](../adr/0082-webgpu-tsl-render-pipeline-and-tooling-guardrails.md)）。
+- 渲染与 UI 分离（`ui-not-to-render`、`render-not-to-ui`、`no-cross-feature-render`、`three-only-in-render`、`no-three-reachable-outside-render`、`vrm-only-in-render-hub`、`no-vrm-reachable-outside-render-hub`）：`ui/`、`features/*/ui/`、`modes/` 与 `render/`、`features/*/render/` 双向互禁依赖；跨功能 `render/` 间互禁；只有 `render/`、`features/*/render/` 与 `app/` 可直接或传递依赖 `three` / `@react-three` / `@pixiv/three-vrm*`，且 `@pixiv/three-vrm*` 仅限 `render/hub/**` 及舞台根节点（`PersistentStage`/`AppRoot`/`main`）传递可达（[ADR 0082](../adr/0082-webgpu-tsl-render-pipeline-and-tooling-guardrails.md)）。
 - 玩法隔离（`not-to-modes`、`modes-public-only`、`modes-sim-not-to-client`、`modes-ui-public-only`）：`modes/*` 仅可通过模拟公共文件消费 `features/*`，其模拟侧禁止引用客户端层，`modes/*/ui/` 仅可消费公共规则与 UI；除 `app/` 与 `modes/` 自身外，任何模块禁止依赖 `modes/`（§6.15）。
 - 输入与运行时壳层隔离（`input-not-to-client`、`runtime-deps`、`host-deps`、`no-npm-in-host`）：`src/input/` 禁止引用 `src/client/`（ADR 0070）；`runtime/` 与 `host/`（含禁外部 npm）严守壳层边界；`frontend/eval/`（`eval-src-public-only`）仅可引用公共入口（[ADR 0078](../adr/0078-multi-sector-balance-eval-and-kpi-calibration.md)）；`src/` 禁止引用 `eval/` 与 `tooling/`。
 
@@ -397,7 +397,7 @@ TS strict、ESLint、Prettier、Vitest、dependency-cruiser、knip、Playwright�
 ### 11.3 防腐化机制
 腐化的根源是 AI 追求完成眼前任务，单次合理的改动不断累积。防线设在"累积"这一层：
 1. **参考实现**：M2、M3 写成示范代码（movement、pathing、logistics、construction 等）；仓库已有代码是最强的提示词。
-2. **棘轮指标**（基线文件 `frontend/ratchet.json` 入库，只许变好；扫描 `src/`、`tooling/`、`eval/`、`e2e/`）：`asAny`、`tsIgnore`、`tsExpectError`、`eslintDisable`、`viMockReact`（`0` 基线）、`longFiles`（>800 行单一红线，覆盖 `.ts/.tsx` 与 `*.module.css`；`*.test.ts(x)`、`*.spec.ts(x)`、`test-world.ts`、`kernel/testing/` 及 `ratchet.ts` `LONG_FILE_EXEMPTIONS` 中具名带 `Why` 注释的资产豁免；见 [ADR 0083](../adr/0083-living-specs-adr-archival-and-ratchet-guidance.md)）与 `customNodeMaterials`（仅扫描 `src/` 非豁免文件统计 `new *NodeMaterial(` 构造数，基线见 `ratchet.json`）。knip 是另一道独立门禁。
+2. **棘轮指标**（基线文件 `frontend/ratchet.json` 入库，只许变好；扫描 `src/`、`tooling/`、`eval/`、`e2e/`）：`asAny`、`tsIgnore`、`tsExpectError`、`eslintDisable`、`viMockReact`（`0` 基线）、`longFiles`（>800 行单一红线，覆盖 `.ts/.tsx` 与 `*.module.css`；`*.test.ts(x)`、`*.spec.ts(x)`、`test-world.ts`、`kernel/testing/` 及 `ratchet.ts` `LONG_FILE_EXEMPTIONS` 中具名带 `Why` 注释的资产豁免；见 [ADR 0083](../adr/0083-living-specs-adr-archival-and-ratchet-guidance.md)）与 `customNodeMaterials`（扫描全部 `src/` 非测试文件统计 `new *NodeMaterial(` 构造数，不受 `LONG_FILE_EXEMPTIONS` 跳过，基线见 `ratchet.json`）。knip 是另一道独立门禁。
 3. **公共接口清单**：`docs/generated/exports.md`（各公共桶的导出名、种类、注释首句）与 `docs/generated/contracts.md`（`Simulation.describe()` 清单：系统、组件写者、消息、通道）自动生成入库；PR 改动接口、kernel、protocol、依赖规则时在 diff 中显形，单独评审（以后配 CODEOWNERS，见 [ADR 0041](../adr/0041-governance-and-indexes-v2.md)）。
 4. **场景测试**作为客观验收标准。
 5. **先查索引再动手**：AGENTS.md 第一条；PR 模板含"复用了哪些已有抽象，为什么没有复用"。
@@ -430,8 +430,7 @@ TS strict、ESLint、Prettier、Vitest、dependency-cruiser、knip、Playwright�
 
 | 事项 | 状态 |
 |---|---|
-| 局外进度、VRM 与存档位置 | 浏览器侧底座已由 `SaveStorage` 本地分槽存档+滚动备份（`frontline_td.v2.*`，[ADR 0071](../adr/0071-meta-foundation-hub-lifecycle-and-local-saves.md)）与 `host/vrm-storage.ts` 自定义 VRM IndexedDB 存储（[ADR 0080](../adr/0080-orbital-bridge-vrm-glb-and-war-table-hologram.md)）落地；默认 `sensei.vrm` 与 VRMA 动作随 `frontend/public/assets/vrm/`（构建输出至 `static/assets/vrm/`）完全自包含；**宿主侧持久化待定**：面板 iframe 共用插件服务器源，若端口回退变化会导致 `localStorage`/IndexedDB 随源失效，后续需通过 Python 薄壳或 SDK `PluginStore` / `data_path` 接入宿主插件数据目录 |
-| 关闭 / 切换面板时 iframe 是否销毁 | 跨局档案与偏好已由 `SaveStorage` 持久化（[ADR 0071](../adr/0071-meta-foundation-hub-lifecycle-and-local-saves.md)），但**对局中途**状态尚未自动存盘/恢复，关闭或销毁 iframe 仍会丢失进行中对局；后续随宿主侧持久化一并评估 |
+| 关闭 / 切换面板时对局中途状态 | 跨局档案、偏好与自定义 VRM 已定永久保留于浏览器本地存储（`SaveStorage` + `vrm-storage.ts`，不回接 N.E.K.O 宿主本体，见 [meta-and-saves.md](../specs/meta-and-saves.md)）；**对局中途**状态尚未自动存盘/恢复，关闭或销毁 iframe 仍会丢失进行中对局 |
 | 具体规模数值（地图格数、预期单位数） | 随地图设计确定；全局单位按千级以上考虑（设计清单 D16，见 [ADR 0033](../adr/0033-design-checklist-referenced-items.md)），不设上限 |
 | 重复代码检测（jscpd）、许可证白名单检查、CODEOWNERS | 出现实际需要时引入 |
 | 平衡调试工具 | `eval:perf` / `eval:balance` / `eval:locomotion` 运行器与 `runScenario` 已就位；交互式调试工具未做 |

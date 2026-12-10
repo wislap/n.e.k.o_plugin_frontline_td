@@ -62,7 +62,6 @@ export interface HubCommandRoomProps {
   readonly terrainData: HubTerrainData | null;
   readonly foundryShowcase: readonly FoundryShowcaseItem[];
   readonly equippedCorpsCounts?: EquippedCorpsCounts | undefined;
-  readonly doctrinesEquippedCount?: number | undefined;
   readonly unreadMailCount?: number | undefined;
   readonly activeStation?: HubStationId | null | undefined;
   readonly nearbyStation?: HubStationId | null | undefined;
@@ -103,7 +102,6 @@ export function HubCommandRoom({
   terrainData,
   foundryShowcase,
   equippedCorpsCounts,
-  doctrinesEquippedCount = 0,
   unreadMailCount = 0,
   activeStation = null,
   nearbyStation = null,
@@ -322,9 +320,9 @@ export function HubCommandRoom({
     [furnitureMats, software],
   );
   const stationMats = useMemo(() => createStationAccentMaterials(), []);
-  const aeroCount = equippedCorpsCounts?.aero ?? (doctrinesEquippedCount > 0 ? 1 : 0);
-  const combatCount = equippedCorpsCounts?.combat ?? (doctrinesEquippedCount > 1 ? 1 : 0);
-  const logisticsCount = equippedCorpsCounts?.logistics ?? (doctrinesEquippedCount > 2 ? 1 : 0);
+  const aeroCount = equippedCorpsCounts?.aero ?? 0;
+  const combatCount = equippedCorpsCounts?.combat ?? 0;
+  const logisticsCount = equippedCorpsCounts?.logistics ?? 0;
   const visibleShowcase = useMemo(() => foundryShowcase.slice(0, 6), [foundryShowcase]);
   const stationArch = useMemo(
     () =>

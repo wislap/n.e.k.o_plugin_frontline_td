@@ -8,8 +8,9 @@
 - `protocol.ts`：命令 `squads.create / assign / disband / set_strength / order(guard|advance, append) / gather`，事件 `SquadsLaunched`，快照通道
   `SquadsChannel`（己方全量含路径点与阵型，敌方公开视图：集结点、launchTick、目标与存储路径）。
 - `sim/index.ts`：`createSquadsModule(deps)`。
-- `rules/`：`gatheringThreats` / `routedThreats` / `arrowSpots` / `bannerThreat` 与纯阵型布局 `computeFormationLayout` 等。
-- `render/`：`squadsSceneLayers`（ThreatsLayer 敌方预警与 CommandOrderLayer 己方全息轨迹/凹包阵地/拖拽朝向预览/悬停槽位透视，`selectRepresentativePreviewClass` 选代表预览移动类，卸载释放
+- `rules/`：`gatheringThreats` / `routedThreats` / `arrowSpots` / `bannerThreat`、纯阵型布局 `computeFormationLayout`、
+  以及迷雾安全全息轨迹/走廊/凹包阵地/电量预警编译器（`collectCommandOverlay` / `createCommandRouteCache` / `selectionKey`）。
+- `render/`：`squadsSceneLayers`（ThreatsLayer 敌方预警与 CommandOrderLayer 己方全息轨迹缓冲与着色器渲染，卸载释放
   GPU 资源）；
 - `ui/`：`squadsHudPanels`、`squadsCanvasIntents`、`usePauseCommandStore`（含单调 `revision`）、`squadsMinimapMarks`。导出全表见
   [exports.md](../../../../docs/generated/exports.md) 与 [contracts.md](../../../../docs/generated/contracts.md)。

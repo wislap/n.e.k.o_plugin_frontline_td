@@ -20,6 +20,14 @@ import {
   type SettleMatchResult,
 } from '../meta/index';
 import { MatchSummaryChannel, type MatchSetup } from '../protocol/index';
+import {
+  HUB_SURFACE_DEEP_WATER,
+  HUB_SURFACE_FOREST,
+  HUB_SURFACE_GROUND,
+  HUB_SURFACE_ORE,
+  HUB_SURFACE_ROCK,
+  HUB_SURFACE_SHALLOW_WATER,
+} from '../render/stage-transition-state';
 import type {
   HubDirectiveOfferView,
   HubDoctrineGroupView,
@@ -367,12 +375,12 @@ export function buildHubTerrainData(
   for (let i = 0; i < rawSurfaces.length; i += 1) {
     const surfaceDef = simDb.surfaces.byIndex(rawSurfaces[i] ?? 0);
     const visual = surfaceDef?.visual;
-    if (visual === 'deep_water') surfaces[i] = 1;
-    else if (visual === 'shallow_water') surfaces[i] = 2;
-    else if (visual === 'forest') surfaces[i] = 3;
-    else if (visual === 'rock') surfaces[i] = 4;
-    else if (visual === 'ore' || surfaceDef?.deposit !== undefined) surfaces[i] = 5;
-    else surfaces[i] = 0;
+    if (visual === 'deep_water') surfaces[i] = HUB_SURFACE_DEEP_WATER;
+    else if (visual === 'shallow_water') surfaces[i] = HUB_SURFACE_SHALLOW_WATER;
+    else if (visual === 'forest') surfaces[i] = HUB_SURFACE_FOREST;
+    else if (visual === 'rock') surfaces[i] = HUB_SURFACE_ROCK;
+    else if (visual === 'ore' || surfaceDef?.deposit !== undefined) surfaces[i] = HUB_SURFACE_ORE;
+    else surfaces[i] = HUB_SURFACE_GROUND;
   }
 
   const markers: {

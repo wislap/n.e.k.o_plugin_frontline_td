@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { resolveKeybindings } from '../../input/keymap';
+import { createPanTracker } from '../../input/pan';
 import {
   AVATAR_MAX_SPEED,
   AVATAR_RADIUS,
@@ -9,6 +11,7 @@ import {
   computeThirdPersonCameraPose,
   createInitialCharacterState,
   findNearbyStation,
+  hubMoveFromPanVector,
   orbitThirdPersonCamera,
   resolveRoomCollisions,
   shortestAngleDelta,
@@ -31,6 +34,28 @@ describe('character-controller', () => {
     const state = createInitialCharacterState();
     expect(isInsideRoomBounds(state.x, state.z, AVATAR_RADIUS)).toBe(true);
     expect(isPointOutsideObstacles(state.x, state.z, AVATAR_RADIUS)).toBe(true);
+  });
+
+  it('honors custom rebound pan/movement keys via PanTracker + hubMoveFromPanVector', () => {
+    const rebound = resolveKeybindings({
+      'camera.pan_up': [{ code: 'KeyI' }],
+      'camera.pan_down': [{ code: 'KeyK' }],
+      'camera.pan_left': [{ code: 'KeyJ' }],
+      'camera.pan_right': [{ code: 'KeyL' }],
+    });
+    const tracker = createPanTracker(() => rebound.pan);
+
+    // Unbound default KeyW produces zero movement once rebound to IJKL.
+    tracker.handleKeyDown('KeyW');
+    expect(hubMoveFromPanVector(tracker.panVector())).toEqual({ right: 0, forward: 0 });
+
+    // Rebound KeyI (+forward) and KeyL (+right) produce normalized diagonal Hub walk input.
+    tracker.handleKeyDown('KeyI');
+    expect(hubMoveFromPanVector(tracker.panVector())).toEqual({ right: 0, forward: 1 });
+    tracker.handleKeyDown('KeyL');
+    const diag = hubMoveFromPanVector(tracker.panVector());
+    expect(diag.right).toBeCloseTo(Math.SQRT1_2, 6);
+    expect(diag.forward).toBeCloseTo(Math.SQRT1_2, 6);
   });
 
   it('accelerates smoothly toward max speed and decelerates to rest', () => {

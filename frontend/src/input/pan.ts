@@ -76,6 +76,10 @@ export function installPanTracking(
 ): () => void {
   const down = (event: Event): void => {
     const ev = event as KeyboardEvent;
+    if (ev.code === 'ContextMenu' || ev.key === 'Meta') {
+      tracker.reset();
+      return;
+    }
     if (
       isBlocked?.() === true ||
       isTextEntryTarget(ev.target) ||

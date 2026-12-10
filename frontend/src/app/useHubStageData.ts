@@ -239,8 +239,6 @@ export function useHubStageData({
     ) as ContentId[];
     return countEquippedCorps(resolveDoctrineGroups(metaCatalog, equippedIds, unlockedMetaIds));
   }, [equippedDoctrinesKey, metaCatalog, metaUnlocksKey]);
-  const doctrinesEquippedCount =
-    equippedCorpsCounts.aero + equippedCorpsCounts.combat + equippedCorpsCounts.logistics;
 
   const handleSelectSector = useCallback((scenarioId: ContentId): void => {
     useWarTableStore.getState().selectPlanet(scenarioId);
@@ -408,7 +406,6 @@ export function useHubStageData({
     terrainData,
     foundryShowcase,
     equippedCorpsCounts,
-    doctrinesEquippedCount,
     sharedSaveOverlayProps,
     handleSelectSector,
     handleStartProject,

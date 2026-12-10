@@ -12,8 +12,8 @@
 - `rules/`：`isCellVisible`、`hostileExcluders`。
 - `ui/`：`visionInspectorSubjects`、`visionMinimapRasters`/`visionMinimapMarks`。
 - `render/`：`visionSceneLayers`（`FogOfWar` 将 `vision.state` 写入 RGBA 双模 `DataTexture`
-  `R` 4 遍/`G` 2 遍平滑供 3D，`B/A` 二值供 2D 并同步共享 `FogUniforms`，在 3D 观战绘制 `CLOUD_PAD = 56`
-  渐进步长网格与切向边界开放立体积云云海，并经 `applyFtdFog` 执行云下封色、9-tap 迷雾与单源物理解析高度雾散射；`FogOfWar` 与
+  `R` 4 遍/`G` 2 遍平滑供 3D，`B/A` 二值供 2D 并同步共享 `FogUniforms`，在 3D 观战绘制 `MIST_PAD = 28`
+  贴合宏观地势的超薄哑光冷霭雾纱，并经 `applyFtdFog` 执行宽幅光学半影（场内 9-tap、界外 13-tap）、草木轴心就地沉降与单源物理解析高度雾散射；`FogOfWar` 与
   `MemoryLayer`（冷蓝记忆全息轮廓）仅于 `'beauty'` 通道渲染（ADR 0062）。导出全表见 [exports.md](../../../../docs/generated/exports.md) 与
   [contracts.md](../../../../docs/generated/contracts.md)。
 
@@ -29,7 +29,7 @@
 - 全知阵营 `visible` 恒真；事件可见性仍为 `all`，隐藏格特效仅客户端过滤。
 
 ## 对应设计
-- [stage-and-render.md](../../../../docs/specs/stage-and-render.md)（RGBA 双模迷雾、3D 积云云海与单源物理高度雾现行规约）。
+- [stage-and-render.md](../../../../docs/specs/stage-and-render.md)（RGBA 双模迷雾、贴地冷霭雾纱与单源物理高度雾现行规约）。
 - [ADR 0039](../../../../docs/adr/0039-vision-fog-of-war.md)、
   [ADR 0040](../../../../docs/adr/0040-entity-id-reuse-component-reads.md)、
   [ADR 0047](../../../../docs/adr/0047-component-ownership-manifest.md)、

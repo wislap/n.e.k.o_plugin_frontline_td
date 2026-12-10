@@ -1,11 +1,13 @@
 // Auxiliary geometry builders for War Table hologram diorama: translucent
 // sea-level water mesh (waterGeo) and procedural crystal/forest spire fallbacks.
 import * as THREE from 'three';
+import {
+  DIORAMA_PLATEAU_STEP_M as PLATEAU_STEP_M,
+  HUB_SURFACE_DEEP_WATER,
+  HUB_SURFACE_SHALLOW_WATER,
+} from '../stage-transition-state';
 
-const HUB_SURFACE_DEEP_WATER = 1;
-const HUB_SURFACE_SHALLOW_WATER = 2;
 const WATER_LEVEL_OFFSET = -0.012;
-const PLATEAU_STEP_M = 0.062;
 
 export function pushTiltedCrystalPrism(
   pos: number[],

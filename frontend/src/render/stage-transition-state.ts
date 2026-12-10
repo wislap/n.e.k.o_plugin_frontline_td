@@ -7,9 +7,18 @@ export const DIVE_MIDPOINT_RATIO = 0.5;
 export const EXIT_RISE_MIDPOINT = 0.45;
 export const HANDOFF_DIST_SCALE = 1.48;
 export const HANDOFF_PITCH_ADD_DEG = 9;
-const DIORAMA_MAX_RADIUS = 0.9;
-const DIORAMA_BASE_Y = 0.995;
-const DIORAMA_PLATEAU_STEP_M = 0.062;
+export const DIORAMA_MAX_RADIUS = 0.9;
+export const DIORAMA_BASE_Y = 0.995;
+export const DIORAMA_PLATEAU_STEP_M = 0.062;
+
+// Canonical War Table tactical diorama surface classification codes shared
+// across app/hub-view-model and render/hub/war-table-hologram-{geo,water}.
+export const HUB_SURFACE_GROUND = 0;
+export const HUB_SURFACE_DEEP_WATER = 1;
+export const HUB_SURFACE_SHALLOW_WATER = 2;
+export const HUB_SURFACE_FOREST = 3;
+export const HUB_SURFACE_ROCK = 4;
+export const HUB_SURFACE_ORE = 5;
 
 const DIVE_MIDPOINT_HOLD_EPSILON = 0.001;
 const DIVE_COMPILE_SAFETY_CAP_MS = 2500;
