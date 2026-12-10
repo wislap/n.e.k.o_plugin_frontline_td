@@ -313,7 +313,7 @@ function StagePreloadCoordinator({ contextLost }: { readonly contextLost: boolea
     usePreloadStore.getState().setTaskProgress('hub_shaders', 0.25, sessionId);
     // Build the Battle PMREM sky env texture while LoadingOverlay is opaque and
     // compile Hub + VRM + hidden WarTable holographic subtrees in one pass so
-    // dismissing LoadingOverlay reaches a fully warm Title/Hub scene.
+    // dismissing LoadingOverlay reaches a fully warm Title/Hub scene (0 sync compiles in Hub).
     getBattleSkyEnvTexture(gl, VISUAL);
     const { persp } = getSceneCameras(gl);
     void prewarmHubSceneAsync(gl, scene, persp, {

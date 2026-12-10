@@ -120,7 +120,6 @@ export function HubCommandRoom({
   const stageScreen = useHubStageStore((s) => s.screen);
   const avatarStatus = useHubStageStore((s) => s.avatarStatus);
   const transitionKind = useHubStageStore((s) => s.transition.kind);
-  const preloadPhase = usePreloadStore((s) => s.phase);
   const hasBlockingOverlay = useOverlayStore((s) => s.stack.some((e) => e.blocksInput));
 
   const vista = useMemo(() => createOrbitalSpaceVista(software), [software]);
@@ -387,25 +386,16 @@ export function HubCommandRoom({
   const beaconRef = useRef<THREE.Mesh>(null);
 
   useEffect(() => {
-    // Warm ReflectorNode during the single boot `steady_frame` behind LoadingOverlay,
-    // then disable full-bridge planar ReflectorNode on the static Title screen, behind
+    // Disable full-bridge planar ReflectorNode on the static Title screen, behind
     // blocking Hub modals, during transitions, and while focused on the War Table.
     bridgeShell.setReflectionActive(
       active &&
-        (preloadPhase === 'loading' || stageScreen === 'hub') &&
+        stageScreen === 'hub' &&
         !hasBlockingOverlay &&
         activeStation !== 'war-table' &&
         transitionKind === 'idle',
     );
-  }, [
-    active,
-    activeStation,
-    bridgeShell,
-    hasBlockingOverlay,
-    preloadPhase,
-    stageScreen,
-    transitionKind,
-  ]);
+  }, [active, activeStation, bridgeShell, hasBlockingOverlay, stageScreen, transitionKind]);
 
   const dynamicHubShadow =
     active &&

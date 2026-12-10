@@ -3,7 +3,7 @@ import { context, mrt, output, velocity } from 'three/tsl';
 import type { MRTNode, PassNode, RenderPipeline, WebGPURenderer } from 'three/webgpu';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { isBootPrewarmRenderGated, usePreloadStore } from '../client/preload-store';
-import { prewarmBattleGroupAsync, prewarmHiddenBattleLayersAsync } from './battle-prewarm';
+import { prewarmBattleGroupAsync } from './battle-prewarm';
 import { setRenderPipeline } from './composer-ref';
 import { prewarmHubSceneAsync } from './hub/hub-prewarm';
 import { compileWithPassNodeAsync, schedulePassNodeDisposal } from './stage-renderer-lifecycle';
@@ -300,7 +300,7 @@ describe('stage prewarm cross-module invariants', () => {
     normalRt.dispose();
   });
 
-  it('keeps hidden mode-gated layers deferred during critical arrival prewarm, and compiles hidden subtrees against targetScene=battleScene in Phase 2 while skipping normalPre on transparent-only overlays', async () => {
+  it('reveals deduplicated unique hidden Battle variants synchronously on scenePass while keeping normalPre strictly to visible tick-0 meshes and skipping debug-hidden layers and empty geometries', async () => {
     const deferred = makeDeferred();
     const battleScene = new THREE.Scene();
 
@@ -313,15 +313,26 @@ describe('stage prewarm cross-module invariants', () => {
 
     const activeLayer = new THREE.Group();
     activeLayer.userData['sceneLayerId'] = 'squads.commandOrder';
+    const hiddenParent = new THREE.Group();
+    hiddenParent.visible = false;
     const hiddenMesh = new THREE.Mesh(
       new THREE.BoxGeometry(1, 1, 1),
       new THREE.MeshBasicMaterial({ visible: false, transparent: true }),
     );
     hiddenMesh.visible = false;
     hiddenMesh.frustumCulled = true;
+    // Duplicate sibling inside hiddenParent sharing hiddenMesh.material (visible=true locally)
+    // must stay suppressed when hiddenParent is opened for hiddenMesh.
+    const duplicateSiblingMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(1, 1, 1),
+      hiddenMesh.material,
+    );
+    duplicateSiblingMesh.visible = true;
+    hiddenParent.add(hiddenMesh, duplicateSiblingMesh);
+
     const emptyGeoMesh = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial());
     emptyGeoMesh.visible = false;
-    activeLayer.add(hiddenMesh, emptyGeoMesh);
+    activeLayer.add(hiddenParent, emptyGeoMesh);
 
     const debugHiddenLayer = new THREE.Group();
     debugHiddenLayer.userData['sceneLayerId'] = 'logistics.overlay';
@@ -335,28 +346,6 @@ describe('stage prewarm cross-module invariants', () => {
 
     battleScene.add(activeLayer, debugHiddenLayer);
 
-    let phase1Snapshot: {
-      visibleMeshCulled: boolean;
-      hiddenMeshVis: boolean;
-    } | null = null;
-    const phase1Mock = makeContractRenderer(() => {
-      phase1Snapshot = {
-        visibleMeshCulled: visibleMesh.frustumCulled,
-        hiddenMeshVis: hiddenMesh.visible,
-      };
-      return Promise.resolve();
-    });
-    await prewarmBattleGroupAsync(phase1Mock.gl, battleScene, new THREE.PerspectiveCamera(), {
-      software: false,
-    });
-    expect(phase1Snapshot).toEqual({
-      visibleMeshCulled: false,
-      hiddenMeshVis: false,
-    });
-    expect(visibleMesh.frustumCulled).toBe(true);
-
-    // Phase 2: deferred idle prewarm compiles only hidden subtrees with targetScene = battleScene,
-    // and skips normalPre (transparent === false) for transparent-only subtrees.
     const sceneRt = new THREE.RenderTarget(8, 8);
     const normalRt = new THREE.RenderTarget(4, 4);
     const scenePass = {
@@ -385,51 +374,88 @@ describe('stage prewarm cross-module invariants', () => {
       getPrewarmTargets: () => [scenePass, normalPre],
     });
 
-    let snapshotDuringPhase2: {
+    const snapshotsPerPass: Array<{
+      visibleMeshCulled: boolean;
+      parentVis: boolean;
       meshVis: boolean;
       matVis: boolean;
       culled: boolean;
+      dupSiblingVis: boolean;
       emptyVis: boolean;
       debugVis: boolean;
-    } | null = null;
+    }> = [];
 
     const mock = makeContractRenderer(() => {
-      snapshotDuringPhase2 = {
+      snapshotsPerPass.push({
+        visibleMeshCulled: visibleMesh.frustumCulled,
+        parentVis: hiddenParent.visible,
         meshVis: hiddenMesh.visible,
         matVis: hiddenMesh.material.visible,
         culled: hiddenMesh.frustumCulled,
+        dupSiblingVis: duplicateSiblingMesh.visible,
         emptyVis: emptyGeoMesh.visible,
         debugVis: debugHiddenChild.visible,
-      };
-      return deferred.promise;
+      });
+      return snapshotsPerPass.length === 1 ? deferred.promise : Promise.resolve();
     });
 
-    const p = prewarmHiddenBattleLayersAsync(mock.gl, battleScene, new THREE.PerspectiveCamera(), {
+    // Default arrival-critical mode keeps mode-hidden subtrees un-revealed while disabling frustumCulled on visibleMesh.
+    let arrivalSnapshot: { visibleMeshCulled: boolean; parentVis: boolean } | null = null;
+    const arrivalMock = makeContractRenderer(() => {
+      arrivalSnapshot ??= {
+        visibleMeshCulled: visibleMesh.frustumCulled,
+        parentVis: hiddenParent.visible,
+      };
+      return Promise.resolve();
+    });
+    await prewarmBattleGroupAsync(arrivalMock.gl, battleScene, new THREE.PerspectiveCamera(), {
       software: false,
+    });
+    expect(arrivalSnapshot).toEqual({ visibleMeshCulled: false, parentVis: false });
+    expect(visibleMesh.frustumCulled).toBe(true);
+
+    const p = prewarmBattleGroupAsync(mock.gl, battleScene, new THREE.PerspectiveCamera(), {
+      software: false,
+      includeHiddenLayers: true,
     });
     await flushMicrotasks();
 
-    expect(snapshotDuringPhase2).toEqual({
+    // Pass 1 (scenePass): reveals hiddenMesh, suppresses duplicateSiblingMesh, skips empty & debug-hidden.
+    expect(snapshotsPerPass[0]).toEqual({
+      visibleMeshCulled: false,
+      parentVis: true,
       meshVis: true,
       matVis: true,
       culled: false,
+      dupSiblingVis: false,
       emptyVis: false,
       debugVis: false,
     });
-    expect(mock.compileAsync).toHaveBeenCalledTimes(1);
-    expect(mock.compileAsync.mock.calls[0]?.[0]).toBe(battleScene);
     // Restored synchronously before await settles.
+    expect(hiddenParent.visible).toBe(false);
     expect(hiddenMesh.visible).toBe(false);
     expect(hiddenMesh.material.visible).toBe(false);
     expect(hiddenMesh.frustumCulled).toBe(true);
-    expect(debugHiddenLayer.visible).toBe(false);
+    expect(duplicateSiblingMesh.visible).toBe(true);
+    expect(visibleMesh.frustumCulled).toBe(true);
 
     deferred.resolve();
     await p;
-    expect(mock.compileAsync).toHaveBeenCalledTimes(2);
-    expect(hiddenMesh.visible).toBe(false);
-    expect(hiddenMesh.material.visible).toBe(false);
 
+    // Pass 2 (normalPre, transparent === false): keeps hiddenParent/hiddenMesh un-revealed while disabling frustumCulled on visibleMesh.
+    expect(snapshotsPerPass[1]).toEqual({
+      visibleMeshCulled: false,
+      parentVis: false,
+      meshVis: false,
+      matVis: false,
+      culled: true,
+      dupSiblingVis: true,
+      emptyVis: false,
+      debugVis: false,
+    });
+    expect(mock.compileAsync).toHaveBeenCalledTimes(2);
+
+    duplicateSiblingMesh.geometry.dispose();
     sceneRt.dispose();
     normalRt.dispose();
     visibleMesh.geometry.dispose();
