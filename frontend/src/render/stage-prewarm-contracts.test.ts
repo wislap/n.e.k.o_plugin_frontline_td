@@ -6,7 +6,7 @@ import { isBootPrewarmRenderGated, usePreloadStore } from '../client/preload-sto
 import { prewarmBattleGroupAsync, prewarmHiddenBattleLayersAsync } from './battle-prewarm';
 import { setRenderPipeline } from './composer-ref';
 import { prewarmHubSceneAsync } from './hub/hub-prewarm';
-import { compileWithPassNodeAsync } from './stage-renderer-lifecycle';
+import { compileWithPassNodeAsync, schedulePassNodeDisposal } from './stage-renderer-lifecycle';
 import { HUB_TONE_EXPOSURE } from './theme/stage-tone';
 
 async function flushMicrotasks(rounds = 4): Promise<void> {
@@ -438,5 +438,69 @@ describe('stage prewarm cross-module invariants', () => {
     hiddenMesh.material.dispose();
     debugHiddenChild.geometry.dispose();
     debugHiddenChild.material.dispose();
+  });
+
+  it('disposes PassNodes synchronously when idle and defers disposal until in-flight compileAsync drains', async () => {
+    const idleMock = makeContractRenderer();
+    const idleRt = new THREE.RenderTarget(4, 4);
+    const idlePass = {
+      renderTarget: idleRt,
+      contextNode: null,
+      options: {},
+      getMRT: () => null,
+      setSize: vi.fn(),
+    } as unknown as PassNode;
+    let idleDisposed = false;
+    schedulePassNodeDisposal(idleMock.gl, [idlePass], () => {
+      idleDisposed = true;
+      idleRt.dispose();
+    });
+    expect(idleDisposed).toBe(true);
+
+    const deferred = makeDeferred();
+    const busyMock = makeContractRenderer(() => deferred.promise);
+    const busyRt = new THREE.RenderTarget(8, 8);
+    const busyPass = {
+      renderTarget: busyRt,
+      contextNode: null,
+      options: {},
+      getMRT: () => null,
+      setSize: vi.fn(),
+    } as unknown as PassNode;
+
+    const firstCompile = compileWithPassNodeAsync(
+      busyMock.gl,
+      new THREE.Scene(),
+      new THREE.PerspectiveCamera(),
+      null,
+      busyPass,
+    );
+    await flushMicrotasks();
+    expect(busyMock.compileAsync).toHaveBeenCalledTimes(1);
+
+    let busyDisposed = false;
+    schedulePassNodeDisposal(busyMock.gl, [busyPass], () => {
+      busyDisposed = true;
+      busyRt.dispose();
+    });
+    // Must NOT destroy renderTarget depthTexture while compileAsync is still in flight!
+    expect(busyDisposed).toBe(false);
+
+    // Any subsequent compile targeting a retired PassNode is skipped cleanly.
+    const skippedCompile = compileWithPassNodeAsync(
+      busyMock.gl,
+      new THREE.Scene(),
+      new THREE.PerspectiveCamera(),
+      null,
+      busyPass,
+    );
+
+    deferred.resolve();
+    await firstCompile;
+    await skippedCompile;
+    await flushMicrotasks();
+
+    expect(busyMock.compileAsync).toHaveBeenCalledTimes(1);
+    expect(busyDisposed).toBe(true);
   });
 });
