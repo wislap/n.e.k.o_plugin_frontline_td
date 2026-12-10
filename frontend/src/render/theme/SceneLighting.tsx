@@ -16,7 +16,7 @@ import {
   setLightsShadowRefresh,
   type StageRenderer,
 } from '../stage-renderer';
-import { stageMaterializeState } from '../stage-transition-state';
+import { stageCameraOwnerState, stageMaterializeState } from '../stage-transition-state';
 import type { SceneLayerProps } from '../scene';
 import { getBattleSkyEnvTexture } from './battle-env';
 import { isSoftwareRenderer } from './software-gl';
@@ -411,6 +411,9 @@ export function SceneLighting({ ctx }: SceneLayerProps) {
   // Sync background, CSM cascade frustums (perspective + orthographic zoom/resize),
   // and directional shadow intensity/autoUpdate with the per-frame camera state.
   useFrame(({ camera }) => {
+    if (stageCameraOwnerState.owner !== 'battle') {
+      return;
+    }
     updateSceneBackground(scene, theme.background.bottom, theme.background.horizon);
     syncSunShadowState(sunLight, effectiveShadows);
     syncCsmCamera(csmNode, activeSceneCameraRef.current ?? camera, csmCache);

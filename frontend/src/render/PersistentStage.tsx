@@ -389,17 +389,27 @@ export function dispatchStageContextLost({
 
 const NOOP_FRAME_CALLBACK: RenderCallback = () => undefined;
 
-// Gates every `useFrame` subscriber inside the detached `battleScene` R3F portal on
-// synchronous `stageCameraOwnerState.owner === 'battle'` so hidden off-screen Battle
-// prewarm frames execute zero per-frame layer/CSM-camera work, while flipping active
-// on the exact midpoint frame (`-510`) without waiting 1 frame for React setState.
+// Gates `useFrame` subscribers inside the detached `battleScene` R3F portal on
+// synchronous `stageCameraOwnerState.owner === 'battle'` after one initial tick-0
+// seed pass per mounted subscriber (populating initial InstancedMesh counts/buffers
+// for `prewarmBattleGroupAsync`), so hidden off-screen Battle frames execute zero
+// ongoing 60Hz work while flipping active on the exact midpoint frame (`-510`).
 function createBattlePortalGatedInternal(
   parentInternal: RootState['internal'],
 ): RootState['internal'] {
   const gatedSubscribe: RootState['internal']['subscribe'] = (ref, priority, store) => {
+    let seededWhileHidden = false;
     const gatedRef: typeof ref = {
       get current() {
-        return stageCameraOwnerState.owner === 'battle' ? ref.current : NOOP_FRAME_CALLBACK;
+        if (stageCameraOwnerState.owner === 'battle') {
+          seededWhileHidden = true;
+          return ref.current;
+        }
+        if (!seededWhileHidden) {
+          seededWhileHidden = true;
+          return ref.current;
+        }
+        return NOOP_FRAME_CALLBACK;
       },
     };
     return parentInternal.subscribe(gatedRef, priority, store);
