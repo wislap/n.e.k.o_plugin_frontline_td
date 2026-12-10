@@ -53,56 +53,12 @@ function hasInstanceColor(builder: NodeBuilder): boolean {
   return obj instanceof THREE.InstancedMesh && obj.instanceColor !== null;
 }
 
-function slotWeights(slotNode: Node<'float'>) {
-  const step05 = step(0.5, slotNode);
-  const step15 = step(1.5, slotNode);
-  const step25 = step(2.5, slotNode);
-  return {
-    s0: float(1).sub(step05),
-    s1: step05.mul(float(1).sub(step15)),
-    s2: step15.mul(float(1).sub(step25)),
-    s3: step25,
-  };
-}
-
 function projectLocalPanelUv(localPos: Node<'vec3'>, localNorm: Node<'vec3'>): Node<'vec2'> {
   return select(
     abs(localNorm.y).greaterThan(0.5),
     localPos.xz,
     select(abs(localNorm.x).greaterThan(0.5), localPos.zy, localPos.xy),
   );
-}
-
-function evalTopCurvature(bodyOrTrim: Node<'float'>, uDetail: Node<'float'>): Node<'float'> {
-  const topBias = float(0.45).add(clamp(normalWorld.y, 0.0, 1.0).mul(0.55));
-  return smoothstep(0.18, 0.78, length(fwidth(normalView)))
-    .mul(topBias)
-    .mul(bodyOrTrim)
-    .mul(uDetail);
-}
-
-function evalGroundGrime(
-  vLocal: Node<'vec3'>,
-  microRoughnessDelta: Node<'float'>,
-  isStructure: boolean,
-  s3: Node<'float'>,
-  uDetail: Node<'float'>,
-): Node<'float'> {
-  const grimeH = isStructure
-    ? float(1).sub(smoothstep(0.06, 0.4, vLocal.y))
-    : float(1).sub(smoothstep(-0.38, -0.02, vLocal.y));
-  return clamp(grimeH.mul(float(0.8).add(microRoughnessDelta.mul(2.6))), 0.0, 1.0)
-    .mul(float(1).sub(s3))
-    .mul(uDetail);
-}
-
-function evalEmitterLouver(vLocal: Node<'vec3'>, vLocalN: Node<'vec3'>) {
-  const emitterSeam = projectLocalPanelUv(vLocal, vLocalN);
-  const bezel = smoothstep(0.12, 0.45, length(fwidth(normalView)));
-  const louverBar = smoothstep(0.16, 0.27, abs(fract(emitterSeam.x.mul(22.0)).sub(0.5)));
-  const louverRib = smoothstep(0.12, 0.22, abs(fract(emitterSeam.y.mul(12.0)).sub(0.5)));
-  const grilleRaw = louverBar.mul(0.84).add(0.16).mul(louverRib.mul(0.68).add(0.32));
-  return { bezel, grilleRaw };
 }
 
 export function createSlotPbrMaterial(
@@ -145,41 +101,69 @@ export function createSlotPbrMaterial(
       )().toVarying('vSlotShade')
     : null;
 
-  const seamSample = (localPos: Node<'vec3'>, localNorm: Node<'vec3'>) => {
-    const seamP = projectLocalPanelUv(localPos, localNorm).toVar();
-    const cellCoord = seamP.mul(seamScale).sub(0.5);
-    const panelCell = floor(cellCoord);
-    const seamDist = abs(fract(cellCoord).sub(0.5));
-    const sw = max(fwidth(seamP), vec2(1e-4, 1e-4));
-    const sg = seamDist.div(sw.mul(seamScale));
-    const seamMask = float(1)
-      .sub(min(min(sg.x, sg.y), 1))
-      .toVar();
-    const groove = smoothstep(0, 0.05, min(seamDist.x, seamDist.y)).toVar();
-    return { seamMask, groove, panelCell };
-  };
+  // Hoist shared slot masks, panel seams, derivatives, and triplanar micro-detail
+  // taps as named VarNodes so ScenePass evaluates 3 texture taps (not 9) and
+  // normalPre (ftdNormalPre) dead-strips everything outside normalNode.
+  const step05 = step(0.5, vSlotDim.x);
+  const step15 = step(1.5, vSlotDim.x);
+  const step25 = step(2.5, vSlotDim.x);
+  const s0 = float(1).sub(step05).toVar('vSlotW0');
+  const s1 = step05.mul(float(1).sub(step15)).toVar('vSlotW1');
+  const s2 = step15.mul(float(1).sub(step25)).toVar('vSlotW2');
+  const s3 = step25.toVar('vSlotW3');
+  const bodyOrTrim = s0.add(s1).toVar('vSlotBodyTrim');
+
+  const seamP = projectLocalPanelUv(vLocal, vLocalN).toVar('vSlotSeamP');
+  const cellCoord = seamP.mul(seamScale).sub(0.5);
+  const panelRand = ftdHash(floor(cellCoord)).toVar('vSlotPanelRand');
+  const seamDist = abs(fract(cellCoord).sub(0.5)).toVar('vSlotSeamDist');
+  const sw = max(fwidth(seamP), vec2(1e-4, 1e-4));
+  const sg = seamDist.div(sw.mul(seamScale));
+  const seamMask = float(1)
+    .sub(min(min(sg.x, sg.y), 1))
+    .toVar('vSlotSeamMask');
+  const groove = smoothstep(0, 0.05, min(seamDist.x, seamDist.y)).toVar('vSlotGroove');
+
+  const micro = sampleTriplanarMicroDetail(microTexNode, positionWorld, normalWorld, microScale);
+
+  const normalEdgeLen = length(fwidth(normalView)).toVar('vSlotNormFw');
+  const topBias = float(0.45).add(clamp(normalWorld.y, 0.0, 1.0).mul(0.55));
+  const edgeCurv = smoothstep(0.18, 0.78, normalEdgeLen)
+    .mul(topBias)
+    .mul(bodyOrTrim)
+    .mul(uDetail)
+    .toVar('vSlotEdgeCurv');
+
+  const grimeH = isStructure
+    ? float(1).sub(smoothstep(0.06, 0.4, vLocal.y))
+    : float(1).sub(smoothstep(-0.38, -0.02, vLocal.y));
+  const grimeMask = clamp(grimeH.mul(float(0.8).add(micro.roughnessDelta.mul(2.6))), 0.0, 1.0)
+    .mul(float(1).sub(s3))
+    .mul(uDetail)
+    .toVar('vSlotGrime');
+
+  const bezel = smoothstep(0.12, 0.45, normalEdgeLen).toVar('vSlotBezel');
+  const louverBar = smoothstep(0.16, 0.27, abs(fract(seamP.x.mul(22.0)).sub(0.5)));
+  const louverRib = smoothstep(0.12, 0.22, abs(fract(seamP.y.mul(12.0)).sub(0.5)));
+  const grilleRaw = louverBar
+    .mul(0.84)
+    .add(0.16)
+    .mul(louverRib.mul(0.68).add(0.32))
+    .toVar('vSlotGrille');
 
   const slotColorNode = Fn((builder: NodeBuilder) => {
-    const { s0, s1, s2, s3 } = slotWeights(vSlotDim.x);
-
     let base: Node<'vec3'> = uBody.mul(s0).add(uTrim.mul(s1)).add(uTrim.mul(0.25).mul(s3));
     const accentCol = hasInstanceColor(builder) ? instanceColor : uAccent;
     base = base.add(accentCol.mul(s2));
 
-    const { seamMask, panelCell } = seamSample(vLocal, vLocalN);
-    const micro = sampleTriplanarMicroDetail(microTexNode, positionWorld, normalWorld, microScale);
-    const bodyOrTrim = s0.add(s1);
-    const panelRand = ftdHash(panelCell);
     const panelTone = mix(float(0.88), float(1.1), panelRand);
     base = base.mul(mix(float(1), panelTone, bodyOrTrim.mul(uDetail)));
     base = base.mul(float(1).sub(seamMask.mul(0.16).mul(bodyOrTrim).mul(uDetail)));
 
     // Curvature / chamfer edge wear & catchlight biased toward top bevels (no vertical wireframe outline).
-    const edgeCurv = evalTopCurvature(bodyOrTrim, uDetail);
     base = base.mul(float(1).add(edgeCurv.mul(0.15)));
 
     // Bottom-up grounding dust & operational grime gradient broken up by triplanar micro detail.
-    const grimeMask = evalGroundGrime(vLocal, micro.roughnessDelta, isStructure, s3, uDetail);
     base = mix(base, vec3(0.24, 0.22, 0.18), grimeMask.mul(0.28));
 
     // Perimeter warning stripe only on Slot 2 accent faces.
@@ -197,7 +181,6 @@ export function createSlotPbrMaterial(
 
     // Slot 3 machined housing bezel + recessed emitter grill so emitters read as
     // detailed hardware vents rather than flat pastel orange stickers.
-    const { bezel, grilleRaw } = evalEmitterLouver(vLocal, vLocalN);
     const emitterBezel = bezel.mul(s3);
     const emitterHousing = clamp(float(1).sub(grilleRaw), 0.0, 1.0);
     const s3Frame = max(emitterBezel.mul(0.92), emitterHousing.mul(0.85)).mul(s3);
@@ -207,69 +190,47 @@ export function createSlotPbrMaterial(
     return vec4(litColor, 1);
   })();
 
-  const roughnessNode = Fn(() => {
-    const { s0, s1, s2, s3 } = slotWeights(vSlotDim.x);
-    const { seamMask, panelCell } = seamSample(vLocal, vLocalN);
-    const micro = sampleTriplanarMicroDetail(microTexNode, positionWorld, normalWorld, microScale);
-    const bodyOrTrim = s0.add(s1);
-    const panelRand = ftdHash(panelCell);
+  const baseR = float(slotR[0])
+    .mul(s0)
+    .add(float(slotR[1]).mul(s1))
+    .add(float(slotR[2]).mul(s2))
+    .add(float(slotR[3]).mul(s3));
+  const panelR = panelRand.sub(0.5).mul(0.2).mul(bodyOrTrim).mul(uDetail);
+  const grimeR = grimeMask.mul(0.28);
+  const microShift = micro.roughnessDelta.mul(0.16).mul(float(1).sub(s3));
+  const seamShift = seamMask.mul(0.22).mul(bodyOrTrim).mul(uDetail);
+  // Subtle grazing-angle ceramic clearcoat sheen on Slot 0 paint without dual-lobe BRDF cost.
+  const viewDir = positionView.negate().normalize();
+  const grazing = float(1).sub(clamp(normalView.dot(viewDir), 0, 1));
+  const grazingTighten = grazing.mul(0.08).mul(s0);
+  const roughnessNode = clamp(
+    baseR
+      .add(panelR)
+      .add(microShift)
+      .add(seamShift)
+      .add(grimeR)
+      .sub(edgeCurv.mul(0.06))
+      .sub(grazingTighten),
+    0.08,
+    0.96,
+  );
 
-    const baseR = float(slotR[0])
-      .mul(s0)
-      .add(float(slotR[1]).mul(s1))
-      .add(float(slotR[2]).mul(s2))
-      .add(float(slotR[3]).mul(s3));
-    const panelR = panelRand.sub(0.5).mul(0.2).mul(bodyOrTrim).mul(uDetail);
-    const edgeCurv = evalTopCurvature(bodyOrTrim, uDetail);
-    const grimeR = evalGroundGrime(vLocal, micro.roughnessDelta, isStructure, s3, uDetail).mul(
-      0.28,
-    );
-    const microShift = micro.roughnessDelta.mul(0.16).mul(float(1).sub(s3));
-    const seamShift = seamMask.mul(0.22).mul(bodyOrTrim).mul(uDetail);
-    // Subtle grazing-angle ceramic clearcoat sheen on Slot 0 paint without dual-lobe BRDF cost.
-    const viewDir = positionView.negate().normalize();
-    const grazing = float(1).sub(clamp(normalView.dot(viewDir), 0, 1));
-    const grazingTighten = grazing.mul(0.08).mul(s0);
-    return clamp(
-      baseR
-        .add(panelR)
-        .add(microShift)
-        .add(seamShift)
-        .add(grimeR)
-        .sub(edgeCurv.mul(0.06))
-        .sub(grazingTighten),
-      0.08,
-      0.96,
-    );
-  })();
+  const skyHemi = mix(0.88, 1.0, clamp(normalWorld.y.mul(0.5).add(0.5), 0.0, 1.0));
+  const seamAo = float(1).sub(seamMask.mul(0.22).mul(bodyOrTrim).mul(uDetail));
+  const vGround = isStructure
+    ? mix(0.84, 1.0, smoothstep(-0.02, 0.26, vLocal.y))
+    : mix(0.88, 1.0, smoothstep(-0.15, 0.22, vLocal.y));
+  const combinedAo = clamp(skyHemi.mul(seamAo).mul(vGround), 0.56, 1.0);
+  const aoNode = mix(combinedAo, float(1), s3);
 
-  const aoNode = Fn(() => {
-    const { s0, s1, s3 } = slotWeights(vSlotDim.x);
-    const { seamMask } = seamSample(vLocal, vLocalN);
-    const skyHemi = mix(0.88, 1.0, clamp(normalWorld.y.mul(0.5).add(0.5), 0.0, 1.0));
-    const seamAo = float(1).sub(seamMask.mul(0.22).mul(s0.add(s1)).mul(uDetail));
-    const vGround = isStructure
-      ? mix(0.84, 1.0, smoothstep(-0.02, 0.26, vLocal.y))
-      : mix(0.88, 1.0, smoothstep(-0.15, 0.22, vLocal.y));
-    const combinedAo = clamp(skyHemi.mul(seamAo).mul(vGround), 0.56, 1.0);
-    return mix(combinedAo, float(1), s3);
-  })();
-
-  const metalnessNode = Fn(() => {
-    const { s0, s1, s2, s3 } = slotWeights(vSlotDim.x);
-    return float(slotM[0])
-      .mul(s0)
-      .add(float(slotM[1]).mul(s1))
-      .add(float(slotM[2]).mul(s2))
-      .add(float(slotM[3]).mul(s3));
-  })();
+  const metalnessNode = float(slotM[0])
+    .mul(s0)
+    .add(float(slotM[1]).mul(s1))
+    .add(float(slotM[2]).mul(s2))
+    .add(float(slotM[3]).mul(s3));
 
   // Normal perturbation evaluated in view space to match NodeMaterial.normalNode contract.
   const normalNode = Fn(() => {
-    const { s0, s1 } = slotWeights(vSlotDim.x);
-    const bodyOrTrim = s0.add(s1);
-
-    const micro = sampleTriplanarMicroDetail(microTexNode, positionWorld, normalWorld, microScale);
     const perturbedWorld = normalWorld
       .add(micro.normalOffset.mul(microNormalStrength).mul(bodyOrTrim))
       .normalize();
@@ -277,7 +238,6 @@ export function createSlotPbrMaterial(
       .transformNormalByViewMatrix(cameraViewMatrix)
       .toVar('vSlotMicroN');
 
-    const { groove } = seamSample(vLocal, vLocalN);
     const dPosX = dFdx(positionView).toVar('vSlotDpx');
     const dPosY = dFdy(positionView).toVar('vSlotDpy');
     const nView = normalView;
@@ -298,10 +258,9 @@ export function createSlotPbrMaterial(
     const emis = hasInstanceColor(builder)
       ? mix(uEmissive, instanceColor, uEmissiveIsFaction)
       : uEmissive;
-    const { bezel, grilleRaw } = evalEmitterLouver(vLocal, vLocalN);
     const cellGlow = clamp(grilleRaw, 0.05, 1.0);
     const emitterPattern = mix(cellGlow, float(0.04), bezel.mul(0.92));
-    return emis.mul(step(2.5, vSlotDim.x)).mul(uEmissiveBoost).mul(vSlotDim.y).mul(emitterPattern);
+    return emis.mul(s3).mul(uEmissiveBoost).mul(vSlotDim.y).mul(emitterPattern);
   })();
 
   const mat = new FtdStandardNodeMaterial({

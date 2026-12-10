@@ -3,7 +3,7 @@
 // 2. Holographic scanline footprint hull & forward directional feather cone shader.
 // 3. Instanced micro-echelon density constellation pip shader.
 import * as THREE from 'three';
-import { MeshBasicNodeMaterial, type UniformNode } from 'three/webgpu';
+import { MeshBasicNodeMaterial, type Node, type UniformNode } from 'three/webgpu';
 import {
   abs,
   attribute,
@@ -158,6 +158,13 @@ export function createCommandRibbonMaterial(): CommandRibbonShaderMaterial {
     return vec4(outCol, outAlpha);
   })();
 
+  const mat = createCommandGroundOverlayMaterial(outputNode);
+  return Object.assign(mat, { uniforms: { uTime, uMarchTime } });
+}
+
+function createCommandGroundOverlayMaterial(outputNode: Node<'vec4'>): MeshBasicNodeMaterial {
+  // Use outputNode (not fragmentNode) so DirectRenderPipeline.getOutput and
+  // renderer.getMRT() stay active across WebGPU, WebGL2, and direct fallback.
   const mat = new MeshBasicNodeMaterial({
     transparent: true,
     depthWrite: false,
@@ -165,11 +172,8 @@ export function createCommandRibbonMaterial(): CommandRibbonShaderMaterial {
     fog: false,
     positionNode: positionLocal.add(vec3(0, 0.025, 0)),
   });
-  // Use outputNode (not fragmentNode) so DirectRenderPipeline.getOutput and
-  // renderer.getMRT() stay active across WebGPU, WebGL2, and direct fallback.
   mat.outputNode = outputNode;
-
-  return Object.assign(mat, { uniforms: { uTime, uMarchTime } });
+  return mat;
 }
 
 export function createCommandHoloFillMaterial(): CommandTimeShaderMaterial {
@@ -219,15 +223,7 @@ export function createCommandHoloFillMaterial(): CommandTimeShaderMaterial {
     return vec4(outCol, outAlpha);
   })();
 
-  const mat = new MeshBasicNodeMaterial({
-    transparent: true,
-    depthWrite: false,
-    side: THREE.DoubleSide,
-    fog: false,
-    positionNode: positionLocal.add(vec3(0, 0.025, 0)),
-  });
-  mat.outputNode = outputNode;
-
+  const mat = createCommandGroundOverlayMaterial(outputNode);
   return Object.assign(mat, { uniforms: { uTime } });
 }
 
@@ -260,13 +256,5 @@ export function createCommandPipMaterial(): MeshBasicNodeMaterial {
     return vec4(outCol, a);
   })();
 
-  const mat = new MeshBasicNodeMaterial({
-    transparent: true,
-    depthWrite: false,
-    side: THREE.DoubleSide,
-    fog: false,
-    positionNode: positionLocal.add(vec3(0, 0.025, 0)),
-  });
-  mat.outputNode = outputNode;
-  return mat;
+  return createCommandGroundOverlayMaterial(outputNode);
 }

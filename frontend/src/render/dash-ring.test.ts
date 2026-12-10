@@ -100,6 +100,9 @@ describe('createDashRingMaterial', () => {
       expect(body).toContain('0.055');
     }
 
+    // Base ring shares radial derivatives once across colorNode and opacityNode (6 total: 4 dpdx/dpdy + 2 fwidth).
+    expect([...baseWgsl.fragment.matchAll(/\b(?:fwidth|dpdx|dpdy)\s*\(/g)].length).toBe(6);
+
     baseMat.dispose();
     instMat.dispose();
   });

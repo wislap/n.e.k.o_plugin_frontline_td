@@ -21,7 +21,7 @@ import {
   uv,
   vec2,
 } from 'three/tsl';
-import { MeshBasicNodeMaterial } from 'three/webgpu';
+import type { MeshBasicNodeMaterial } from 'three/webgpu';
 import type {
   WarTableIntel,
   WarTableMode,
@@ -31,7 +31,11 @@ import type {
 import type { ContentId } from '../../core/index';
 import { shortestAngleDelta } from './character-controller';
 import { WAR_TABLE_CENTER } from './room-layout';
-import { HOLO_CYAN, HOLO_RENDER_ORDER } from './war-table-hologram-shaders';
+import {
+  HOLO_CYAN,
+  HOLO_RENDER_ORDER,
+  createWarTableHoloMaterial,
+} from './war-table-hologram-shaders';
 import {
   SPATIAL_HUD_CANVAS_H,
   SPATIAL_HUD_CANVAS_W,
@@ -76,12 +80,7 @@ function createCurvedHoloMat(tex: THREE.CanvasTexture): CurvedHoloMaterialHandle
   );
   const fres = pow(float(1.0).sub(ndotv), 2.2);
 
-  const material = new MeshBasicNodeMaterial({
-    transparent: true,
-    depthWrite: false,
-    side: THREE.DoubleSide,
-    fog: false,
-  });
+  const material = createWarTableHoloMaterial({ side: THREE.DoubleSide });
   material.colorNode = src.rgb.mul(scan).add(uCyan.mul(frame.mul(0.32).add(fres.mul(0.14))));
   material.opacityNode = clamp(src.a.add(frame.mul(0.22)).mul(uOpacity), 0.0, 0.97);
 

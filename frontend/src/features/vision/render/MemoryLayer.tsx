@@ -5,28 +5,10 @@
 import { useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
-import {
-  abs,
-  clamp,
-  dot,
-  float,
-  fwidth,
-  max,
-  min,
-  mix,
-  normalViewGeometry,
-  normalize,
-  positionGeometry,
-  positionView,
-  sin,
-  smoothstep,
-  vec3,
-} from 'three/tsl';
 import { renderNowMs } from '../../../client/capture-mode';
 import type { SceneLayerProps } from '../../../render/scene';
-import { createHoloMaterial } from '../../../render/holo-material';
+import { createMemoryHoloMaterial } from '../../../render/holo-material';
 import { getAovMode } from '../../../render/lookdev/aov-debug';
-import { applyFtdFog } from '../../../render/shaders';
 import { terrainY } from '../../../client/world';
 import { commitInstancedMesh } from '../../../render/instanced-mesh';
 import { InstanceWriter } from '../../../render/instance-writer';
@@ -41,7 +23,6 @@ import { VisionMemoryChannel } from '../protocol';
 import { readChannel } from '../../../core/index';
 
 const ATTACH_MATERIAL = 'material';
-const MEMORY_COLOR = '#64ccfa';
 const CAP = 4096;
 
 function syncHoloTime(uTime: { value: number }, nowSec: number): void {
@@ -56,36 +37,7 @@ export function MemoryLayer({ ctx }: SceneLayerProps) {
   const builtForHeights = useRef<ArrayLike<number> | null>(null);
   const writer = useMemo(() => new InstanceWriter(), []);
 
-  const holoMat = useMemo(() => {
-    const mat = createHoloMaterial(MEMORY_COLOR, MEMORY_COLOR);
-
-    // Translucent ice-cyan wireframe hologram with crisp box edges, Fresnel rim, and scanline.
-    const vLocal = positionGeometry.toVarying('vMemLocal');
-    const dAxis = vec3(0.5).sub(abs(vLocal));
-    const edgeDist = min(max(dAxis.x, dAxis.y), min(max(dAxis.x, dAxis.z), max(dAxis.y, dAxis.z)));
-    const edgeFw = max(fwidth(edgeDist), float(1e-4));
-    const edgeLine = float(1.0).sub(
-      smoothstep(max(float(0.018), edgeFw.mul(0.6)), max(float(0.044), edgeFw.mul(1.85)), edgeDist),
-    );
-    const ndotv = clamp(
-      abs(dot(normalize(normalViewGeometry), normalize(positionView.negate()))),
-      0.0,
-      1.0,
-    );
-    const fresnel = float(1.0).sub(ndotv);
-    const fresSq = fresnel.mul(fresnel);
-    const scanBand = float(0.86).add(
-      sin(vLocal.y.mul(24.0).sub(mat.uniforms.uTime.mul(2.8))).mul(0.14),
-    );
-
-    const coreCol = vec3(0.18, 0.56, 0.78).mul(scanBand);
-    const wireCol = vec3(0.52, 0.9, 1.0);
-    mat.colorNode = mix(coreCol, wireCol, clamp(edgeLine.add(fresSq.mul(0.42)), 0.0, 1.0));
-    mat.opacityNode = clamp(float(0.14).add(fresSq.mul(0.32)).add(edgeLine.mul(0.66)), 0.0, 0.88);
-
-    applyFtdFog(mat, fog, undefined, { fadeAlphaWithExplored: true });
-    return mat;
-  }, [fog]);
+  const holoMat = useMemo(() => createMemoryHoloMaterial(fog), [fog]);
   useGpuResource(holoMat);
 
   useFrame(() => {

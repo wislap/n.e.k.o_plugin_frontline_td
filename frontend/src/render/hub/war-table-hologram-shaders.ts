@@ -88,11 +88,43 @@ function getOrCreateRegistry(mat: THREE.Material): MaterialUniformRegistry {
   return created;
 }
 
-export function registerFloatUniforms(
-  mat: THREE.Material,
-  floats: Readonly<Record<string, UniformNode<'float'>>>,
-): void {
-  Object.assign(getOrCreateRegistry(mat).floats, floats);
+export interface WarTableHoloMaterialOptions {
+  readonly additive?: boolean | undefined;
+  readonly depthWrite?: boolean | undefined;
+  readonly side?: THREE.Side | undefined;
+  readonly wireframe?: boolean | undefined;
+  readonly floats?: Readonly<Record<string, UniformNode<'float'>>> | undefined;
+  readonly vec2s?: Readonly<Record<string, UniformNode<'vec2'>>> | undefined;
+  readonly textures?: Readonly<Record<string, TextureNode>> | undefined;
+}
+
+/**
+ * Canonical unlit War Table hologram NodeMaterial factory: enforces `transparent: true`
+ * and `fog: false` across every War Table holographic layer while atomically binding
+ * uniform registries (`uTime`, `uReveal`, `uSurfaceTex`, etc.).
+ */
+export function createWarTableHoloMaterial(
+  options?: WarTableHoloMaterialOptions,
+): MeshBasicNodeMaterial {
+  const additive = options?.additive === true;
+  const mat = new MeshBasicNodeMaterial({
+    transparent: true,
+    depthWrite: options?.depthWrite ?? false,
+    blending: additive ? THREE.AdditiveBlending : THREE.NormalBlending,
+    ...(options?.side !== undefined ? { side: options.side } : {}),
+    ...(options?.wireframe === true ? { wireframe: true } : {}),
+    fog: false,
+  });
+  if (options?.floats !== undefined) {
+    Object.assign(getOrCreateRegistry(mat).floats, options.floats);
+  }
+  if (options?.vec2s !== undefined) {
+    Object.assign(getOrCreateRegistry(mat).vec2s, options.vec2s);
+  }
+  if (options?.textures !== undefined) {
+    Object.assign(getOrCreateRegistry(mat).textures, options.textures);
+  }
+  return mat;
 }
 
 export function registerUserDataFloats(mat: THREE.Material, keys: readonly string[]): void {
@@ -107,20 +139,6 @@ export function userDataFloatRef(name: string): Node<'float'> {
 
 export function userDataColorRef(name: string): Node<'vec3'> {
   return materialReference(`userData.${name}`, 'color') as unknown as Node<'vec3'>;
-}
-
-function registerVec2Uniforms(
-  mat: THREE.Material,
-  vec2s: Readonly<Record<string, UniformNode<'vec2'>>>,
-): void {
-  Object.assign(getOrCreateRegistry(mat).vec2s, vec2s);
-}
-
-export function registerTextureUniforms(
-  mat: THREE.Material,
-  textures: Readonly<Record<string, TextureNode>>,
-): void {
-  Object.assign(getOrCreateRegistry(mat).textures, textures);
 }
 
 export function setUniformFloat(mat: THREE.Material, name: string, value: number): void {
@@ -152,11 +170,7 @@ export function createOpticalGlassReticleMaterial(): MeshBasicNodeMaterial {
   const uCyan = uniform(new THREE.Color(HOLO_CYAN));
   const uAmber = uniform(new THREE.Color(HOLO_AMBER));
 
-  const mat = new MeshBasicNodeMaterial({
-    transparent: true,
-    depthWrite: false,
-    fog: false,
-  });
+  const mat = createWarTableHoloMaterial({ floats: { uTime } });
 
   mat.colorNode = Fn(() => {
     const vPos = positionLocal.xy;
@@ -231,7 +245,6 @@ export function createOpticalGlassReticleMaterial(): MeshBasicNodeMaterial {
     return out;
   })();
 
-  registerFloatUniforms(mat, { uTime });
   return mat;
 }
 
@@ -240,12 +253,10 @@ export function createProjectionBeamMaterial(): MeshBasicNodeMaterial {
   const uPulse = uniform(0);
   const uColor = uniform(new THREE.Color(HOLO_CYAN));
 
-  const mat = new MeshBasicNodeMaterial({
-    transparent: true,
-    depthWrite: false,
-    blending: THREE.AdditiveBlending,
+  const mat = createWarTableHoloMaterial({
+    additive: true,
     side: THREE.DoubleSide,
-    fog: false,
+    floats: { uTime, uPulse },
   });
 
   mat.colorNode = Fn(() => {
@@ -263,7 +274,6 @@ export function createProjectionBeamMaterial(): MeshBasicNodeMaterial {
     return vec4(uColor.mul(intensity), intensity);
   })();
 
-  registerFloatUniforms(mat, { uTime, uPulse });
   return mat;
 }
 
@@ -271,12 +281,10 @@ export function createMicroEmitterBeamMaterial(): MeshBasicNodeMaterial {
   const uTime = uniform(0);
   const uColor = uniform(new THREE.Color(HOLO_CYAN));
 
-  const mat = new MeshBasicNodeMaterial({
-    transparent: true,
-    depthWrite: false,
-    blending: THREE.AdditiveBlending,
+  const mat = createWarTableHoloMaterial({
+    additive: true,
     side: THREE.DoubleSide,
-    fog: false,
+    floats: { uTime },
   });
 
   mat.colorNode = Fn(() => {
@@ -287,7 +295,6 @@ export function createMicroEmitterBeamMaterial(): MeshBasicNodeMaterial {
     return vec4(uColor.mul(alpha), alpha);
   })();
 
-  registerFloatUniforms(mat, { uTime });
   return mat;
 }
 
@@ -333,12 +340,10 @@ export function createRisingMotesSystem(software: boolean): {
   const vLife = varying(lifeExpr, 'vMoteLife');
   const vHue = varying(seed.z, 'vMoteHue');
 
-  const material = new MeshBasicNodeMaterial({
-    transparent: true,
-    depthWrite: false,
-    blending: THREE.AdditiveBlending,
+  const material = createWarTableHoloMaterial({
+    additive: true,
     side: THREE.DoubleSide,
-    fog: false,
+    floats: { uTime },
   });
 
   material.vertexNode = Fn(() => {
@@ -370,8 +375,6 @@ export function createRisingMotesSystem(software: boolean): {
     Discard(d.greaterThan(1.0));
     return vec4(col.mul(a), a);
   })();
-
-  registerFloatUniforms(material, { uTime });
 
   const points = new THREE.InstancedMesh(geometry, material, count);
   const identity = new THREE.Matrix4();
@@ -407,11 +410,12 @@ export function createTerrainHoloShaderMaterial(): MeshBasicNodeMaterial {
   const vElev = varying(attribute<'float'>('aElev', 'float'), 'vTerElev');
   const vSkirt = varying(attribute<'float'>('aSkirt', 'float'), 'vTerSkirt');
 
-  const mat = new MeshBasicNodeMaterial({
-    transparent: true,
+  const mat = createWarTableHoloMaterial({
     depthWrite: true,
     side: THREE.DoubleSide,
-    fog: false,
+    floats: { uTime, uReveal, uLayerMode, uFocusStrength },
+    vec2s: { uFocusLocal, uHqLocal },
+    textures: { uSurfaceTex: uSurfaceTexNode },
   });
 
   mat.colorNode = Fn(() => {
@@ -612,8 +616,5 @@ export function createTerrainHoloShaderMaterial(): MeshBasicNodeMaterial {
     return outCol;
   })();
 
-  registerFloatUniforms(mat, { uTime, uReveal, uLayerMode, uFocusStrength });
-  registerVec2Uniforms(mat, { uFocusLocal, uHqLocal });
-  registerTextureUniforms(mat, { uSurfaceTex: uSurfaceTexNode });
   return mat;
 }

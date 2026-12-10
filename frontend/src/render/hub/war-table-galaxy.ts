@@ -28,7 +28,7 @@ import {
   varying,
   vec3,
 } from 'three/tsl';
-import { MeshBasicNodeMaterial, NodeMaterialInstance, type Node } from 'three/webgpu';
+import { NodeMaterialInstance, type MeshBasicNodeMaterial, type Node } from 'three/webgpu';
 import type { WarTableIntel, WarTablePlanetIntel } from '../../client/war-table-store';
 import type { ContentId } from '../../core/index';
 import { createFlowingArcMaterial } from './war-table-hologram-fx-shaders';
@@ -37,6 +37,7 @@ import {
   HOLO_CYAN,
   HOLO_MINT,
   HOLO_RENDER_ORDER,
+  createWarTableHoloMaterial,
   setUniformFloat,
   userDataFloatRef,
 } from './war-table-hologram-shaders';
@@ -105,12 +106,7 @@ function createStarCoreMaterial(): StarCoreMaterialHandle {
     .mul(flare)
     .add(uCyan.mul(fres.mul(0.42)));
 
-  const material = new MeshBasicNodeMaterial({
-    transparent: true,
-    depthWrite: false,
-    blending: THREE.AdditiveBlending,
-    fog: false,
-  });
+  const material = createWarTableHoloMaterial({ additive: true });
   material.colorNode = col.mul(0.95);
   material.opacityNode = clamp(float(0.65).add(fres.mul(0.35)), 0.0, 0.96);
 
@@ -134,11 +130,7 @@ function getPlanetHoloPrototype(): MeshBasicNodeMaterial {
   const uMint = uniform(new THREE.Color(HOLO_MINT));
   const uAmber = uniform(new THREE.Color(HOLO_AMBER));
 
-  const proto = new MeshBasicNodeMaterial({
-    transparent: true,
-    depthWrite: true,
-    fog: false,
-  });
+  const proto = createWarTableHoloMaterial({ depthWrite: true });
   proto.userData = {
     uTime: 0,
     uActive: 0,
