@@ -361,29 +361,56 @@ function populateSilhouette(b: MeshBuilder, silhouette: StructureSilhouette): vo
   }
 }
 
+export interface SilhouetteGeometryData {
+  readonly positions: Float32Array;
+  readonly normals: Float32Array;
+  readonly colors: Float32Array;
+  readonly slots: Float32Array;
+  readonly indices: Uint16Array;
+}
+
+const cachedDataByBevel = new Map<
+  number,
+  Readonly<Record<StructureSilhouette, SilhouetteGeometryData>>
+>();
+
+function getOrBuildSilhouetteDataRecord(
+  bevel: number,
+): Readonly<Record<StructureSilhouette, SilhouetteGeometryData>> {
+  const existing = cachedDataByBevel.get(bevel);
+  if (existing !== undefined) {
+    return existing;
+  }
+  const record: Partial<Record<StructureSilhouette, SilhouetteGeometryData>> = {};
+  for (const silhouette of STRUCTURE_SILHOUETTES) {
+    const builder = new MeshBuilder(bevel);
+    populateSilhouette(builder, silhouette);
+    record[silhouette] = builder.finish();
+  }
+  const built = record as Readonly<Record<StructureSilhouette, SilhouetteGeometryData>>;
+  cachedDataByBevel.set(bevel, built);
+  return built;
+}
+
 export function buildSilhouetteGeometryData(
   silhouette: StructureSilhouette,
   bevel = 0,
-): {
-  positions: Float32Array;
-  normals: Float32Array;
-  colors: Float32Array;
-  slots: Float32Array;
-  indices: Uint16Array;
-} {
-  const builder = new MeshBuilder(bevel);
-  populateSilhouette(builder, silhouette);
-  return builder.finish();
+): SilhouetteGeometryData {
+  return getOrBuildSilhouetteDataRecord(bevel)[silhouette];
 }
 
 export type SilhouetteGeometries = Record<StructureSilhouette, THREE.BufferGeometry>;
 
 // Per-theme geometry set: `bevel` is the language's chamfer radius
 // (RoundedBoxGeometry) applied to every MeshBuilder box part.
+// Wraps cached immutable typed-array geometry data so each instanced consumer
+// (e.g. StructuresLayer attaching per-mesh `aDim`) gets its own BufferGeometry
+// lifecycle without re-running RoundedBoxGeometry tessellation.
 export function createSilhouetteGeometries(bevel = 0): SilhouetteGeometries {
+  const dataRecord = getOrBuildSilhouetteDataRecord(bevel);
   const record: Partial<SilhouetteGeometries> = {};
   for (const silhouette of STRUCTURE_SILHOUETTES) {
-    const data = buildSilhouetteGeometryData(silhouette, bevel);
+    const data = dataRecord[silhouette];
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(data.positions, 3));
     geo.setAttribute('normal', new THREE.BufferAttribute(data.normals, 3));
@@ -400,4 +427,44 @@ export function disposeSilhouetteGeometries(geos: SilhouetteGeometries): void {
   for (const silhouette of STRUCTURE_SILHOUETTES) {
     geos[silhouette].dispose();
   }
+}
+
+export interface SharedSilhouetteGeometryLease {
+  readonly geometries: SilhouetteGeometries;
+  dispose(): void;
+}
+
+interface SharedGeoEntry {
+  readonly geometries: SilhouetteGeometries;
+  refCount: number;
+}
+
+const sharedGeosByBevel = new Map<number, SharedGeoEntry>();
+
+/**
+ * Reference-counted read-only `SilhouetteGeometries` for non-instanced consumers
+ * (Hub `FoundryShowcase` and Battle `GhostPreview`) that never mutate per-mesh
+ * attributes on the shared `BufferGeometry` instances.
+ */
+export function acquireSharedSilhouetteGeometries(bevel = 0): SharedSilhouetteGeometryLease {
+  let entry = sharedGeosByBevel.get(bevel);
+  if (entry === undefined) {
+    entry = { geometries: createSilhouetteGeometries(bevel), refCount: 0 };
+    sharedGeosByBevel.set(bevel, entry);
+  }
+  entry.refCount += 1;
+  const leased = entry;
+  let released = false;
+  return {
+    geometries: leased.geometries,
+    dispose() {
+      if (released) return;
+      released = true;
+      leased.refCount -= 1;
+      if (leased.refCount <= 0 && sharedGeosByBevel.get(bevel) === leased) {
+        sharedGeosByBevel.delete(bevel);
+        disposeSilhouetteGeometries(leased.geometries);
+      }
+    },
+  };
 }

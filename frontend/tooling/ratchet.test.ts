@@ -115,13 +115,14 @@ describe('measure', () => {
     }
     writeFileSync(
       path.join(root, 'src', 'exempt.ts'),
-      `${lines(850)}\nconst a = 1 ${AS_ANY};\n// ${TS_IGNORE}\n`,
+      `${lines(850)}\nconst a = 1 ${AS_ANY};\n// ${TS_IGNORE}\nconst m = new MeshBasicNodeMaterial({});\n`,
     );
     const exemptions = { 'src/exempt.ts': 'Naturally verbose declarative table' };
     const metrics = measure(root, exemptions);
     expect(metrics.longFiles).toBe(0);
     expect(metrics.asAny).toBe(1);
     expect(metrics.tsIgnore).toBe(1);
+    expect(metrics.customNodeMaterials).toBe(1);
     expect(longFileOffenders(root, exemptions)).toEqual([]);
     expect(() => measure(root, { 'src/exempt.ts': '   ' })).toThrow(/Why reason/);
   });

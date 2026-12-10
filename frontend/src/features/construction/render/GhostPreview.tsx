@@ -2,7 +2,7 @@
 // interactionStore.ghost (computed in ghost-sync.ts). Draws the chamfered
 // silhouette box, per-cell red/green footprint grid, isolated
 // connect/service/weapon rings, and dashed predicted node links.
-import { useMemo, useRef } from 'react';
+import { useLayoutEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { cursorState } from '../../../client/cursor';
@@ -11,6 +11,7 @@ import type { SimClient } from '../../../client/sim-client';
 import type { ContentDb, ResolvedMap, ResolvedStructure } from '../../../content/index';
 import { createDashRingMaterial, type DashRingMaterial } from '../../../render/dash-ring';
 import { createHoloMaterial, type HoloMaterial } from '../../../render/holo-material';
+import { ensureInstanceColor } from '../../../render/instanced-mesh';
 import { InstanceWriter } from '../../../render/instance-writer';
 import {
   commitLineBuffer,
@@ -26,7 +27,10 @@ import { terrainY } from '../../../client/world';
 import { WeaponRange } from '../../combat/protocol';
 import { STATE_OPERATIONAL, StructuresChannel } from '../protocol';
 import { evaluateFootprintCells, evaluatePlacement } from '../rules/index';
-import { createSilhouetteGeometries, type SilhouetteGeometries } from './structure-geometries';
+import {
+  acquireSharedSilhouetteGeometries,
+  type SilhouetteGeometries,
+} from './structure-geometries';
 import { commitMeshBuffers, structureKindHeight } from './structure-gpu';
 import { renderNowMs } from '../../../client/capture-mode';
 import { readChannel, snapshotFactionStat, type Snapshot } from '../../../core/index';
@@ -548,14 +552,24 @@ export function GhostPreview({ ctx }: SceneLayerProps) {
   const dashWeaponMat = useMemo(() => createDashRingMaterial(theme.markers.accent), [theme]);
   useGpuResource(dashWeaponMat);
 
-  const geos = useMemo(
-    () => createSilhouetteGeometries(theme.geometry.bevel),
+  const sharedGeos = useMemo(
+    () => acquireSharedSilhouetteGeometries(theme.geometry.bevel),
     [theme.geometry.bevel],
   );
-  useGpuResource(geos);
+  useGpuResource(sharedGeos);
+  const geos = sharedGeos.geometries;
 
   const linkBuf = useMemo(() => createLineBuffer(MAX_LINK_SEGS * 2, false, true), []);
   useGpuResource(linkBuf.geometry);
+
+  useLayoutEffect(() => {
+    if (cellRef.current !== null) {
+      ensureInstanceColor(cellRef.current);
+    }
+    if (markerRef.current !== null) {
+      ensureInstanceColor(markerRef.current);
+    }
+  }, []);
 
   useFrame(() => {
     const box = boxRef.current;
@@ -694,7 +708,10 @@ export function GhostPreview({ ctx }: SceneLayerProps) {
           visible={false}
           frustumCulled={false}
         >
-          <primitive object={pendingHoloMat} attach={ATTACH_MATERIAL} />
+          <primitive
+            object={i === 1 ? pendingBlueprintHoloMat : pendingHoloMat}
+            attach={ATTACH_MATERIAL}
+          />
         </mesh>
       ))}
       <mesh

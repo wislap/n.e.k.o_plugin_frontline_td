@@ -36,6 +36,8 @@ function makeContractRenderer(onCompile?: (scene: THREE.Object3D) => Promise<voi
     isWebGPURenderer: true,
     backend: { isWebGPUBackend: true },
     samples: 4,
+    transparent: true,
+    opaque: true,
     contextNode: baseContext,
     hasInitialized: () => true,
     getDrawingBufferSize: (target: THREE.Vector2) => target.set(1280, 720),
@@ -254,5 +256,120 @@ describe('stage prewarm cross-module invariants', () => {
 
     deferred.resolve();
     await p;
+  });
+
+  it('syncs PassNode transparent/opaque flags during compileAsync and restores them before await settles', async () => {
+    const deferred = makeDeferred();
+    let transparentDuringCompile: boolean | undefined;
+    let opaqueDuringCompile: boolean | undefined;
+
+    const normalRt = new THREE.RenderTarget(4, 4);
+    const normalPre = {
+      renderTarget: normalRt,
+      transparent: false,
+      opaque: true,
+      contextNode: context({ ftdNormalPre: true }),
+      options: {},
+      getMRT: () => null,
+      setSize: vi.fn(),
+    } as unknown as PassNode;
+
+    const mock = makeContractRenderer(() => {
+      transparentDuringCompile = mock.gl.transparent;
+      opaqueDuringCompile = mock.gl.opaque;
+      return deferred.promise;
+    });
+
+    const p = compileWithPassNodeAsync(
+      mock.gl,
+      new THREE.Scene(),
+      new THREE.PerspectiveCamera(),
+      null,
+      normalPre,
+    );
+    await flushMicrotasks();
+
+    expect(transparentDuringCompile).toBe(false);
+    expect(opaqueDuringCompile).toBe(true);
+    // Restored synchronously before awaiting async shader build so live frames keep transparent draws.
+    expect(mock.gl.transparent).toBe(true);
+    expect(mock.gl.opaque).toBe(true);
+
+    deferred.resolve();
+    await p;
+    normalRt.dispose();
+  });
+
+  it('reveals hidden Battle meshes/glyph materials synchronously during Battle prewarm while skipping debug-hidden layers and empty geometries', async () => {
+    const deferred = makeDeferred();
+    const battleScene = new THREE.Scene();
+
+    const activeLayer = new THREE.Group();
+    activeLayer.userData['sceneLayerId'] = 'squads.commandOrder';
+    const hiddenMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(1, 1, 1),
+      new THREE.MeshBasicMaterial({ visible: false }),
+    );
+    hiddenMesh.visible = false;
+    hiddenMesh.frustumCulled = true;
+    const emptyGeoMesh = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial());
+    emptyGeoMesh.visible = false;
+    activeLayer.add(hiddenMesh, emptyGeoMesh);
+
+    const debugHiddenLayer = new THREE.Group();
+    debugHiddenLayer.userData['sceneLayerId'] = 'logistics.overlay';
+    debugHiddenLayer.visible = false;
+    const debugHiddenChild = new THREE.Mesh(
+      new THREE.BoxGeometry(1, 1, 1),
+      new THREE.MeshBasicMaterial(),
+    );
+    debugHiddenChild.visible = false;
+    debugHiddenLayer.add(debugHiddenChild);
+
+    battleScene.add(activeLayer, debugHiddenLayer);
+
+    let snapshotDuringCompile: {
+      meshVis: boolean;
+      matVis: boolean;
+      culled: boolean;
+      emptyVis: boolean;
+      debugVis: boolean;
+    } | null = null;
+
+    const mock = makeContractRenderer(() => {
+      snapshotDuringCompile = {
+        meshVis: hiddenMesh.visible,
+        matVis: hiddenMesh.material.visible,
+        culled: hiddenMesh.frustumCulled,
+        emptyVis: emptyGeoMesh.visible,
+        debugVis: debugHiddenChild.visible,
+      };
+      return deferred.promise;
+    });
+
+    const p = prewarmBattleGroupAsync(mock.gl, battleScene, new THREE.PerspectiveCamera(), {
+      software: false,
+    });
+    await flushMicrotasks();
+
+    expect(snapshotDuringCompile).toEqual({
+      meshVis: true,
+      matVis: true,
+      culled: false,
+      emptyVis: false,
+      debugVis: false,
+    });
+    // Restored synchronously before await settles.
+    expect(hiddenMesh.visible).toBe(false);
+    expect(hiddenMesh.material.visible).toBe(false);
+    expect(hiddenMesh.frustumCulled).toBe(true);
+    expect(debugHiddenLayer.visible).toBe(false);
+
+    deferred.resolve();
+    await p;
+    hiddenMesh.geometry.dispose();
+    hiddenMesh.material.dispose();
+    debugHiddenChild.geometry.dispose();
+    debugHiddenChild.material.dispose();
   });
 });

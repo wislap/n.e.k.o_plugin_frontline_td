@@ -43,23 +43,13 @@ import {
   vec4,
 } from 'three/tsl';
 import { stagePortalState } from '../stage-transition-state';
+import { isRttTextureNode } from '../three-r187-internals';
 
 const HEX_RATIO = vec2(1.0, 1.7320508);
 const HEX_HALF = HEX_RATIO.mul(0.5);
 const HEX_NORM = normalize(HEX_RATIO);
 const UV_MIN = vec2(0.001, 0.001);
 const UV_MAX = vec2(0.999, 0.999);
-
-interface RttNodeLike extends TextureNode {
-  readonly isRTTNode: true;
-  readonly renderTarget: RenderTarget;
-  autoUpdate: boolean;
-  textureNeedsUpdate: boolean;
-}
-
-function isRttNode(node: TextureNode): node is RttNodeLike {
-  return 'isRTTNode' in node && (node as { readonly isRTTNode?: unknown }).isRTTNode === true;
-}
 
 function shrinkRenderTargetToIdle(rt: RenderTarget): void {
   if (rt.width > 1 || rt.height > 1) {
@@ -95,7 +85,9 @@ export class DeployPortalNode extends Node<'vec4'> {
     this.inputNode = inputNode;
     this.inputTexNode = sourceTexNode ?? convertToTexture(inputNode);
     this.ownsInputTexNode =
-      sourceTexNode == null && this.inputTexNode !== inputNode && isRttNode(this.inputTexNode);
+      sourceTexNode == null &&
+      this.inputTexNode !== inputNode &&
+      isRttTextureNode(this.inputTexNode);
     this.updateBeforeType = NodeUpdateType.FRAME;
 
     this.hubSnapshotRT = new RenderTarget(1, 1, {
@@ -126,7 +118,7 @@ export class DeployPortalNode extends Node<'vec4'> {
    * frames produce a clean texture input.
    */
   syncBeforeRender(): void {
-    if (this.ownsInputTexNode && isRttNode(this.inputTexNode)) {
+    if (this.ownsInputTexNode && isRttTextureNode(this.inputTexNode)) {
       const needsTexture =
         stagePortalState.captureRequested || (stagePortalState.active && this.hasLocalSnapshot);
       this.inputTexNode.autoUpdate = needsTexture;

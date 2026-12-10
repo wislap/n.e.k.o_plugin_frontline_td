@@ -327,3 +327,28 @@ describe('stage global state ownership guard', () => {
     );
   });
 });
+
+describe('DynamicDrawUsage ban across src/', () => {
+  it.each([
+    'src/render/line-buffer.ts',
+    'src/render/PersistentStage.tsx',
+    'src/features/squads/render/CommandOrderLayer.tsx',
+    'src/render/line-buffer.test.ts',
+    'src/core/x.ts',
+  ])(
+    'flags THREE.DynamicDrawUsage and bare DynamicDrawUsage in %s while allowing StaticDrawUsage',
+    async (filePath) => {
+      const badMember =
+        "import * as THREE from 'three';\nexport const u = THREE.DynamicDrawUsage;\n";
+      expect(await ruleIdsFor(filePath, badMember)).toContain('no-restricted-syntax');
+
+      const badNamed =
+        "import { DynamicDrawUsage } from 'three';\nexport const u = DynamicDrawUsage;\n";
+      expect(await ruleIdsFor(filePath, badNamed)).toContain('no-restricted-syntax');
+
+      const goodStatic =
+        "// Comment mentioning DynamicDrawUsage is fine.\nimport * as THREE from 'three';\nexport const u = THREE.StaticDrawUsage;\n";
+      expect(await ruleIdsFor(filePath, goodStatic)).not.toContain('no-restricted-syntax');
+    },
+  );
+});

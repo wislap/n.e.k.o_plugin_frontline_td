@@ -8,10 +8,7 @@ import type { OverlayPauseBridge } from '../client/overlay-pause';
 import type { SimClient } from '../client/sim-client';
 import type { ContentDb } from '../content/index';
 import type { MetaCatalog } from '../content/meta';
-import {
-  createSilhouetteGeometries,
-  disposeSilhouetteGeometries,
-} from '../features/construction/render/index';
+import { acquireSharedSilhouetteGeometries } from '../features/construction/render/index';
 import { readTerrainHeights } from '../features/terrain/render/index';
 import type { SaveStorage, StorageBackendKind } from '../host/storage';
 import type { PanTracker } from '../input/pan';
@@ -30,13 +27,7 @@ import { useMatchLifecycle, type InitialMatchState } from './useMatchLifecycle';
 export type InitialHubState = HubSlotState;
 
 function createShowcaseGeometries(bevel: number): ShowcaseGeometryBundle {
-  const geometries = createSilhouetteGeometries(bevel);
-  return {
-    geometries,
-    dispose: () => {
-      disposeSilhouetteGeometries(geometries);
-    },
-  };
+  return acquireSharedSilhouetteGeometries(bevel);
 }
 
 interface AppRootProps {

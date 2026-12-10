@@ -53,6 +53,7 @@ import {
   isWebGPURenderer,
   type StageRenderer,
 } from '../stage-renderer';
+import { disposeOwnedRttNode, disposeSmaaPassWithInternalRtt } from '../three-r187-internals';
 import { getAovMode, type AovMode } from '../lookdev/aov-debug';
 import { deployPortal, type DeployPortalNode } from './deploy-portal-pass';
 import {
@@ -60,7 +61,6 @@ import {
   buildAoAndCreaseNode,
   buildCasAndIgnDitherNode,
   buildFilteredAoNode,
-  disposeOwnedRttNode,
   type CasResult,
 } from './post-grade-and-crease';
 import { isSoftwareRenderer } from './software-gl';
@@ -354,10 +354,7 @@ export function createStagePipelineBundle(
         disposeOwnedRttNode(casResult.ownedRttNode);
       }
       if (smaaPass !== null) {
-        // smaa(tonedShapedNode) allocates an internal RTTNode via convertToTexture() that
-        // SMAANode.dispose() does not free; release it explicitly (ADR 0050).
-        disposeOwnedRttNode(smaaPass.textureNode);
-        smaaPass.dispose();
+        disposeSmaaPassWithInternalRtt(smaaPass);
       }
       bloomPass?.dispose();
       aoPass?.dispose();

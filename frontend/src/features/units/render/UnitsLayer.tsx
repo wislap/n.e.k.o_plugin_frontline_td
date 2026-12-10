@@ -2,7 +2,7 @@
 // and hovering air drone hulls across two InstancedMeshes sharing the themed
 // unit material, adds ground anchor shadows under flying units in 3D view,
 // and dirty-gates uploads when paused.
-import { useMemo, useRef, useState } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import type { Snapshot } from '../../../core/index';
@@ -16,6 +16,7 @@ import { DenseUnitsChannel, type DenseUnits } from '../protocol';
 import {
   commitInstancedAttr,
   commitInstancedMesh,
+  ensureInstanceColor,
   ensureInstancedAttr,
 } from '../../../render/instanced-mesh';
 import { InstanceWriter } from '../../../render/instance-writer';
@@ -353,6 +354,25 @@ export function UnitsLayer({ ctx }: SceneLayerProps) {
   useGpuResource(droneGeo);
   const unitMat = useMemo(() => createThemedUnitMaterial(theme, fog), [theme, fog]);
   useGpuResource(unitMat);
+
+  useLayoutEffect(() => {
+    const mesh = meshRef.current;
+    const droneMesh = droneMeshRef.current;
+    const energyPip = energyPipRef.current;
+    if (mesh !== null) {
+      bindGeometry(mesh, robotGeo);
+      ensureInstancedAttr(mesh, 'aDim', capacity, dimAttrRef, { fill: 1 });
+      ensureInstanceColor(mesh);
+    }
+    if (droneMesh !== null) {
+      bindGeometry(droneMesh, droneGeo);
+      ensureInstancedAttr(droneMesh, 'aDim', capacity, dimAttrDroneRef, { fill: 1 });
+      ensureInstanceColor(droneMesh);
+    }
+    if (energyPip !== null) {
+      ensureInstanceColor(energyPip);
+    }
+  }, [capacity, droneGeo, robotGeo]);
 
   useFrame(() => {
     const mesh = meshRef.current;

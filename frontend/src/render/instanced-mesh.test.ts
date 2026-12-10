@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
-import { commitInstancedAttr, commitInstancedMesh, ensureInstancedAttr } from './instanced-mesh';
+import {
+  commitInstancedAttr,
+  commitInstancedMesh,
+  ensureInstanceColor,
+  ensureInstancedAttr,
+} from './instanced-mesh';
 import { OVERLAY_Y } from './overlay-elevation';
 
 describe('instanced-mesh primitives', () => {
@@ -51,7 +56,7 @@ describe('instanced-mesh primitives', () => {
     expect(attr.version).toBe(v0 + 1);
   });
 
-  it('ensures StaticDrawUsage instanced attributes and disposes geometry on capacity resize', () => {
+  it('ensures StaticDrawUsage instanced attributes and disposes only the resized attribute without disposing shared geometry', () => {
     const geo = new THREE.BoxGeometry(1, 1, 1);
     const mat = new THREE.MeshBasicMaterial();
     const mesh = new THREE.InstancedMesh(geo, mat, 8);
@@ -67,14 +72,34 @@ describe('instanced-mesh primitives', () => {
     const attr1Again = ensureInstancedAttr(mesh, 'aDim', 8, ref, { fill: 1 });
     expect(attr1Again).toBe(attr1);
 
-    // Growing capacity disposes old geometry VBOs before attaching resized attribute.
-    const disposeSpy = vi.spyOn(geo, 'dispose');
+    // Growing capacity disposes ONLY the old instanced attribute's VBO and preserves shared geometry VBOs.
+    const geoDisposeSpy = vi.spyOn(geo, 'dispose');
+    const attr1DisposeSpy = vi.spyOn(attr1, 'dispose');
     const attr2 = ensureInstancedAttr(mesh, 'aDim', 16, ref, { fill: 1 });
-    expect(disposeSpy).toHaveBeenCalledTimes(1);
+    expect(attr1DisposeSpy).toHaveBeenCalledTimes(1);
+    expect(geoDisposeSpy).not.toHaveBeenCalled();
     expect(attr2).not.toBe(attr1);
     expect(attr2.count).toBe(16);
     expect(attr2.usage).toBe(THREE.StaticDrawUsage);
     expect(mesh.geometry.getAttribute('aDim')).toBe(attr2);
+
+    geo.dispose();
+    mat.dispose();
+  });
+
+  it('pre-allocates white StaticDrawUsage instanceColor idempotently for prewarm parity', () => {
+    const geo = new THREE.BoxGeometry(1, 1, 1);
+    const mat = new THREE.MeshBasicMaterial();
+    const mesh = new THREE.InstancedMesh(geo, mat, 6);
+    expect(mesh.instanceColor).toBeNull();
+
+    const col = ensureInstanceColor(mesh);
+    expect(mesh.instanceColor).toBe(col);
+    expect(col.count).toBe(6);
+    expect(col.itemSize).toBe(3);
+    expect(col.usage).toBe(THREE.StaticDrawUsage);
+    expect([col.getX(5), col.getY(5), col.getZ(5)]).toEqual([1, 1, 1]);
+    expect(ensureInstanceColor(mesh)).toBe(col);
 
     geo.dispose();
     mat.dispose();

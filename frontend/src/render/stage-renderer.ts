@@ -8,6 +8,11 @@ import {
   type WebGPURenderer,
 } from 'three/webgpu';
 import { isWebGPURenderer, type StageRenderer } from './stage-renderer-lifecycle';
+import {
+  advanceRendererInfoFrame,
+  readBackendTrackTimestamp,
+  writeBackendTrackTimestamp,
+} from './three-r187-internals';
 
 export {
   compileWithPassNodeAsync,
@@ -144,8 +149,7 @@ export function hasTimestampQuerySupport(renderer: StageRenderer): boolean {
   if (!isWebGPURenderer(renderer) || !renderer.hasInitialized()) {
     return false;
   }
-  const backend: unknown = renderer.backend;
-  if (isObjectRecord(backend) && backend['trackTimestamp'] === false) {
+  if (readBackendTrackTimestamp(renderer) === false) {
     return false;
   }
   return renderer.hasFeature('timestamp-query');
@@ -164,16 +168,8 @@ export function setRendererTimestampTracking(
   if (!isWebGPURenderer(renderer) || !renderer.hasInitialized()) {
     return () => {};
   }
-  const backend: unknown = renderer.backend;
-  if (!isObjectRecord(backend)) {
-    return () => {};
-  }
-  const prev = backend['trackTimestamp'];
   const supported = renderer.hasFeature('timestamp-query');
-  backend['trackTimestamp'] = enabled && supported;
-  return () => {
-    backend['trackTimestamp'] = prev;
-  };
+  return writeBackendTrackTimestamp(renderer, enabled && supported);
 }
 
 /**
@@ -185,19 +181,7 @@ export function advanceRendererFrame(renderer: StageRenderer): void {
   if (!isWebGPURenderer(renderer)) {
     return;
   }
-  const info: unknown = renderer.info;
-  if (!isObjectRecord(info) || typeof info['frame'] !== 'number') {
-    return;
-  }
-  const current = info['frame'];
-  const last = lastRendererFrameByRenderer.get(renderer);
-  if (last === undefined || current <= last) {
-    const next = (last ?? current) + 1;
-    info['frame'] = next;
-    lastRendererFrameByRenderer.set(renderer, next);
-  } else {
-    lastRendererFrameByRenderer.set(renderer, current);
-  }
+  advanceRendererInfoFrame(renderer, lastRendererFrameByRenderer);
 }
 
 export function registerWebGPUAdapterInfo(renderer: object, info: WebGPUAdapterSummary): void {

@@ -5,7 +5,7 @@
 // ruins, and salvage crates. Reads snapshot channels in useFrame; no
 // per-tick state in React. GPU assets and frame helpers live in
 // structure-gpu.ts.
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { cameraTransitionState } from '../../../render/camera-transition';
@@ -25,6 +25,7 @@ import {
   bindGpuToMeshes,
   ensureDimAttrs,
   ensureGpuAssets,
+  ensureStructureInstanceColors,
   hasNonZeroGlyphs,
   hideAllStructureMeshes,
   makeCrateCache,
@@ -113,6 +114,18 @@ export function StructuresLayer({ ctx }: SceneLayerProps) {
   const colorRef = useRef<THREE.Color | null>(null);
   const structCacheRef = useRef<StructCache | null>(null);
   const crateCacheRef = useRef<CrateCache | null>(null);
+
+  useLayoutEffect(() => {
+    const gpu = ensureGpuAssets(gpuRef, theme.geometry.bevel);
+    bindGpuToMeshes(silRefs.current, glyphRefs.current, gpu);
+    ensureDimAttrs(silRefs.current, dimAttrsRef.current, capacity);
+    ensureStructureInstanceColors(silRefs.current, glyphRefs.current, [
+      blueprintRef.current,
+      waitingRef.current,
+      demolishBoxRef.current,
+      demolishBurstRef.current,
+    ]);
+  }, [capacity, theme.geometry.bevel]);
 
   useEffect(() => {
     diedCursorRef.current = client.eventsSince(Number.MAX_SAFE_INTEGER).cursor;
@@ -250,6 +263,7 @@ export function StructuresLayer({ ctx }: SceneLayerProps) {
         colorRef.current,
         structCache,
         skirtRef.current,
+        ramps,
       );
     } else if (
       Math.abs(glyphYawRot - structCache.yaw) > YAW_EPSILON &&
@@ -268,6 +282,7 @@ export function StructuresLayer({ ctx }: SceneLayerProps) {
         glyphCountsRef.current,
         writerRef.current,
         structCache,
+        ramps,
       );
     }
 

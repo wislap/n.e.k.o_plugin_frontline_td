@@ -7,6 +7,7 @@ import type { ContentDb } from '../../../content/index';
 import {
   commitInstancedAttr,
   commitInstancedMesh,
+  ensureInstanceColor,
   ensureInstancedAttr,
 } from '../../../render/instanced-mesh';
 import type { InstanceWriter } from '../../../render/instance-writer';
@@ -296,6 +297,30 @@ export function ensureDimAttrs(
   }
 }
 
+export function ensureStructureInstanceColors(
+  silRefs: Partial<Record<StructureSilhouette, THREE.InstancedMesh | null>>,
+  glyphRefs: Partial<Record<ActiveGlyph, THREE.InstancedMesh | null>>,
+  colorMeshes: readonly (THREE.InstancedMesh | null)[],
+): void {
+  for (const s of STRUCTURE_SILHOUETTES) {
+    const mesh = silRefs[s];
+    if (mesh !== undefined && mesh !== null) {
+      ensureInstanceColor(mesh);
+    }
+  }
+  for (const g of ACTIVE_STRUCTURE_GLYPHS) {
+    const mesh = glyphRefs[g];
+    if (mesh !== undefined && mesh !== null) {
+      ensureInstanceColor(mesh);
+    }
+  }
+  for (const mesh of colorMeshes) {
+    if (mesh !== null) {
+      ensureInstanceColor(mesh);
+    }
+  }
+}
+
 export function hideAllStructureMeshes(
   silRefs: Partial<Record<StructureSilhouette, THREE.InstancedMesh | null>>,
   glyphRefs: Partial<Record<ActiveGlyph, THREE.InstancedMesh | null>>,
@@ -403,6 +428,7 @@ export function rebuildStructuresFull(
   color: THREE.Color,
   cache: StructCache,
   skirtMesh: THREE.InstancedMesh | null = null,
+  ramps?: ArrayLike<number>,
 ): void {
   resetSilhouetteCounts(silCounts);
   resetGlyphCounts(glyphCounts);
@@ -424,7 +450,7 @@ export function rebuildStructuresFull(
       const h = kind.footprint.h;
       const cx = (channel.x[i] ?? 0) + w / 2;
       const cy = (channel.y[i] ?? 0) + h / 2;
-      const groundY = terrainY(heights, mapWidth, mapHeight, cx, cy);
+      const groundY = terrainY(heights, mapWidth, mapHeight, cx, cy, ramps);
       const full = structureKindHeight(db, kindIndex);
       const progress = (channel.progressBp[i] ?? 0) / 10000;
 
@@ -617,6 +643,7 @@ export function updateStructureYawOnly(
   glyphCounts: Record<ActiveGlyph, number>,
   writer: InstanceWriter,
   cache: StructCache,
+  ramps?: ArrayLike<number>,
 ): void {
   resetGlyphCounts(glyphCounts);
   let statusCount = 0;
@@ -636,7 +663,7 @@ export function updateStructureYawOnly(
       const h = kind.footprint.h;
       const cx = (channel.x[i] ?? 0) + w / 2;
       const cy = (channel.y[i] ?? 0) + h / 2;
-      const groundY = terrainY(heights, mapWidth, mapHeight, cx, cy);
+      const groundY = terrainY(heights, mapWidth, mapHeight, cx, cy, ramps);
       const full = structureKindHeight(db, kindIndex);
 
       if (statusMesh !== null && (channel.hpBp[i] ?? 10000) < 9000 && statusCount < capacity) {

@@ -3,6 +3,7 @@
 import * as THREE from 'three';
 import { context } from 'three/tsl';
 import type { PassNode, WebGPURenderer } from 'three/webgpu';
+import { isInternalWebGPUDeviceLost, readPassCachedContextNode } from './three-r187-internals';
 
 // R3F v9 types `useThree((s) => s.gl)` as `THREE.WebGLRenderer` even when
 // `<Canvas gl={() => new WebGPURenderer(...)}>` mounts a WebGPURenderer.
@@ -119,11 +120,9 @@ function resolvePassContextNode(
   }
   // Prefer Three.js PassNode's own cached merged contextNode so prewarm matches
   // `PassNode.updateBefore()`'s exact `contextNode.id`.
-  const internalGetter = (
-    passNode as unknown as { _getContextNode?: (r: WebGPURenderer) => unknown }
-  )._getContextNode;
-  if (typeof internalGetter === 'function') {
-    return internalGetter.call(passNode, renderer) as WebGPURenderer['contextNode'];
+  const passCached = readPassCachedContextNode(passNode, renderer);
+  if (passCached !== undefined) {
+    return passCached;
   }
   let byBase = mergedContextCache.get(passNode);
   if (byBase === undefined) {
@@ -208,6 +207,8 @@ async function runCompileWithPassNodeOnce(
   const prevRt = renderer.getRenderTarget();
   const prevMrt = typeof renderer.getMRT === 'function' ? renderer.getMRT() : null;
   const prevContextNode = renderer.contextNode;
+  const prevTransparent = renderer.transparent;
+  const prevOpaque = renderer.opaque;
   if (!baseContextNodeByRenderer.has(renderer)) {
     baseContextNodeByRenderer.set(renderer, prevContextNode);
   }
@@ -227,11 +228,13 @@ async function runCompileWithPassNodeOnce(
     passNode.setSize(scratchSize.x, scratchSize.y);
   }
 
-  const restoreRtAndMrt = (): void => {
+  const restorePassRenderState = (): void => {
     renderer.setRenderTarget(prevRt);
     if (typeof renderer.setMRT === 'function') {
       renderer.setMRT(prevMrt);
     }
+    renderer.transparent = prevTransparent;
+    renderer.opaque = prevOpaque;
   };
 
   let compilePromise: Promise<unknown>;
@@ -241,25 +244,32 @@ async function runCompileWithPassNodeOnce(
       const passMrt = typeof passNode.getMRT === 'function' ? passNode.getMRT() : null;
       renderer.setMRT(passMrt);
     }
+    if (typeof passNode.transparent === 'boolean') {
+      renderer.transparent = passNode.transparent;
+    }
+    if (typeof passNode.opaque === 'boolean') {
+      renderer.opaque = passNode.opaque;
+    }
     renderer.contextNode = resolvePassContextNode(renderer, passNode, prevContextNode);
     compilePromise = startCompile();
   } catch (err) {
-    restoreRtAndMrt();
+    restorePassRenderState();
     renderer.contextNode = prevContextNode;
     throw err;
   }
 
-  // Three.js Renderer.compileAsync snapshots `_renderTarget` and `_mrt`
-  // synchronously before yielding; restore RT/MRT before awaiting so live frames
-  // running between yields never draw into passNode.renderTarget. Keep
-  // `contextNode` active until `compilePromise` settles (read during async
-  // RenderObject cache-key/NodeBuilder evaluation) and always restore in finally.
-  restoreRtAndMrt();
+  // Three.js Renderer.compileAsync snapshots `_renderTarget`, `_mrt`, `opaque`,
+  // and `transparent` synchronously before yielding; restore them before awaiting
+  // so live frames running between yields never draw into passNode.renderTarget or
+  // inherit `normalPre.transparent === false`. Keep `contextNode` active until
+  // `compilePromise` settles (read during async RenderObject cache-key/NodeBuilder
+  // evaluation) and always restore in finally.
+  restorePassRenderState();
 
   try {
     await compilePromise;
   } finally {
-    restoreRtAndMrt();
+    restorePassRenderState();
     renderer.contextNode = prevContextNode;
   }
 }
@@ -295,7 +305,7 @@ export function compileWithPassNodeAsync(
 
 export function isRendererContextLost(renderer: StageRenderer): boolean {
   if (isWebGPURenderer(renderer)) {
-    if ((renderer as unknown as { readonly _isDeviceLost?: unknown })._isDeviceLost === true) {
+    if (isInternalWebGPUDeviceLost(renderer)) {
       return true;
     }
     if (lossHubByRenderer.get(renderer)?.lost === true) {

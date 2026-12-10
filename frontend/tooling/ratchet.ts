@@ -52,12 +52,16 @@ function assertValidExemptions(exemptions: Readonly<Record<string, string>>): vo
   }
 }
 
+function isBuiltInTestOrScaffoldFile(file: string): boolean {
+  return LONG_FILE_EXEMPT.test(file) || file.includes(LONG_FILE_EXEMPT_DIR);
+}
+
 function isLongFileExempt(
   frontendRoot: string,
   file: string,
   exemptions: Readonly<Record<string, string>>,
 ): boolean {
-  if (LONG_FILE_EXEMPT.test(file) || file.includes(LONG_FILE_EXEMPT_DIR)) {
+  if (isBuiltInTestOrScaffoldFile(file)) {
     return true;
   }
   return Object.prototype.hasOwnProperty.call(exemptions, toPosixRelative(frontendRoot, file));
@@ -144,7 +148,7 @@ export function measure(
         metrics.tsExpectError += countInText(text, PATTERNS.tsExpectError);
         metrics.eslintDisable += countInText(text, PATTERNS.eslintDisable);
         metrics.viMockReact += countInText(text, PATTERNS.viMockReact);
-        if (dir === 'src' && !isLongFileExempt(frontendRoot, file, exemptions)) {
+        if (dir === 'src' && !isBuiltInTestOrScaffoldFile(file)) {
           metrics.customNodeMaterials += countInText(text, PATTERNS.customNodeMaterials);
         }
       }

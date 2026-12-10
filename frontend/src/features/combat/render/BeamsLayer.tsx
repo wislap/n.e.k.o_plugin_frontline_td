@@ -1,7 +1,7 @@
 // Shot tracers, homing AA trails, and ballistic parabolic arcs + AoE splash
 // rings (M3 D, ADR 0075): reads combat.shot events and renders all delivery
 // kinds into a single dynamic LineSegments buffer with zero per-frame allocs.
-import { useEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import type { SceneLayerProps } from '../../../render/scene';
@@ -116,6 +116,13 @@ export function BeamsLayer({ ctx }: SceneLayerProps) {
   const wasEmptyRef = useRef(true);
   const segsRef = useRef<THREE.LineSegments>(null);
   const tempColorRef = useRef(new THREE.Color());
+
+  useLayoutEffect(() => {
+    if (segsRef.current !== null) {
+      bufRef.current ??= createLineBuffer(MAX_BEAMS * 4, true);
+      bindLineBuffer(segsRef.current, bufRef.current);
+    }
+  }, []);
 
   useFrame(() => {
     const segs = segsRef.current;
