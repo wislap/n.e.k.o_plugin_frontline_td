@@ -1,11 +1,9 @@
-// Road-tool store (ADR 0062 step 4b): the road link selection and hover
-// that used to live on the interaction store. Tool-change clears are
-// driven by the interaction store subscription; the cases mirror the old
-// interaction-store road assertions.
+// Road-tool store (ADR 0062 step 4b): road link selection and hover state
+// cleared automatically on tool/mode transitions and session reset.
 import { beforeEach, describe, expect, it } from 'vitest';
-import { useInteractionStore } from '../../../client/interaction-store';
-import { resetClientState } from '../../../client/session';
+import { useInteractionStore } from './interaction-store';
 import { useRoadToolStore } from './road-tool-store';
+import { resetClientState } from './session';
 
 describe('road tool store', () => {
   beforeEach(() => {

@@ -2,7 +2,6 @@
 import type { ContentDb, ResolvedMap } from '../../../content/index';
 import { readChannel, readLayer, TICKS_PER_SECOND, type Snapshot } from '../../../core/index';
 import { STATE_BLUEPRINT, STATE_WAITING, StructuresChannel } from '../../construction/protocol';
-import type { PausedPlacement } from '../../construction/ui/index';
 import {
   buildKnownBlockerGrid,
   knownPassable,
@@ -13,7 +12,12 @@ import {
 } from '../../pathing/rules/index';
 import { clearanceAnchorCell } from '../../terrain/rules/index';
 import { VISION_STATE_LAYER_ID, VisionMemoryChannel } from '../../vision/protocol';
-import type { CommandRouteCache, Pt2D, UnitDenseInfo } from './command-order-types';
+import type {
+  CommandDraftPlacementLike,
+  CommandRouteCache,
+  Pt2D,
+  UnitDenseInfo,
+} from './command-order-types';
 
 const ROUTE_CACHE_MAX = 256;
 
@@ -68,7 +72,7 @@ function buildBlockerSignature(
   map: ResolvedMap,
   snapshot: Snapshot | null,
   observer: number,
-  activeDrafts: readonly PausedPlacement[],
+  activeDrafts: readonly CommandDraftPlacementLike[],
 ): string {
   const draftSig = activeDrafts.map((p) => `${p.id}:${p.x},${p.y},${p.w},${p.h}`).join(';');
   const structures = snapshot !== null ? readChannel(snapshot, StructuresChannel) : null;
@@ -84,7 +88,7 @@ export function getOrBuildKnownGrid(
   map: ResolvedMap,
   snapshot: Snapshot | null,
   observer: number,
-  pausedBuildPlacements: readonly PausedPlacement[],
+  pausedBuildPlacements: readonly CommandDraftPlacementLike[],
   cache: CommandRouteCache,
 ): KnownGrid {
   const activeDrafts = pausedBuildPlacements.filter((p) => !p.flushed && !p.blueprint);

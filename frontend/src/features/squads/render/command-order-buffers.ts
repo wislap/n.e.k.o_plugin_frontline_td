@@ -6,7 +6,7 @@
 import * as THREE from 'three';
 import { terrainY } from '../../../client/world';
 import { OVERLAY_Y } from '../../../render/overlay-elevation';
-import type { CommandHoloFillMesh, CommandRibbonPolyline } from './command-order-types';
+import type { CommandHoloFillMesh, CommandRibbonPolyline } from '../rules/index';
 
 const DEFAULT_BOUNDING_CENTER = new THREE.Vector3(128, 0, 128);
 const DEFAULT_BOUNDING_RADIUS = 1024;

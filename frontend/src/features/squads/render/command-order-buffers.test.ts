@@ -8,7 +8,7 @@ import {
   writeHoloMeshBuffer,
   writeRibbonMeshBuffer,
 } from './command-order-buffers';
-import type { CommandHoloFillMesh, CommandRibbonPolyline } from './command-order-types';
+import type { CommandHoloFillMesh, CommandRibbonPolyline } from '../rules/index';
 
 function makeRibbon(pointsCount: number): CommandRibbonPolyline {
   const points = Array.from({ length: pointsCount }, (_, i) => ({

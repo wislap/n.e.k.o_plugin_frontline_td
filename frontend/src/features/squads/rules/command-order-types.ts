@@ -1,13 +1,9 @@
 // Shared S1 Holographic Optics palette, geometry IR types, cache structs, and
-// low-level ribbon/polyline builders (ADR 0073). Pure leaf module with zero
-// caching or pathfinding logic.
-import type { HoverSubject } from '../../../client/inspector-store';
-import type { PrimaryMode } from '../../../client/interaction-store';
+// deterministic ribbon/polyline builders (ADR 0073). Pure leaf module inside
+// `features/squads/rules/` with zero Three.js, client-store, or UI imports.
 import type { ContentDb, ResolvedMap } from '../../../content/index';
 import type { Snapshot } from '../../../core/index';
-import type { PausedPlacement } from '../../construction/ui/index';
 import type { KnownGrid, PredictedCorridorRoute } from '../../pathing/rules/index';
-import type { PausedSquadCommandPlan, PausedUnitCommandPlan } from '../ui/index';
 
 export const MOVE_COLOR = '#5ee3ff';
 export const PREVIEW_COLOR = '#d9f8ff';
@@ -18,6 +14,48 @@ export const UNREACHABLE_COLOR = '#ff4f5e';
 export const FOG_COLOR = '#8b9db0';
 export const GUARD_RADIUS_DEFAULT = 6;
 export const LINE_HALF_W = 0.092;
+
+type CommandOverlayHoverSubject =
+  | { readonly kind: 'own_unit' | 'hostile_unit'; readonly handle: number }
+  | { readonly kind: string };
+
+export interface CommandDraftPlacementLike {
+  readonly id: number;
+  readonly kindId?: string;
+  readonly x: number;
+  readonly y: number;
+  readonly w: number;
+  readonly h: number;
+  readonly blueprint: boolean;
+  readonly activate?: boolean;
+  readonly queuedAtTick?: number;
+  readonly flushedAtTick?: number | null;
+  readonly flushed: boolean;
+}
+
+export interface CommandSquadDraftLike {
+  readonly squad: number;
+  readonly mode: 'replace' | 'append';
+  readonly waypoints: readonly {
+    readonly kind: 'advance' | 'guard';
+    readonly x: number;
+    readonly y: number;
+    readonly radius?: number;
+    readonly facing?: { readonly hx: number; readonly hy: number };
+  }[];
+  readonly queuedAtTick?: number;
+  readonly flushedAtTick?: number | null;
+  readonly flushed: boolean;
+}
+
+export interface CommandUnitDraftLike {
+  readonly handle: number;
+  readonly mode: 'replace' | 'append';
+  readonly waypoints: readonly { readonly x: number; readonly y: number }[];
+  readonly queuedAtTick?: number;
+  readonly flushedAtTick?: number | null;
+  readonly flushed: boolean;
+}
 
 export interface CommandRibbonPolyline {
   readonly points: readonly {
@@ -152,12 +190,12 @@ export interface CollectCommandOverlayInput {
   readonly snapshot: Snapshot | null;
   readonly unitPositions: ReadonlyMap<number, { readonly x: number; readonly y: number }>;
   readonly observer: number;
-  readonly mode: PrimaryMode;
+  readonly mode: string;
   readonly selected: ReadonlySet<number>;
-  readonly hovered: HoverSubject | null;
-  readonly pausedSquadPlans: readonly PausedSquadCommandPlan[];
-  readonly pausedUnitPlans: readonly PausedUnitCommandPlan[];
-  readonly pausedBuildPlacements: readonly PausedPlacement[];
+  readonly hovered: CommandOverlayHoverSubject | null;
+  readonly pausedSquadPlans: readonly CommandSquadDraftLike[];
+  readonly pausedUnitPlans: readonly CommandUnitDraftLike[];
+  readonly pausedBuildPlacements: readonly CommandDraftPlacementLike[];
   readonly shiftHeld: boolean;
   readonly cursorGround: { readonly x: number; readonly y: number } | null;
   readonly facingDrag?: FacingDragInput | null;
@@ -193,6 +231,28 @@ export interface UnitDenseInfo {
 export interface Pt2D {
   readonly x: number;
   readonly y: number;
+}
+
+// Deterministic IEEE-754 polynomial sin/cos on [-pi/2, pi/2] after exact
+// quadrant folding (max error < 2.5e-8, ADR 0006 purity-zone compliant).
+export function deterministicCosSin(rad: number): { readonly cos: number; readonly sin: number } {
+  const twoPi = Math.PI * 2;
+  const halfPi = Math.PI * 0.5;
+  let a = rad - Math.floor((rad + Math.PI) / twoPi) * twoPi;
+  let cosSign = 1;
+  if (a > halfPi) {
+    a = Math.PI - a;
+    cosSign = -1;
+  } else if (a < -halfPi) {
+    a = -Math.PI - a;
+    cosSign = -1;
+  }
+  const x2 = a * a;
+  const sin =
+    a * (1 - (x2 / 6) * (1 - (x2 / 20) * (1 - (x2 / 42) * (1 - (x2 / 72) * (1 - x2 / 110)))));
+  const cos =
+    cosSign * (1 - (x2 / 2) * (1 - (x2 / 12) * (1 - (x2 / 30) * (1 - (x2 / 56) * (1 - x2 / 90)))));
+  return { cos, sin };
 }
 
 function buildRibbonPts(
@@ -263,8 +323,8 @@ export function pushCircleRibbon(
 ): void {
   const pts: Pt2D[] = [];
   for (let i = 0; i < segments; i++) {
-    const a = (i / segments) * Math.PI * 2;
-    pts.push({ x: cx + Math.cos(a) * radius, y: cy + Math.sin(a) * radius });
+    const { cos, sin } = deterministicCosSin((i / segments) * Math.PI * 2);
+    pts.push({ x: cx + cos * radius, y: cy + sin * radius });
   }
   pushRibbon(ribbons, pts, halfWidth, color, opacity, dashMode, 0.55, true);
 }

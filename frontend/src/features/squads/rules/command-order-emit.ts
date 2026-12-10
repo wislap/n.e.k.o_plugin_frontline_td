@@ -9,7 +9,6 @@ import {
   type KnownGrid,
 } from '../../pathing/rules/index';
 import type { SquadView } from '../protocol';
-import { computeFormationHeading } from '../rules/index';
 import {
   appendLegSamplesToSpine,
   flushSpineAccumulator,
@@ -56,6 +55,7 @@ import {
   type Pt2D,
   type UnitDenseInfo,
 } from './command-order-types';
+import { computeFormationHeading } from './formation-layout';
 
 const HOVER_MIN_DIST_SQ = 1.8 * 1.8;
 
@@ -95,8 +95,6 @@ export interface UnitGroupSummary {
   readonly halfW: number;
 }
 
-// Normalized render-time command subject shared by squads, loose-unit clusters,
-// and live hover previews.
 export interface CommandGroupSubject {
   readonly ownerKey: string;
   readonly destinationKind: 'squad' | 'loose';
@@ -124,55 +122,65 @@ export interface CommandGroupSubject {
   readonly orderSigLine: string | null;
 }
 
+function pushBlockedLabel(
+  labels: CommandWorldLabel[],
+  key: string,
+  x: number,
+  y: number,
+  offset: number,
+): void {
+  labels.push({
+    key,
+    x: x + offset,
+    y: y + offset,
+    text: '×',
+    color: UNREACHABLE_COLOR,
+    tone: 'danger',
+  });
+}
+
+function pushEtaLabel(
+  labels: CommandWorldLabel[],
+  keyPrefix: string,
+  x: number,
+  y: number,
+  etaArc: number,
+  speed: number,
+  color: string,
+  isDelta: boolean,
+): void {
+  const sec = formatSeconds(etaArc, speed);
+  labels.push({
+    key: `${keyPrefix}:eta`,
+    x,
+    y,
+    text: isDelta ? `+${sec}s` : `${sec}s`,
+    seconds: sec,
+    color,
+    tone: isDelta ? 'eta_delta' : 'eta',
+  });
+}
+
 function emitGroupCorridorAndDestination(
   ctx: OverlayEmitContext,
-  opts: {
-    readonly cls: number;
-    readonly halfW: number;
-    readonly isDim: boolean;
-    readonly terminalReachable: boolean;
-    readonly terminalX: number;
-    readonly terminalY: number;
-    readonly hullHeading: { readonly hx: number; readonly hy: number };
-    readonly approachHeading: { readonly hx: number; readonly hy: number };
-    readonly ghostSlots: readonly {
-      readonly handle: number;
-      readonly x: number;
-      readonly y: number;
-    }[];
-    readonly bakedLegs: readonly BakedLegRenderItem[];
-    readonly orderedMembers: readonly KnownFormationMember[];
-    readonly focusedHandle: number | null;
-    readonly hullTier: Exclude<DestinationHullTier, 'ambient'>;
-    readonly pipColor: string;
-    readonly marchCellsPerSec: number;
-    readonly railOpacity?: number;
-    readonly laneOpacity?: number;
-    readonly lockProgress01?: number;
-  },
+  subject: CommandGroupSubject,
+  bakedLegs: readonly BakedLegRenderItem[],
+  terminalReachable: boolean,
+  terminalX: number,
+  terminalY: number,
+  hullHeading: { readonly hx: number; readonly hy: number },
+  approachHeading: { readonly hx: number; readonly hy: number },
+  ghostSlots: readonly { readonly handle: number; readonly x: number; readonly y: number }[],
+  focusedHandle: number | null,
+  hullTier: Exclude<DestinationHullTier, 'ambient'>,
+  pipColor: string,
+  marchCellsPerSec: number,
+  isDim: boolean,
+  isHover: boolean,
 ): { labelX: number; labelY: number } | null {
   const { grid, cache, ribbons, fills, pips, unitInfoByHandle, lowThresholdBp, hoveredHandle } =
     ctx;
-  const {
-    cls,
-    halfW,
-    isDim,
-    terminalReachable,
-    terminalX,
-    terminalY,
-    hullHeading,
-    approachHeading,
-    ghostSlots,
-    bakedLegs,
-    orderedMembers,
-    focusedHandle,
-    hullTier,
-    pipColor,
-    marchCellsPerSec,
-    railOpacity = 0.92,
-    laneOpacity = 0.85,
-    lockProgress01 = ctx.lockProgress01,
-  } = opts;
+  const { cls, halfW, orderedMembers } = subject.summary;
 
   if (isDim) {
     if (!terminalReachable) {
@@ -200,6 +208,9 @@ function emitGroupCorridorAndDestination(
     return null;
   }
 
+  const railOpacity = isHover ? 0.85 : 0.92;
+  const laneOpacity = isHover ? 0.62 : 0.85;
+  const lockProgress01 = isHover ? 1 : ctx.lockProgress01;
   const hullBackoff = computeHullBackoffFromSlots(
     ghostSlots,
     terminalX,
@@ -293,7 +304,7 @@ export function emitCommandSubject(ctx: OverlayEmitContext, subject: CommandGrou
 
   const isHover = subject.isLiveHover === true;
   const isDim = !subject.isSelected && !subject.isHovered;
-  const { cx, cy, cls, halfW, activeInfos, orderedMembers } = subject.summary;
+  const { cx, cy, cls, halfW, activeInfos } = subject.summary;
   const lineHalfW = subject.renderAsGroup ? LINE_HALF_W : LINE_HALF_W * 0.76;
   const baseOpacity = isDim
     ? 0.22
@@ -421,14 +432,7 @@ export function emitCommandSubject(ctx: OverlayEmitContext, subject: CommandGrou
         emitRails: !isDim && subject.emitBlockedRails,
       });
       if (isHover) {
-        labels.push({
-          key: `${subject.ownerKey}:hover:blocked`,
-          x: targetX + 0.58,
-          y: targetY + 0.58,
-          text: '×',
-          color: UNREACHABLE_COLOR,
-          tone: 'danger',
-        });
+        pushBlockedLabel(labels, `${subject.ownerKey}:hover:blocked`, targetX, targetY, 0.58);
         return;
       }
       terminalX = targetX;
@@ -496,7 +500,6 @@ export function emitCommandSubject(ctx: OverlayEmitContext, subject: CommandGrou
     terminalReachable = true;
     if (!isDim && !isHover) {
       if (!isTerminal) {
-        const wpAngle = Math.atan2(-lastHeading.hx, lastHeading.hy);
         pushCircleRibbon(
           ribbons,
           predicted.goalX,
@@ -509,10 +512,13 @@ export function emitCommandSubject(ctx: OverlayEmitContext, subject: CommandGrou
           0,
         );
         if (subject.legs.length > 1) {
+          const hLen = Math.sqrt(lastHeading.hx * lastHeading.hx + lastHeading.hy * lastHeading.hy);
+          const perpX = hLen > 1e-6 ? lastHeading.hy / hLen : 0;
+          const perpY = hLen > 1e-6 ? -lastHeading.hx / hLen : -1;
           labels.push({
             key: `${subject.ownerKey}:wp:${li + 1}`,
-            x: isSquad ? predicted.goalX + Math.cos(wpAngle) * 0.72 : predicted.goalX + 0.55,
-            y: isSquad ? predicted.goalY + Math.sin(wpAngle) * 0.72 : predicted.goalY - 0.35,
+            x: isSquad ? predicted.goalX + perpX * 0.72 : predicted.goalX + 0.55,
+            y: isSquad ? predicted.goalY + perpY * 0.72 : predicted.goalY - 0.35,
             text: String(li + 1),
             color: legColor,
             tone: 'node',
@@ -547,50 +553,41 @@ export function emitCommandSubject(ctx: OverlayEmitContext, subject: CommandGrou
           ? (subject.memberHandles.find((h) => selected.has(h)) ?? null)
           : null;
 
-    const anchor = emitGroupCorridorAndDestination(ctx, {
-      cls,
-      halfW,
-      isDim,
+    const anchor = emitGroupCorridorAndDestination(
+      ctx,
+      subject,
+      bakedLegs,
       terminalReachable,
       terminalX,
       terminalY,
-      hullHeading: lastHeading,
-      approachHeading: lastApproachHeading,
+      lastHeading,
+      lastApproachHeading,
       ghostSlots,
-      bakedLegs,
-      orderedMembers,
       focusedHandle,
-      hullTier: isLastDraftOrPreview ? 'preview' : 'committed',
-      pipColor: isLastDraftOrPreview ? PREVIEW_COLOR : MOVE_COLOR,
+      isLastDraftOrPreview ? 'preview' : 'committed',
+      isLastDraftOrPreview ? PREVIEW_COLOR : MOVE_COLOR,
       marchCellsPerSec,
-      ...(isHover ? { railOpacity: 0.85, laneOpacity: 0.62, lockProgress01: 1 } : {}),
-    });
+      isDim,
+      isHover,
+    );
 
     if (!isDim) {
       if (!isHover && subject.strandedInfos.length > 0) {
         pushStrandedUnitMarkers(ribbons, subject.strandedInfos);
       }
       if (!terminalReachable) {
-        labels.push({
-          key: `${keyPrefix}:blocked`,
-          x: terminalX + 0.68,
-          y: terminalY + 0.68,
-          text: '×',
-          color: UNREACHABLE_COLOR,
-          tone: 'danger',
-        });
+        pushBlockedLabel(labels, `${keyPrefix}:blocked`, terminalX, terminalY, 0.68);
       } else if (anchor !== null && (isHover || subject.isHovered || isLastDraftOrPreview)) {
-        const sec = formatSeconds(etaArc, subject.speed);
-        const isDelta = !isHover && isLastPreview;
-        labels.push({
-          key: `${keyPrefix}:eta`,
-          x: anchor.labelX,
-          y: anchor.labelY,
-          text: isDelta ? `+${sec}s` : `${sec}s`,
-          seconds: sec,
-          color: lastColor,
-          tone: isDelta ? 'eta_delta' : 'eta',
-        });
+        pushEtaLabel(
+          labels,
+          keyPrefix,
+          anchor.labelX,
+          anchor.labelY,
+          etaArc,
+          subject.speed,
+          lastColor,
+          !isHover && isLastPreview,
+        );
       }
       if (!isHover) {
         pushJoinBranches(ribbons, cache, grid, activeInfos, cx, cy, ghostSlots, baseOpacity);
@@ -625,14 +622,7 @@ export function emitCommandSubject(ctx: OverlayEmitContext, subject: CommandGrou
 
   if (!terminalReachable) {
     pushUnreachableCross(ribbons, terminalX, terminalY, 0.34, 0.064, 0.94);
-    labels.push({
-      key: `${keyPrefix}:blocked`,
-      x: terminalX + 0.55,
-      y: terminalY + 0.55,
-      text: '×',
-      color: UNREACHABLE_COLOR,
-      tone: 'danger',
-    });
+    pushBlockedLabel(labels, `${keyPrefix}:blocked`, terminalX, terminalY, 0.55);
     return;
   }
 
@@ -664,17 +654,16 @@ export function emitCommandSubject(ctx: OverlayEmitContext, subject: CommandGrou
     }
   }
   if (isHover || subject.isHovered || isLastDraftOrPreview) {
-    const sec = formatSeconds(etaArc, subject.speed);
-    const isDelta = !isHover && isLastPreview;
-    labels.push({
-      key: `${keyPrefix}:eta`,
-      x: terminalX + 0.55,
-      y: terminalY + 0.55,
-      text: isDelta ? `+${sec}s` : `${sec}s`,
-      seconds: sec,
-      color: lastColor,
-      tone: isDelta ? 'eta_delta' : 'eta',
-    });
+    pushEtaLabel(
+      labels,
+      keyPrefix,
+      terminalX + 0.55,
+      terminalY + 0.55,
+      etaArc,
+      subject.speed,
+      lastColor,
+      !isHover && isLastPreview,
+    );
   }
 }
 
@@ -699,7 +688,9 @@ export function emitLiveHoverGhostPreview(
   }
   const goalX = gx + 0.5;
   const goalY = gy + 0.5;
-  if ((goalX - summary.cx) ** 2 + (goalY - summary.cy) ** 2 < HOVER_MIN_DIST_SQ) {
+  const gdx = goalX - summary.cx;
+  const gdy = goalY - summary.cy;
+  if (gdx * gdx + gdy * gdy < HOVER_MIN_DIST_SQ) {
     return;
   }
 

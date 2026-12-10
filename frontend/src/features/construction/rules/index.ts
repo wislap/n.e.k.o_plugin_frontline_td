@@ -6,3 +6,9 @@ export type { PlacementRule, PlacementView } from './placement';
 export { evaluateFootprintCells, evaluatePlacement, makePlacementView } from './placement-view';
 // Pure demolition footprint centering and cancel classification helpers.
 export { centeredFootprint, classifyCancelSelection } from './demolish';
+// Pure pause-plan draft overlap and freed-handle queries shared by render and UI.
+export {
+  findOverlappingDraftIdForHandle,
+  findPausedPlacementAt,
+  freedHandlesForSnapshot,
+} from './pause-plan';

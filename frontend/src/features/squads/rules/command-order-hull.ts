@@ -7,6 +7,7 @@ import {
   MOVE_COLOR,
   PREVIEW_COLOR,
   UNREACHABLE_COLOR,
+  deterministicCosSin,
   pushCircleRibbon,
   pushRibbon,
   type CommandHoloFillMesh,
@@ -35,18 +36,23 @@ function addForwardFeatherCone(
   opacity: number,
 ): void {
   const segs = 12;
-  const baseAngle = Math.atan2(hy, hx);
+  const hLen = Math.sqrt(hx * hx + hy * hy);
+  const fx = hLen > 1e-6 ? hx / hLen : 1;
+  const fy = hLen > 1e-6 ? hy / hLen : 0;
   const verts: { x: number; y: number; localX: number; localY: number; edge: number }[] = [
     { x: originX, y: originY, localX: 0, localY: 0, edge: 0 },
   ];
   const radialSteps = [0.5, 1.0];
   for (const t of radialSteps) {
+    const rLen = coneLen * t;
     for (let i = 0; i <= segs; i++) {
       const u = (i / segs) * 2 - 1;
-      const a = baseAngle + u * halfAngleRad;
+      const { cos, sin } = deterministicCosSin(u * halfAngleRad);
+      const dirX = fx * cos - fy * sin;
+      const dirY = fx * sin + fy * cos;
       verts.push({
-        x: originX + Math.cos(a) * (coneLen * t),
-        y: originY + Math.sin(a) * (coneLen * t),
+        x: originX + dirX * rLen,
+        y: originY + dirY * rLen,
         localX: t,
         localY: u,
         edge: t,
@@ -380,7 +386,8 @@ export function pushS1DestinationHologram(
   const dash: 0 | 1 = isPreview ? 1 : 0;
 
   const clampedLock = Math.max(0, Math.min(1, lockProgress01));
-  const ease = 1 - Math.pow(1 - clampedLock, 3);
+  const invLock = 1 - clampedLock;
+  const ease = 1 - invLock * invLock * invLock;
   const scale = 1 + 0.13 * (1 - ease);
 
   const scaledSlots: { handle: number; x: number; y: number; f: number; r: number }[] = [];
@@ -461,7 +468,7 @@ export function pushS1DestinationHologram(
     const vanguardArcPts: Pt2D[] = [];
     for (let i = 0; i < 5; i++) {
       const u = (i / 4) * 2 - 1;
-      const bow = Math.cos(u * Math.PI * 0.5) * 0.16;
+      const bow = deterministicCosSin(u * Math.PI * 0.5).cos * 0.16;
       vanguardArcPts.push(toWorld(frontCenterF + 0.36 + bow, frontCenterR + u * halfFrontArcR));
     }
     pushRibbon(ribbons, vanguardArcPts, 0.056, lineColor, 0.66, 3, 0);

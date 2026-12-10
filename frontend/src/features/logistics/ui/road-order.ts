@@ -5,7 +5,7 @@
 import type { ContentDb } from '../../../content/index';
 import { UpgradeLinksCommand } from '../../construction/protocol';
 import { lowestBuildableRoadLevel } from '../content';
-import { useRoadToolStore } from './road-tool-store';
+import { useRoadToolStore } from '../../../client/road-tool-store';
 import type { SimClient } from '../../../client/sim-client';
 
 export function submitRoadOrder(client: SimClient, db: ContentDb): void {

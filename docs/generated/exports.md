@@ -301,7 +301,10 @@
 | `classifyCancelSelection` | function | Classify selected handles into cancellable targets, operational buildings that require demolition confirmation, and aggregated demolition refunds. |
 | `evaluateFootprintCells` | function |  |
 | `evaluatePlacement` | function |  |
+| `findOverlappingDraftIdForHandle` | function | Returns the first unflushed draft id overlapping `handle`'s footprint in `snapshot`. |
+| `findPausedPlacementAt` | function | Returns the first unflushed draft overlapping (x, y) on the terrain grid. |
 | `FOOTPRINT_CODES` | const |  |
+| `freedHandlesForSnapshot` | function | Compute handle set queued for cancellation during pause planning: - Pre-completion blueprints/waiting/sites free their cells immediately on resume (excluding buildable capture sites when `db` is supplied). |
 | `makePlacementView` | function |  |
 | `PlacementRule` | interface |  |
 | `PlacementView` | interface |  |
@@ -399,6 +402,17 @@
 | 名称 | 种类 | 说明 |
 |---|---|---|
 | `logisticsSceneLayers` | const |  |
+
+## src/features/logistics/rules/index.ts
+
+| 名称 | 种类 | 说明 |
+|---|---|---|
+| `extendRoute` | function | Extends a clicked link into a route: from each endpoint greedily pick the incident unselected link with the highest flow (ties by link index), continuing while the candidate flow is >= half the clicked link's flow and the far node is neither a warehouse nor a leaf. |
+| `linkIndices` | function | Resolves stored handle pairs to current link indices, dropping keys whose link no longer exists. |
+| `linkKey` | function | Node-handle pair of link `index` (smaller handle first), or null when either endpoint handle is unset. |
+| `nearestLink` | function | Nearest link whose polyline is within maxDist cells of (x, y); ties resolve by link index. |
+| `RoadLinkInfo` | interface |  |
+| `sameKey` | function |  |
 
 ## src/features/logistics/sim/index.ts
 
@@ -563,11 +577,16 @@
 |---|---|---|
 | `arrowSpots` | function | Arrowhead positions every `every` waypoints, pointing at the next one. |
 | `bannerThreat` | function | Banner summary while any gather is visible: biggest gathering squad's member count and the soonest launch. |
-| `computeFormationHeading` | function | Unit heading vector from `from` toward `to`, defaulting to east (+X) on zero distance. |
+| `collectCommandOverlay` | function |  |
+| `CommandHoloFillMesh` | interface |  |
+| `CommandRibbonPolyline` | interface |  |
+| `CommandWorldLabel` | interface |  |
 | `computeFormationLayout` | function | Compute role-ordered local formation offsets (fwd, right) and total formation halfWidth. |
+| `createCommandRouteCache` | function |  |
 | `FORMATION_PAD` | const | Shared pure squad formation layout math (ADR 0054 / ADR 0073). |
 | `gatheringThreats` | function | Hostile squads currently gathering (visible marker + countdown). |
 | `routedThreats` | function | Hostile squads with a stored route — gathering waves plus launched waves still en route (order advance until they arrive). |
+| `selectionKey` | function |  |
 | `sortFormationMembers` | function |  |
 
 ## src/features/squads/sim/index.ts
@@ -582,8 +601,6 @@
 |---|---|---|
 | `digitPress` | function | 'select' on a first/different-digit press; 'center' when the same digit is pressed again within `windowMs`. |
 | `DigitPress` | interface |  |
-| `PausedSquadCommandPlan` | interface |  |
-| `PausedUnitCommandPlan` | interface |  |
 | `playerSquadTag` | function |  |
 | `squadForDigit` | function | The observer's squad bound to a digit; undefined when none is bound. |
 | `squadsCanvasIntents` | const |  |

@@ -355,6 +355,16 @@ const config: IConfiguration = {
       to: { path: '^src/(render|features/[^/]+/render)/' },
     },
     {
+      name: 'render-not-to-ui',
+      severity: 'error',
+      comment:
+        'Render modules (src/render/, features/*/render/) must not import' +
+        ' UI modules (src/ui/, features/*/ui/, modes/*/ui/); share pure logic' +
+        ' via features/*/rules/ and client state via src/client/.',
+      from: { path: '^src/(render|features/[^/]+/render)/' },
+      to: { path: '^src/(ui|features/[^/]+/ui|modes/[^/]+/ui)/' },
+    },
+    {
       name: 'no-cross-feature-render',
       severity: 'error',
       comment:

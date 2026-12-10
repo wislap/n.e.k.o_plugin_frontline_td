@@ -1336,7 +1336,9 @@ describe('committed trajectory invariance', () => {
     const leg1Start = newLeg1?.route.samples[0];
     expect(leg1Start).toBeDefined();
     if (newLeg0 !== undefined && leg1Start !== undefined) {
-      const gap = Math.hypot(leg1Start.x - newLeg0.route.goalX, leg1Start.y - newLeg0.route.goalY);
+      const gdx = leg1Start.x - newLeg0.route.goalX;
+      const gdy = leg1Start.y - newLeg0.route.goalY;
+      const gap = Math.sqrt(gdx * gdx + gdy * gdy);
       expect(gap).toBeLessThan(0.25);
     }
 

@@ -17,6 +17,7 @@ import {
   RESUPPLY_COLOR,
   UNREACHABLE_COLOR,
   bevelSamples,
+  deterministicCosSin,
   pushCircleRibbon,
   pushRibbon,
   type CommandPipMarker,
@@ -148,7 +149,8 @@ export function pushIndividualSlotPips(
   lockProgress01: number,
 ): void {
   const clampedLock = Math.max(0, Math.min(1, lockProgress01));
-  const ease = 1 - Math.pow(1 - clampedLock, 3);
+  const invLock = 1 - clampedLock;
+  const ease = 1 - invLock * invLock * invLock;
   const scale = 1 + 0.13 * (1 - ease);
   const vanguardCutoff = Math.max(1, Math.ceil(orderedMembers.length * 0.35));
   const vanguardHandles = new Set(orderedMembers.slice(0, vanguardCutoff).map((m) => m.handle));
@@ -363,7 +365,8 @@ export function pushEngagementSplitOverlays(
       const pts: Pt2D[] = [];
       for (let i = 0; i <= 6; i++) {
         const a = (i / 6) * Math.PI * 1.35 - Math.PI * 0.675;
-        pts.push({ x: m.x + Math.cos(a) * r, y: m.y + Math.sin(a) * r });
+        const { cos, sin } = deterministicCosSin(a);
+        pts.push({ x: m.x + cos * r, y: m.y + sin * r });
       }
       pushRibbon(ribbons, pts, 0.036, ENGAGE_COLOR, 0.64, 0, 0);
     } else {

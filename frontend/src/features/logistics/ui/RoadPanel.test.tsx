@@ -46,7 +46,7 @@ vi.mock('react-i18next', () => ({
 }));
 
 const { useInteractionStore } = await import('../../../client/interaction-store');
-const { useRoadToolStore } = await import('./road-tool-store');
+const { useRoadToolStore } = await import('../../../client/road-tool-store');
 const { clampTooltipPosition, RoadPanel } = await import('./RoadPanel');
 
 const noopRouter: IntentRouter = {

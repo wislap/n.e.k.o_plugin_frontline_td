@@ -10,8 +10,9 @@ import {
 import { useInteractionStore } from '../../../client/interaction-store';
 import { LogisticsNetworkChannel, type LogisticsNetwork } from '../protocol';
 import { submitRoadOrder } from './road-order';
-import { useRoadToolStore } from './road-tool-store';
-import { extendRoadSelection, linkKey, nearestLink, sameKey } from './road-select';
+import { useRoadToolStore } from '../../../client/road-tool-store';
+import { linkKey, nearestLink, sameKey } from '../rules/index';
+import { extendRoadSelection } from './road-select';
 
 const roadClick = defineCanvasIntentHandler({
   id: 'logistics.road_click',
