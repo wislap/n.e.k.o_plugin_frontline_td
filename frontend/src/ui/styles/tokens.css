@@ -8,7 +8,8 @@
   --surface-panel: rgba(20, 24, 27, 0.9);
   --surface-elevated: rgba(26, 31, 35, 0.94);
   --surface-ghost: rgba(22, 27, 31, 0.72);
-  --surface-hud-scrim: rgba(18, 23, 30, 0.56);
+  --surface-hud-scrim: rgba(18, 23, 30, 0.64);
+  --surface-hud-scrim-hover: rgba(24, 30, 38, 0.78);
   --surface-hover: rgba(230, 233, 226, 0.1);
   --surface-inset: rgba(10, 13, 15, 0.8);
   --surface-pill: rgba(244, 246, 238, 0.95);
@@ -23,7 +24,6 @@
   --text-secondary: #d6d9cf;
   --text-muted: #9aa094;
   --ink: rgba(246, 248, 242, 0.94);
-  --ink-veil: rgba(246, 248, 242, 0.14);
   --ink-chip: rgba(238, 240, 232, 0.9);
   --ink-white: #ffffff;
   --ink-dark: #22251f;
@@ -69,10 +69,8 @@
   --shadow-panel: 0 8px 28px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.05);
   --shadow-elevated: 0 12px 36px rgba(0, 0, 0, 0.58), inset 0 1px 0 rgba(255, 255, 255, 0.07);
   --shadow-drop: rgba(10, 14, 10, 0.4);
-  --shadow-glyph: rgba(10, 14, 10, 0.72);
-  --shadow-glyph-crisp: rgba(8, 14, 22, 0.94);
-  --text-shadow-world:
-    0 1px 2px var(--shadow-glyph-crisp), 0 0 6px var(--shadow-glyph), 0 1px 10px var(--shadow-glyph);
+  --shadow-glyph: rgba(8, 14, 22, 0.38);
+  --text-shadow-scrim: 0 1px 1.5px var(--shadow-glyph);
   --glint-inset: rgba(255, 255, 255, 0.06);
 
   /* Layering & motion */

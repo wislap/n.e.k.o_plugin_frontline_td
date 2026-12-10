@@ -11,6 +11,7 @@
   font-variant-numeric: tabular-nums;
   line-height: 1.35;
   white-space: nowrap;
+  text-shadow: none;
 }
 
 .pos {

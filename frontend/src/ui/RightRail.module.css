@@ -45,7 +45,7 @@
   font-size: var(--text-sm);
   font-weight: 500;
   white-space: nowrap;
-  text-shadow: var(--text-shadow-world);
+  text-shadow: var(--text-shadow-scrim);
 }
 
 /* True circles: width == height everywhere. */
