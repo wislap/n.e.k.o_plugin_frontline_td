@@ -190,6 +190,12 @@ export function getWaterWaveAtlasTexture(): THREE.DataTexture {
   return cachedWaterWaveTexture;
 }
 
+export interface TriplanarPlaneSamples {
+  readonly sx: Node<'vec4'>;
+  readonly sy: Node<'vec4'>;
+  readonly sz: Node<'vec4'>;
+}
+
 export interface TriplanarMicroDetailSample {
   readonly normalOffset: Node<'vec3'>;
   readonly roughnessDelta: Node<'float'>;
@@ -197,29 +203,36 @@ export interface TriplanarMicroDetailSample {
 }
 
 /**
- * Samples a micro-detail RGBA atlas via triplanar box projection in uniform
- * control flow. Materializes weights and plane samples via `.toVar()` so
- * callers stay compliant with WGSL derivative / texture-sampling rules.
+ * Samples the 3 axis-aligned world planes (ZY, XZ, XY) of a micro-detail RGBA
+ * atlas once via `.toVar()` in uniform control flow so pre-normal and post-normal
+ * PBR stages can reuse the exact 3 texture taps without re-sampling.
  */
-export function sampleTriplanarMicroDetail(
+export function sampleTriplanarPlanes(
   texNode: TextureNode,
   pos3: Node<'vec3'>,
-  norm3: Node<'vec3'>,
   scale: Node<'float'> | number,
-): TriplanarMicroDetailSample {
+): TriplanarPlaneSamples {
   const scaledPos = pos3.mul(scale).toVar();
-  const absN = abs(normalize(norm3));
-  const wRaw = pow(max(absN.sub(0.2), vec3(0.001)), vec3(3.0));
-  const wSum = max(wRaw.x.add(wRaw.y).add(wRaw.z), 1e-4);
-  const w = wRaw.div(wSum).toVar();
-
   const uvX = scaledPos.zy.toVar();
   const uvY = scaledPos.xz.toVar();
   const uvZ = scaledPos.xy.toVar();
 
-  const sx = texNode.sample(uvX).toVar();
-  const sy = texNode.sample(uvY).toVar();
-  const sz = texNode.sample(uvZ).toVar();
+  return {
+    sx: texNode.sample(uvX).toVar(),
+    sy: texNode.sample(uvY).toVar(),
+    sz: texNode.sample(uvZ).toVar(),
+  };
+}
+
+export function resolveTriplanarMicroDetail(
+  planes: TriplanarPlaneSamples,
+  norm3: Node<'vec3'>,
+): TriplanarMicroDetailSample {
+  const { sx, sy, sz } = planes;
+  const absN = abs(normalize(norm3));
+  const wRaw = pow(max(absN.sub(0.2), vec3(0.001)), vec3(3.0));
+  const wSum = max(wRaw.x.add(wRaw.y).add(wRaw.z), 1e-4);
+  const w = wRaw.div(wSum).toVar();
 
   const nx = sx.xy.mul(2).sub(1);
   const ny = sy.xy.mul(2).sub(1);
@@ -235,4 +248,18 @@ export function sampleTriplanarMicroDetail(
   const strata = sx.w.mul(w.x).add(sy.w.mul(w.y)).add(sz.w.mul(w.z)).toVar();
 
   return { normalOffset, roughnessDelta, strata };
+}
+
+/**
+ * Samples a micro-detail RGBA atlas via triplanar box projection in uniform
+ * control flow. Materializes weights and plane samples via `.toVar()` so
+ * callers stay compliant with WGSL derivative / texture-sampling rules.
+ */
+export function sampleTriplanarMicroDetail(
+  texNode: TextureNode,
+  pos3: Node<'vec3'>,
+  norm3: Node<'vec3'>,
+  scale: Node<'float'> | number,
+): TriplanarMicroDetailSample {
+  return resolveTriplanarMicroDetail(sampleTriplanarPlanes(texNode, pos3, scale), norm3);
 }

@@ -18,6 +18,7 @@ import { chromium, type Browser, type Page } from '@playwright/test';
 import { chromiumLaunchOptions, resolveChromiumGpuConfig } from './browser-gl.ts';
 
 const FRONTEND_ROOT = path.resolve(import.meta.dirname, '..');
+const VITE_BIN = path.join(FRONTEND_ROOT, 'node_modules', 'vite', 'bin', 'vite.js');
 const SHOTS_ROOT = path.join(FRONTEND_ROOT, '.shots');
 const PREVIEW_PORT = Number(process.env['FTD_SHOTS_PORT'] ?? '4299');
 const BASE_URL = `http://127.0.0.1:${PREVIEW_PORT}`;
@@ -184,12 +185,11 @@ async function isServerUp(): Promise<boolean> {
 
 function startPreview(): ChildProcess {
   const proc = spawn(
-    'npx',
-    ['vite', 'preview', '--host', '127.0.0.1', '--port', String(PREVIEW_PORT), '--strictPort'],
+    process.execPath,
+    [VITE_BIN, 'preview', '--host', '127.0.0.1', '--port', String(PREVIEW_PORT), '--strictPort'],
     {
       cwd: FRONTEND_ROOT,
       stdio: 'ignore',
-      shell: true,
       detached: process.platform !== 'win32',
     },
   );
@@ -234,6 +234,13 @@ async function waitForCaptureReady(page: Page): Promise<number> {
     targetFrames,
     { timeout: READY_TIMEOUT_MS },
   );
+  await page.evaluate(async () => {
+    const fonts = (globalThis as unknown as { document?: { fonts?: { ready?: Promise<unknown> } } })
+      .document?.fonts;
+    if (fonts?.ready !== undefined) {
+      await fonts.ready;
+    }
+  });
   return tick;
 }
 
