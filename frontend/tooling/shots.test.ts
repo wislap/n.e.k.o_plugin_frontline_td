@@ -1,10 +1,10 @@
-import type { spawnSync } from 'node:child_process';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
   classifyShotConsoleFailure,
   computeSettleTargetFrames,
+  evaluateDiffOutcome,
   findWgslLocationViolations,
-  killProcessTree,
+  parseDiffArgs,
   parsePresetFilter,
   validateLabel,
 } from './shots.ts';
@@ -88,35 +88,6 @@ describe('findWgslLocationViolations', () => {
   });
 });
 
-describe('killProcessTree', () => {
-  it('uses taskkill /PID <pid> /T /F on Windows', () => {
-    const runSync = vi.fn(() => ({ error: undefined })) as unknown as typeof spawnSync;
-    const kill = vi.fn(() => true);
-    killProcessTree({ pid: 4321, kill }, 'win32', runSync);
-    expect(runSync).toHaveBeenCalledWith('taskkill', ['/PID', '4321', '/T', '/F'], {
-      stdio: 'ignore',
-    });
-    expect(kill).not.toHaveBeenCalled();
-  });
-
-  it('falls back to proc.kill() when taskkill fails or pid is undefined', () => {
-    const runSync = vi.fn(() => ({ error: new Error('missing') })) as unknown as typeof spawnSync;
-    const kill = vi.fn(() => true);
-    killProcessTree({ pid: 4321, kill }, 'win32', runSync);
-    expect(kill).toHaveBeenCalledTimes(1);
-
-    const killNoPid = vi.fn(() => true);
-    killProcessTree({ pid: undefined, kill: killNoPid }, 'win32', runSync);
-    expect(killNoPid).toHaveBeenCalledTimes(1);
-  });
-
-  it('is a no-op for null', () => {
-    const runSync = vi.fn() as unknown as typeof spawnSync;
-    killProcessTree(null, 'win32', runSync);
-    expect(runSync).not.toHaveBeenCalled();
-  });
-});
-
 describe('parsePresetFilter & validateLabel', () => {
   it('parses valid preset lists and rejects unknown presets', () => {
     expect(parsePresetFilter([])).toEqual(['open', 'near', 'far', 'build', 'tactical']);
@@ -145,5 +116,80 @@ describe('parsePresetFilter & validateLabel', () => {
     expect(validateLabel('base')).toBe('base');
     expect(() => validateLabel('')).toThrow(/invalid shot label/);
     expect(() => validateLabel('--preset')).toThrow(/invalid shot label/);
+  });
+});
+
+describe('parseDiffArgs & evaluateDiffOutcome', () => {
+  it('defaults to advisory mode (maxMismatchPct = null) and parses --strict / --max-mismatch', () => {
+    expect(parseDiffArgs(['cand', 'base'])).toEqual({
+      labelA: 'cand',
+      labelB: 'base',
+      maxMismatchPct: null,
+    });
+    expect(parseDiffArgs(['cand', 'base', '--strict'])).toEqual({
+      labelA: 'cand',
+      labelB: 'base',
+      maxMismatchPct: 0,
+    });
+    expect(parseDiffArgs(['--max-mismatch=2.5', 'cand', 'base'])).toEqual({
+      labelA: 'cand',
+      labelB: 'base',
+      maxMismatchPct: 2.5,
+    });
+    expect(parseDiffArgs(['cand', 'base', '--max-mismatch', '0.75'])).toEqual({
+      labelA: 'cand',
+      labelB: 'base',
+      maxMismatchPct: 0.75,
+    });
+    expect(() => parseDiffArgs(['only-one'])).toThrow(/requires exactly two labels/);
+    expect(() => parseDiffArgs(['a', 'b', '--max-mismatch=-1'])).toThrow(/invalid --max-mismatch/);
+    expect(() => parseDiffArgs(['a', 'b', '--unknown'])).toThrow(/unknown diff flag/);
+  });
+
+  it('passes non-zero visual diffs in default advisory mode while still failing missing files or explicit thresholds', () => {
+    const advisoryDiff = evaluateDiffOutcome({
+      labelA: 'cand',
+      labelB: 'base',
+      worstMismatchPct: 14.25,
+      missingPresets: [],
+      maxMismatchPct: null,
+      outDir: '.shots/diff-cand-vs-base',
+    });
+    expect(advisoryDiff.ok).toBe(true);
+    expect(advisoryDiff.summaryLine).toContain('shots:diff REPORT');
+    expect(advisoryDiff.summaryLine).toContain('14.2500%');
+
+    const identical = evaluateDiffOutcome({
+      labelA: 'cand',
+      labelB: 'base',
+      worstMismatchPct: 0,
+      missingPresets: [],
+      maxMismatchPct: 0,
+      outDir: '.shots/diff-cand-vs-base',
+    });
+    expect(identical.ok).toBe(true);
+    expect(identical.summaryLine).toContain('shots:diff OK');
+
+    const strictFail = evaluateDiffOutcome({
+      labelA: 'cand',
+      labelB: 'base',
+      worstMismatchPct: 0.01,
+      missingPresets: [],
+      maxMismatchPct: 0,
+      outDir: '.shots/diff-cand-vs-base',
+    });
+    expect(strictFail.ok).toBe(false);
+    expect(strictFail.summaryLine).toContain('exceeds limit 0.0000%');
+
+    const missingFail = evaluateDiffOutcome({
+      labelA: 'cand',
+      labelB: 'base',
+      worstMismatchPct: 100,
+      missingPresets: ['open'],
+      maxMismatchPct: null,
+      outDir: '.shots/diff-cand-vs-base',
+    });
+    expect(missingFail.ok).toBe(false);
+    expect(missingFail.summaryLine).toContain("missing 1 preset(s) in 'base': open");
   });
 });

@@ -1,11 +1,15 @@
 import react from '@vitejs/plugin-react';
 import { defineConfig } from 'vitest/config';
 
+const customOutDir = process.env['FTD_OUT_DIR']?.trim();
+const resolvedOutDir =
+  customOutDir !== undefined && customOutDir !== '' ? customOutDir : '../static';
+
 export default defineConfig({
   base: './',
   plugins: [react()],
   build: {
-    outDir: '../static',
+    outDir: resolvedOutDir,
     emptyOutDir: true,
     assetsDir: 'app',
     sourcemap: false,

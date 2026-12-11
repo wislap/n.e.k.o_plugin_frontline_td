@@ -1,24 +1,31 @@
 /**
  * perf-probe: dual-backend startup and deploy-to-battle attribution probe.
  *
- * Measures Title visibility, Cold Boot completion, and Hub -> WarTable -> Deploy
- * milestones against the built static/ bundle via vite preview, pairing per-phase
- * RAF long frames (>= 80ms) with WebGL2 gl.linkProgram counts and GPU backend info.
+ * Measures Title visibility, Cold Boot completion, Hub -> WarTable -> Deploy
+ * milestones, and settled Hub / Battle steady-state FPS & frame pacing by
+ * building into the gitignored preview cache (`node_modules/.cache/preview-dist`,
+ * or serving `../static/` when `--use-static` is passed) via vite preview,
+ * pairing per-phase RAF long frames (>= 80ms) with WebGL2 gl.linkProgram /
+ * WebGPU pipeline counts and GPU adapter info.
+ * Steady-state FPS is reported for review; `--check-budgets` enforces only
+ * deterministic structural pipeline-compilation invariants (not hardware-bound FPS).
  *
  * Usage:
  *   npm run perf:probe
- *   node tooling/perf-probe.ts --backends=chromium,msedge --json
+ *   node tooling/perf-probe.ts --backends=chromium,msedge --json [--use-static]
  */
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { chromium, type Browser, type BrowserContext, type LaunchOptions } from '@playwright/test';
 import { chromiumLaunchOptions, resolveChromiumGpuConfig } from './browser-gl.ts';
+import { killProcessTree, preparePreviewBundle } from './preview-bundle.ts';
 import {
   classifyProbePhase,
+  computeSteadyWindowStats,
   evaluateProbeBudgets,
   formatProbeReport,
   summarizeProbeRun,
@@ -32,13 +39,17 @@ import {
   type ProbeShaderSample,
   type RawProbeRun,
 } from './perf-probe-report.ts';
-import { killProcessTree } from './shots.ts';
 
-export { classifyProbePhase, evaluateProbeBudgets, formatProbeReport, summarizeProbeRun };
+export {
+  classifyProbePhase,
+  computeSteadyWindowStats,
+  evaluateProbeBudgets,
+  formatProbeReport,
+  summarizeProbeRun,
+};
 export type { PerfProbeSummary, ProbeBackendId, ProbePhase, ProbePhaseMarks, RawProbeRun };
 
 const FRONTEND_ROOT = path.resolve(import.meta.dirname, '..');
-const STATIC_INDEX = path.resolve(FRONTEND_ROOT, '..', 'static', 'index.html');
 const VITE_BIN = path.join(FRONTEND_ROOT, 'node_modules', 'vite', 'bin', 'vite.js');
 const SERVER_TIMEOUT_MS = 30_000;
 const STEP_TIMEOUT_MS = 30_000;
@@ -51,6 +62,7 @@ export interface PerfProbeCliOptions {
   readonly coldCache: boolean;
   readonly headed: boolean;
   readonly checkBudgets: boolean;
+  readonly useStatic: boolean;
 }
 
 interface RawBrowserDiag {
@@ -60,7 +72,25 @@ interface RawBrowserDiag {
   readonly marks: ProbePhaseMarks;
   readonly hasWebGpu: boolean;
   readonly adapterFallback: boolean;
+  readonly deviceLabel: string | null;
+  readonly bufferSize: string | null;
 }
+
+const SAMPLE_RAF_WINDOW_SCRIPT = `(durationMs) => new Promise((resolve) => {
+  const dts = [];
+  const start = performance.now();
+  let last = start;
+  function step(now) {
+    dts.push(Math.round((now - last) * 100) / 100);
+    last = now;
+    if (now - start >= durationMs && dts.length >= 6) {
+      resolve(dts);
+    } else {
+      requestAnimationFrame(step);
+    }
+  }
+  requestAnimationFrame(step);
+})`;
 
 const VALID_BACKENDS = new Set<string>(['chromium', 'msedge', 'chrome', 'webgl']);
 
@@ -85,6 +115,7 @@ export function parseProbeArgs(
   let coldCache = false;
   let headed = false;
   let checkBudgets = false;
+  let useStatic = false;
 
   for (const arg of argv) {
     if (arg === '--json') {
@@ -97,6 +128,8 @@ export function parseProbeArgs(
       headed = true;
     } else if (arg === '--check-budgets') {
       checkBudgets = true;
+    } else if (arg === '--use-static') {
+      useStatic = true;
     } else if (arg.startsWith('--backends=')) {
       const raw = arg.slice('--backends='.length);
       const parsed = raw
@@ -129,7 +162,7 @@ export function parseProbeArgs(
     }
   }
 
-  return { backends, json, strict, outPath, coldCache, headed, checkBudgets };
+  return { backends, json, strict, outPath, coldCache, headed, checkBudgets, useStatic };
 }
 
 // Executed inside browser context via page.addInitScript(string) so tooling
@@ -225,7 +258,7 @@ async function isServerUp(baseUrl: string): Promise<boolean> {
   }
 }
 
-async function startPreviewServer(): Promise<{
+async function startPreviewServer(env: NodeJS.ProcessEnv): Promise<{
   readonly proc: ChildProcess;
   readonly baseUrl: string;
 }> {
@@ -236,6 +269,7 @@ async function startPreviewServer(): Promise<{
     [VITE_BIN, 'preview', '--host', '127.0.0.1', '--port', String(port), '--strictPort'],
     {
       cwd: FRONTEND_ROOT,
+      env,
       stdio: ['ignore', 'ignore', 'pipe'],
       detached: process.platform !== 'win32',
     },
@@ -390,7 +424,10 @@ async function runSingleBackend(
 
     await enterBtn.click();
     await page.getByTestId('hub-screen').waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
-    await page.waitForTimeout(400);
+    await page.waitForTimeout(450);
+    const hubSteadyDtsMs = await page.evaluate<readonly number[]>(
+      `(${SAMPLE_RAF_WINDOW_SCRIPT})(1000)`,
+    );
 
     await page.getByTestId('hub-wartable-btn').click();
     await page.getByTestId('wt-planet-proto_01').click();
@@ -409,21 +446,48 @@ async function runSingleBackend(
     await page.evaluate(
       'globalThis.__ftdPerfProbe.marks.simAttachedMs = Math.round(performance.now());',
     );
-    await page.waitForTimeout(600);
+    // Allow deploy-dive portal expansion to settle before measuring steady-state Battle FPS.
+    await page.waitForTimeout(1400);
+    const battleSteadyDtsMs = await page.evaluate<readonly number[]>(
+      `(${SAMPLE_RAF_WINDOW_SCRIPT})(1200)`,
+    );
 
     const diag = await page.evaluate<RawBrowserDiag>(
       `(async () => {
         const probe = globalThis.__ftdPerfProbe;
         let hasWebGpu = false;
         let adapterFallback = false;
+        let deviceLabel = null;
         if (navigator.gpu) {
           try {
-            const adapter = await navigator.gpu.requestAdapter();
+            const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
             if (adapter) {
               hasWebGpu = true;
               adapterFallback = Boolean(adapter.isFallbackAdapter);
+              const info = adapter.info;
+              if (info) {
+                const parts = [info.description, info.device, info.vendor, info.architecture]
+                  .filter((s) => typeof s === 'string' && s.trim() !== '');
+                if (parts.length > 0) {
+                  deviceLabel = parts.join(' ');
+                }
+              }
             }
           } catch {}
+        }
+        const canvas = document.querySelector('canvas');
+        let bufferSize = null;
+        if (canvas) {
+          bufferSize = canvas.width + 'x' + canvas.height + ' (dpr=' + Number(window.devicePixelRatio || 1).toFixed(2).replace(/\\.00$/, '') + ')';
+          if (!deviceLabel) {
+            try {
+              const gl = canvas.getContext('webgl2');
+              if (gl) {
+                const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+                deviceLabel = String(gl.getParameter(dbg ? dbg.UNMASKED_RENDERER_WEBGL : gl.RENDERER) || '');
+              }
+            } catch {}
+          }
         }
         return {
           frames: probe.frames,
@@ -432,6 +496,8 @@ async function runSingleBackend(
           marks: probe.marks,
           hasWebGpu,
           adapterFallback,
+          deviceLabel: deviceLabel || null,
+          bufferSize,
         };
       })()`,
     );
@@ -440,10 +506,14 @@ async function runSingleBackend(
     return {
       backend,
       runtime,
+      deviceLabel: diag.deviceLabel,
+      bufferSize: diag.bufferSize,
       tTitleMs,
       tBootMs,
       tHubDetachedMs,
       tDeployMs,
+      hubSteadyDtsMs,
+      battleSteadyDtsMs,
       marks: diag.marks,
       frames: diag.frames,
       pipelines: diag.pipelines,
@@ -464,11 +534,9 @@ async function runSingleBackend(
 }
 
 async function runCli(argv: readonly string[]): Promise<void> {
-  if (!existsSync(STATIC_INDEX)) {
-    throw new Error(`built bundle not found at ${STATIC_INDEX}; run "npm run build" first`);
-  }
   const opts = parseProbeArgs(argv);
-  const preview = await startPreviewServer();
+  const { env } = preparePreviewBundle({ useStatic: opts.useStatic, quiet: opts.json });
+  const preview = await startPreviewServer(env);
   try {
     const summaries: PerfProbeSummary[] = [];
     for (const backend of opts.backends) {

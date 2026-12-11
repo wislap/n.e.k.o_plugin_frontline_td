@@ -71,6 +71,7 @@
 - 不要为过检查放宽 `ratchet.json` 基线。800 行 `longFiles` 红线是架构复盘信号（详见 `ratchet.ts` 诊断引导）；确实天然冗长的单文件资产应在 `ratchet.ts` `LONG_FILE_EXEMPTIONS` 登记带 `Why` 理由的具名豁免，**不要靠机械切片绕过**。
 - 不要在白名单外新建 `.md` 文件（临时草稿放 `.plans/`，用完即删）。
 - **收紧 ADR 准入**：常规迭代、评审修复、调参、勘误不再写 ADR（直接改代码注释或就地覆盖 `docs/specs/` / 功能 `README.md`）；仅核心选型、依赖规则或 `kernel`/`protocol` 契约变动才立 ADR。已入库 ADR 不改正文，累计 `部分取代` >3 条应整篇取代或沉淀进 Spec。
+- **Spec 抽象粒度**：`docs/specs/*.md` 只规定架构契约、状态归属、频域分层与生命周期不变量，禁止抄录色值、光强、贴图尺寸等视觉调参字面量（以源码单一真源为准）。
 - 不要修改托管模板 `.github/workflows/verify.yml` 与 `release.yml`（需升级走 `neko-plugin setup-repo --upgrade-github-actions`）。
 - 不要在运行时下载或执行代码（`eval`、`new Function`、远程动态 `import()`）；仅 `host/` 可访问网络及 `localStorage` / `sessionStorage` / `indexedDB`。
 - 不要用实体上限“保险丝”掩盖性能问题；性能与平衡不写成代码测试，统一放 `frontend/eval/`。
@@ -85,7 +86,9 @@ npm ci
 npm run verify   # = verify:static / test / verify:build 三路并发（阶段收口/推送前必跑）
 npm run e2e      # Playwright 浏览器端到端 7 套件（不进 verify）
 ```
-- 日常按轮次小步本地 commit 可先跑分段快检查（`npm run verify:fast`）；`docs/generated/` 随文档/导出同步更新，`static/` 于阶段收口或推送前重建提交。
+- 日常小步本地 commit 跑分段快检查（`npm run verify:fast` / `verify:static`）；`shots` 与 `perf:probe` 默认构建到 gitignore 的 `node_modules/.cache/preview-dist`（零污染 `static/`）。
+- **中间本地 commit 严禁提交 `static/`**（拒绝刷 `build(static)` 噪音提交）；`docs/generated/` 随公共导出更新，`static/` 仅在阶段收口或 `git push` / 提 PR 前运行 `npm run verify`（或 `npm run build`）统一重建提交一次。
+- 渲染与视觉改动验收：以**外观高度相似、无 UI / 渲染 Bug**（读图或实机确认）及**主流核显流畅运行**为准；`shots:diff` 默认退出码为 `0`（仅辅助读图排障，严禁自锁 `0%` 像素一致而阻碍着色器蒸馏，纯非视觉搬家才用 `--strict`），触及渲染/加载路径须跑 `npm run perf:probe` 汇报冷启、出击与 Hub/Battle 稳态帧率。
 - 缓存位于 `node_modules/.cache/`，存疑时可删除后冷跑验证；黄金哈希允许随规则调整更新并写明原因。
 - Python 与插件侧在插件根目录运行 `uvx ruff==0.12.4 check --ignore-noqa --config ruff.toml .` 与 `pytest`，在 N.E.K.O 根目录运行 `uv run neko-plugin check frontline_td`。
 - 本目录为独立嵌套 git 仓库，**本地 commit 可按轮次推进，`git push` 及建 PR / 合入主干前必须先通知负责人确认**。

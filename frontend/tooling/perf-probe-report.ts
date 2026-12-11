@@ -25,14 +25,26 @@ export interface ProbeShaderSample {
   readonly atMs: number;
 }
 
+export interface SteadyFrameWindowStats {
+  readonly fps: number;
+  readonly avgFrameMs: number;
+  readonly p95FrameMs: number;
+  readonly maxFrameMs: number;
+  readonly frames: number;
+}
+
 export interface RawProbeRun {
   readonly backend: ProbeBackendId;
   readonly skippedReason?: string | undefined;
   readonly runtime?: Exclude<ProbeRuntimeKind, 'skipped'> | undefined;
+  readonly deviceLabel?: string | null | undefined;
+  readonly bufferSize?: string | null | undefined;
   readonly tTitleMs: number | null;
   readonly tBootMs: number | null;
   readonly tHubDetachedMs: number | null;
   readonly tDeployMs: number | null;
+  readonly hubSteadyDtsMs?: readonly number[] | undefined;
+  readonly battleSteadyDtsMs?: readonly number[] | undefined;
   readonly marks: ProbePhaseMarks;
   readonly frames: readonly ProbeFrameSample[];
   readonly pipelines?: readonly ProbePipelineSample[] | undefined;
@@ -64,10 +76,14 @@ export interface PerfProbeSummary {
   readonly backend: ProbeBackendId;
   readonly runtime: ProbeRuntimeKind;
   readonly skippedReason: string | null;
+  readonly deviceLabel: string | null;
+  readonly bufferSize: string | null;
   readonly tTitleMs: number | null;
   readonly tBootMs: number | null;
   readonly tHubDetachedMs: number | null;
   readonly tDeployMs: number | null;
+  readonly hubSteady: SteadyFrameWindowStats | null;
+  readonly battleSteady: SteadyFrameWindowStats | null;
   readonly phases: Record<ProbePhase, PhaseFrameStats>;
   readonly topFrames: readonly TaggedProbeFrame[];
   readonly warnings: readonly string[];
@@ -167,16 +183,46 @@ function freezeBucket(bucket: MutablePhaseBucket): PhaseFrameStats {
   };
 }
 
+export function computeSteadyWindowStats(
+  rawDeltasMs: readonly number[] | undefined,
+): SteadyFrameWindowStats | null {
+  if (rawDeltasMs === undefined) {
+    return null;
+  }
+  const finite = rawDeltasMs.filter((dt) => Number.isFinite(dt) && dt > 0);
+  const trimmed = finite.length > 4 ? finite.slice(2) : finite;
+  if (trimmed.length === 0) {
+    return null;
+  }
+  const sorted = [...trimmed].sort((a, b) => a - b);
+  const sum = sorted.reduce((acc, v) => acc + v, 0);
+  const avg = sum / sorted.length;
+  const p95Idx = Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95));
+  const p95 = sorted[p95Idx] ?? avg;
+  const max = sorted[sorted.length - 1] ?? avg;
+  return {
+    fps: Math.round((1000 / Math.max(0.01, avg)) * 10) / 10,
+    avgFrameMs: Math.round(avg * 100) / 100,
+    p95FrameMs: Math.round(p95 * 100) / 100,
+    maxFrameMs: Math.round(max * 100) / 100,
+    frames: trimmed.length,
+  };
+}
+
 export function summarizeProbeRun(raw: RawProbeRun): PerfProbeSummary {
   if (raw.skippedReason !== undefined) {
     return {
       backend: raw.backend,
       runtime: 'skipped',
       skippedReason: raw.skippedReason,
+      deviceLabel: null,
+      bufferSize: null,
       tTitleMs: null,
       tBootMs: null,
       tHubDetachedMs: null,
       tDeployMs: null,
+      hubSteady: null,
+      battleSteady: null,
       phases: {
         boot: emptyPhaseStats(),
         'title-idle': emptyPhaseStats(),
@@ -245,10 +291,14 @@ export function summarizeProbeRun(raw: RawProbeRun): PerfProbeSummary {
     backend: raw.backend,
     runtime: raw.runtime ?? 'unknown',
     skippedReason: null,
+    deviceLabel: raw.deviceLabel ?? null,
+    bufferSize: raw.bufferSize ?? null,
     tTitleMs: raw.tTitleMs,
     tBootMs: raw.tBootMs,
     tHubDetachedMs: raw.tHubDetachedMs,
     tDeployMs: raw.tDeployMs,
+    hubSteady: computeSteadyWindowStats(raw.hubSteadyDtsMs),
+    battleSteady: computeSteadyWindowStats(raw.battleSteadyDtsMs),
     phases,
     topFrames,
     warnings: raw.warnings,
@@ -311,6 +361,17 @@ function fmtWebGpuPhase(stats: PhaseFrameStats): string {
   return `${stats.syncPipelines}+${stats.asyncPipelines}`;
 }
 
+function fmtFps(stats: SteadyFrameWindowStats | null): string {
+  return stats === null ? '-' : `${stats.fps.toFixed(1)}fps`;
+}
+
+function fmtSteadyDetail(label: string, stats: SteadyFrameWindowStats | null): string {
+  if (stats === null) {
+    return `${label}: -`;
+  }
+  return `${label}: ${stats.fps.toFixed(1)} FPS (avg ${stats.avgFrameMs.toFixed(2)}ms, p95 ${stats.p95FrameMs.toFixed(2)}ms, n=${stats.frames})`;
+}
+
 export function formatProbeReport(summaries: readonly PerfProbeSummary[]): string {
   const lines: string[] = [];
   lines.push('=== Frontline TD Perf Probe Attribution ===');
@@ -320,6 +381,8 @@ export function formatProbeReport(summaries: readonly PerfProbeSummary[]): strin
     'Title'.padStart(8),
     'Boot'.padStart(9),
     'Deploy'.padStart(9),
+    'HubFPS'.padStart(9),
+    'BatFPS'.padStart(9),
     'BootMax'.padStart(9),
     'DeployMax'.padStart(10),
     'Links(B/D)'.padStart(12),
@@ -347,6 +410,8 @@ export function formatProbeReport(summaries: readonly PerfProbeSummary[]): strin
         fmtMs(s.tTitleMs).padStart(8),
         fmtMs(s.tBootMs).padStart(9),
         fmtMs(s.tDeployMs).padStart(9),
+        fmtFps(s.hubSteady).padStart(9),
+        fmtFps(s.battleSteady).padStart(9),
         fmtMs(s.phases.boot.maxFrameMs).padStart(9),
         fmtMs(s.phases.deploy.maxFrameMs).padStart(10),
         linksLabel.padStart(12),
@@ -360,6 +425,16 @@ export function formatProbeReport(summaries: readonly PerfProbeSummary[]): strin
       continue;
     }
     lines.push('');
+    if (s.hubSteady !== null || s.battleSteady !== null || s.deviceLabel !== null) {
+      const ctxParts = [s.deviceLabel, s.bufferSize].filter(
+        (v): v is string => v !== null && v !== '',
+      );
+      const ctxSuffix = ctxParts.length > 0 ? ` (${ctxParts.join(' @ ')})` : '';
+      lines.push(`[${s.backend}] Steady-state frame pacing${ctxSuffix}:`);
+      lines.push(
+        `  ${fmtSteadyDetail('hub', s.hubSteady)} | ${fmtSteadyDetail('battle', s.battleSteady)}`,
+      );
+    }
     lines.push(`[${s.backend}] Top long frames (${s.runtime}):`);
     if (s.topFrames.length === 0) {
       lines.push('  (no frames >= 80ms)');
