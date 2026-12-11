@@ -139,7 +139,7 @@ function createReflectiveDeckMaterial(
   }
 
   const reflection = reflector({
-    resolutionScale: 0.35,
+    resolutionScale: 0.24,
     generateMipmaps: true,
     bounces: false,
   });
@@ -252,14 +252,12 @@ export function createProceduralBridgeShell(
     emissiveIntensity: 1.2,
     roughness: 0.2,
   });
-  const glassMat = new THREE.MeshPhysicalMaterial({
+  const glassMat = new THREE.MeshBasicMaterial({
     color: '#9ecbff',
     transparent: true,
-    opacity: 0.06,
-    roughness: 0.05,
-    metalness: 0.15,
+    opacity: 0.055,
     depthWrite: false,
-    side: THREE.DoubleSide,
+    side: THREE.FrontSide,
   });
   disposables.push(deckMat, ceilingStripMat, glassMat);
 

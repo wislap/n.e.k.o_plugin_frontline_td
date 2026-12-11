@@ -9,10 +9,6 @@ import {
   dot,
   exp,
   float,
-  floor,
-  Fn,
-  fract,
-  length,
   max,
   mix,
   normalize,
@@ -22,7 +18,6 @@ import {
   pow,
   sin,
   smoothstep,
-  step,
   texture,
   uniform,
   uv,
@@ -30,7 +25,7 @@ import {
   vec2,
   vec3,
 } from 'three/tsl';
-import { MeshBasicNodeMaterial, type Node } from 'three/webgpu';
+import { MeshBasicNodeMaterial } from 'three/webgpu';
 import { createSkyDomeMaterial } from '../theme/atmosphere';
 import { createPlanetTextureSuite, type PlanetTexturePalette } from './orbital-planet-textures';
 
@@ -58,50 +53,121 @@ const V1_PLANET_PALETTE: PlanetTexturePalette = {
   cityAmber: [255, 192, 92],
 };
 
-const hash31 = Fn(([pIn]: [Node<'vec3'>]) => {
-  const p = fract(pIn.mul(vec3(443.897, 441.423, 437.195)));
-  const q = p.add(dot(p, p.yzx.add(19.19)));
-  return fract(q.x.add(q.y).mul(q.z));
-});
+interface StarfieldMaterialHandle extends TimeMaterialHandle {
+  dispose(): void;
+}
 
-function createStarfieldMaterial(): TimeMaterialHandle {
+function buildStarfieldAtlasTexture(software: boolean): THREE.DataTexture {
+  const width = software ? 512 : 1024;
+  const height = software ? 256 : 512;
+  const data = new Uint8Array(width * height * 4);
+  const starCount = software ? 950 : 2200;
+
+  let seed = 0x5f3759df;
+  const nextRand = (): number => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+
+  for (let i = 0; i < starCount; i += 1) {
+    const u = nextRand();
+    // Uniform spherical area distribution: sin(lat) = 2 * rand - 1, avoiding polar clustering.
+    const sinLat = nextRand() * 2 - 1;
+    const lat = Math.asin(Math.max(-0.992, Math.min(0.992, sinLat)));
+    const cosLat = Math.max(0.12, Math.cos(lat));
+    const v = lat / Math.PI + 0.5;
+
+    const tierRoll = nextRand();
+    const peakLum =
+      tierRoll > 0.94
+        ? 1.35 + nextRand() * 0.95
+        : tierRoll > 0.62
+          ? 0.55 + nextRand() * 0.6
+          : 0.24 + nextRand() * 0.28;
+    const radiusPx = tierRoll > 0.94 ? 1.55 : tierRoll > 0.62 ? 1.2 : 0.95;
+    const temp = nextRand();
+    const tintR = 0.75 + (1.0 - 0.75) * temp;
+    const tintG = 0.86 + (0.91 - 0.86) * temp;
+    const tintB = 1.0 + (0.78 - 1.0) * temp;
+    const phaseByte = Math.max(1, Math.min(255, Math.round(nextRand() * 255)));
+
+    const cx = u * width;
+    const cy = v * height;
+    const rx = Math.min(6, Math.ceil(radiusPx / cosLat));
+    const ry = Math.ceil(radiusPx);
+    const iyMin = Math.max(0, Math.floor(cy - ry));
+    const iyMax = Math.min(height - 1, Math.ceil(cy + ry));
+    const ixMin = Math.floor(cx - rx);
+    const ixMax = Math.ceil(cx + rx);
+
+    for (let iy = iyMin; iy <= iyMax; iy += 1) {
+      const dy = (iy + 0.5 - cy) / radiusPx;
+      const dy2 = dy * dy;
+      if (dy2 >= 1) continue;
+      for (let ixRaw = ixMin; ixRaw <= ixMax; ixRaw += 1) {
+        const dx = ((ixRaw + 0.5 - cx) * cosLat) / radiusPx;
+        const d2 = dx * dx + dy2;
+        if (d2 >= 1) continue;
+        const falloff = 1 - Math.sqrt(d2);
+        const lum = (peakLum * (falloff * falloff * falloff)) / 2.4;
+        const ix = ((ixRaw % width) + width) % width;
+        const base = (iy * width + ix) * 4;
+        const addR = Math.round(tintR * lum * 255);
+        const addG = Math.round(tintG * lum * 255);
+        const addB = Math.round(tintB * lum * 255);
+        if (addR + addG + addB <= 0) continue;
+        const prevPeak = Math.max(data[base] ?? 0, data[base + 1] ?? 0, data[base + 2] ?? 0);
+        data[base] = Math.min(255, (data[base] ?? 0) + addR);
+        data[base + 1] = Math.min(255, (data[base + 1] ?? 0) + addG);
+        data[base + 2] = Math.min(255, (data[base + 2] ?? 0) + addB);
+        if (Math.max(addR, addG, addB) >= prevPeak) {
+          data[base + 3] = phaseByte;
+        }
+      }
+    }
+  }
+
+  const tex = new THREE.DataTexture(data, width, height, THREE.RGBAFormat, THREE.UnsignedByteType);
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearFilter;
+  tex.generateMipmaps = false;
+  tex.unpackAlignment = 1;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function createStarfieldMaterial(software: boolean): StarfieldMaterialHandle {
   const uTime = uniform(0);
+  const starTex = buildStarfieldAtlasTexture(software);
+  const starTexNode = texture(starTex, uv());
+  starTexNode.updateMatrix = false;
+
   const vDir = varying(normalize(positionLocal), 'vVistaDir');
   const dir = normalize(vDir);
 
-  const starLayer = (scale: number, threshold: number, sharpness: number): Node<'float'> => {
-    const p = dir.mul(scale);
-    const cell = floor(p);
-    const f = fract(p).sub(0.5);
-    const h = hash31(cell);
-    const mask = step(threshold, h);
-    const offset = vec3(hash31(cell.add(1.1)), hash31(cell.add(2.3)), hash31(cell.add(3.7)))
-      .sub(0.5)
-      .mul(0.55);
-    const d = length(f.sub(offset));
-    const twinkle = float(0.85).add(
-      float(0.15).mul(sin(uTime.mul(float(1.2).add(h.mul(2.4))).add(h.mul(40.0)))),
-    );
-    const falloff = max(0.0, float(1.0).sub(d.mul(sharpness)));
-    return mask.mul(falloff.mul(falloff).mul(falloff)).mul(twinkle);
-  };
-
   const bandArg = dir.y.mul(0.82).sub(dir.x.mul(0.45)).add(0.12).mul(3.8);
   const band = exp(bandArg.mul(bandArg).negate());
-  const s1 = starLayer(145.0, 0.964, 5.2);
-  const s2 = starLayer(260.0, 0.946, 5.8).mul(0.55);
-  const s3 = starLayer(72.0, 0.991, 4.6).mul(1.45);
-  const temp = hash31(floor(dir.mul(145.0)).add(9.4));
-  const starTint = mix(vec3(0.75, 0.86, 1.0), vec3(1.0, 0.91, 0.78), temp);
   const baseCol = vec3(0.008, 0.012, 0.022).add(vec3(0.014, 0.022, 0.038).mul(band));
-  const starLum = s1.mul(1.1).add(s2.mul(0.75)).add(s3.mul(1.6));
 
-  const material = createSkyDomeMaterial(baseCol.add(starTint.mul(starLum)));
+  const phase = starTexNode.a;
+  const twinkle = float(0.86).add(
+    float(0.14).mul(sin(uTime.mul(float(1.2).add(phase.mul(2.2))).add(phase.mul(40.0)))),
+  );
+  const starCol = starTexNode.rgb.mul(2.4).mul(twinkle);
+
+  const material = createSkyDomeMaterial(baseCol.add(starCol));
 
   return {
     material,
     setTime: (timeSec: number) => {
       uTime.value = timeSec;
+    },
+    dispose: () => {
+      starTex.dispose();
+      material.dispose();
     },
   };
 }
@@ -285,11 +351,11 @@ export function createOrbitalSpaceVista(software = false): OrbitalSpaceVista {
   const sunDir = new THREE.Vector3(...V1_SUN_DIRECTION).normalize();
 
   const starGeo = new THREE.SphereGeometry(260, 32, 20);
-  const starMat = createStarfieldMaterial();
+  const starMat = createStarfieldMaterial(software);
   const starMesh = new THREE.Mesh(starGeo, starMat.material);
   starMesh.renderOrder = -30;
   starMesh.frustumCulled = false;
-  disposables.push(starGeo, starMat.material);
+  disposables.push(starGeo, starMat);
   group.add(starMesh);
 
   const planetSuite = createPlanetTextureSuite(V1_PLANET_PALETTE, software);

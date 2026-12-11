@@ -109,7 +109,7 @@ export function createHoloWaterShaderMaterial(): MeshBasicNodeMaterial {
       0.72,
     );
 
-    Discard(uReveal.lessThan(0.999).and(vLocal.y.greaterThan(revealCut)));
+    Discard(alpha.lessThan(0.004).or(uReveal.lessThan(0.999).and(vLocal.y.greaterThan(revealCut))));
     return vec4(col, alpha);
   })();
 
@@ -221,6 +221,7 @@ export function createScannerSheetMaterial(): MeshBasicNodeMaterial {
     const laserLine = exp(vUv.y.mul(-42.0));
     const pulse = float(0.8).add(float(0.2).mul(sin(uTime.mul(3.0))));
     const alpha = yBot.mul(0.16).add(laserLine.mul(0.34)).mul(xFade).mul(yTop).mul(pulse);
+    Discard(alpha.lessThan(0.003));
     return vec4(uColor.mul(alpha), clamp(alpha, 0.0, 0.45));
   })();
 
@@ -314,6 +315,7 @@ export function createOrbitalTelemetryRingMaterial(): MeshBasicNodeMaterial {
     const arcMask = smoothstep(0.04, 0.08, seg).mul(float(1.0).sub(smoothstep(0.72, 0.78, seg)));
     const ticks = float(0.6).add(float(0.4).mul(step(0.58, fract(vUv.x.mul(72.0)))));
     const a = arcMask.mul(ticks).mul(0.36);
+    Discard(a.lessThan(0.003));
     return vec4(uColor.mul(a), a);
   })();
 

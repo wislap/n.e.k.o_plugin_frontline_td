@@ -465,21 +465,26 @@ export function HubAvatarRig() {
       }
     }
 
-    if (bundle !== null) {
-      crossFadeVrmClips(bundle, ctrlRef.current.speed > MOVE_ANIM_SPEED_THRESHOLD, activeClipRef);
-      bundle.mixer.update(dt);
-      updateVrmClamped(bundle.vrm, dt);
-    } else {
-      walkPhaseRef.current += dt * (4.5 + ctrlRef.current.speed * 1.4);
-      animateProceduralCommanderRig(
-        proceduralRig,
-        ctrlRef.current.speed / AVATAR_MAX_SPEED,
-        walkPhaseRef.current,
-        timeSec,
-      );
+    const warTableFocusOccluded =
+      screen === 'hub' && transition.kind === 'idle' && activeStation === 'war-table';
+
+    if (!warTableFocusOccluded) {
+      if (bundle !== null) {
+        crossFadeVrmClips(bundle, ctrlRef.current.speed > MOVE_ANIM_SPEED_THRESHOLD, activeClipRef);
+        bundle.mixer.update(dt);
+        updateVrmClamped(bundle.vrm, dt);
+      } else {
+        walkPhaseRef.current += dt * (4.5 + ctrlRef.current.speed * 1.4);
+        animateProceduralCommanderRig(
+          proceduralRig,
+          ctrlRef.current.speed / AVATAR_MAX_SPEED,
+          walkPhaseRef.current,
+          timeSec,
+        );
+      }
     }
 
-    if (screen === 'hub' && transition.kind === 'idle' && activeStation === 'war-table') {
+    if (warTableFocusOccluded) {
       advanceWarTableOrbitStore(dt, isWarTablePointerDragging());
     }
 
@@ -497,7 +502,7 @@ export function HubAvatarRig() {
       avatarModelSlot,
       contactShadow.mesh,
       avatarFaceFill,
-      headDist >= AVATAR_HIDE_CLEARANCE,
+      !warTableFocusOccluded && headDist >= AVATAR_HIDE_CLEARANCE,
     );
 
     const { persp } = getSceneCameras(gl);

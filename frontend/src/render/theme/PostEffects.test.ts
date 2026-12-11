@@ -63,6 +63,22 @@ describe('createStagePipelineBundle AOV pass gating and passCount', () => {
     // scenePass (1) + normalPre (1) + gtao (1) + bloom (1) + casResult.ownedRttNode (1) + final output (1) = 6
     expect(noAaBundle.handle.passCount).toBe(6);
     noAaBundle.handle.dispose?.();
+
+    const lowBundle = createStagePipelineBundle(
+      renderer,
+      scene,
+      cameras,
+      false,
+      false,
+      'none',
+      false,
+      'beauty',
+      false,
+    );
+    expect(lowBundle.portalNode).not.toBeNull();
+    // Low preset fast-path: scenePass (1) + inline tonemap/dither output (1) = 2 passes (zero CAS RTT).
+    expect(lowBundle.handle.passCount).toBe(2);
+    lowBundle.handle.dispose?.();
   });
 
   it('prunes orphaned SMAA, CAS RTT, DeployPortal, Bloom, and GTAO passes across debug AOVs', () => {

@@ -63,6 +63,7 @@ import {
   buildAoAndCreaseNode,
   buildCasAndIgnDitherNode,
   buildFilteredAoNode,
+  buildInlineIgnDitherNode,
   type CasResult,
 } from './post-grade-and-crease';
 import { isSoftwareRenderer } from './software-gl';
@@ -128,11 +129,14 @@ export function createStagePipelineBundle(
   aaMode: StageAntialiasMode,
   initialHubActive: boolean,
   aovOverride?: AovMode,
+  shadowsEnabled: boolean = true,
 ): PipelineBundle {
   const { post } = VISUAL;
   const aovMode = aovOverride ?? getAovMode();
   const effectiveAo =
     aoEnabled && (aovMode === 'beauty' || aovMode === 'indirect' || aovMode === 'ao');
+  const creaseEnabled = aoEnabled || bloomEnabled || shadowsEnabled;
+  const casEnabled = creaseEnabled || aaMode !== 'none';
   const initialCamera = activeSceneCameraRef.current ?? cameras.persp;
   const initialCamInfo = readCameraNearFar(initialCamera);
   const initialAoActive = effectiveAo && !initialHubActive && cameraTransitionState.blend < 1;
@@ -149,9 +153,11 @@ export function createStagePipelineBundle(
   const uCamFar = uniform(initialCamInfo.far);
   const uIsOrtho = uniform(initialCamInfo.isOrtho);
   const uAoBlend = uniform(initialAoActive ? 1 : 0);
-  const uCreaseBlend = uniform(initialHubActive || aovMode !== 'beauty' ? 0 : 1);
+  const uCreaseBlend = uniform(!creaseEnabled || initialHubActive || aovMode !== 'beauty' ? 0 : 1);
   const uContactShadowBlend = uniform(
-    !initialHubActive && initialCamInfo.isOrtho === 0 && aovMode === 'beauty' ? 1 : 0,
+    shadowsEnabled && !initialHubActive && initialCamInfo.isOrtho === 0 && aovMode === 'beauty'
+      ? 1
+      : 0,
   );
   const [sx, sy, sz] = VISUAL.lighting.sunDir;
   const worldSunDir = new THREE.Vector3(sx, sy, sz).normalize();
@@ -281,7 +287,9 @@ export function createStagePipelineBundle(
       smaaPass = smaa(tonedShapedNode);
       postAaNode = smaaPass.getTextureNode();
     }
-    casResult = buildCasAndIgnDitherNode(postAaNode, uCasStrength, uInvResolution);
+    casResult = casEnabled
+      ? buildCasAndIgnDitherNode(postAaNode, uCasStrength, uInvResolution)
+      : buildInlineIgnDitherNode(postAaNode);
     const portalSourceTexNode =
       smaaPass !== null ? smaaPass.getTextureNode() : casResult.ownedRttNode;
     portalNode = deployPortal(casResult.node, portalSourceTexNode);
@@ -398,11 +406,13 @@ export function createStagePipelineBundle(
         uAoBlend.value = targetBlend;
       }
       const targetContact =
-        !hubActive && uIsOrtho.value < 0.5 && aovMode === 'beauty' ? 1 - blend : 0;
+        shadowsEnabled && !hubActive && uIsOrtho.value < 0.5 && aovMode === 'beauty'
+          ? 1 - blend
+          : 0;
       if (Math.abs(uContactShadowBlend.value - targetContact) > 1e-4) {
         uContactShadowBlend.value = targetContact;
       }
-      const targetCrease = hubActive || aovMode !== 'beauty' ? 0 : 1;
+      const targetCrease = !creaseEnabled || hubActive || aovMode !== 'beauty' ? 0 : 1;
       if (uCreaseBlend.value !== targetCrease) {
         uCreaseBlend.value = targetCrease;
       }
@@ -439,6 +449,7 @@ function PostEffectsPipeline({
   cameras,
   aoEnabled,
   bloomEnabled,
+  shadowsEnabled,
   aaMode,
   hubActive,
   activeScene,
@@ -449,6 +460,7 @@ function PostEffectsPipeline({
   readonly cameras: SceneCameras;
   readonly aoEnabled: boolean;
   readonly bloomEnabled: boolean;
+  readonly shadowsEnabled: boolean;
   readonly aaMode: StageAntialiasMode;
   readonly hubActive: boolean;
   readonly activeScene: THREE.Scene;
@@ -482,6 +494,8 @@ function PostEffectsPipeline({
       bloomEnabled,
       aaMode,
       hubActiveRef.current,
+      undefined,
+      shadowsEnabled,
     );
     bundle.handle.setScene?.(activeSceneRef.current);
     bundleRef.current = bundle;
@@ -494,7 +508,7 @@ function PostEffectsPipeline({
       }
       bundle.handle.dispose?.();
     };
-  }, [aaMode, aoEnabled, bloomEnabled, cameras, renderer]);
+  }, [aaMode, aoEnabled, bloomEnabled, cameras, renderer, shadowsEnabled]);
 
   // FRAME_PRIORITY.POST_RENDER (1) owns the frame render (disabling R3F's
   // built-in gl.render) after StageTransitionDirector (-510), CameraRig (-500),
@@ -566,6 +580,7 @@ export function PostEffects({
       cameras={cameras}
       aoEnabled={cost.n8ao}
       bloomEnabled={cost.bloom}
+      shadowsEnabled={cost.shadows}
       aaMode={aaMode}
       hubActive={hubActive}
       activeScene={activeScene ?? rootScene}

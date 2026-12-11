@@ -280,6 +280,7 @@ export function createProjectionBeamMaterial(): MeshBasicNodeMaterial {
       .mul(scan)
       .mul(ribs)
       .mul(float(0.13).add(uPulse.mul(0.12)));
+    Discard(intensity.lessThan(0.003));
     return vec4(uColor.mul(intensity), intensity);
   })();
 
@@ -301,6 +302,7 @@ export function createMicroEmitterBeamMaterial(): MeshBasicNodeMaterial {
     const along = smoothstep(0.0, 0.14, vUv.y).mul(float(1.0).sub(smoothstep(0.35, 1.0, vUv.y)));
     const pulse = float(0.74).add(float(0.26).mul(sin(vUv.y.mul(18.0).sub(uTime.mul(3.2)))));
     const alpha = along.mul(pulse).mul(0.14);
+    Discard(alpha.lessThan(0.003));
     return vec4(uColor.mul(alpha), alpha);
   })();
 
