@@ -282,6 +282,9 @@ function StagePreloadCoordinator({ contextLost }: { readonly contextLost: boolea
   const tasks = usePreloadStore((s) => s.tasks);
   const prewarmSessionRef = useRef(-1);
   const deferredWarTableSessionRef = useRef(-1);
+  const inBattleOrDeploying = useHubStageStore(
+    (s) => s.screen === 'match' || s.transition.kind === 'deploy-dive',
+  );
 
   const bootAssetsReady = mode === 'boot' && areBootAssetsReady(tasks);
   const hubShadersStatus = tasks['hub_shaders']?.status;
@@ -330,11 +333,14 @@ function StagePreloadCoordinator({ contextLost }: { readonly contextLost: boolea
   }, [bootAssetsReady, contextLost, gl, hubShadersDone, mode, phase, scene, sessionId, software]);
 
   // Phase 2 (background idle after Title screen unlocks): warm Battle PMREM sky env
-  // and hidden WarTable holographic subtrees before the user opens the War Table.
+  // and hidden WarTable holographic subtrees while idle in Title/Hub; immediately abort
+  // if the user starts `deploy-dive` so hidden WarTable shaders never queue ahead of
+  // `prewarmBattleGroupAsync` on `compileQueueByRenderer`.
   useEffect(() => {
     if (
       contextLost ||
       software ||
+      inBattleOrDeploying ||
       mode !== 'boot' ||
       !hubShadersDone ||
       phase !== 'idle' ||
@@ -342,7 +348,6 @@ function StagePreloadCoordinator({ contextLost }: { readonly contextLost: boolea
     ) {
       return;
     }
-    deferredWarTableSessionRef.current = sessionId;
     const abort = new AbortController();
     const timer = setTimeout(() => {
       if (abort.signal.aborted) return;
@@ -352,13 +357,29 @@ function StagePreloadCoordinator({ contextLost }: { readonly contextLost: boolea
         software,
         includeHiddenWarTable: true,
         signal: abort.signal,
-      }).catch(() => undefined);
+      })
+        .then(() => {
+          if (!abort.signal.aborted) {
+            deferredWarTableSessionRef.current = sessionId;
+          }
+        })
+        .catch(() => undefined);
     }, 80);
     return () => {
       clearTimeout(timer);
       abort.abort();
     };
-  }, [contextLost, gl, hubShadersDone, mode, phase, scene, sessionId, software]);
+  }, [
+    contextLost,
+    gl,
+    hubShadersDone,
+    inBattleOrDeploying,
+    mode,
+    phase,
+    scene,
+    sessionId,
+    software,
+  ]);
 
   useEffect(() => {
     if (contextLost || phase !== 'loading' || mode !== 'boot' || !hubShadersDone) {
