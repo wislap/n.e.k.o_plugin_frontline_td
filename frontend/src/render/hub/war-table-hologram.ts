@@ -88,22 +88,57 @@ export function createWarTableHologramSystem(software: boolean): WarTableHologra
   staticDisposables.push(coneGeo, coneMat);
   group.add(coneMesh);
 
-  const microBeamGeo = new THREE.CylinderGeometry(0.08, 0.013, 0.76, 10, 1, true);
-  microBeamGeo.translate(0, 0.38, 0);
-  const microBeamMat = createMicroEmitterBeamMaterial();
-  staticDisposables.push(microBeamGeo, microBeamMat);
+  // Merge all 8 static rim micro-emitter beams into 1 single draw call instead of 8.
+  const baseBeamGeo = new THREE.CylinderGeometry(0.08, 0.013, 0.76, 10, 1, true);
+  baseBeamGeo.translate(0, 0.38, 0);
+  const basePos = baseBeamGeo.getAttribute('position') as THREE.BufferAttribute;
+  const baseUv = baseBeamGeo.getAttribute('uv') as THREE.BufferAttribute;
+  const baseIdx = baseBeamGeo.getIndex();
+  const vPerBeam = basePos.count;
+  const iPerBeam = baseIdx !== null ? baseIdx.count : 0;
+  const mergedPos = new Float32Array(vPerBeam * 8 * 3);
+  const mergedUv = new Float32Array(vPerBeam * 8 * 2);
+  const mergedIndices = new Uint16Array(iPerBeam * 8);
   const targetCenter = new THREE.Vector3(0, 1.03, 0);
   const upVec = new THREE.Vector3(0, 1, 0);
+  const beamMat4 = new THREE.Matrix4();
+  const beamQuat = new THREE.Quaternion();
+  const beamScale = new THREE.Vector3(1, 1, 1);
+  const vTmp = new THREE.Vector3();
   for (let i = 0; i < 8; i += 1) {
     const ang = (i / 8) * Math.PI * 2 + Math.PI / 8;
     const origin = new THREE.Vector3(Math.cos(ang) * 0.916, 0.851, Math.sin(ang) * 0.916);
     const dir = targetCenter.clone().sub(origin).normalize();
-    const beam = new THREE.Mesh(microBeamGeo, microBeamMat);
-    beam.position.copy(origin);
-    beam.quaternion.setFromUnitVectors(upVec, dir);
-    beam.renderOrder = HOLO_RENDER_ORDER.BEAM;
-    group.add(beam);
+    beamQuat.setFromUnitVectors(upVec, dir);
+    beamMat4.compose(origin, beamQuat, beamScale);
+    const vOff = i * vPerBeam;
+    for (let v = 0; v < vPerBeam; v += 1) {
+      vTmp.fromBufferAttribute(basePos, v).applyMatrix4(beamMat4);
+      mergedPos[(vOff + v) * 3] = vTmp.x;
+      mergedPos[(vOff + v) * 3 + 1] = vTmp.y;
+      mergedPos[(vOff + v) * 3 + 2] = vTmp.z;
+      mergedUv[(vOff + v) * 2] = baseUv.getX(v);
+      mergedUv[(vOff + v) * 2 + 1] = baseUv.getY(v);
+    }
+    if (baseIdx !== null) {
+      const iOff = i * iPerBeam;
+      for (let k = 0; k < iPerBeam; k += 1) {
+        mergedIndices[iOff + k] = vOff + baseIdx.getX(k);
+      }
+    }
   }
+  baseBeamGeo.dispose();
+  const microBeamGeo = new THREE.BufferGeometry();
+  microBeamGeo.setAttribute('position', new THREE.BufferAttribute(mergedPos, 3));
+  microBeamGeo.setAttribute('uv', new THREE.BufferAttribute(mergedUv, 2));
+  if (iPerBeam > 0) {
+    microBeamGeo.setIndex(new THREE.BufferAttribute(mergedIndices, 1));
+  }
+  const microBeamMat = createMicroEmitterBeamMaterial();
+  staticDisposables.push(microBeamGeo, microBeamMat);
+  const mergedBeamsMesh = new THREE.Mesh(microBeamGeo, microBeamMat);
+  mergedBeamsMesh.renderOrder = HOLO_RENDER_ORDER.BEAM;
+  group.add(mergedBeamsMesh);
 
   const motes = createRisingMotesSystem(software);
   staticDisposables.push(motes.points, motes.geometry, motes.material);

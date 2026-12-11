@@ -11,6 +11,7 @@ import { isCaptureMode, renderNowMs } from '../../client/capture-mode';
 import { useHubStageStore } from '../../client/hub-stage-store';
 import { useOverlayStore } from '../../client/overlay-store';
 import { usePreloadStore } from '../../client/preload-store';
+import { useUiStore } from '../../client/ui-store';
 import { isSoftwareRenderer } from '../theme/software-gl';
 import { stageCameraOwnerState } from '../stage-transition-state';
 import {
@@ -75,11 +76,11 @@ const C = {
   sun: '#ffcca0',
   foundry: '#ffaa58',
   academy: '#68c8ff',
-  wardrobe: '#ffe3c2',
+  wardrobe: '#ffd6a0',
   aftCenter: '#a8d2ff',
   aftWarm: '#ffc57a',
 } as const;
-const HEMI_ARGS: [string, string, number] = ['#6c8ec0', '#273040', 0.82];
+const HEMI_ARGS: [string, string, number] = ['#6c8ec0', '#273040', 0.88];
 const BRIDGE_LIGHTS: readonly (readonly [
   readonly [number, number, number],
   number,
@@ -87,13 +88,11 @@ const BRIDGE_LIGHTS: readonly (readonly [
   number,
   string,
 ])[] = [
-  [[WAR_TABLE_CENTER[0], 1.56, WAR_TABLE_CENTER[2]], 0.75, 6.0, 1.6, C.holo],
-  [[WAR_TABLE_CENTER[0] - 2.2, 1.85, WAR_TABLE_CENTER[2] + 2.1], 0.62, 6.4, 1.7, C.sun],
+  [[WAR_TABLE_CENTER[0], 1.58, WAR_TABLE_CENTER[2]], 0.86, 6.4, 1.6, C.holo],
   [[-6.8, 2.7, -1.1], 0.95, 9.8, 2, C.foundry],
   [[6.8, 2.7, -1.1], 0.9, 9.8, 2, C.academy],
-  [[-6.8, 2.9, 4.8], 0.92, 8.8, 2, C.wardrobe],
-  [[0, 3.9, 6.2], 1.2, 15, 1.5, C.aftCenter],
-  [[-6.8, 3.2, 6.5], 0.95, 12, 1.5, C.aftWarm],
+  [[-6.8, 3.05, 5.5], 1.32, 11.5, 1.7, C.wardrobe],
+  [[0, 3.9, 6.2], 1.22, 15, 1.5, C.aftCenter],
   [[6.8, 3.2, 6.5], 0.95, 12, 1.5, C.aftWarm],
 ];
 
@@ -121,6 +120,9 @@ export function HubCommandRoom({
   const avatarStatus = useHubStageStore((s) => s.avatarStatus);
   const transitionKind = useHubStageStore((s) => s.transition.kind);
   const hasBlockingOverlay = useOverlayStore((s) => s.stack.some((e) => e.blocksInput));
+  const renderCost = useUiStore((s) => s.renderCost);
+  const hubShadowsEnabled = !software && renderCost.shadows;
+  const hubReflectionAllowed = renderCost.shadows && renderCost.bloom;
 
   const vista = useMemo(() => createOrbitalSpaceVista(software), [software]);
   const furnitureMats = useMemo(
@@ -386,20 +388,29 @@ export function HubCommandRoom({
   const beaconRef = useRef<THREE.Mesh>(null);
 
   useEffect(() => {
-    // Disable full-bridge planar ReflectorNode on the static Title screen, behind
-    // blocking Hub modals, during transitions, and while focused on the War Table.
+    // Disable full-bridge planar ReflectorNode on Low/Medium quality tiers, on the
+    // static Title screen, behind blocking Hub modals, during transitions, and on War Table.
     bridgeShell.setReflectionActive(
       active &&
+        hubReflectionAllowed &&
         stageScreen === 'hub' &&
         !hasBlockingOverlay &&
         activeStation !== 'war-table' &&
         transitionKind === 'idle',
     );
-  }, [active, activeStation, bridgeShell, hasBlockingOverlay, stageScreen, transitionKind]);
+  }, [
+    active,
+    activeStation,
+    bridgeShell,
+    hasBlockingOverlay,
+    hubReflectionAllowed,
+    stageScreen,
+    transitionKind,
+  ]);
 
   const dynamicHubShadow =
     active &&
-    !software &&
+    hubShadowsEnabled &&
     stageScreen === 'hub' &&
     !hasBlockingOverlay &&
     activeStation === null &&
@@ -410,7 +421,7 @@ export function HubCommandRoom({
     if (light === null) {
       return;
     }
-    if (!active || software) {
+    if (!active || !hubShadowsEnabled) {
       return freezeLightsShadowAutoUpdate(light);
     }
     if (dynamicHubShadow) {
@@ -423,7 +434,7 @@ export function HubCommandRoom({
     setLightsShadowRefresh(light, { autoUpdate: false, needsUpdate: true });
     requestShadowRefresh(gl, light);
     return undefined;
-  }, [active, avatarStatus, dynamicHubShadow, gl, software, warTableGlb]);
+  }, [active, avatarStatus, dynamicHubShadow, gl, hubShadowsEnabled, warTableGlb]);
 
   useFrame((state) => {
     if (!active || stageCameraOwnerState.owner !== 'hub') {
@@ -476,10 +487,10 @@ export function HubCommandRoom({
       <directionalLight
         ref={dirLightRef}
         position={[13, 6.2, -16]}
-        intensity={0.85}
+        intensity={0.92}
         color={C.sun}
-        castShadow={!software}
-        shadow-mapSize={[software ? 512 : 2048, software ? 512 : 2048]}
+        castShadow={hubShadowsEnabled}
+        shadow-mapSize={[software ? 512 : 1024, software ? 512 : 1024]}
         shadow-bias={-0.0004}
         shadow-normalBias={0.02}
         shadow-radius={1}

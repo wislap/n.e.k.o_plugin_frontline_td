@@ -19,6 +19,7 @@ import {
   Fn,
   getScreenPositionFromClip,
   getViewPosition,
+  If,
   interleavedGradientNoise,
   length,
   log2,
@@ -88,23 +89,32 @@ export interface FilteredAoOptions {
   readonly uAoBlend: UniformNode<'float', number>;
 }
 
+function rawDepthToViewDist(
+  rawDepth: Node<'float'>,
+  uCamNear: UniformNode<'float', number>,
+  uCamFar: UniformNode<'float', number>,
+  uIsOrtho: UniformNode<'float', number>,
+): Node<'float'> {
+  const vzPersp = perspectiveDepthToViewZ(rawDepth, uCamNear, uCamFar);
+  const vzOrtho = orthographicDepthToViewZ(rawDepth, uCamNear, uCamFar);
+  return mix(vzPersp, vzOrtho, uIsOrtho).negate().max(0.0);
+}
+
 function createViewDistSampler(
   depthTexNode: TextureNode,
   uCamNear: UniformNode<'float', number>,
   uCamFar: UniformNode<'float', number>,
   uIsOrtho: UniformNode<'float', number>,
 ): (uvCoord: Node<'vec2'>) => Node<'float'> {
-  return (uvCoord: Node<'vec2'>): Node<'float'> => {
-    const rawDepth = depthTexNode.sample(uvCoord).r;
-    const vzPersp = perspectiveDepthToViewZ(rawDepth, uCamNear, uCamFar);
-    const vzOrtho = orthographicDepthToViewZ(rawDepth, uCamNear, uCamFar);
-    return mix(vzPersp, vzOrtho, uIsOrtho).negate().max(0.0);
-  };
+  return (uvCoord: Node<'vec2'>): Node<'float'> =>
+    rawDepthToViewDist(depthTexNode.sample(uvCoord).r, uCamNear, uCamFar, uIsOrtho);
 }
 
 /**
  * 9-tap depth-bilateral spatial filter for half-res GTAO, returning scalar AO
  * in [0.24, 1.0] for `builtinAOContext` (applied ONLY to indirect lighting).
+ * Guarded by scalar uniform `uAoBlend` so Hub and 2D tactical frames skip all
+ * 17 bilateral AO/depth texture fetches inside `ScenePass`.
  */
 export function buildFilteredAoNode({
   aoTexNode,
@@ -118,34 +128,38 @@ export function buildFilteredAoNode({
   const sampleViewDist = createViewDistSampler(depthTexNode, uCamNear, uCamFar, uIsOrtho);
 
   return Fn(() => {
-    const uvCenter = clamp(screenUV, UV_MIN, UV_MAX).toConst('aoFiltUvC');
-    const aoTexel = uInvAoResolution.toConst('aoFiltTexel');
-    const zC = sampleViewDist(uvCenter).toConst('aoFiltZC');
+    const outAo = float(1.0).toVar('aoFiltOut');
+    If(uAoBlend.greaterThan(0.001), () => {
+      const uvCenter = clamp(screenUV, UV_MIN, UV_MAX).toConst('aoFiltUvC');
+      const aoTexel = uInvAoResolution.toConst('aoFiltTexel');
+      const zC = sampleViewDist(uvCenter).toConst('aoFiltZC');
 
-    const aoSum = float(0.0).toVar('aoFiltSum');
-    const weightSum = float(0.0).toVar('aoFiltWSum');
+      const aoSum = float(0.0).toVar('aoFiltSum');
+      const weightSum = float(0.0).toVar('aoFiltWSum');
 
-    for (const [tapIdx, [dx, dy, spatialWeight]] of BILATERAL_TAPS.entries()) {
-      if (dx === 0 && dy === 0) {
-        const aoCenter = aoTexNode.sample(uvCenter).r.toConst('aoFiltTapC');
-        aoSum.addAssign(aoCenter.mul(spatialWeight));
-        weightSum.addAssign(spatialWeight);
-      } else {
-        const tapUv = clamp(uvCenter.add(vec2(dx, dy).mul(aoTexel)), UV_MIN, UV_MAX).toConst(
-          `aoFiltTapUv_${tapIdx}`,
-        );
-        const aoTap = aoTexNode.sample(tapUv).r.toConst(`aoFiltTap_${tapIdx}`);
-        const zTap = sampleViewDist(tapUv).toConst(`aoFiltTapZ_${tapIdx}`);
-        const wBilateral = exp(abs(zTap.sub(zC)).negate().mul(3.8))
-          .mul(spatialWeight)
-          .toConst(`aoFiltTapW_${tapIdx}`);
-        aoSum.addAssign(aoTap.mul(wBilateral));
-        weightSum.addAssign(wBilateral);
+      for (const [tapIdx, [dx, dy, spatialWeight]] of BILATERAL_TAPS.entries()) {
+        if (dx === 0 && dy === 0) {
+          const aoCenter = aoTexNode.sample(uvCenter).r.toConst('aoFiltTapC');
+          aoSum.addAssign(aoCenter.mul(spatialWeight));
+          weightSum.addAssign(spatialWeight);
+        } else {
+          const tapUv = clamp(uvCenter.add(vec2(dx, dy).mul(aoTexel)), UV_MIN, UV_MAX).toConst(
+            `aoFiltTapUv_${tapIdx}`,
+          );
+          const aoTap = aoTexNode.sample(tapUv).r.toConst(`aoFiltTap_${tapIdx}`);
+          const zTap = sampleViewDist(tapUv).toConst(`aoFiltTapZ_${tapIdx}`);
+          const wBilateral = exp(abs(zTap.sub(zC)).negate().mul(3.8))
+            .mul(spatialWeight)
+            .toConst(`aoFiltTapW_${tapIdx}`);
+          aoSum.addAssign(aoTap.mul(wBilateral));
+          weightSum.addAssign(wBilateral);
+        }
       }
-    }
 
-    const filtered = max(aoSum.div(max(weightSum, 1e-4)), float(0.24));
-    return mix(float(1.0), filtered, uAoBlend);
+      const filtered = max(aoSum.div(max(weightSum, 1e-4)), float(0.24));
+      outAo.assign(mix(float(1.0), filtered, uAoBlend));
+    });
+    return outAo;
   })();
 }
 
@@ -198,85 +212,85 @@ export function buildAoAndCreaseNode({
   const sampleViewDist = createViewDistSampler(sceneDepth, uCamNear, uCamFar, uIsOrtho);
 
   return Fn(() => {
-    const uvCenter = clamp(screenUV, UV_MIN, UV_MAX).toConst('postAoUvCenter');
-    const depthTexel = uInvResolution.toConst('postDepthTexel');
-
     const col = sceneColor.toVar('postSceneColor');
-    const rawDepthC = sceneDepth.sample(uvCenter).r.toConst('postRawDepthC');
-    const zC = sampleViewDist(uvCenter).toVar('postViewDistC');
-    const zL = sampleViewDist(clamp(uvCenter.sub(vec2(depthTexel.x, 0.0)), UV_MIN, UV_MAX)).toVar(
-      'postViewDistL',
-    );
-    const zR = sampleViewDist(clamp(uvCenter.add(vec2(depthTexel.x, 0.0)), UV_MIN, UV_MAX)).toVar(
-      'postViewDistR',
-    );
-    const zU = sampleViewDist(clamp(uvCenter.sub(vec2(0.0, depthTexel.y)), UV_MIN, UV_MAX)).toVar(
-      'postViewDistU',
-    );
-    const zD = sampleViewDist(clamp(uvCenter.add(vec2(0.0, depthTexel.y)), UV_MIN, UV_MAX)).toVar(
-      'postViewDistD',
-    );
-
-    const luma = dot(col.rgb, vec3(0.2126, 0.7152, 0.0722)).toConst('postHdrLuma');
-    const emissiveGuard = smoothstep(1.35, 2.5, luma).oneMinus().toConst('postEmissiveGuard');
-    const distFade = float(1.0)
-      .sub(smoothstep(45.0, 135.0, abs(zC)))
-      .toConst('postDistFade');
-    const exploredGuard = smoothstep(0.12, 0.75, col.a).toConst('postExploredGuard');
-
     const litRgb = col.rgb.toVar('postAoLitRgb');
 
-    // 6-tap Screen-Space Contact Shadow raymarch toward sun in view space (persp battle only).
-    const viewPosC = getViewPosition(uvCenter, rawDepthC, uInvProjMatrix).toConst('postContactVP');
-    const jitter = interleavedGradientNoise(screenCoordinate).mul(0.55).add(0.45);
-    const contactOcc = float(0.0).toVar('postContactOcc');
-    const stepLen = float(0.088);
-    const contactDistFade = float(1.0).sub(smoothstep(24.0, 62.0, abs(zC)));
+    // Coherent scalar-uniform + explored-FoW guard: skips all 11 full-res depth loads
+    // across 100% of Hub frames, Low-preset frames, unexplored FoW shroud, and far sky.
+    If(max(uCreaseBlend, uContactShadowBlend).greaterThan(0.001), () => {
+      const exploredGuard = smoothstep(0.12, 0.75, col.a).toConst('postExploredGuard');
+      const luma = dot(col.rgb, vec3(0.2126, 0.7152, 0.0722)).toConst('postHdrLuma');
+      const emissiveGuard = smoothstep(1.35, 2.5, luma).oneMinus().toConst('postEmissiveGuard');
+      const pixelGuard = exploredGuard.mul(emissiveGuard).toConst('postPixelGuard');
 
-    for (let s = 1; s <= 6; s++) {
-      const marchDist = float(s).sub(0.35).add(jitter.mul(0.35)).mul(stepLen);
-      const rayView = viewPosC.add(uViewSunDir.mul(marchDist));
-      const rayClip = uProjMatrix.mul(vec4(rayView, 1.0));
-      const rayUv = clamp(getScreenPositionFromClip(rayClip), UV_MIN, UV_MAX).toConst(
-        `postContactUv_${s}`,
-      );
-      const sampleDist = sampleViewDist(rayUv).toConst(`postContactZ_${s}`);
-      const rayDist = rayView.z.negate();
-      const depthDiff = rayDist.sub(sampleDist);
-      const hit = smoothstep(0.014, 0.042, depthDiff).mul(
-        float(1.0).sub(smoothstep(0.14, 0.32, depthDiff)),
-      );
-      contactOcc.assign(max(contactOcc, hit));
-    }
+      If(pixelGuard.greaterThan(0.001), () => {
+        const uvCenter = clamp(screenUV, UV_MIN, UV_MAX).toConst('postAoUvCenter');
+        const rawDepthC = sceneDepth.sample(uvCenter).r.toConst('postRawDepthC');
+        const zC = rawDepthToViewDist(rawDepthC, uCamNear, uCamFar, uIsOrtho).toConst(
+          'postViewDistC',
+        );
+        const distFade = float(1.0)
+          .sub(smoothstep(45.0, 135.0, abs(zC)))
+          .toConst('postDistFade');
 
-    const contactStr = uContactShadowBlend
-      .mul(contactDistFade)
-      .mul(emissiveGuard)
-      .mul(exploredGuard)
-      .mul(0.42);
-    litRgb.mulAssign(float(1.0).sub(contactOcc.mul(contactStr)));
+        If(distFade.greaterThan(0.001), () => {
+          const contactDistFade = float(1.0).sub(smoothstep(24.0, 62.0, abs(zC)));
+          const contactStr = uContactShadowBlend.mul(contactDistFade).mul(pixelGuard).mul(0.42);
+          If(contactStr.greaterThan(0.001), () => {
+            // 6-tap Screen-Space Contact Shadow raymarch toward sun in view space (persp battle only).
+            const viewPosC = getViewPosition(uvCenter, rawDepthC, uInvProjMatrix).toConst(
+              'postContactVP',
+            );
+            const jitter = interleavedGradientNoise(screenCoordinate).mul(0.55).add(0.45);
+            const contactOcc = float(0.0).toVar('postContactOcc');
+            const stepLen = float(0.088);
 
-    // 2nd-order Depth-Laplacian on positive view distances:
-    // lap < 0 => concave seam, lap > 0 => convex bevel ridge (depth jumps suppressed).
-    const lapDenom = max(abs(zC).mul(0.028), 0.14);
-    const lap = zL.add(zR).add(zU).add(zD).sub(zC.mul(4.0)).div(lapDenom).toConst('postDepthLap');
-    const maxBehind = max(max(zL, zR), max(zU, zD)).sub(zC).max(0.0);
-    const sil = smoothstep(0.65, 1.85, maxBehind.div(max(abs(zC).mul(0.045), 0.25))).toConst(
-      'postSilhouette',
-    );
-    const concave = smoothstep(0.55, 1.9, lap.negate()).mul(sil.oneMinus());
-    const convex = smoothstep(0.55, 1.9, lap).mul(sil.oneMinus());
-    const creaseStrength = distFade
-      .mul(emissiveGuard)
-      .mul(exploredGuard)
-      .mul(uCreaseBlend)
-      .toConst('postCreaseStr');
+            for (let s = 1; s <= 6; s++) {
+              const marchDist = float(s).sub(0.35).add(jitter.mul(0.35)).mul(stepLen);
+              const rayView = viewPosC.add(uViewSunDir.mul(marchDist));
+              const rayClip = uProjMatrix.mul(vec4(rayView, 1.0));
+              const rayUv = clamp(getScreenPositionFromClip(rayClip), UV_MIN, UV_MAX).toConst(
+                `postContactUv_${s}`,
+              );
+              const sampleDist = sampleViewDist(rayUv).toConst(`postContactZ_${s}`);
+              const rayDist = rayView.z.negate();
+              const depthDiff = rayDist.sub(sampleDist);
+              const hit = smoothstep(0.014, 0.042, depthDiff).mul(
+                float(1.0).sub(smoothstep(0.14, 0.32, depthDiff)),
+              );
+              contactOcc.assign(max(contactOcc, hit));
+            }
+            litRgb.mulAssign(float(1.0).sub(contactOcc.mul(contactStr)));
+          });
 
-    const seamFactor = float(1.0)
-      .sub(concave.mul(0.05).mul(creaseStrength))
-      .mul(float(1.0).add(convex.mul(0.06).mul(creaseStrength)));
+          const creaseStrength = distFade
+            .mul(pixelGuard)
+            .mul(uCreaseBlend)
+            .toConst('postCreaseStr');
+          If(creaseStrength.greaterThan(0.001), () => {
+            // 2nd-order Depth-Laplacian on positive view distances:
+            // lap < 0 => concave seam, lap > 0 => convex bevel ridge (depth jumps suppressed).
+            const depthTexel = uInvResolution.toConst('postDepthTexel');
+            const zL = sampleViewDist(clamp(uvCenter.sub(vec2(depthTexel.x, 0.0)), UV_MIN, UV_MAX));
+            const zR = sampleViewDist(clamp(uvCenter.add(vec2(depthTexel.x, 0.0)), UV_MIN, UV_MAX));
+            const zU = sampleViewDist(clamp(uvCenter.sub(vec2(0.0, depthTexel.y)), UV_MIN, UV_MAX));
+            const zD = sampleViewDist(clamp(uvCenter.add(vec2(0.0, depthTexel.y)), UV_MIN, UV_MAX));
+            const lapDenom = max(abs(zC).mul(0.028), 0.14);
+            const lap = zL.add(zR).add(zU).add(zD).sub(zC.mul(4.0)).div(lapDenom);
+            const maxBehind = max(max(zL, zR), max(zU, zD)).sub(zC).max(0.0);
+            const sil = smoothstep(0.65, 1.85, maxBehind.div(max(abs(zC).mul(0.045), 0.25)));
+            const concave = smoothstep(0.55, 1.9, lap.negate()).mul(sil.oneMinus());
+            const convex = smoothstep(0.55, 1.9, lap).mul(sil.oneMinus());
+            const seamFactor = float(1.0)
+              .sub(concave.mul(0.05).mul(creaseStrength))
+              .mul(float(1.0).add(convex.mul(0.06).mul(creaseStrength)));
+            litRgb.mulAssign(seamFactor);
+          });
+        });
+      });
+    });
 
-    return vec4(litRgb.mul(seamFactor), float(1.0));
+    return vec4(litRgb, float(1.0));
   })();
 }
 
@@ -297,78 +311,83 @@ export function buildAgxOklabShaperNode({
 }: AgxOklabShaperOptions): Node<'vec4'> {
   return Fn(() => {
     const exposed = max(hdrInput.rgb.mul(uExposure), vec3(0.0)).toConst('postAgxExposed');
+    const outRgb = vec3(0.0).toVar('postTonedRgb');
 
-    // Battle path: 0.18 mid-grey contrast pivot + luma-preserving saturation +
-    // Zero-Toe Khronos rational shoulder (StartCompression = 0.78, Desaturation = 0.15).
-    const pivoted = pow(max(exposed, vec3(1e-5)).div(0.18), vec3(uContrast))
-      .mul(0.18)
-      .toConst('postBattlePivoted');
-    const battleLuma = dot(pivoted, vec3(0.2126, 0.7152, 0.0722));
-    const battleChroma = pivoted.sub(vec3(battleLuma));
-    const effBattleSat = max(uSaturation.sub(uTopDownBlend.mul(0.04)), 0.0);
-    const graded = max(vec3(battleLuma).add(battleChroma.mul(effBattleSat)), vec3(0.0)).toConst(
-      'postBattleGraded',
-    );
-    const startCompression = float(0.78);
-    const d = float(0.22);
-    const peak = max(graded.r, max(graded.g, graded.b)).toConst('postBattlePeak');
-    const pSafe = max(peak, startCompression).toConst('postBattlePSafe');
-    const newPeak = float(1.0)
-      .sub(d.mul(d).div(pSafe.add(d.sub(startCompression))))
-      .toConst('postBattleNewPeak');
-    const scaled = graded.mul(newPeak.div(max(pSafe, 1e-5)));
-    const desatG = float(1.0).sub(float(1.0).div(float(0.15).mul(pSafe.sub(newPeak)).add(1.0)));
-    const compressed = mix(scaled, vec3(newPeak), desatG);
-    const battleRgb = clamp(
-      select(peak.greaterThan(startCompression), compressed, graded),
-      vec3(0.0),
-      vec3(1.0),
-    ).toConst('postBattleRgb');
+    // Wave-coherent scalar-uniform branch (`uHubTone` is strictly 0 or 1 per frame)
+    // so Battle never evaluates Hub's 6th-order AgX + Rec.2020 matrices and vice versa.
+    If(uHubTone.greaterThan(0.5), () => {
+      // Hub path: AgX Base + display-space ASC-CDL look + AgXOutset + gamma 2.2 linearization.
+      const inset = AGX_INSET_MATRIX.mul(LINEAR_SRGB_TO_LINEAR_REC2020.mul(exposed));
+      const logScaled = clamp(
+        log2(max(inset, vec3(1e-10)))
+          .sub(AGX_MIN_EV)
+          .div(AGX_MAX_EV.sub(AGX_MIN_EV)),
+        0.0,
+        1.0,
+      ).toConst('postAgxLog');
 
-    // Hub path: AgX Base + display-space ASC-CDL look + AgXOutset + gamma 2.2 linearization.
-    const inset = AGX_INSET_MATRIX.mul(LINEAR_SRGB_TO_LINEAR_REC2020.mul(exposed));
-    const logScaled = clamp(
-      log2(max(inset, vec3(1e-10)))
-        .sub(AGX_MIN_EV)
-        .div(AGX_MAX_EV.sub(AGX_MIN_EV)),
-      0.0,
-      1.0,
-    ).toConst('postAgxLog');
+      const x2 = logScaled.mul(logScaled).toConst('postAgxX2');
+      const x4 = x2.mul(x2).toConst('postAgxX4');
+      const agxDisp = float(15.5)
+        .mul(x4.mul(x2))
+        .sub(x4.mul(logScaled).mul(40.14))
+        .add(
+          x4
+            .mul(31.96)
+            .sub(x2.mul(logScaled).mul(6.868))
+            .add(x2.mul(0.4298).add(logScaled.mul(0.1191).sub(0.00232))),
+        )
+        .toConst('postAgxBaseDisp');
 
-    const x2 = logScaled.mul(logScaled).toConst('postAgxX2');
-    const x4 = x2.mul(x2).toConst('postAgxX4');
-    const agxDisp = float(15.5)
-      .mul(x4.mul(x2))
-      .sub(x4.mul(logScaled).mul(40.14))
-      .add(
-        x4
-          .mul(31.96)
-          .sub(x2.mul(logScaled).mul(6.868))
-          .add(x2.mul(0.4298).add(logScaled.mul(0.1191).sub(0.00232))),
-      )
-      .toConst('postAgxBaseDisp');
+      const pExcess = max(uContrast.sub(1.0), 0.0).toConst('postAgxPunchExcess');
+      const powerVec = vec3(
+        float(1.0).add(pExcess),
+        float(1.0).add(pExcess),
+        float(1.0).add(pExcess.mul(0.94)),
+      );
+      const cdlCurved = pow(max(agxDisp, vec3(1e-6)), powerVec).toConst('postAgxCdlCurved');
 
-    const pExcess = max(uContrast.sub(1.0), 0.0).toConst('postAgxPunchExcess');
-    const powerVec = vec3(
-      float(1.0).add(pExcess),
-      float(1.0).add(pExcess),
-      float(1.0).add(pExcess.mul(0.94)),
-    );
-    const cdlCurved = pow(max(agxDisp, vec3(1e-6)), powerVec).toConst('postAgxCdlCurved');
+      const dispLuma = dot(cdlCurved, vec3(0.2126, 0.7152, 0.0722));
+      const chromaVec = cdlCurved.sub(vec3(dispLuma)).toConst('postAgxChroma');
+      const chromaMag = length(chromaVec);
+      const excessChroma = max(chromaMag.sub(0.22), 0.0).div(0.22);
+      const shoulder = float(1.0).div(
+        sqrt(float(1.0).add(excessChroma.mul(excessChroma).mul(0.22))),
+      );
+      const satGain = max(uSaturation.sub(uTopDownBlend.mul(0.05)), 0.0).mul(shoulder);
+      const gradedDisp = clamp(vec3(dispLuma).add(chromaVec.mul(satGain)), vec3(0.0), vec3(1.0));
 
-    const dispLuma = dot(cdlCurved, vec3(0.2126, 0.7152, 0.0722));
-    const chromaVec = cdlCurved.sub(vec3(dispLuma)).toConst('postAgxChroma');
-    const chromaMag = length(chromaVec);
-    const excessChroma = max(chromaMag.sub(0.22), 0.0).div(0.22);
-    const shoulder = float(1.0).div(sqrt(float(1.0).add(excessChroma.mul(excessChroma).mul(0.22))));
-    const satGain = max(uSaturation.sub(uTopDownBlend.mul(0.05)), 0.0).mul(shoulder);
-    const gradedDisp = clamp(vec3(dispLuma).add(chromaVec.mul(satGain)), vec3(0.0), vec3(1.0));
+      const outsetRgb = AGX_OUTSET_MATRIX.mul(gradedDisp);
+      const linearRec2020 = pow(max(vec3(0.0), outsetRgb), vec3(2.2));
+      outRgb.assign(clamp(LINEAR_REC2020_TO_LINEAR_SRGB.mul(linearRec2020), vec3(0.0), vec3(1.0)));
+    }).Else(() => {
+      // Battle path: 0.18 mid-grey contrast pivot + luma-preserving saturation +
+      // Zero-Toe Khronos rational shoulder (StartCompression = 0.78, Desaturation = 0.15).
+      const pivoted = pow(max(exposed, vec3(1e-5)).div(0.18), vec3(uContrast))
+        .mul(0.18)
+        .toConst('postBattlePivoted');
+      const battleLuma = dot(pivoted, vec3(0.2126, 0.7152, 0.0722));
+      const battleChroma = pivoted.sub(vec3(battleLuma));
+      const effBattleSat = max(uSaturation.sub(uTopDownBlend.mul(0.04)), 0.0);
+      const graded = max(vec3(battleLuma).add(battleChroma.mul(effBattleSat)), vec3(0.0)).toConst(
+        'postBattleGraded',
+      );
+      const startCompression = float(0.78);
+      const d = float(0.22);
+      const peak = max(graded.r, max(graded.g, graded.b)).toConst('postBattlePeak');
+      const pSafe = max(peak, startCompression).toConst('postBattlePSafe');
+      const newPeak = float(1.0)
+        .sub(d.mul(d).div(pSafe.add(d.sub(startCompression))))
+        .toConst('postBattleNewPeak');
+      const scaled = graded.mul(newPeak.div(max(pSafe, 1e-5)));
+      const desatG = float(1.0).sub(float(1.0).div(float(0.15).mul(pSafe.sub(newPeak)).add(1.0)));
+      const compressed = mix(scaled, vec3(newPeak), desatG);
+      outRgb.assign(
+        clamp(select(peak.greaterThan(startCompression), compressed, graded), vec3(0.0), vec3(1.0)),
+      );
+    });
 
-    const outsetRgb = AGX_OUTSET_MATRIX.mul(gradedDisp);
-    const linearRec2020 = pow(max(vec3(0.0), outsetRgb), vec3(2.2));
-    const hubRgb = clamp(LINEAR_REC2020_TO_LINEAR_SRGB.mul(linearRec2020), vec3(0.0), vec3(1.0));
-
-    return vec4(mix(battleRgb, hubRgb, uHubTone), hdrInput.a);
+    return vec4(outRgb, hdrInput.a);
   })();
 }
 
@@ -417,4 +436,18 @@ export function buildCasAndIgnDitherNode(
   })();
 
   return { node, ownedRttNode };
+}
+
+/**
+ * Zero-RTT inline IGN +-0.5/255 dither used on Low preset when all heavy post
+ * stages (AO, Bloom, Shadows, SMAA) are disabled, avoiding an extra full-screen
+ * `convertToTexture` render target allocation and 5-tap CAS bandwidth per frame.
+ */
+export function buildInlineIgnDitherNode(inputNode: Node<'vec4'>): CasResult {
+  const node = Fn(() => {
+    const c = inputNode.toConst('ignInlineC');
+    const ign = interleavedGradientNoise(screenCoordinate).sub(0.5).div(255.0);
+    return vec4(clamp(c.rgb.add(ign), vec3(0.0), vec3(1.0)), c.a);
+  })();
+  return { node, ownedRttNode: null };
 }

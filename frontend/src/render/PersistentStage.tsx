@@ -281,6 +281,7 @@ function StagePreloadCoordinator({ contextLost }: { readonly contextLost: boolea
   const sessionId = usePreloadStore((s) => s.sessionId);
   const tasks = usePreloadStore((s) => s.tasks);
   const prewarmSessionRef = useRef(-1);
+  const deferredWarTableSessionRef = useRef(-1);
 
   const bootAssetsReady = mode === 'boot' && areBootAssetsReady(tasks);
   const hubShadersStatus = tasks['hub_shaders']?.status;
@@ -304,14 +305,12 @@ function StagePreloadCoordinator({ contextLost }: { readonly contextLost: boolea
     }
     const abort = new AbortController();
     usePreloadStore.getState().setTaskProgress('hub_shaders', 0.25, sessionId);
-    // Build the Battle PMREM sky env texture while LoadingOverlay is opaque and
-    // compile Hub + VRM + hidden WarTable holographic subtrees in one pass so
-    // dismissing LoadingOverlay reaches a fully warm Title/Hub scene (0 sync compiles in Hub).
-    getBattleSkyEnvTexture(gl, VISUAL);
+    // Phase 1 (critical path): compile only visible Title/Bridge + VRM materials so
+    // LoadingOverlay dismisses promptly without waiting on ~20 hidden WarTable shaders.
     const { persp } = getSceneCameras(gl);
     void prewarmHubSceneAsync(gl, scene, persp, {
       software,
-      includeHiddenWarTable: true,
+      includeHiddenWarTable: false,
       signal: abort.signal,
     }).then(
       () => {
@@ -329,6 +328,37 @@ function StagePreloadCoordinator({ contextLost }: { readonly contextLost: boolea
       abort.abort();
     };
   }, [bootAssetsReady, contextLost, gl, hubShadersDone, mode, phase, scene, sessionId, software]);
+
+  // Phase 2 (background idle after Title screen unlocks): warm Battle PMREM sky env
+  // and hidden WarTable holographic subtrees before the user opens the War Table.
+  useEffect(() => {
+    if (
+      contextLost ||
+      software ||
+      mode !== 'boot' ||
+      !hubShadersDone ||
+      phase !== 'idle' ||
+      deferredWarTableSessionRef.current === sessionId
+    ) {
+      return;
+    }
+    deferredWarTableSessionRef.current = sessionId;
+    const abort = new AbortController();
+    const timer = setTimeout(() => {
+      if (abort.signal.aborted) return;
+      getBattleSkyEnvTexture(gl, VISUAL);
+      const { persp } = getSceneCameras(gl);
+      void prewarmHubSceneAsync(gl, scene, persp, {
+        software,
+        includeHiddenWarTable: true,
+        signal: abort.signal,
+      }).catch(() => undefined);
+    }, 80);
+    return () => {
+      clearTimeout(timer);
+      abort.abort();
+    };
+  }, [contextLost, gl, hubShadersDone, mode, phase, scene, sessionId, software]);
 
   useEffect(() => {
     if (contextLost || phase !== 'loading' || mode !== 'boot' || !hubShadersDone) {
