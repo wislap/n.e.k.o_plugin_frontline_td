@@ -27,6 +27,7 @@ describe('perf-probe CLI and aggregation helpers', () => {
     expect(defaults.coldCache).toBe(false);
     expect(defaults.headed).toBe(false);
     expect(defaults.checkBudgets).toBe(false);
+    expect(defaults.useStatic).toBe(false);
 
     const parsed = parseProbeArgs(
       [
@@ -36,6 +37,7 @@ describe('perf-probe CLI and aggregation helpers', () => {
         '--cold-cache',
         '--headed',
         '--check-budgets',
+        '--use-static',
         '--out=report.json',
       ],
       'linux',
@@ -46,6 +48,7 @@ describe('perf-probe CLI and aggregation helpers', () => {
     expect(parsed.coldCache).toBe(true);
     expect(parsed.headed).toBe(true);
     expect(parsed.checkBudgets).toBe(true);
+    expect(parsed.useStatic).toBe(true);
     expect(parsed.outPath).toBe('report.json');
 
     expect(() => parseProbeArgs(['--backends=unknown'])).toThrow(/unknown backend/);

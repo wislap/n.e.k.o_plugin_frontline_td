@@ -12,15 +12,16 @@
  * `--max-mismatch=<pct>` only when explicitly asserting pixel bounds.
  *
  * Usage:
- *   node tooling/shots.ts capture <label> [--preset a,b] [--aov ch]
+ *   node tooling/shots.ts capture <label> [--preset a,b] [--aov ch] [--use-static]
  *   node tooling/shots.ts diff <a> <b> [--strict | --max-mismatch=<pct>]
  */
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { chromium, type Browser, type Page } from '@playwright/test';
 import { chromiumLaunchOptions, resolveChromiumGpuConfig } from './browser-gl.ts';
+import { killProcessTree, preparePreviewBundle } from './preview-bundle.ts';
 
 const FRONTEND_ROOT = path.resolve(import.meta.dirname, '..');
 const VITE_BIN = path.join(FRONTEND_ROOT, 'node_modules', 'vite', 'bin', 'vite.js');
@@ -149,36 +150,6 @@ export function validateLabel(label: string): string {
   return trimmed;
 }
 
-export function killProcessTree(
-  proc: Pick<ChildProcess, 'pid' | 'kill'> | null,
-  platform: NodeJS.Platform = process.platform,
-  runSync: typeof spawnSync = spawnSync,
-): void {
-  if (proc === null) {
-    return;
-  }
-  if (proc.pid !== undefined) {
-    if (platform === 'win32') {
-      // `shell: true` on Windows spawns cmd.exe -> npx -> node (vite preview);
-      // proc.kill() alone only terminates cmd.exe and leaves vite orphaned.
-      const res = runSync('taskkill', ['/PID', String(proc.pid), '/T', '/F'], {
-        stdio: 'ignore',
-      });
-      if (res.error === undefined) {
-        return;
-      }
-    } else {
-      try {
-        process.kill(-proc.pid, 'SIGTERM');
-        return;
-      } catch {
-        // Process group may already have exited; fall back to direct kill.
-      }
-    }
-  }
-  proc.kill();
-}
-
 async function isServerUp(): Promise<boolean> {
   try {
     const res = await fetch(BASE_URL);
@@ -188,12 +159,13 @@ async function isServerUp(): Promise<boolean> {
   }
 }
 
-function startPreview(): ChildProcess {
+function startPreview(env: NodeJS.ProcessEnv): ChildProcess {
   const proc = spawn(
     process.execPath,
     [VITE_BIN, 'preview', '--host', '127.0.0.1', '--port', String(PREVIEW_PORT), '--strictPort'],
     {
       cwd: FRONTEND_ROOT,
+      env,
       stdio: 'ignore',
       detached: process.platform !== 'win32',
     },
@@ -201,13 +173,15 @@ function startPreview(): ChildProcess {
   return proc;
 }
 
-// Reuse a preview already listening on the shots port when it is the
-// same build; spawn (and own the lifetime of) one only when needed.
-async function ensurePreview(): Promise<ChildProcess | null> {
+// Reuse a preview already listening on the shots port when one is explicitly
+// running; otherwise build into the gitignored preview cache (unless
+// `--use-static` is passed) and spawn an isolated preview server.
+async function ensurePreview(useStatic: boolean): Promise<ChildProcess | null> {
   if (await isServerUp()) {
     return null;
   }
-  const proc = startPreview();
+  const { env } = preparePreviewBundle({ useStatic });
+  const proc = startPreview(env);
   const deadline = Date.now() + READY_TIMEOUT_MS;
   while (Date.now() < deadline) {
     if (await isServerUp()) {
@@ -430,11 +404,16 @@ function parseAovArg(args: string[]): string | null {
 
 const SHOT_CONCURRENCY = 2;
 
-async function capture(label: string, presets: string[], aov: string | null): Promise<void> {
+async function capture(
+  label: string,
+  presets: string[],
+  aov: string | null,
+  useStatic: boolean,
+): Promise<void> {
   const safeLabel = validateLabel(label);
   const outDir = path.join(SHOTS_ROOT, safeLabel);
   mkdirSync(outDir, { recursive: true });
-  const spawned = await ensurePreview();
+  const spawned = await ensurePreview(useStatic);
   const ticksByPreset: Record<string, number> = {};
   let renderer: RendererProvenance;
   try {
@@ -775,12 +754,18 @@ async function diff(opts: DiffCliOptions): Promise<void> {
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const [command, ...args] = process.argv.slice(2);
   if (command === 'capture' && args.length >= 1) {
-    await capture(args[0] ?? '', parsePresetFilter(args.slice(1)), parseAovArg(args.slice(1)));
+    const tail = args.slice(1);
+    await capture(
+      args[0] ?? '',
+      parsePresetFilter(tail),
+      parseAovArg(tail),
+      tail.includes('--use-static'),
+    );
   } else if (command === 'diff' && args.length >= 2) {
     await diff(parseDiffArgs(args));
   } else {
     console.error(
-      'usage: shots.ts capture <label> [--preset a,b] [--aov ch] | shots.ts diff <a> <b> [--strict | --max-mismatch=<pct>]',
+      'usage: shots.ts capture <label> [--preset a,b] [--aov ch] [--use-static] | shots.ts diff <a> <b> [--strict | --max-mismatch=<pct>]',
     );
     process.exit(2);
   }

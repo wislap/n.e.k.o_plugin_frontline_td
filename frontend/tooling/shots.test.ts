@@ -1,11 +1,9 @@
-import type { spawnSync } from 'node:child_process';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
   classifyShotConsoleFailure,
   computeSettleTargetFrames,
   evaluateDiffOutcome,
   findWgslLocationViolations,
-  killProcessTree,
   parseDiffArgs,
   parsePresetFilter,
   validateLabel,
@@ -87,35 +85,6 @@ describe('findWgslLocationViolations', () => {
         'slot_pbr_vs',
       ),
     ).toEqual(['slot_pbr_vs: @location(16) >= 16', 'slot_pbr_vs: @location(19) >= 16']);
-  });
-});
-
-describe('killProcessTree', () => {
-  it('uses taskkill /PID <pid> /T /F on Windows', () => {
-    const runSync = vi.fn(() => ({ error: undefined })) as unknown as typeof spawnSync;
-    const kill = vi.fn(() => true);
-    killProcessTree({ pid: 4321, kill }, 'win32', runSync);
-    expect(runSync).toHaveBeenCalledWith('taskkill', ['/PID', '4321', '/T', '/F'], {
-      stdio: 'ignore',
-    });
-    expect(kill).not.toHaveBeenCalled();
-  });
-
-  it('falls back to proc.kill() when taskkill fails or pid is undefined', () => {
-    const runSync = vi.fn(() => ({ error: new Error('missing') })) as unknown as typeof spawnSync;
-    const kill = vi.fn(() => true);
-    killProcessTree({ pid: 4321, kill }, 'win32', runSync);
-    expect(kill).toHaveBeenCalledTimes(1);
-
-    const killNoPid = vi.fn(() => true);
-    killProcessTree({ pid: undefined, kill: killNoPid }, 'win32', runSync);
-    expect(killNoPid).toHaveBeenCalledTimes(1);
-  });
-
-  it('is a no-op for null', () => {
-    const runSync = vi.fn() as unknown as typeof spawnSync;
-    killProcessTree(null, 'win32', runSync);
-    expect(runSync).not.toHaveBeenCalled();
   });
 });
 

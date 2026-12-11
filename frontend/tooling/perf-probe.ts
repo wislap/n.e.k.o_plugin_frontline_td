@@ -2,24 +2,27 @@
  * perf-probe: dual-backend startup and deploy-to-battle attribution probe.
  *
  * Measures Title visibility, Cold Boot completion, Hub -> WarTable -> Deploy
- * milestones, and settled Hub / Battle steady-state FPS & frame pacing against
- * the built static/ bundle via vite preview, pairing per-phase RAF long frames
- * (>= 80ms) with WebGL2 gl.linkProgram / WebGPU pipeline counts and GPU adapter info.
+ * milestones, and settled Hub / Battle steady-state FPS & frame pacing by
+ * building into the gitignored preview cache (`node_modules/.cache/preview-dist`,
+ * or serving `../static/` when `--use-static` is passed) via vite preview,
+ * pairing per-phase RAF long frames (>= 80ms) with WebGL2 gl.linkProgram /
+ * WebGPU pipeline counts and GPU adapter info.
  * Steady-state FPS is reported for review; `--check-budgets` enforces only
  * deterministic structural pipeline-compilation invariants (not hardware-bound FPS).
  *
  * Usage:
  *   npm run perf:probe
- *   node tooling/perf-probe.ts --backends=chromium,msedge --json
+ *   node tooling/perf-probe.ts --backends=chromium,msedge --json [--use-static]
  */
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { chromium, type Browser, type BrowserContext, type LaunchOptions } from '@playwright/test';
 import { chromiumLaunchOptions, resolveChromiumGpuConfig } from './browser-gl.ts';
+import { killProcessTree, preparePreviewBundle } from './preview-bundle.ts';
 import {
   classifyProbePhase,
   computeSteadyWindowStats,
@@ -36,7 +39,6 @@ import {
   type ProbeShaderSample,
   type RawProbeRun,
 } from './perf-probe-report.ts';
-import { killProcessTree } from './shots.ts';
 
 export {
   classifyProbePhase,
@@ -48,7 +50,6 @@ export {
 export type { PerfProbeSummary, ProbeBackendId, ProbePhase, ProbePhaseMarks, RawProbeRun };
 
 const FRONTEND_ROOT = path.resolve(import.meta.dirname, '..');
-const STATIC_INDEX = path.resolve(FRONTEND_ROOT, '..', 'static', 'index.html');
 const VITE_BIN = path.join(FRONTEND_ROOT, 'node_modules', 'vite', 'bin', 'vite.js');
 const SERVER_TIMEOUT_MS = 30_000;
 const STEP_TIMEOUT_MS = 30_000;
@@ -61,6 +62,7 @@ export interface PerfProbeCliOptions {
   readonly coldCache: boolean;
   readonly headed: boolean;
   readonly checkBudgets: boolean;
+  readonly useStatic: boolean;
 }
 
 interface RawBrowserDiag {
@@ -113,6 +115,7 @@ export function parseProbeArgs(
   let coldCache = false;
   let headed = false;
   let checkBudgets = false;
+  let useStatic = false;
 
   for (const arg of argv) {
     if (arg === '--json') {
@@ -125,6 +128,8 @@ export function parseProbeArgs(
       headed = true;
     } else if (arg === '--check-budgets') {
       checkBudgets = true;
+    } else if (arg === '--use-static') {
+      useStatic = true;
     } else if (arg.startsWith('--backends=')) {
       const raw = arg.slice('--backends='.length);
       const parsed = raw
@@ -157,7 +162,7 @@ export function parseProbeArgs(
     }
   }
 
-  return { backends, json, strict, outPath, coldCache, headed, checkBudgets };
+  return { backends, json, strict, outPath, coldCache, headed, checkBudgets, useStatic };
 }
 
 // Executed inside browser context via page.addInitScript(string) so tooling
@@ -253,7 +258,7 @@ async function isServerUp(baseUrl: string): Promise<boolean> {
   }
 }
 
-async function startPreviewServer(): Promise<{
+async function startPreviewServer(env: NodeJS.ProcessEnv): Promise<{
   readonly proc: ChildProcess;
   readonly baseUrl: string;
 }> {
@@ -264,6 +269,7 @@ async function startPreviewServer(): Promise<{
     [VITE_BIN, 'preview', '--host', '127.0.0.1', '--port', String(port), '--strictPort'],
     {
       cwd: FRONTEND_ROOT,
+      env,
       stdio: ['ignore', 'ignore', 'pipe'],
       detached: process.platform !== 'win32',
     },
@@ -528,11 +534,9 @@ async function runSingleBackend(
 }
 
 async function runCli(argv: readonly string[]): Promise<void> {
-  if (!existsSync(STATIC_INDEX)) {
-    throw new Error(`built bundle not found at ${STATIC_INDEX}; run "npm run build" first`);
-  }
   const opts = parseProbeArgs(argv);
-  const preview = await startPreviewServer();
+  const { env } = preparePreviewBundle({ useStatic: opts.useStatic, quiet: opts.json });
+  const preview = await startPreviewServer(env);
   try {
     const summaries: PerfProbeSummary[] = [];
     for (const backend of opts.backends) {
