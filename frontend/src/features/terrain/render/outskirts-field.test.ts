@@ -6,6 +6,7 @@ import { createFogUniforms } from '../../../render/shaders';
 import { VISUAL } from '../../../render/theme/index';
 import { createOutskirtsField, OUTSKIRTS_TEX_SIZE, OUTSKIRTS_WATER_LEVEL } from './outskirts-field';
 import { createOutskirtsTerrainMaterial } from './outskirts-shading';
+import { buildMacroFieldTexture } from './surface-texture';
 import { createThemedTerrainMaterial } from './themed-material';
 
 function makeFlatMap(width: number, height: number) {
@@ -167,6 +168,7 @@ describe('createOutskirtsField', () => {
     surfaceTex.needsUpdate = true;
     const geoTex = new THREE.DataTexture(new Uint8Array(w * h * 4), w, h);
     geoTex.needsUpdate = true;
+    const macroTex = buildMacroFieldTexture(w, h);
     const rampTex = new THREE.DataTexture(
       new Uint8Array(w * h),
       w,
@@ -197,6 +199,7 @@ describe('createOutskirtsField', () => {
       cover,
       surfaceMap: surfaceTex,
       geoFieldMap: geoTex,
+      macroFieldMap: macroTex,
       rampMap: rampTex,
       depositMap: depositTex,
     }).material;
@@ -243,6 +246,7 @@ describe('createOutskirtsField', () => {
       ];
       const fragTextures = builder.fragmentShader.match(/var\s+\w+\s*:\s*texture_[^\n;]+/g) ?? [];
       return {
+        vertexShader: builder.vertexShader,
         fragmentShader: builder.fragmentShader,
         locationCount: locationMatches.length,
         fragTextureCount: fragTextures.length,
@@ -252,11 +256,15 @@ describe('createOutskirtsField', () => {
     try {
       const pf = checkMat(playfieldMat, true);
       expect(pf.fragmentShader).toContain('@fragment');
+      expect(pf.vertexShader).not.toContain('NaN');
+      expect(pf.fragmentShader).not.toContain('NaN');
       expect(pf.locationCount).toBeLessThanOrEqual(15);
       expect(pf.fragTextureCount).toBeLessThanOrEqual(16);
 
       const out = checkMat(outskirtsMat, false);
       expect(out.fragmentShader).toContain('@fragment');
+      expect(out.vertexShader).not.toContain('NaN');
+      expect(out.fragmentShader).not.toContain('NaN');
       expect(out.fragmentShader).toMatch(/fn evalPhysicalSkyRadiance\s*\(/);
       expect(out.fragmentShader).toMatch(/fn evalAnalyticalHeightFog\s*\(/);
       // Outskirts shader must never bind playfield 5-layer DataArrayTexture splats
@@ -271,6 +279,7 @@ describe('createOutskirtsField', () => {
       outskirts.dispose();
       surfaceTex.dispose();
       geoTex.dispose();
+      macroTex.dispose();
       rampTex.dispose();
       depositTex.dispose();
     }

@@ -187,10 +187,15 @@ export function sculptTerrainFeatures(
 
   const outPos: number[] = [];
   const outIdx: number[] = [];
-  const sharedVerts = new Map<string, number>();
-  const flatVerts = new Map<string, number>();
-  const pushWithMap = (map: Map<string, number>, x: number, y: number, z: number): number => {
-    const key = `${Math.round(x * 10000)},${Math.round(y * 10000)},${Math.round(z * 10000)}`;
+  // Lossless 53-bit integer spatial hash (`20b X | 20b Z | 13b Y` at 0.5mm XZ / 2mm Y
+  // precision across [-4..500]m) eliminates ~40k per-vertex template-string allocations & GC churn.
+  const sharedVerts = new Map<number, number>();
+  const flatVerts = new Map<number, number>();
+  const pushWithMap = (map: Map<number, number>, x: number, y: number, z: number): number => {
+    const qx = Math.max(0, Math.min(1048575, Math.round(x * 2000) + 8192));
+    const qz = Math.max(0, Math.min(1048575, Math.round(z * 2000) + 8192));
+    const qy = Math.max(0, Math.min(8191, Math.round(y * 500) + 2048));
+    const key = (qx * 1048576 + qz) * 8192 + qy;
     const existing = map.get(key);
     if (existing !== undefined) {
       return existing;

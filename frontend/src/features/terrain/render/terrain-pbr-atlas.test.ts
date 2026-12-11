@@ -58,7 +58,7 @@ describe('terrain-pbr-atlas', () => {
       expect(tex.magFilter).toBe(THREE.LinearFilter);
       expect(tex.minFilter).toBe(THREE.LinearMipmapLinearFilter);
       expect(tex.generateMipmaps).toBe(true);
-      expect(tex.anisotropy).toBe(8);
+      expect(tex.anisotropy).toBe(4);
     }
 
     expect(first.albedoArray.colorSpace).toBe(THREE.SRGBColorSpace);

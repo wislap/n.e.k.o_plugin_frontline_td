@@ -6,6 +6,7 @@ import * as THREE from 'three';
 import type { SecondaryTool } from '../../../client/interaction-store';
 import { terrainY } from '../../../client/world';
 import type { ContentDb } from '../../../content/index';
+import { evalFtdValueNoiseCpu } from '../../../render/noise';
 
 const SHALLOW_WATER_BYTE = 136;
 
@@ -230,9 +231,59 @@ function createClampedLinearRgbaTexture(
 export interface SupersampledTerrainMaps {
   readonly biomeTex: THREE.DataTexture;
   readonly geoFieldTex: THREE.DataTexture;
+  readonly macroFieldTex: THREE.DataTexture;
   readonly biomeData: Uint8Array;
   readonly superWidth: number;
   readonly superHeight: number;
+}
+
+function smoothstepCpu(edge0: number, edge1: number, x: number): number {
+  const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
+  return t * t * (3 - 2 * t);
+}
+
+function evalMacroSwellBase(wx: number, wy: number): number {
+  return (
+    evalFtdValueNoiseCpu(wx / 22, wy / 22) * 0.65 +
+    evalFtdValueNoiseCpu(wx / 11 + 31.7, wy / 11 + 31.7) * 0.35
+  );
+}
+
+/**
+ * Pre-bakes static playfield macro scalar & gradient fields at 2x cell resolution:
+ * - R: meadow hue/value modulation `macro` [0..1]
+ * - G: lowland soil patch mask `macroDirtNoise` [0..1]
+ * - B: flat-land swell finite difference `macroDx * 2 + 0.5`
+ * - A: flat-land swell finite difference `macroDz * 2 + 0.5`
+ * Replaces 11 per-pixel real-time `ftdValueNoise` fragment evaluations with 1 RGBA tap.
+ */
+export function buildMacroFieldTexture(width: number, height: number): THREE.DataTexture {
+  const mw = Math.max(2, width * 2);
+  const mh = Math.max(2, height * 2);
+  const data = new Uint8Array(mw * mh * 4);
+  for (let my = 0; my < mh; my++) {
+    const wy = ((my + 0.5) / mh) * height;
+    for (let mx = 0; mx < mw; mx++) {
+      const wx = ((mx + 0.5) / mw) * width;
+      const macro =
+        evalFtdValueNoiseCpu(wx / 36, wy / 36) * 0.45 +
+        evalFtdValueNoiseCpu(wx / 16 + 13.7, wy / 16 + 13.7) * 0.35 +
+        evalFtdValueNoiseCpu(wx / 7.5 + 41.3, wy / 7.5 + 41.3) * 0.2;
+      const dirtRaw =
+        evalFtdValueNoiseCpu(wx / 12.5 + 91.3, wy / 12.5 + 91.3) * 0.68 +
+        evalFtdValueNoiseCpu(wx / 3.8 + 17.7, wy / 3.8 + 17.7) * 0.32;
+      const macroDirt = smoothstepCpu(0.55, 0.78, dirtRaw);
+      const base = evalMacroSwellBase(wx, wy);
+      const dx = evalMacroSwellBase(wx + 1.5, wy) - base;
+      const dz = evalMacroSwellBase(wx, wy + 1.5) - base;
+      const out = (my * mw + mx) * 4;
+      data[out] = clampByte(macro * 255);
+      data[out + 1] = clampByte(macroDirt * 255);
+      data[out + 2] = clampByte((dx * 2 + 0.5) * 255);
+      data[out + 3] = clampByte((dz * 2 + 0.5) * 255);
+    }
+  }
+  return createClampedLinearRgbaTexture(data, mw, mh);
 }
 
 /**
@@ -360,6 +411,7 @@ export function buildSupersampledBiomeMaps(
 
   const biomeTex = createClampedLinearRgbaTexture(biomeData, sw, sh);
   const geoFieldTex = createClampedLinearRgbaTexture(geoFieldData, sw, sh);
+  const macroFieldTex = buildMacroFieldTexture(width, height);
 
-  return { biomeTex, geoFieldTex, biomeData, superWidth: sw, superHeight: sh };
+  return { biomeTex, geoFieldTex, macroFieldTex, biomeData, superWidth: sw, superHeight: sh };
 }

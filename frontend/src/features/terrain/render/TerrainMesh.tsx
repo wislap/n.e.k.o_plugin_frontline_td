@@ -209,6 +209,7 @@ export function TerrainMesh({ ctx }: SceneLayerProps) {
   }, [surfaces, heights, ramps, width, height, db, surfaceRgba]);
   useGpuResource(superMaps?.biomeTex);
   useGpuResource(superMaps?.geoFieldTex);
+  useGpuResource(superMaps?.macroFieldTex);
 
   const data = useMemo(() => {
     if (heights === null || superMaps === null) {
@@ -321,6 +322,7 @@ export function TerrainMesh({ ctx }: SceneLayerProps) {
       cover,
       surfaceMap: superMaps.biomeTex,
       geoFieldMap: superMaps.geoFieldTex,
+      macroFieldMap: superMaps.macroFieldTex,
       rampMap: rampTex,
       depositMap: depositTex,
     });
