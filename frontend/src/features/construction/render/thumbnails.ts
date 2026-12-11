@@ -691,6 +691,9 @@ export function renderStructureThumbnails(
         Math.max(Math.abs(lookY), Math.abs(lookY + plinthH)),
         plinthD * 0.5,
       );
+      // Fit frustum radius from true baked vertex extents (`halfX/Y/Z`, since spires and
+      // dishes protrude past the nominal [-0.5, 0.5] unit box) and clamp `nearZ <= d * 0.1`
+      // so tiny `<0.5m` footprints never clip against the camera near plane.
       const scaledRadius = Math.hypot(baked.halfX * sx, baked.halfY * sy, baked.halfZ * sz);
       const radius = Math.max(scaledRadius, plinthHalfDiag * 0.82, 0.001);
       const d = radius / TAN_HALF_FOV;

@@ -430,7 +430,7 @@ export function HubCommandRoom({
       return;
     }
     // Static view (Title screen, focused station, transition, or behind a blocking modal):
-    // render the 2048x2048 directional shadow map once whenever static assets settle, then freeze autoUpdate.
+    // render the 1024x1024 directional shadow map once whenever static assets settle, then freeze autoUpdate.
     setLightsShadowRefresh(light, { autoUpdate: false, needsUpdate: true });
     requestShadowRefresh(gl, light);
     return undefined;

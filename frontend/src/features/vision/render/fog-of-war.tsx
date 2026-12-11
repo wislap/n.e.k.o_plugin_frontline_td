@@ -50,6 +50,9 @@ import { VISION_STATE_LAYER_ID } from '../protocol';
 // screened harmonic extension (whose level sets across any border chord are
 // circular arcs) with a strict 0 outer boundary, completing clipped border
 // vision circles without flat border cutoffs or 1D ClampToEdge ray spikes.
+// (Without this zero-bordered pad, sampling `ClampToEdge` FoW across the 340m
+// outskirts extrudes any lit border segment orthogonally into an infinite bright
+// ocean/terrain strip with zero radial decay.)
 export const FOG_PAD_CELLS = 20;
 const HARMONIC_EXP_PASSES = 34;
 const HARMONIC_VIS_PASSES = 24;

@@ -289,6 +289,9 @@ export const usePauseCommandStore = create<PauseCommandStore>((set, get) => ({
       throw new Error('PauseCommandStore.flush requires configurePauseCommandAdapter');
     }
     pauseCommandAdapter.submitFlushCommands(client, pendingSquads, pendingUnits);
+    // Clear undo `history` on flush so post-resume `undo()` cannot revert orders
+    // already posted to the sim worker, while keeping `flushed: true` overlays alive
+    // until `flushedAtTick + 2` (`QueuedController` pops at K+1 and applies at K+2).
     const flushTick = Number(client.snapshots().latest?.tick ?? 0);
     set({
       revision: s.revision + 1,

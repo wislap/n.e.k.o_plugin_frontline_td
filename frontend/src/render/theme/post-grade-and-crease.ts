@@ -4,8 +4,14 @@
 //   3. World-split display transform: Hub AgX Base+CDL vs Battle Zero-Toe PBR Neutral
 //   4. 5-tap AMD FidelityFX CAS micro-sharpening + IGN +-0.5/255 dither
 //
-// All texture samples and depth conversions are materialized in uniform control
-// flow before any conditional/output step so WGSL derivatives remain well-defined.
+// WGSL control-flow & sampling notes:
+// - Non-mipmapped render-target and depth `PassTextureNode`s (`aoTexNode`, `preDepth`,
+//   `sceneDepth`) emit explicit LOD-0 / non-derivative reads in Three.js r187, so gating
+//   them inside scalar-uniform (`uAoBlend`, `uCreaseBlend`, `uContactShadowBlend`) and
+//   pixel-divergent (`exploredGuard`, `distFade`) `If` blocks is WGSL-valid and skips up
+//   to 28 full/half-res fetches per masked pixel.
+// - `buildCasAndIgnDitherNode` samples its `convertToTexture` RTT unconditionally in
+//   uniform control flow when enabled (`Medium`/`High`).
 import type { Node, TextureNode, UniformNode } from 'three/webgpu';
 import type * as THREE from 'three';
 import { isRttTextureNode } from '../three-r187-internals';
@@ -217,6 +223,8 @@ export function buildAoAndCreaseNode({
 
     // Coherent scalar-uniform + explored-FoW guard: skips all 11 full-res depth loads
     // across 100% of Hub frames, Low-preset frames, unexplored FoW shroud, and far sky.
+    // (`col.a` carries `postExpMask` written by `applyFtdFog` on opaque Battle geometry,
+    // while Hub opaque passes output `a == 1`.)
     If(max(uCreaseBlend, uContactShadowBlend).greaterThan(0.001), () => {
       const exploredGuard = smoothstep(0.12, 0.75, col.a).toConst('postExploredGuard');
       const luma = dot(col.rgb, vec3(0.2126, 0.7152, 0.0722)).toConst('postHdrLuma');

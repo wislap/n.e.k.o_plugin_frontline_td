@@ -262,6 +262,16 @@ export interface FtdStandardNodeMaterialParameters extends MeshStandardNodeMater
 /**
  * `MeshStandardNodeMaterial` extension supporting exact pre-fog post-lit hooks
  * and slot-selective `instanceColor` without multiplying body/trim albedo.
+ *
+ * Key invariants:
+ * 1. Half-res GTAO normal pre-pass (`context.ftdNormalPre === true`) skips
+ *    `setupDiffuseColor`, `setupVariants`, and `setupLighting` (`colorNode` is NOT
+ *    evaluated). Attached `normalNode` / `roughnessNode` graphs must never rely on
+ *    variables populated solely as a side effect of `colorNode`.
+ * 2. `customProgramCacheKey()` MUST include `cacheKeyTag`, `slotColorKey`, and
+ *    `getAovMode()` — Three.js r187 `NodeBuilder` caches programs by material type +
+ *    cache key, so omitting closure discriminators silently reuses stale WGSL across
+ *    distinct `preFogOutput` or slot-material variants.
  */
 function isNormalPreBuilder(builder: NodeBuilder): boolean {
   const ctx = (

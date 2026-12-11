@@ -352,6 +352,15 @@ export function createThemedTerrainMaterial(
   ).toVar('tGrassW');
 
   // Private fragment properties populated once by `splatNrh` and shared with `colorNode`.
+  // Two WGSL/TSL pitfalls require this exact structure:
+  // 1. Mipmapped `DataArrayTexture` cannot use implicit `.sample()` inside `If(weight > 0)`
+  //    in WGSL (`textureSample` requires uniform control flow), and inline `.grad(dFdx(uv), ...)`
+  //    inside `If` is still sunk into the branch by TSL — `dFdx`/`dFdy` MUST be pinned to
+  //    `.toVar()` locals before any `If`, then passed to `.grad(dx, dy)`.
+  // 2. Lazy `.toVar()` declarations first assigned inside an `If` scope inside `if {}` in WGSL,
+  //    and `ftdNormalPre` evaluates `normalNode`/`roughnessNode` without `colorNode`. Declaring
+  //    `property('float', ...)` populated by `splatNrh` (and anchored in `colorNode`) keeps both
+  //    passes valid and single-evaluated.
   const twGrass = property('float', 'twGrass');
   const twDirt = property('float', 'twDirt');
   const twRock = property('float', 'twRock');

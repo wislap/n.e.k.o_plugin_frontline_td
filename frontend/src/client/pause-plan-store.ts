@@ -494,6 +494,10 @@ export const usePausePlanStore = create<PausePlanStore>((set, get) => ({
       activates: s.activates,
       deactivates: s.deactivates,
     });
+    // Clear undo `history` upon flush and retain `flushed: true` drafts until
+    // `flushedAtTick + 2` (`pruneExecuted`): `undo()` must never roll back commands
+    // already dispatched to the worker, while ghost previews stay visible across the
+    // 2-tick `QueuedController` pipeline delay without a 1-tick flicker gap.
     const flushTick = Number(client.snapshots().latest?.tick ?? 0);
     const nextPlacements = s.placements.map((p) =>
       p.flushed

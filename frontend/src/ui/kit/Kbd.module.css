@@ -15,6 +15,8 @@
   line-height: 1;
   letter-spacing: 0.02em;
   white-space: nowrap;
+  /* Isolation boundary: block inherited `--text-shadow-scrim` from outer HUD bars
+     so dark-ink keycaps on light `--ink-chip` / `--mode-accent` pills stay crisp. */
   text-shadow: none;
   box-shadow: 0 1px 3px var(--shadow-drop);
 }

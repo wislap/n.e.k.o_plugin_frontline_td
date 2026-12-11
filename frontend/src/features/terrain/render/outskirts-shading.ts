@@ -155,6 +155,8 @@ export function createOutskirtsTerrainMaterial(
 
   // Shared fragment properties populated once per pixel via explicit UV gradients so
   // dry mountain waves skip all 3 water taps and open ocean waves skip all 3 crag/canopy taps.
+  // (`dFdx`/`dFdy` must be pinned to `.toVar()` locals before `If` so TSL never sinks `dpdx`
+  // into divergent WGSL branches, and `property()` keeps `ftdNormalPre` valid when `colorNode` is skipped.)
   const waterWaveOff = property('vec3', 'pOutWaveOff');
   const waterCrestH = property('float', 'pOutWaveCrest');
   const outCrag = property('vec4', 'pOutCrag');
@@ -427,6 +429,10 @@ export function createOutskirtsTerrainMaterial(
     // Baked macro heightfield sun self-shadow applies strictly to dry terrain;
     // water relies solely on single-pass FtdStandardNodeMaterial GGX + PMREM IBL
     // matching `water-material.ts` across the sector border without double-lighting.
+    // Pitfall: NEVER add manual Fresnel sky radiance or Blinn-Phong sun glints here —
+    // `FtdStandardNodeMaterial` already evaluates GGX direct sun + PMREM specular, and
+    // manual pre-fog highlights create a ~15x sun-glitter contrast cliff against shrouded
+    // outskirts ocean where `applyFtdFog` dims diffuse albedo while `roughness` stays 0.055.
     const skyShadowCol = outCol.mul(vec3(0.19, 0.33, 0.6));
     const warmRidgeLit = outCol.mul(
       mix(vec3(1.0), vec3(1.12, 1.06, 0.96), outBiomeSample.b.mul(outSunShadow)),

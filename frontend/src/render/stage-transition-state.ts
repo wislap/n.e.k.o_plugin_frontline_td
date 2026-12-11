@@ -28,8 +28,12 @@ const MAX_DIVE_STEP_SEC = 0.05;
 export type StageCameraOwner = 'hub' | 'battle';
 
 // Single per-frame camera ownership & exit-rise progress written once by
-// StageTransitionDirector (-510) and consumed by CameraRig (-500) and
-// HubAvatarRig (-490) so neither camera rig re-runs independent midpoint checks.
+// StageTransitionDirector (-510) and consumed by CameraRig (-500),
+// HubAvatarRig (-490), PostEffects, and BattleWorldPortal.
+// Pitfall: NEVER derive live frame camera/scene selection from async React state
+// (`useState`/`useEffect`) during Deploy Dive or Exit Rise — React commits lag
+// `useFrame` by 1 frame at the transition midpoint, causing a 1-frame split-brain
+// flash (rendering the Hub scene through the Battle camera or vice versa).
 export const stageCameraOwnerState: { owner: StageCameraOwner } = { owner: 'hub' };
 export const stageExitRiseState = { progress: 0 };
 
