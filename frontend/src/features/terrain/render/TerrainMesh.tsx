@@ -4,9 +4,9 @@
 // physical water mesh, 4x supersampled biome/SDF maps, and shared uniforms
 // for cursor-centered survey grid, tactical blend, water waves, and cover.
 import { useMemo, useRef } from 'react';
-import { useFrame } from '@react-three/fiber';
+import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
-import { renderNowMs } from '../../../client/capture-mode';
+import { isCaptureMode, renderNowMs } from '../../../client/capture-mode';
 import { useCameraStore } from '../../../client/camera-store';
 import { cursorState } from '../../../client/cursor';
 import { useInteractionStore } from '../../../client/interaction-store';
@@ -14,7 +14,7 @@ import { HEIGHT_STEP } from '../../../client/world';
 import type { ContentDb } from '../../../content/index';
 import { cameraTransitionState } from '../../../render/camera-transition';
 import { stageMaterializeState } from '../../../render/stage-transition-state';
-import { VISUAL } from '../../../render/theme/index';
+import { isSoftwareRenderer, VISUAL } from '../../../render/theme/index';
 import { TERRAIN_HEIGHT_LAYER_ID, TERRAIN_SURFACE_LAYER_ID } from '../protocol';
 import { readLayer } from '../../../core/index';
 import type { SceneLayerProps } from '../../../render/scene';
@@ -174,6 +174,8 @@ export function TerrainMesh({ ctx }: SceneLayerProps) {
   const { db, map, fog, cover } = ctx;
   const { width, height, ramps } = map.grid;
   const theme = VISUAL;
+  const gl = useThree((s) => s.gl);
+  const software = useMemo(() => !isCaptureMode() && isSoftwareRenderer(gl), [gl]);
   const meshRef = useRef<THREE.Mesh>(null);
   const materializeOriginLockedRef = useRef(false);
   const depositCacheRef = useRef<{ cargo: number | null; tex: THREE.DataTexture | null }>({
@@ -250,8 +252,10 @@ export function TerrainMesh({ ctx }: SceneLayerProps) {
 
   // Out-of-bounds geological field: ridged mountain ranges / continuous ocean +
   // extrapolated rivers + precomputed 512x512 normal/self-shadow/biome textures.
+  // Skipped on interactive software rasterizers (CI SwiftShader) to avoid 512x512
+  // CPU raymarch baking and full-screen outskirts shading on 4-vCPU runners.
   const outskirtsField = useMemo(() => {
-    if (heights === null || theme.terrain.skirtCells <= 0) {
+    if (software || heights === null || theme.terrain.skirtCells <= 0) {
       return null;
     }
     return createOutskirtsField(
@@ -262,7 +266,7 @@ export function TerrainMesh({ ctx }: SceneLayerProps) {
       theme.terrain.skirtCells,
       surfaceRgba,
     );
-  }, [heights, width, height, ramps, theme.terrain.skirtCells, surfaceRgba]);
+  }, [software, heights, width, height, ramps, theme.terrain.skirtCells, surfaceRgba]);
 
   const outskirtsTextures = useMemo(() => {
     if (outskirtsField === null) {

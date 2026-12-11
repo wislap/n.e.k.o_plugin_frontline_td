@@ -664,7 +664,11 @@ export function PersistentStage({
   const perfProbe = useUiStore((s) => s.debugPanelOpen);
   const frameloop = (!isCaptureMode() && docHidden) || contextLost ? 'never' : 'always';
   const effectiveDpr =
-    dprCap > 0 ? Math.min(window.devicePixelRatio, dprCap) : softwareGl ? 0.5 : undefined;
+    softwareGl && !isCaptureMode()
+      ? 0.5
+      : dprCap > 0
+        ? Math.min(window.devicePixelRatio, dprCap)
+        : undefined;
   const canvasShadows = useMemo(
     () => ({ enabled: !softwareGl, type: THREE.PCFShadowMap }),
     [softwareGl],

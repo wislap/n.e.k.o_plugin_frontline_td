@@ -15,13 +15,14 @@ import {
   uniform,
   vec3,
 } from 'three/tsl';
-import { useFrame } from '@react-three/fiber';
-import { renderNowMs } from '../../client/capture-mode';
+import { useFrame, useThree } from '@react-three/fiber';
+import { isCaptureMode, renderNowMs } from '../../client/capture-mode';
 import { cameraTransitionState } from '../camera-transition';
 import { stageMaterializeState } from '../stage-transition-state';
 import type { SceneLayerProps } from '../scene';
 import { useGpuResource } from '../use-gpu-resource';
 import { createSkyDomeMaterial, evalCurvedSkyClouds, evalPhysicalSkyRadiance } from './atmosphere';
+import { isSoftwareRenderer } from './software-gl';
 import { HUB_SPACE_BG_HEX } from './stage-tone';
 import { VISUAL } from './visual';
 import type { RenderVisual } from './visual';
@@ -39,7 +40,7 @@ interface DomeMaterial extends MeshBasicNodeMaterial {
   readonly uniforms: DomeUniforms;
 }
 
-function buildDomeMaterial(theme: RenderVisual): DomeMaterial {
+function buildDomeMaterial(theme: RenderVisual, software: boolean): DomeMaterial {
   const uHoloBg = uniform(new THREE.Color(HUB_SPACE_BG_HEX));
   const uTacticalBg = uniform(new THREE.Color(TACTICAL_DOME_HEX));
   const [sx, sy, sz] = theme.lighting.sunDir;
@@ -52,17 +53,22 @@ function buildDomeMaterial(theme: RenderVisual): DomeMaterial {
   const h = vDir.y;
 
   // Unified physical Rayleigh + Ozone + Mie sky with curved cumulus & cirrus shells.
+  // Interactive software rasterizers (CI SwiftShader) skip procedural Perlin-Worley clouds
+  // and shade the below-horizon hemisphere dark slate since 340m outskirts are omitted there.
   const skyBase = evalPhysicalSkyRadiance(vDir, uSunDir, float(1.0));
-  const upperSky = evalCurvedSkyClouds(vDir, uSunDir, skyBase, uTime);
+  const upperSky = software ? skyBase : evalCurvedSkyClouds(vDir, uSunDir, skyBase, uTime);
 
-  // Below geometric horizon (-0.012 depression): hold azimuth-matched horizon air radiance.
+  // Below geometric horizon (-0.012 depression): hold azimuth-matched horizon air radiance
+  // (or fade smoothly into shrouded slate on software rasterizers without outskirts mesh).
   const horizonDir = normalize(vec3(vDir.x, float(0.0), vDir.z));
   const horizonBase = evalPhysicalSkyRadiance(horizonDir, uSunDir, float(0.0));
-  const lowerSky = mix(
-    horizonBase,
-    horizonBase.mul(vec3(0.84, 0.88, 0.94)),
-    smoothstep(0.012, 0.28, h.negate()),
-  );
+  const lowerSky = software
+    ? mix(horizonBase, uTacticalBg, smoothstep(0.012, 0.09, h.negate()))
+    : mix(
+        horizonBase,
+        horizonBase.mul(vec3(0.84, 0.88, 0.94)),
+        smoothstep(0.012, 0.28, h.negate()),
+      );
 
   const daylightSky = select(h.greaterThanEqual(-0.012), upperSky, lowerSky);
   // Converge sky dome smoothly into dark architectural tactical slate during 3D <-> 2D Dolly-Zoom
@@ -85,11 +91,13 @@ export function ThemeBackground({ ctx }: SceneLayerProps) {
   const theme = VISUAL;
   const domeRef = useRef<THREE.Mesh>(null);
 
+  const gl = useThree((s) => s.gl);
+  const software = useMemo(() => !isCaptureMode() && isSoftwareRenderer(gl), [gl]);
   const dome = useMemo(() => {
-    const geo = new THREE.SphereGeometry(DOME_RADIUS, 48, 24);
-    const mat = buildDomeMaterial(theme);
+    const geo = new THREE.SphereGeometry(DOME_RADIUS, software ? 24 : 48, software ? 12 : 24);
+    const mat = buildDomeMaterial(theme, software);
     return { geo, mat };
-  }, [theme]);
+  }, [software, theme]);
 
   // Skybox-style: the dome follows the camera so its far limb can never
   // expose the clear color.
