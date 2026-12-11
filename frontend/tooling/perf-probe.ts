@@ -1,9 +1,12 @@
 /**
  * perf-probe: dual-backend startup and deploy-to-battle attribution probe.
  *
- * Measures Title visibility, Cold Boot completion, and Hub -> WarTable -> Deploy
- * milestones against the built static/ bundle via vite preview, pairing per-phase
- * RAF long frames (>= 80ms) with WebGL2 gl.linkProgram counts and GPU backend info.
+ * Measures Title visibility, Cold Boot completion, Hub -> WarTable -> Deploy
+ * milestones, and settled Hub / Battle steady-state FPS & frame pacing against
+ * the built static/ bundle via vite preview, pairing per-phase RAF long frames
+ * (>= 80ms) with WebGL2 gl.linkProgram / WebGPU pipeline counts and GPU adapter info.
+ * Steady-state FPS is reported for review; `--check-budgets` enforces only
+ * deterministic structural pipeline-compilation invariants (not hardware-bound FPS).
  *
  * Usage:
  *   npm run perf:probe
@@ -19,6 +22,7 @@ import { chromium, type Browser, type BrowserContext, type LaunchOptions } from 
 import { chromiumLaunchOptions, resolveChromiumGpuConfig } from './browser-gl.ts';
 import {
   classifyProbePhase,
+  computeSteadyWindowStats,
   evaluateProbeBudgets,
   formatProbeReport,
   summarizeProbeRun,
@@ -34,7 +38,13 @@ import {
 } from './perf-probe-report.ts';
 import { killProcessTree } from './shots.ts';
 
-export { classifyProbePhase, evaluateProbeBudgets, formatProbeReport, summarizeProbeRun };
+export {
+  classifyProbePhase,
+  computeSteadyWindowStats,
+  evaluateProbeBudgets,
+  formatProbeReport,
+  summarizeProbeRun,
+};
 export type { PerfProbeSummary, ProbeBackendId, ProbePhase, ProbePhaseMarks, RawProbeRun };
 
 const FRONTEND_ROOT = path.resolve(import.meta.dirname, '..');
@@ -60,7 +70,25 @@ interface RawBrowserDiag {
   readonly marks: ProbePhaseMarks;
   readonly hasWebGpu: boolean;
   readonly adapterFallback: boolean;
+  readonly deviceLabel: string | null;
+  readonly bufferSize: string | null;
 }
+
+const SAMPLE_RAF_WINDOW_SCRIPT = `(durationMs) => new Promise((resolve) => {
+  const dts = [];
+  const start = performance.now();
+  let last = start;
+  function step(now) {
+    dts.push(Math.round((now - last) * 100) / 100);
+    last = now;
+    if (now - start >= durationMs && dts.length >= 6) {
+      resolve(dts);
+    } else {
+      requestAnimationFrame(step);
+    }
+  }
+  requestAnimationFrame(step);
+})`;
 
 const VALID_BACKENDS = new Set<string>(['chromium', 'msedge', 'chrome', 'webgl']);
 
@@ -390,7 +418,10 @@ async function runSingleBackend(
 
     await enterBtn.click();
     await page.getByTestId('hub-screen').waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
-    await page.waitForTimeout(400);
+    await page.waitForTimeout(450);
+    const hubSteadyDtsMs = await page.evaluate<readonly number[]>(
+      `(${SAMPLE_RAF_WINDOW_SCRIPT})(1000)`,
+    );
 
     await page.getByTestId('hub-wartable-btn').click();
     await page.getByTestId('wt-planet-proto_01').click();
@@ -409,21 +440,48 @@ async function runSingleBackend(
     await page.evaluate(
       'globalThis.__ftdPerfProbe.marks.simAttachedMs = Math.round(performance.now());',
     );
-    await page.waitForTimeout(600);
+    // Allow deploy-dive portal expansion to settle before measuring steady-state Battle FPS.
+    await page.waitForTimeout(1400);
+    const battleSteadyDtsMs = await page.evaluate<readonly number[]>(
+      `(${SAMPLE_RAF_WINDOW_SCRIPT})(1200)`,
+    );
 
     const diag = await page.evaluate<RawBrowserDiag>(
       `(async () => {
         const probe = globalThis.__ftdPerfProbe;
         let hasWebGpu = false;
         let adapterFallback = false;
+        let deviceLabel = null;
         if (navigator.gpu) {
           try {
-            const adapter = await navigator.gpu.requestAdapter();
+            const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
             if (adapter) {
               hasWebGpu = true;
               adapterFallback = Boolean(adapter.isFallbackAdapter);
+              const info = adapter.info;
+              if (info) {
+                const parts = [info.description, info.device, info.vendor, info.architecture]
+                  .filter((s) => typeof s === 'string' && s.trim() !== '');
+                if (parts.length > 0) {
+                  deviceLabel = parts.join(' ');
+                }
+              }
             }
           } catch {}
+        }
+        const canvas = document.querySelector('canvas');
+        let bufferSize = null;
+        if (canvas) {
+          bufferSize = canvas.width + 'x' + canvas.height + ' (dpr=' + Number(window.devicePixelRatio || 1).toFixed(2).replace(/\\.00$/, '') + ')';
+          if (!deviceLabel) {
+            try {
+              const gl = canvas.getContext('webgl2');
+              if (gl) {
+                const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+                deviceLabel = String(gl.getParameter(dbg ? dbg.UNMASKED_RENDERER_WEBGL : gl.RENDERER) || '');
+              }
+            } catch {}
+          }
         }
         return {
           frames: probe.frames,
@@ -432,6 +490,8 @@ async function runSingleBackend(
           marks: probe.marks,
           hasWebGpu,
           adapterFallback,
+          deviceLabel: deviceLabel || null,
+          bufferSize,
         };
       })()`,
     );
@@ -440,10 +500,14 @@ async function runSingleBackend(
     return {
       backend,
       runtime,
+      deviceLabel: diag.deviceLabel,
+      bufferSize: diag.bufferSize,
       tTitleMs,
       tBootMs,
       tHubDetachedMs,
       tDeployMs,
+      hubSteadyDtsMs,
+      battleSteadyDtsMs,
       marks: diag.marks,
       frames: diag.frames,
       pipelines: diag.pipelines,

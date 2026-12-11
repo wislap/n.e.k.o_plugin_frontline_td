@@ -3,12 +3,17 @@
  *
  * Capture mode (?capture=<preset>, src/client/capture-mode.ts) freezes the
  * animation clock, pins the first snapshot, fixes the match seed and the
- * camera pose, so two runs on the same build must diff at 0%.
+ * camera pose, so two runs on the same build are deterministic.
+ *
+ * `diff` is a diagnostic visual-review aid by default (exits 0 when all preset
+ * PNGs exist, writing `.diff.png` overlays so a human or multimodal agent can
+ * verify appearance parity and absence of UI/render bugs without locking shader
+ * or baking optimizations to 0.0000% pixel identity). Pass `--strict` (0%) or
+ * `--max-mismatch=<pct>` only when explicitly asserting pixel bounds.
  *
  * Usage:
- *   node tooling/shots.ts capture <label>   → .shots/<label>/<preset>.png
- *   node tooling/shots.ts diff <a> <b>      → per-preset mismatch %,
- *                                             .shots/diff-<a>-vs-<b>/*.png
+ *   node tooling/shots.ts capture <label> [--preset a,b] [--aov ch]
+ *   node tooling/shots.ts diff <a> <b> [--strict | --max-mismatch=<pct>]
  */
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -615,7 +620,97 @@ function readRendererProvenance(dir: string): RendererProvenance | null {
   return null;
 }
 
-async function diff(labelA: string, labelB: string): Promise<void> {
+export interface DiffCliOptions {
+  readonly labelA: string;
+  readonly labelB: string;
+  readonly maxMismatchPct: number | null;
+}
+
+export interface DiffEvaluation {
+  readonly ok: boolean;
+  readonly summaryLine: string;
+}
+
+function parseMaxMismatchPct(raw: string): number {
+  const num = Number(raw);
+  if (raw.trim() === '' || !Number.isFinite(num) || num < 0 || num > 100) {
+    throw new Error(`invalid --max-mismatch value '${raw}' (expected 0..100)`);
+  }
+  return num;
+}
+
+export function parseDiffArgs(args: readonly string[]): DiffCliOptions {
+  const labels: string[] = [];
+  let maxMismatchPct: number | null = null;
+
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i] ?? '';
+    if (arg === '--strict') {
+      maxMismatchPct = 0;
+    } else if (arg.startsWith('--max-mismatch=')) {
+      maxMismatchPct = parseMaxMismatchPct(arg.slice('--max-mismatch='.length));
+    } else if (arg === '--max-mismatch') {
+      const next = args[i + 1];
+      if (next === undefined) {
+        throw new Error('--max-mismatch requires a numeric percentage');
+      }
+      maxMismatchPct = parseMaxMismatchPct(next);
+      i += 1;
+    } else if (arg.startsWith('-')) {
+      throw new Error(`unknown diff flag '${arg}'`);
+    } else {
+      labels.push(validateLabel(arg));
+    }
+  }
+
+  if (labels.length !== 2) {
+    throw new Error(
+      'shots diff requires exactly two labels: diff <a> <b> [--strict | --max-mismatch=<pct>]',
+    );
+  }
+
+  return {
+    labelA: labels[0] ?? '',
+    labelB: labels[1] ?? '',
+    maxMismatchPct,
+  };
+}
+
+export function evaluateDiffOutcome(params: {
+  readonly labelA: string;
+  readonly labelB: string;
+  readonly worstMismatchPct: number;
+  readonly missingPresets: readonly string[];
+  readonly maxMismatchPct: number | null;
+  readonly outDir: string;
+}): DiffEvaluation {
+  const { labelA, labelB, worstMismatchPct, missingPresets, maxMismatchPct, outDir } = params;
+  if (missingPresets.length > 0) {
+    return {
+      ok: false,
+      summaryLine: `shots:diff FAILED — missing ${missingPresets.length} preset(s) in '${labelB}': ${missingPresets.join(', ')}`,
+    };
+  }
+  if (maxMismatchPct !== null && worstMismatchPct > maxMismatchPct) {
+    return {
+      ok: false,
+      summaryLine: `shots:diff FAILED — worst mismatch ${worstMismatchPct.toFixed(4)}% exceeds limit ${maxMismatchPct.toFixed(4)}% (diffs in ${outDir})`,
+    };
+  }
+  if (worstMismatchPct === 0) {
+    return {
+      ok: true,
+      summaryLine: `shots:diff OK — ${labelA} vs ${labelB} identical`,
+    };
+  }
+  return {
+    ok: true,
+    summaryLine: `shots:diff REPORT — worst mismatch ${worstMismatchPct.toFixed(4)}% (diffs in ${outDir}; inspect visually for appearance parity & UI/render bugs)`,
+  };
+}
+
+async function diff(opts: DiffCliOptions): Promise<void> {
+  const { labelA, labelB, maxMismatchPct } = opts;
   const dirA = path.join(SHOTS_ROOT, labelA);
   const dirB = path.join(SHOTS_ROOT, labelB);
   if (!existsSync(dirA) || !existsSync(dirB)) {
@@ -636,6 +731,7 @@ async function diff(labelA: string, labelB: string): Promise<void> {
   mkdirSync(outDir, { recursive: true });
   const browser = await chromium.launch(chromiumLaunchOptions());
   let worst = 0;
+  const missingPresets: string[] = [];
   try {
     const page = await browser.newPage();
     await page.goto('about:blank');
@@ -645,6 +741,7 @@ async function diff(labelA: string, labelB: string): Promise<void> {
       const fileB = path.join(dirB, file);
       if (!existsSync(fileB)) {
         console.log(`${preset}: missing in '${labelB}'`);
+        missingPresets.push(preset);
         worst = 100;
         continue;
       }
@@ -661,22 +758,29 @@ async function diff(labelA: string, labelB: string): Promise<void> {
   } finally {
     await browser.close();
   }
-  if (worst > 0) {
-    console.log(`shots:diff FAILED — worst mismatch ${worst.toFixed(4)}% (diffs in ${outDir})`);
+  const outcome = evaluateDiffOutcome({
+    labelA,
+    labelB,
+    worstMismatchPct: worst,
+    missingPresets,
+    maxMismatchPct,
+    outDir,
+  });
+  console.log(outcome.summaryLine);
+  if (!outcome.ok) {
     process.exit(1);
   }
-  console.log(`shots:diff OK — ${labelA} vs ${labelB} identical`);
 }
 
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const [command, ...args] = process.argv.slice(2);
   if (command === 'capture' && args.length >= 1) {
     await capture(args[0] ?? '', parsePresetFilter(args.slice(1)), parseAovArg(args.slice(1)));
-  } else if (command === 'diff' && args.length === 2) {
-    await diff(args[0] ?? '', args[1] ?? '');
+  } else if (command === 'diff' && args.length >= 2) {
+    await diff(parseDiffArgs(args));
   } else {
     console.error(
-      'usage: shots.ts capture <label> [--preset a,b] [--aov ch] | shots.ts diff <a> <b>',
+      'usage: shots.ts capture <label> [--preset a,b] [--aov ch] | shots.ts diff <a> <b> [--strict | --max-mismatch=<pct>]',
     );
     process.exit(2);
   }

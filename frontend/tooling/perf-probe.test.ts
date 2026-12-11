@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   classifyProbePhase,
+  computeSteadyWindowStats,
   defaultBackendsForPlatform,
   evaluateProbeBudgets,
   formatProbeReport,
@@ -251,5 +252,50 @@ describe('perf-probe CLI and aggregation helpers', () => {
     expect(rankedLow.phases.deploy.topSyncLabels).toHaveLength(5);
     const codes = evaluateProbeBudgets(rankedLow).map((v) => v.code);
     expect(codes).toContain('deploy-wartable-recompile');
+  });
+
+  it('computes steady-state Hub/Battle FPS and frame-time percentiles without adding FPS budget violations', () => {
+    expect(computeSteadyWindowStats(undefined)).toBeNull();
+    expect(computeSteadyWindowStats([])).toBeNull();
+
+    const stats = computeSteadyWindowStats([48, 35, 16.5, 16.7, 16.6, 16.8, 20.0]);
+    expect(stats).toEqual({
+      fps: 57.7,
+      avgFrameMs: 17.32,
+      p95FrameMs: 20,
+      maxFrameMs: 20,
+      frames: 5,
+    });
+
+    const summary = summarizeProbeRun({
+      backend: 'msedge',
+      runtime: 'webgpu',
+      deviceLabel: 'intel xe-3lpg',
+      bufferSize: '1600x900 (dpr=1)',
+      tTitleMs: 320,
+      tBootMs: 2600,
+      tHubDetachedMs: 42,
+      tDeployMs: 2200,
+      hubSteadyDtsMs: [30, 22, 12.5, 12.5, 12.5, 12.5, 12.5],
+      battleSteadyDtsMs: [60, 45, 50, 50, 50, 50, 50],
+      marks: { bootDoneMs: 2600, titleIdleDoneMs: 3800, deployClickMs: 5200, simAttachedMs: 7400 },
+      frames: [],
+      pipelines: [],
+      warnings: [],
+    });
+
+    expect(summary.hubSteady?.fps).toBe(80);
+    expect(summary.battleSteady?.fps).toBe(20);
+    // Steady-state FPS is advisory telemetry, never a hardware-dependent exit-code gate.
+    expect(evaluateProbeBudgets(summary)).toEqual([]);
+
+    const report = formatProbeReport([summary]);
+    expect(report).toContain('HubFPS');
+    expect(report).toContain('BatFPS');
+    expect(report).toContain('80.0fps');
+    expect(report).toContain('20.0fps');
+    expect(report).toContain('Steady-state frame pacing (intel xe-3lpg @ 1600x900 (dpr=1)):');
+    expect(report).toContain('hub: 80.0 FPS');
+    expect(report).toContain('battle: 20.0 FPS');
   });
 });

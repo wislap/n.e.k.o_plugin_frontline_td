@@ -86,6 +86,7 @@ npm run verify   # = verify:static / test / verify:build 三路并发（阶段�
 npm run e2e      # Playwright 浏览器端到端 7 套件（不进 verify）
 ```
 - 日常按轮次小步本地 commit 可先跑分段快检查（`npm run verify:fast`）；`docs/generated/` 随文档/导出同步更新，`static/` 于阶段收口或推送前重建提交。
+- 渲染与视觉改动验收：以**外观高度相似、无 UI / 渲染 Bug**（读图或实机确认）及**主流核显流畅运行**为准；`shots:diff` 默认退出码为 `0`（仅辅助读图排障，严禁自锁 `0%` 像素一致而阻碍着色器蒸馏，纯非视觉搬家才用 `--strict`），触及渲染/加载路径须跑 `npm run perf:probe` 汇报冷启、出击与 Hub/Battle 稳态帧率。
 - 缓存位于 `node_modules/.cache/`，存疑时可删除后冷跑验证；黄金哈希允许随规则调整更新并写明原因。
 - Python 与插件侧在插件根目录运行 `uvx ruff==0.12.4 check --ignore-noqa --config ruff.toml .` 与 `pytest`，在 N.E.K.O 根目录运行 `uv run neko-plugin check frontline_td`。
 - 本目录为独立嵌套 git 仓库，**本地 commit 可按轮次推进，`git push` 及建 PR / 合入主干前必须先通知负责人确认**。

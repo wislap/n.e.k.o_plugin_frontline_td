@@ -3,8 +3,10 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   classifyShotConsoleFailure,
   computeSettleTargetFrames,
+  evaluateDiffOutcome,
   findWgslLocationViolations,
   killProcessTree,
+  parseDiffArgs,
   parsePresetFilter,
   validateLabel,
 } from './shots.ts';
@@ -145,5 +147,80 @@ describe('parsePresetFilter & validateLabel', () => {
     expect(validateLabel('base')).toBe('base');
     expect(() => validateLabel('')).toThrow(/invalid shot label/);
     expect(() => validateLabel('--preset')).toThrow(/invalid shot label/);
+  });
+});
+
+describe('parseDiffArgs & evaluateDiffOutcome', () => {
+  it('defaults to advisory mode (maxMismatchPct = null) and parses --strict / --max-mismatch', () => {
+    expect(parseDiffArgs(['cand', 'base'])).toEqual({
+      labelA: 'cand',
+      labelB: 'base',
+      maxMismatchPct: null,
+    });
+    expect(parseDiffArgs(['cand', 'base', '--strict'])).toEqual({
+      labelA: 'cand',
+      labelB: 'base',
+      maxMismatchPct: 0,
+    });
+    expect(parseDiffArgs(['--max-mismatch=2.5', 'cand', 'base'])).toEqual({
+      labelA: 'cand',
+      labelB: 'base',
+      maxMismatchPct: 2.5,
+    });
+    expect(parseDiffArgs(['cand', 'base', '--max-mismatch', '0.75'])).toEqual({
+      labelA: 'cand',
+      labelB: 'base',
+      maxMismatchPct: 0.75,
+    });
+    expect(() => parseDiffArgs(['only-one'])).toThrow(/requires exactly two labels/);
+    expect(() => parseDiffArgs(['a', 'b', '--max-mismatch=-1'])).toThrow(/invalid --max-mismatch/);
+    expect(() => parseDiffArgs(['a', 'b', '--unknown'])).toThrow(/unknown diff flag/);
+  });
+
+  it('passes non-zero visual diffs in default advisory mode while still failing missing files or explicit thresholds', () => {
+    const advisoryDiff = evaluateDiffOutcome({
+      labelA: 'cand',
+      labelB: 'base',
+      worstMismatchPct: 14.25,
+      missingPresets: [],
+      maxMismatchPct: null,
+      outDir: '.shots/diff-cand-vs-base',
+    });
+    expect(advisoryDiff.ok).toBe(true);
+    expect(advisoryDiff.summaryLine).toContain('shots:diff REPORT');
+    expect(advisoryDiff.summaryLine).toContain('14.2500%');
+
+    const identical = evaluateDiffOutcome({
+      labelA: 'cand',
+      labelB: 'base',
+      worstMismatchPct: 0,
+      missingPresets: [],
+      maxMismatchPct: 0,
+      outDir: '.shots/diff-cand-vs-base',
+    });
+    expect(identical.ok).toBe(true);
+    expect(identical.summaryLine).toContain('shots:diff OK');
+
+    const strictFail = evaluateDiffOutcome({
+      labelA: 'cand',
+      labelB: 'base',
+      worstMismatchPct: 0.01,
+      missingPresets: [],
+      maxMismatchPct: 0,
+      outDir: '.shots/diff-cand-vs-base',
+    });
+    expect(strictFail.ok).toBe(false);
+    expect(strictFail.summaryLine).toContain('exceeds limit 0.0000%');
+
+    const missingFail = evaluateDiffOutcome({
+      labelA: 'cand',
+      labelB: 'base',
+      worstMismatchPct: 100,
+      missingPresets: ['open'],
+      maxMismatchPct: null,
+      outDir: '.shots/diff-cand-vs-base',
+    });
+    expect(missingFail.ok).toBe(false);
+    expect(missingFail.summaryLine).toContain("missing 1 preset(s) in 'base': open");
   });
 });
