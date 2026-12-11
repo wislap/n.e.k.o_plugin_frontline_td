@@ -1,5 +1,15 @@
 // Deterministic sine-free 2D hash and bilinear value noise TSL nodes
 // (safe across WebGPU/WGSL and ANGLE/D3D11 WebGL2 backends).
+//
+// Pitfalls & invariants:
+// 1. Sine-based hashes (`fract(sin(dot(...)) * 43758.5453)`) suffer float32 phase
+//    precision collapse on ANGLE/D3D11 WebGL2 and Intel iGPUs across +-340m outskirts
+//    and long `uTime` offsets, producing visible grid banding; keep polynomial `fract`.
+// 2. Never use native JS arithmetic (`*`, `+`, `-`, `/`) on TSL `Node` objects: JS
+//    coerces nodes to `NaN` and TSL serializes `NaN.0` verbatim into Dawn WGSL
+//    (`ShaderCompileError` at runtime). Always chain `.mul()` / `.add()` / `.sub()`.
+// 3. `evalFtdHashCpu` and `evalFtdValueNoiseCpu` MUST stay algebraically identical
+//    to `ftdHash` and `ftdValueNoise` so pre-baked `macroFieldTex` matches live TSL.
 import { dot, float, floor, Fn, fract, mix, vec2, vec3 } from 'three/tsl';
 import type { Node } from 'three/webgpu';
 

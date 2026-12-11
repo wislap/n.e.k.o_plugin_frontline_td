@@ -70,6 +70,10 @@
   --shadow-elevated: 0 12px 36px rgba(0, 0, 0, 0.58), inset 0 1px 0 rgba(255, 255, 255, 0.07);
   --shadow-drop: rgba(10, 14, 10, 0.4);
   --shadow-glyph: rgba(8, 14, 22, 0.38);
+  /* Single-layer tight glyph shadow for white type on translucent `--surface-hud-scrim`.
+     Pitfall: CSS `text-shadow` inherits into all descendants — every self-backed chip/pill
+     (`Kbd`, `RateBadge`, `ActionButton`, active tabs, `surface="inline"`) MUST reset
+     `text-shadow: none` so dark ink on light pills never inherits muddy black smudges. */
   --text-shadow-scrim: 0 1px 1.5px var(--shadow-glyph);
   --glint-inset: rgba(255, 255, 255, 0.06);
 

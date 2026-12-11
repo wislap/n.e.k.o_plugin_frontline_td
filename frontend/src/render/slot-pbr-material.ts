@@ -111,6 +111,10 @@ export function createSlotPbrMaterial(
   const seamScale = isStructure ? 5.2 : 5.5;
   const seamBumpStrength = isStructure ? 0.24 : 0.16;
 
+  // WebGPU `maxInterStageShaderVariables` budget (16 user locations on baseline
+  // adapters): Standard lighting + 2-cascade CSM + MRT already consumes ~12 slots,
+  // so `aSlot` and `aDim` MUST stay packed into one `vec2` varying (`vSlotDim`) and
+  // unit meshes omit `vShade` to prevent pipeline creation failures.
   const vSlotDim = Fn((builder: NodeBuilder) => {
     const s = builder.geometry.hasAttribute('aSlot') ? attribute('aSlot', 'float') : float(0);
     const d = builder.geometry.hasAttribute('aDim') ? attribute('aDim', 'float') : float(1);
@@ -126,9 +130,11 @@ export function createSlotPbrMaterial(
 
   // Hoist position/geometry-invariant slot masks, panel seams, louver grille, and
   // the 3 triplanar micro-detail texture taps as named VarNodes so ScenePass emits
-  // 3 texture taps (not 9) while respecting Three.js pre-normal (`colorNode`,
-  // `normalNode`) vs post-normal (`roughnessNode`, `aoNode`, `emissiveNode`)
-  // `normalView` / `normalWorld` semantics.
+  // 3 texture taps (not 9). Note: `resolveTriplanarMicroDetail(..., normalWorld)` is
+  // intentionally called separately per stage because `normalWorld` is unperturbed
+  // geometry normal in `colorNode`/`normalNode` (pre-`setupNormal`) vs perturbed
+  // normal in `roughnessNode` (post-`setupNormal`); sharing one `normalWorld`-derived
+  // `VarNode` across both stages breaks normal perturbation in Three.js r187.
   const step05 = step(0.5, vSlotDim.x);
   const step15 = step(1.5, vSlotDim.x);
   const step25 = step(2.5, vSlotDim.x);

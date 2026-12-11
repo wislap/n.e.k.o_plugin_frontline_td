@@ -168,7 +168,7 @@ function StageToneMappingSync({
   }, [gl, hasActiveMatch, hubActive]);
   // Only apply default stage tone mapping when PostEffects is inactive (e.g.
   // software rasterizer direct rendering) so we never fight PostEffects' own
-  // TSL tone-mapping tail.
+  // TSL tone-mapping tail or invalidate WebGPU NodeMaterial program cache keys.
   useFrame(() => {
     if (!hasActivePostPipeline(gl)) {
       const liveHub = hasMatchRef.current

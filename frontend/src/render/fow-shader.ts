@@ -59,6 +59,10 @@ const FOG_BILINEAR_TENT_OFFSET = 0.54;
 const TACTICAL_SLATE_LINEAR = vec3(0.013, 0.021, 0.03);
 const TACTICAL_VOID_LINEAR = vec3(0.0065, 0.0105, 0.0155);
 
+// Maps world XZ (where playable sector is `[0..W] x [0..H]` and 340m outskirts
+// extend negative/beyond) into the `(W + 2*pad) x (H + 2*pad)` zero-bordered
+// harmonic FoW texture. Every FoW consumer MUST route through `worldXZToFogUv`
+// (never `worldXZ / uFtdFogMapSize`) so playfield and outskirts share one space.
 export function worldXZToFogUv(worldXZ: Node<'vec2'>, fog: FogUniformBindings): Node<'vec2'> {
   const halfTexel = fog.uFtdFogTexel.mul(0.5);
   const rawUv = worldXZ.add(vec2(fog.uFtdFogPad)).mul(fog.uFtdFogTexel);
@@ -104,6 +108,10 @@ function evalVisionKernel4Tap(worldXZ: Node<'vec2'>, fog: FogUniformBindings): N
  * local-to-mesh pivot (`instanceMatrix * (0,0,0,1)`, since `NodeMaterial.setupPosition`
  * applies `instanceMatrix` before `positionNode`) and tucks unexplored scatter
  * cleanly beneath its own ground cell instead of pulling toward world origin.
+ *
+ * Pitfall: FoW visibility MUST be sampled once at `rootXZ` (instance pivot), NOT
+ * per-vertex `positionWorld.xz` — per-vertex sampling slices frontier trees/rocks
+ * in half (one side lit, the other shrouded/collapsed).
  */
 export function createInstancedFogCollapsePositionNode(
   fog: FogUniformBindings,
@@ -487,6 +495,9 @@ export function buildFowApplyFn(fog: FogUniformBindings, options: FowApplyBuildO
         finalRgb.assign(mix(afterFrame, physHazeCol, aerialFrac));
       });
 
+      // Alpha-channel contract: opaque ScenePass materials store `postExpMask` in `.a`
+      // (NOT opacity) so PostEffects (`buildAoAndCreaseNode`) can suppress screen-space
+      // contact shadows and depth creases inside unexplored FoW without re-binding `uFtdFogMap`.
       const totalUnexp = clamp(max(unexpWeightIn, max(outShroudWeight, outVoidWeight)), 0.0, 1.0);
       const postExpMask = float(1.0).sub(totalUnexp);
       return vec4(finalRgb, postExpMask);

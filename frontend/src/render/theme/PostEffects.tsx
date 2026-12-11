@@ -309,6 +309,11 @@ export function createStagePipelineBundle(
             : portalNode !== null
               ? portalNode
               : vec4(sceneColor.rgb, float(1.0));
+  // Pitfall: R3F defaults `renderer.toneMapping = ACESFilmicToneMapping` on `<Canvas>`
+  // mount. Locking `NoToneMapping` + `outputColorTransform = false` prevents double
+  // tone-mapping on top of `tonedShapedNode` AND prevents mid-session `toneMapping` flips
+  // from invalidating global TSL `NodeMaterial` cache keys (which stalls the GPU re-compiling
+  // every scene pipeline).
   const outputNode = renderOutput(rawAovNode, THREE.NoToneMapping, THREE.SRGBColorSpace);
   lockStageRendererNoToneMapping(renderer);
   const pipeline = new RenderPipeline(renderer, outputNode);
