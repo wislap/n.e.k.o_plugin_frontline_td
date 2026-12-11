@@ -4,7 +4,7 @@
 //   - Renders a whisper-thin matte cold-slate mist veil conforming to 3D macro relief
 //     inside [0..W] x [0..H] with 28m borderless horizon fade, fading cleanly in 2D tactical.
 import { useEffect, useMemo, useRef, type ReactElement } from 'react';
-import { useFrame } from '@react-three/fiber';
+import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { MeshBasicNodeMaterial, type Node } from 'three/webgpu';
 import {
@@ -28,7 +28,7 @@ import {
   vec3,
 } from 'three/tsl';
 import { useCameraStore } from '../../../client/camera-store';
-import { getCapture, renderNowMs } from '../../../client/capture-mode';
+import { getCapture, isCaptureMode, renderNowMs } from '../../../client/capture-mode';
 import { getCameraElevationField, HEIGHT_STEP, sampleCameraElevation } from '../../../client/world';
 import type { ResolvedMap } from '../../../content/index';
 import { readLayer } from '../../../core/index';
@@ -40,6 +40,7 @@ import { sampleFogMap, type FogUniforms } from '../../../render/shaders';
 import {
   evalAnalyticalHeightFog,
   evalPhysicalSkyRadiance,
+  isSoftwareRenderer,
   VISUAL,
 } from '../../../render/theme/index';
 import { markBuilt, useGpuResource } from '../../../render/use-gpu-resource';
@@ -249,15 +250,16 @@ function syncFogUniforms(
   texture: THREE.DataTexture,
   map: ResolvedMap,
   heights: ArrayLike<number>,
+  pad: number = FOG_PAD_CELLS,
 ): void {
   const theme = VISUAL;
   const camState = useCameraStore.getState();
-  const texW = map.grid.width + FOG_PAD_CELLS * 2;
-  const texH = map.grid.height + FOG_PAD_CELLS * 2;
+  const texW = map.grid.width + pad * 2;
+  const texH = map.grid.height + pad * 2;
   uniforms.uFtdFogMap.value = texture;
   uniforms.uFtdFogTexel.value.set(1 / texW, 1 / texH);
   uniforms.uFtdFogMapSize.value.set(map.grid.width, map.grid.height);
-  uniforms.uFtdFogPad.value = FOG_PAD_CELLS;
+  uniforms.uFtdFogPad.value = pad;
   const blend = cameraTransitionState.blend;
   uniforms.uFtdFogBlend.value = blend;
   uniforms.uFtdFogExtraDist.value = cameraTransitionState.extraDist;
@@ -685,16 +687,19 @@ export function createColdMistMaterial(uniforms: FogUniforms): MeshBasicNodeMate
 
 export function FogOfWar({ ctx }: SceneLayerProps): ReactElement | null {
   const { client, map, heights, fog: uniforms } = ctx;
+  const gl = useThree((s) => s.gl);
+  const software = useMemo(() => !isCaptureMode() && isSoftwareRenderer(gl), [gl]);
+  const fogPad = software ? 0 : FOG_PAD_CELLS;
 
   const mistGeo = useMemo(
-    () => buildColdMistGeometry(map.grid.width, map.grid.height, heights),
-    [map.grid.width, map.grid.height, heights],
+    () => (software ? null : buildColdMistGeometry(map.grid.width, map.grid.height, heights)),
+    [software, map.grid.width, map.grid.height, heights],
   );
   useGpuResource(mistGeo);
 
   const { texture, scratch } = useMemo(() => {
-    const texW = map.grid.width + FOG_PAD_CELLS * 2;
-    const texH = map.grid.height + FOG_PAD_CELLS * 2;
+    const texW = map.grid.width + fogPad * 2;
+    const texH = map.grid.height + fogPad * 2;
     const cells = texW * texH;
     const tex = new THREE.DataTexture(new Uint8Array(cells * 4), texW, texH);
     tex.magFilter = THREE.LinearFilter;
@@ -708,10 +713,13 @@ export function FogOfWar({ ctx }: SceneLayerProps): ReactElement | null {
       visB: new Float32Array(cells),
     };
     return { texture: tex, scratch: buffers };
-  }, [map]);
+  }, [fogPad, map]);
   useGpuResource(texture);
 
-  const mistMaterial = useMemo(() => createColdMistMaterial(uniforms), [uniforms]);
+  const mistMaterial = useMemo(
+    () => (software ? null : createColdMistMaterial(uniforms)),
+    [software, uniforms],
+  );
   useGpuResource(mistMaterial);
 
   useEffect(() => {
@@ -724,7 +732,7 @@ export function FogOfWar({ ctx }: SceneLayerProps): ReactElement | null {
   const builtForTexture = useRef<THREE.DataTexture | null>(null);
 
   useFrame(() => {
-    syncFogUniforms(uniforms, texture, map, heights);
+    syncFogUniforms(uniforms, texture, map, heights, fogPad);
     if (mistMeshRef.current !== null) {
       mistMeshRef.current.visible = uniforms.uFtdFogBlend.value < 0.68;
     }
@@ -741,11 +749,13 @@ export function FogOfWar({ ctx }: SceneLayerProps): ReactElement | null {
     if (!freshLayer && !freshTexture) {
       return;
     }
-    uploadFog(texture, layer, map.grid.width, map.grid.height, scratch);
-    updateMistLiftAttribute(mistGeo, scratch.expA, map.grid.width, map.grid.height);
+    uploadFog(texture, layer, map.grid.width, map.grid.height, scratch, fogPad);
+    if (mistGeo !== null) {
+      updateMistLiftAttribute(mistGeo, scratch.expA, map.grid.width, map.grid.height, fogPad);
+    }
   });
 
-  if (getAovMode() !== 'beauty') {
+  if (software || mistGeo === null || mistMaterial === null || getAovMode() !== 'beauty') {
     return null;
   }
 
