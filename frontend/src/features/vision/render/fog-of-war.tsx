@@ -13,6 +13,8 @@ import {
   clamp,
   dot,
   float,
+  Fn,
+  If,
   length,
   max,
   mix,
@@ -21,6 +23,7 @@ import {
   positionWorld,
   pow,
   smoothstep,
+  texture,
   vec2,
   vec3,
 } from 'three/tsl';
@@ -31,8 +34,9 @@ import type { ResolvedMap } from '../../../content/index';
 import { readLayer } from '../../../core/index';
 import { cameraTransitionState } from '../../../render/camera-transition';
 import { getAovMode } from '../../../render/lookdev/aov-debug';
+import { clampByte, periodicValueNoise2D } from '../../../render/noise';
 import type { SceneLayerProps } from '../../../render/scene';
-import { ftdValueNoise, sampleFogMap, type FogUniforms } from '../../../render/shaders';
+import { sampleFogMap, type FogUniforms } from '../../../render/shaders';
 import {
   evalAnalyticalHeightFog,
   evalPhysicalSkyRadiance,
@@ -278,6 +282,67 @@ function clearFogUniforms(uniforms: FogUniforms): void {
 const MIST_PAD = 28;
 const MIST_STEP = 0.85;
 const MIST_BASE_CLEARANCE = 0.14;
+const MIST_ATLAS_SIZE = 128;
+const MIST_WORLD_PERIOD = 44.0;
+
+let cachedColdMistAtlas: THREE.DataTexture | null = null;
+
+function evalPeriodicMistHeight(u: number, v: number): number {
+  const wx = (periodicValueNoise2D(u, v, 3, 401) - 0.5) * 0.11;
+  const wz = (periodicValueNoise2D(u, v, 3, 419) - 0.5) * 0.11;
+  const pu = u + wx;
+  const pv = v + wz;
+  const n0 = periodicValueNoise2D(pu, pv, 3, 433);
+  const n1 = periodicValueNoise2D(pu, pv, 6, 457);
+  const n2 = periodicValueNoise2D(pu, pv, 14, 479);
+  const raw = n0 * 0.48 + n1 * 0.34 + n2 * 0.18;
+  return Math.pow(smoothstepCpu(0.18, 0.82, raw), 1.15);
+}
+
+/**
+ * Tileable 128x128 RGBA8 cold-mist turbulence & analytical slope atlas:
+ *   R = billow height `h0` [0..1]
+ *   G = finite-difference slope `(h(u) - h(u + du)) * 4.5` mapped from [-3, +3] -> [0..1]
+ *   B = finite-difference slope `(h(v) - h(v + dv)) * 4.5` mapped from [-3, +3] -> [0..1]
+ *   A = periodic organic frontier micro-wave [0..1]
+ * Replaces 16 per-pixel real-time `ftdValueNoise` fragment evaluations with 2 scrolling taps.
+ */
+function getColdMistAtlasTexture(): THREE.DataTexture {
+  if (cachedColdMistAtlas !== null) {
+    return cachedColdMistAtlas;
+  }
+  const N = MIST_ATLAS_SIZE;
+  const data = new Uint8Array(N * N * 4);
+  const du = 0.55 / MIST_WORLD_PERIOD;
+  for (let iy = 0; iy < N; iy++) {
+    const v = iy / N;
+    for (let ix = 0; ix < N; ix++) {
+      const u = ix / N;
+      const h0 = evalPeriodicMistHeight(u, v);
+      const hx = evalPeriodicMistHeight(u + du, v);
+      const hz = evalPeriodicMistHeight(u, v + du);
+      const slopeX = ((h0 - hx) * 4.5) / 3.0;
+      const slopeZ = ((h0 - hz) * 4.5) / 3.0;
+      const micro = periodicValueNoise2D(u, v, 9, 503);
+      const out = (iy * N + ix) * 4;
+      data[out] = clampByte(h0 * 255);
+      data[out + 1] = clampByte((slopeX * 0.5 + 0.5) * 255);
+      data[out + 2] = clampByte((slopeZ * 0.5 + 0.5) * 255);
+      data[out + 3] = clampByte(micro * 255);
+    }
+  }
+  const tex = new THREE.DataTexture(data, N, N, THREE.RGBAFormat, THREE.UnsignedByteType);
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearFilter;
+  tex.generateMipmaps = false;
+  tex.unpackAlignment = 1;
+  tex.needsUpdate = true;
+  cachedColdMistAtlas = tex;
+  return tex;
+}
 
 function buildProgressivePaddedAxis(span: number): number[] {
   const outDist: readonly number[] = [0.7, 2, 4.5, 8, 13, 20, MIST_PAD];
@@ -323,7 +388,13 @@ function sampleExpBilinear(
   return a + (b - a) * tx + (c - a) * tz + (a - b - c + d) * tx * tz;
 }
 
-function updateMistLiftAttribute(
+interface MistGridMeta {
+  readonly nx: number;
+  readonly nz: number;
+  readonly unexpScratch: Float32Array;
+}
+
+export function updateMistLiftAttribute(
   geo: THREE.BufferGeometry,
   paddedExpField: Float32Array,
   mapWidth: number,
@@ -335,6 +406,8 @@ function updateMistLiftAttribute(
   if (!(pos instanceof THREE.BufferAttribute) || !(liftAttr instanceof THREE.BufferAttribute)) {
     return;
   }
+  const meta = geo.userData['mistGrid'] as MistGridMeta | undefined;
+  const unexpScratch = meta?.unexpScratch;
   const texW = mapWidth + pad * 2;
   const texH = mapHeight + pad * 2;
   const cx = mapWidth * 0.5;
@@ -350,12 +423,61 @@ function updateMistLiftAttribute(
     const expMask = smoothstepCpu(0.14, 0.64, rawExp);
     const liftRamp = smoothstepCpu(0.15, 0.9, (1 - expMask) * horizonFade);
     liftAttr.setX(i, liftRamp * liftRamp);
+    if (unexpScratch !== undefined) {
+      // Conservative upper bound accounting for +-0.0225 fragment `microWave` ripple
+      // and bilinear slack across a <= 0.85m quad so partially veiled quads never cull early.
+      const minExpMask = smoothstepCpu(0.14, 0.64, Math.max(0, rawExp - 0.06));
+      unexpScratch[i] = (1 - minExpMask) * horizonFade;
+    }
   }
   liftAttr.needsUpdate = true;
+
+  const indexAttr = geo.getIndex();
+  if (meta !== undefined && unexpScratch !== undefined && indexAttr !== null) {
+    const { nx, nz } = meta;
+    const idxArr = indexAttr.array as Uint16Array | Uint32Array;
+    let writePtr = 0;
+    for (let iz = 0; iz < nz - 1; iz++) {
+      const row0 = iz * nx;
+      const row1 = (iz + 1) * nx;
+      for (let ix = 0; ix < nx - 1; ix++) {
+        const a = row0 + ix;
+        const b = row1 + ix;
+        const c = row1 + ix + 1;
+        const d = row0 + ix + 1;
+        if (
+          (unexpScratch[a] ?? 0) <= 0.002 &&
+          (unexpScratch[b] ?? 0) <= 0.002 &&
+          (unexpScratch[c] ?? 0) <= 0.002 &&
+          (unexpScratch[d] ?? 0) <= 0.002
+        ) {
+          continue;
+        }
+        if (((ix + iz) & 1) === 0) {
+          idxArr[writePtr] = a;
+          idxArr[writePtr + 1] = b;
+          idxArr[writePtr + 2] = c;
+          idxArr[writePtr + 3] = a;
+          idxArr[writePtr + 4] = c;
+          idxArr[writePtr + 5] = d;
+        } else {
+          idxArr[writePtr] = a;
+          idxArr[writePtr + 1] = b;
+          idxArr[writePtr + 2] = d;
+          idxArr[writePtr + 3] = b;
+          idxArr[writePtr + 4] = c;
+          idxArr[writePtr + 5] = d;
+        }
+        writePtr += 6;
+      }
+    }
+    indexAttr.needsUpdate = true;
+    geo.setDrawRange(0, writePtr);
+  }
 }
 
 /** Terrain-hugging volumetric mist mesh covering [0..W]x[0..H] with 28m progressive outskirts pad. */
-function buildColdMistGeometry(
+export function buildColdMistGeometry(
   mapWidth: number,
   mapHeight: number,
   heights: ArrayLike<number>,
@@ -421,34 +543,34 @@ function buildColdMistGeometry(
   geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
   geo.setIndex(indices);
   geo.setAttribute('aMistLift', new THREE.BufferAttribute(new Float32Array(nx * nz), 1));
+  const meta: MistGridMeta = { nx, nz, unexpScratch: new Float32Array(nx * nz) };
+  geo.userData['mistGrid'] = meta;
   return geo;
 }
 
-function createColdMistMaterial(uniforms: FogUniforms): MeshBasicNodeMaterial {
+export function createColdMistMaterial(uniforms: FogUniforms): MeshBasicNodeMaterial {
+  const mistTexNode = texture(getColdMistAtlasTexture());
+  mistTexNode.updateMatrix = false;
+  const lod0 = float(0);
   const uTime = uniforms.uFtdTime;
-  const driftA = uTime.mul(vec2(0.12, 0.08));
-  const driftB = uTime.mul(vec2(-0.09, 0.13));
+  const invPeriodA = 1 / MIST_WORLD_PERIOD;
+  const invPeriodB = 1 / 29.0;
+  const driftUvA = uTime.mul(vec2(0.0028, 0.0019));
+  const driftUvB = uTime.mul(vec2(-0.0031, 0.0042));
 
   const rot2 = (v: Node<'vec2'>, c: number, s: number) =>
     vec2(v.x.mul(c).sub(v.y.mul(s)), v.x.mul(s).add(v.y.mul(c)));
 
-  const evalMistField = (xz: Node<'vec2'>) => {
-    const warpX = ftdValueNoise(xz.mul(0.055).add(driftA)).sub(0.5).mul(4.6);
-    const warpZ = ftdValueNoise(xz.mul(0.055).add(vec2(17.3, 9.1)).add(driftB))
-      .sub(0.5)
-      .mul(4.6);
-    const p = xz.add(vec2(warpX, warpZ));
-    const n0 = ftdValueNoise(rot2(p, 0.82, -0.57).mul(0.068).add(driftA.mul(0.5)));
-    const n1 = ftdValueNoise(rot2(p, 0.54, 0.84).mul(0.14).add(driftB.mul(0.8)));
-    const n2 = ftdValueNoise(rot2(p, 0.91, 0.41).mul(0.32).add(driftA.mul(1.2)));
-    const raw = n0.mul(0.48).add(n1.mul(0.34)).add(n2.mul(0.18));
-    return pow(smoothstep(0.18, 0.82, raw), 1.15);
+  const sampleMistHeight = (xz: Node<'vec2'>): Node<'float'> => {
+    const tA = mistTexNode.sample(xz.mul(invPeriodA).add(driftUvA)).level(lod0).r;
+    const tB = mistTexNode.sample(rot2(xz, 0.8, 0.6).mul(invPeriodB).add(driftUvB)).level(lod0).r;
+    return tA.mul(0.58).add(tB.mul(0.42));
   };
 
   // Vertex displacement lifts the whisper-thin mist above unexplored macro terrain.
   const vWorldXZ = positionGeometry.xz.add(uniforms.uFtdFogMapSize.mul(0.5));
   const vLiftAttr = attribute('aMistLift', 'float');
-  const vTurbulence = evalMistField(vWorldXZ);
+  const vTurbulence = sampleMistHeight(vWorldXZ);
   const vBaseWorld = vec3(vWorldXZ.x, positionGeometry.y, vWorldXZ.y);
   const vToCam = cameraPosition.sub(vBaseWorld);
   const vSinElev = clamp(vToCam.y.div(max(length(vToCam), float(1.0))), float(0.0), float(1.0));
@@ -460,60 +582,83 @@ function createColdMistMaterial(uniforms: FogUniforms): MeshBasicNodeMaterial {
   const vLift = vLiftAttr.mul(float(0.14).add(vTurbulence.mul(0.5))).mul(vGrazingScale);
   const displacedPos = vec3(positionGeometry.x, positionGeometry.y.add(vLift), positionGeometry.z);
 
+  // Early fragment mask: check FoW explored state FIRST and immediately `discard` fully
+  // explored / horizon-faded pixels before evaluating mist normals, Fresnel, sky radiance,
+  // or ROP alpha blending.
   const worldXZ = positionWorld.xz;
   const exactFog = sampleFogMap(worldXZ, uniforms).toVar('mistExactFog');
-
   const outVec = max(vec2(0).sub(worldXZ), max(worldXZ.sub(uniforms.uFtdFogMapSize), vec2(0)));
-  const outDist = length(outVec);
-
-  const h0 = evalMistField(worldXZ).toVar('mistH0');
-  const eps = float(0.55);
-  const hx = evalMistField(worldXZ.add(vec2(eps, 0.0))).toVar('mistHx');
-  const hz = evalMistField(worldXZ.add(vec2(0.0, eps))).toVar('mistHz');
-  const mistNormal = normalize(vec3(h0.sub(hx).mul(4.5), float(1.0), h0.sub(hz).mul(4.5)));
-
-  const viewVec = positionWorld.sub(cameraPosition);
-  const viewDist = length(viewVec);
-  const viewDir = normalize(viewVec);
-  const fresnel = pow(float(1.0).sub(clamp(dot(mistNormal, viewDir.negate()), 0.0, 1.0)), 3.0);
-  const ridgeLight = clamp(
-    dot(mistNormal, uniforms.uFtdSunDir).mul(0.22).add(h0.mul(0.62)).add(fresnel.mul(0.24)),
-    0.0,
-    1.0,
-  );
-
-  const spectateWeight = smoothstep(float(0.68), float(0.04), uniforms.uFtdFogBlend);
-  const horizDir = normalize(vec3(viewDir.x, max(viewDir.y, float(0.012)), viewDir.z));
-  const skyHaze = evalPhysicalSkyRadiance(horizDir, uniforms.uFtdSunDir, float(0.0));
-  const aerialFrac = evalAnalyticalHeightFog(
-    cameraPosition.y,
-    positionWorld.y,
-    uniforms.uFtdFogHeightBase,
-    max(float(0.0), viewDist.sub(uniforms.uFtdFogExtraDist)),
-    uniforms.uFtdFogFocusDist,
-    outDist,
-  );
-
-  const mistTrough = vec3(0.028, 0.045, 0.072);
-  const mistMid = vec3(0.056, 0.086, 0.126);
-  const mistCrest = vec3(0.088, 0.13, 0.18);
-  const mistBody = mix(
-    mix(mistTrough, mistMid, smoothstep(0.14, 0.56, ridgeLight)),
-    mistCrest,
-    smoothstep(0.5, 0.92, ridgeLight),
-  );
-
-  const microWave = ftdValueNoise(worldXZ.mul(0.2).add(vec2(3.1, 7.7)))
-    .sub(0.5)
-    .mul(0.045);
+  const outDist = length(outVec).toVar('mistOutDist');
+  const microTap = mistTexNode.sample(worldXZ.mul(invPeriodA)).level(lod0).a;
+  const microWave = microTap.sub(0.5).mul(0.045);
   const rawExp = clamp(exactFog.r.add(microWave), 0.0, 1.0);
   const arenaFade = float(1.0).sub(smoothstep(float(12.0), float(MIST_PAD), outDist));
   const unexpMist = float(1.0)
     .sub(smoothstep(float(0.14), float(0.64), rawExp))
-    .mul(arenaFade);
-  const densityAlpha = mix(float(0.22), float(0.48), smoothstep(0.12, 0.78, h0));
+    .mul(arenaFade)
+    .toVar('mistUnexp');
+  const spectateWeight = smoothstep(float(0.68), float(0.04), uniforms.uFtdFogBlend).toVar(
+    'mistSpectateW',
+  );
+
+  // Shared 2-tap scrolling mist height + analytical slope evaluation (runs strictly after maskNode).
+  const mistTapPack = Fn((): Node<'vec3'> => {
+    const tapA = mistTexNode.sample(worldXZ.mul(invPeriodA).add(driftUvA)).level(lod0);
+    const tapB = mistTexNode
+      .sample(rot2(worldXZ, 0.8, 0.6).mul(invPeriodB).add(driftUvB))
+      .level(lod0);
+    const h0 = tapA.r.mul(0.58).add(tapB.r.mul(0.42));
+    const slopeA = tapA.gb.mul(2.0).sub(1.0).mul(3.0);
+    const slopeBLocal = tapB.gb
+      .mul(2.0)
+      .sub(1.0)
+      .mul(3.0 * (MIST_WORLD_PERIOD / 29.0));
+    const slopeB = rot2(slopeBLocal, 0.8, -0.6);
+    const slope = slopeA.mul(0.58).add(slopeB.mul(0.42));
+    return vec3(h0, slope.x, slope.y);
+  })().toVar('mistTapPack');
+
+  const finalCol = Fn((): Node<'vec3'> => {
+    const h0 = mistTapPack.x;
+    const mistNormal = normalize(vec3(mistTapPack.y, float(1.0), mistTapPack.z));
+
+    const viewVec = positionWorld.sub(cameraPosition);
+    const viewDist = length(viewVec);
+    const viewDir = normalize(viewVec);
+    const fresnel = pow(float(1.0).sub(clamp(dot(mistNormal, viewDir.negate()), 0.0, 1.0)), 3.0);
+    const ridgeLight = clamp(
+      dot(mistNormal, uniforms.uFtdSunDir).mul(0.22).add(h0.mul(0.62)).add(fresnel.mul(0.24)),
+      0.0,
+      1.0,
+    );
+
+    const mistTrough = vec3(0.028, 0.045, 0.072);
+    const mistMid = vec3(0.056, 0.086, 0.126);
+    const mistCrest = vec3(0.088, 0.13, 0.18);
+    const mistBody = mix(
+      mix(mistTrough, mistMid, smoothstep(0.14, 0.56, ridgeLight)),
+      mistCrest,
+      smoothstep(0.5, 0.92, ridgeLight),
+    ).toVar('mistBodyCol');
+
+    const aerialFrac = evalAnalyticalHeightFog(
+      cameraPosition.y,
+      positionWorld.y,
+      uniforms.uFtdFogHeightBase,
+      max(float(0.0), viewDist.sub(uniforms.uFtdFogExtraDist)),
+      uniforms.uFtdFogFocusDist,
+      outDist,
+    );
+    If(aerialFrac.greaterThan(0.001), () => {
+      const horizDir = normalize(vec3(viewDir.x, max(viewDir.y, float(0.012)), viewDir.z));
+      const skyHaze = evalPhysicalSkyRadiance(horizDir, uniforms.uFtdSunDir, float(0.0));
+      mistBody.assign(mix(mistBody, skyHaze, clamp(aerialFrac, 0.0, 0.42)));
+    });
+    return mistBody;
+  })();
+
+  const densityAlpha = mix(float(0.22), float(0.48), smoothstep(0.12, 0.78, mistTapPack.x));
   const totalAlpha = clamp(unexpMist.mul(densityAlpha).mul(spectateWeight), 0.0, 0.48);
-  const finalCol = mix(mistBody, skyHaze, clamp(aerialFrac, 0.0, 0.42));
 
   const mat = new MeshBasicNodeMaterial({
     transparent: true,
@@ -529,6 +674,7 @@ function createColdMistMaterial(uniforms: FogUniforms): MeshBasicNodeMaterial {
     blendEquationAlpha: THREE.AddEquation,
   });
   mat.positionNode = displacedPos;
+  mat.maskNode = unexpMist.mul(spectateWeight).greaterThan(0.004);
   mat.colorNode = finalCol;
   mat.opacityNode = totalAlpha;
   return mat;
@@ -570,11 +716,15 @@ export function FogOfWar({ ctx }: SceneLayerProps): ReactElement | null {
       clearFogUniforms(uniforms);
     };
   }, [uniforms]);
+  const mistMeshRef = useRef<THREE.Mesh>(null);
   const builtForLayer = useRef<ArrayLike<number> | null>(null);
   const builtForTexture = useRef<THREE.DataTexture | null>(null);
 
   useFrame(() => {
     syncFogUniforms(uniforms, texture, map, heights);
+    if (mistMeshRef.current !== null) {
+      mistMeshRef.current.visible = uniforms.uFtdFogBlend.value < 0.68;
+    }
     const latest = client.snapshots().latest;
     if (latest === null) {
       return;
@@ -598,6 +748,7 @@ export function FogOfWar({ ctx }: SceneLayerProps): ReactElement | null {
 
   return (
     <mesh
+      ref={mistMeshRef}
       position={[map.grid.width * 0.5, 0, map.grid.height * 0.5]}
       renderOrder={12}
       frustumCulled={false}

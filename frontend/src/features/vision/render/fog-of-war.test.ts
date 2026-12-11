@@ -1,6 +1,15 @@
 import * as THREE from 'three';
+import { WebGPURenderer, WGSLNodeBuilder } from 'three/webgpu';
 import { describe, expect, it } from 'vitest';
-import { FOG_PAD_CELLS, uploadFog, type FogScratchBuffers } from './fog-of-war';
+import { createFogUniforms } from '../../../render/shaders';
+import {
+  buildColdMistGeometry,
+  createColdMistMaterial,
+  FOG_PAD_CELLS,
+  updateMistLiftAttribute,
+  uploadFog,
+  type FogScratchBuffers,
+} from './fog-of-war';
 
 describe('zero-padded FogOfWar DataTexture upload (Dirichlet 0 outskirts boundary)', () => {
   it('keeps outer border ring strictly 0 and decays explored corner islands isotropically without 1D ray extrusion', () => {
@@ -65,6 +74,71 @@ describe('zero-padded FogOfWar DataTexture upload (Dirichlet 0 outskirts boundar
     expect(readB(pad + 0, pad + 25)).toBe(255);
     expect(readB(pad - 1, pad + 25)).toBe(0);
 
+    tex.dispose();
+  });
+
+  it('compiles cold-mist material with early discard mask, zero runtime hash noise, and explored quad culling', () => {
+    const width = 64;
+    const height = 64;
+    const pad = FOG_PAD_CELLS;
+    const texW = width + pad * 2;
+    const texH = height + pad * 2;
+    const paddedCells = texW * texH;
+
+    const geo = buildColdMistGeometry(width, height, new Uint8Array(width * height));
+    const totalIndices = geo.getIndex()?.count ?? 0;
+    expect(totalIndices).toBeGreaterThan(0);
+
+    const scratch: FogScratchBuffers = {
+      expA: new Float32Array(paddedCells),
+      expB: new Float32Array(paddedCells),
+      visA: new Float32Array(paddedCells),
+      visB: new Float32Array(paddedCells),
+    };
+    const tex = new THREE.DataTexture(new Uint8Array(paddedCells * 4), texW, texH);
+
+    // Unexplored map: active drawRange covers interior + horizon skirt (culling only outer zero-fade ring).
+    uploadFog(tex, new Uint8Array(width * height), width, height, scratch, pad);
+    updateMistLiftAttribute(geo, scratch.expA, width, height, pad);
+    const unexploredDrawCount = geo.drawRange.count;
+    expect(unexploredDrawCount).toBeGreaterThan(0);
+
+    // Fully explored map: interior quads cull out completely, leaving only the outer outskirts veil ring.
+    const allExplored = new Uint8Array(width * height).fill(2);
+    uploadFog(tex, allExplored, width, height, scratch, pad);
+    updateMistLiftAttribute(geo, scratch.expA, width, height, pad);
+    expect(geo.drawRange.count).toBeLessThan(unexploredDrawCount * 0.45);
+
+    const fogUniforms = createFogUniforms();
+    const mat = createColdMistMaterial(fogUniforms);
+    const renderer = new WebGPURenderer({
+      canvas: { width: 1, height: 1, style: {} } as unknown as HTMLCanvasElement,
+    });
+    Reflect.set(renderer, '_bindings', { getSharedBindGroup: (g: unknown) => g });
+    Reflect.set(renderer, 'hasFeature', () => false);
+    const mesh = new THREE.Mesh(geo, mat);
+    const scene = new THREE.Scene();
+    scene.add(mesh);
+    const builder = new WGSLNodeBuilder(mesh, renderer) as unknown as {
+      camera: THREE.Camera;
+      scene: THREE.Scene;
+      build(): void;
+      readonly vertexShader: string;
+      readonly fragmentShader: string;
+    };
+    builder.camera = new THREE.PerspectiveCamera();
+    builder.scene = scene;
+    builder.build();
+
+    expect(builder.vertexShader).not.toContain('ftdHash');
+    expect(builder.fragmentShader).not.toContain('ftdHash');
+    const discardIdx = builder.fragmentShader.indexOf('discard');
+    const skyCallIdx = builder.fragmentShader.lastIndexOf('evalPhysicalSkyRadiance(');
+    expect(discardIdx).toBeGreaterThan(0);
+    expect(skyCallIdx).toBeGreaterThan(discardIdx);
+
+    mat.dispose();
+    geo.dispose();
     tex.dispose();
   });
 });

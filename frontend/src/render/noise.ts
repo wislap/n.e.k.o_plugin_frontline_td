@@ -37,6 +37,37 @@ export function clampByte(v: number): number {
   return Math.max(0, Math.min(255, Math.round(v)));
 }
 
+function fractCpu(v: number): number {
+  return v - Math.floor(v);
+}
+
+/** Exact CPU mirror of `ftdHash` for pre-baking static world-space noise fields. */
+function evalFtdHashCpu(px: number, py: number): number {
+  let x = fractCpu(px * 0.1031);
+  let y = fractCpu(py * 0.1031);
+  let z = x;
+  const d = x * (y + 33.33) + y * (z + 33.33) + z * (x + 33.33);
+  x += d;
+  y += d;
+  z += d;
+  return fractCpu((x + y) * z);
+}
+
+/** Exact CPU mirror of `ftdValueNoise` for pre-baking static world-space noise fields. */
+export function evalFtdValueNoiseCpu(px: number, py: number): number {
+  const ix = Math.floor(px);
+  const iy = Math.floor(py);
+  const fx = px - ix;
+  const fy = py - iy;
+  const sx = fx * fx * (3 - 2 * fx);
+  const sy = fy * fy * (3 - 2 * fy);
+  const a0 = evalFtdHashCpu(ix, iy);
+  const b0 = evalFtdHashCpu(ix + 1, iy);
+  const c0 = evalFtdHashCpu(ix, iy + 1);
+  const d0 = evalFtdHashCpu(ix + 1, iy + 1);
+  return a0 + (b0 - a0) * sx + (c0 - a0 + (a0 - b0 - c0 + d0) * sx) * sy;
+}
+
 function hashPeriodic2D(ix: number, iy: number, period: number, seed: number): number {
   const wx = ((ix % period) + period) % period;
   const wy = ((iy % period) + period) % period;

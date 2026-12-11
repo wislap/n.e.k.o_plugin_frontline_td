@@ -8,14 +8,18 @@ import {
   cameraPosition,
   cameraViewMatrix,
   clamp,
+  dFdx,
+  dFdy,
   dot,
   float,
   Fn,
+  If,
   max,
   mix,
   modelWorldMatrix,
   normalLocal,
   positionWorld,
+  property,
   sin,
   smoothstep,
   sqrt,
@@ -100,8 +104,11 @@ export function createOutskirtsTerrainMaterial(
   const uOutSandShore = uniform(new THREE.Color('#b0a484'));
 
   const outGeoTexNode = texture(params.outskirts.geoTex);
+  outGeoTexNode.updateMatrix = false;
   const outBiomeTexNode = texture(params.outskirts.biomeTex);
+  outBiomeTexNode.updateMatrix = false;
   const waterWaveTexNode = texture(getWaterWaveAtlasTexture());
+  waterWaveTexNode.updateMatrix = false;
 
   const terP = positionWorld.xz;
   const vTerNormalRaw = normalLocal
@@ -130,191 +137,257 @@ export function createOutskirtsTerrainMaterial(
   const wRotA = vec2(
     terP.x.mul(0.8387).sub(terP.y.mul(0.5446)),
     terP.x.mul(0.5446).add(terP.y.mul(0.8387)),
-  );
+  ).toVar('vOutRotA');
   const wRotB = vec2(
     terP.x.mul(0.891).add(terP.y.mul(0.454)),
     terP.y.mul(0.891).sub(terP.x.mul(0.454)),
-  );
-  const wMacroTap = waterWaveTexNode
-    .sample(terP.mul(0.032).add(uniforms.uTime.mul(vec2(0.015, 0.011))))
-    .toVar('vOutWmTap');
-  const wMidTap = waterWaveTexNode
-    .sample(wRotA.mul(0.115).add(uniforms.uTime.mul(vec2(-0.036, 0.028))))
-    .toVar('vOutWmidTap');
-  const wFineTap = waterWaveTexNode
-    .sample(wRotB.mul(0.36).add(uniforms.uTime.mul(vec2(0.068, -0.052))))
-    .toVar('vOutWfineTap');
-  const wMacro = wMacroTap.xy.mul(2).sub(1);
-  const wMid = wMidTap.xy.mul(2).sub(1);
-  const wFine = wFineTap.xy.mul(2).sub(1);
-  const swellScale = mix(float(0.09), float(0.135), farWaterT);
-  const midScale = mix(float(0.125), float(0.095), farWaterT);
-  const fineScale = mix(float(0.075), float(0.045), farWaterT).mul(capFade);
-  const waveX = wMacro.x.mul(swellScale).add(wMid.x.mul(midScale)).add(wFine.x.mul(fineScale));
-  const waveZ = wMacro.y.mul(swellScale).add(wMid.y.mul(midScale)).add(wFine.y.mul(fineScale));
-  const waterWaveOff = vec3(waveX, 0, waveZ).toVar('vOutWaveOff');
-  const waterCrestH = wMidTap.z
-    .mul(0.55)
-    .add(wFineTap.z.mul(0.3).mul(capFade))
-    .add(wMacroTap.z.mul(0.15))
-    .toVar('vOutWaveCrest');
-
-  const outCrag = waterWaveTexNode.sample(wRotA.mul(0.042).add(vec2(0.17, 0.43))).toVar('vOutCrag');
-  const outFine = waterWaveTexNode.sample(wRotB.mul(0.16).add(vec2(0.61, 0.23))).toVar('vOutFine');
-  const outCanopy = waterWaveTexNode
-    .sample(terP.mul(0.38).add(vec2(0.31, 0.77)))
-    .toVar('vOutCanopy');
+  ).toVar('vOutRotB');
 
   const outJitter = ftdValueNoise(terP.mul(1.35).add(23.1)).sub(0.5).mul(0.18);
   const outWaterRaw = outBiomeSample.r;
-  const outBankWet = smoothstep(0.08, 0.3, outWaterRaw.add(outJitter.mul(0.42)));
+  const outBankWet = smoothstep(0.08, 0.3, outWaterRaw.add(outJitter.mul(0.42))).toVar(
+    'vOutBankWet',
+  );
   const outWaterW = smoothstep(0.24, 0.48, outWaterRaw.add(outJitter.mul(0.34))).toVar(
     'vOutWaterW',
   );
   const outDeepT = smoothstep(0.58, 0.92, outWaterRaw);
 
+  // Shared fragment properties populated once per pixel via explicit UV gradients so
+  // dry mountain waves skip all 3 water taps and open ocean waves skip all 3 crag/canopy taps.
+  const waterWaveOff = property('vec3', 'pOutWaveOff');
+  const waterCrestH = property('float', 'pOutWaveCrest');
+  const outCrag = property('vec4', 'pOutCrag');
+  const outFine = property('vec4', 'pOutFine');
+  const outCanopy = property('vec4', 'pOutCanopy');
+
+  const outAtlasReady = Fn((): Node<'float'> => {
+    const terPDx = vec2(0).toVar('vOutTerDx');
+    terPDx.assign(dFdx(terP));
+    const terPDy = vec2(0).toVar('vOutTerDy');
+    terPDy.assign(dFdy(terP));
+    const rotADx = vec2(0).toVar('vOutRotADx');
+    rotADx.assign(dFdx(wRotA));
+    const rotADy = vec2(0).toVar('vOutRotADy');
+    rotADy.assign(dFdy(wRotA));
+    const rotBDx = vec2(0).toVar('vOutRotBDx');
+    rotBDx.assign(dFdx(wRotB));
+    const rotBDy = vec2(0).toVar('vOutRotBDy');
+    rotBDy.assign(dFdy(wRotB));
+
+    waterWaveOff.assign(vec3(0, 0, 0));
+    waterCrestH.assign(float(0.5));
+    outCrag.assign(vec4(0.5, 0.5, 0.5, 0.5));
+    outFine.assign(vec4(0.5, 0.5, 0.5, 0.5));
+    outCanopy.assign(vec4(0.5, 0.5, 0.5, 0.5));
+
+    If(outWaterW.greaterThan(0.001), () => {
+      const wMacroTap = waterWaveTexNode
+        .sample(terP.mul(0.032).add(uniforms.uTime.mul(vec2(0.015, 0.011))))
+        .grad(terPDx.mul(0.032), terPDy.mul(0.032));
+      const wMidTap = waterWaveTexNode
+        .sample(wRotA.mul(0.115).add(uniforms.uTime.mul(vec2(-0.036, 0.028))))
+        .grad(rotADx.mul(0.115), rotADy.mul(0.115));
+      const wFineTap = waterWaveTexNode
+        .sample(wRotB.mul(0.36).add(uniforms.uTime.mul(vec2(0.068, -0.052))))
+        .grad(rotBDx.mul(0.36), rotBDy.mul(0.36));
+      const wMacro = wMacroTap.xy.mul(2).sub(1);
+      const wMid = wMidTap.xy.mul(2).sub(1);
+      const wFine = wFineTap.xy.mul(2).sub(1);
+      const swellScale = mix(float(0.09), float(0.135), farWaterT);
+      const midScale = mix(float(0.125), float(0.095), farWaterT);
+      const fineScale = mix(float(0.075), float(0.045), farWaterT).mul(capFade);
+      const waveX = wMacro.x.mul(swellScale).add(wMid.x.mul(midScale)).add(wFine.x.mul(fineScale));
+      const waveZ = wMacro.y.mul(swellScale).add(wMid.y.mul(midScale)).add(wFine.y.mul(fineScale));
+      waterWaveOff.assign(vec3(waveX, 0, waveZ));
+      waterCrestH.assign(
+        wMidTap.z.mul(0.55).add(wFineTap.z.mul(0.3).mul(capFade)).add(wMacroTap.z.mul(0.15)),
+      );
+    });
+
+    If(outWaterW.lessThan(0.999), () => {
+      outCrag.assign(
+        waterWaveTexNode
+          .sample(wRotA.mul(0.042).add(vec2(0.17, 0.43)))
+          .grad(rotADx.mul(0.042), rotADy.mul(0.042)),
+      );
+      outFine.assign(
+        waterWaveTexNode
+          .sample(wRotB.mul(0.16).add(vec2(0.61, 0.23)))
+          .grad(rotBDx.mul(0.16), rotBDy.mul(0.16)),
+      );
+      outCanopy.assign(
+        waterWaveTexNode
+          .sample(terP.mul(0.38).add(vec2(0.31, 0.77)))
+          .grad(terPDx.mul(0.38), terPDy.mul(0.38)),
+      );
+    });
+
+    return float(0.0);
+  })().toVar('vOutAtlasReady');
+
   // Synthesize the playfield-matched 0..22m border transition directly from
   // `meadowTint` + `waterWaveTexNode` micro-detail + `outBiomeSample` without
   // binding the 5-layer playfield `albedoArray` / `surfaceMap`.
   const colorNode = Fn((): Node<'vec3'> => {
-    const hNorm = clamp(positionWorld.y.sub(uHRange.x).div(uHRange.y.sub(uHRange.x)), 0, 1);
-    const macro = ftdValueNoise(terP.div(36))
-      .mul(0.45)
-      .add(ftdValueNoise(terP.div(16).add(13.7)).mul(0.35))
-      .add(ftdValueNoise(terP.div(7.5).add(41.3)).mul(0.2));
-    const meadowTint = mix(uRampLow, uRampHigh, clamp(hNorm.mul(0.55).add(macro.mul(0.45)), 0, 1));
-    const grassMicro = mix(
-      vec3(0.212, 0.268, 0.146),
-      vec3(0.294, 0.35, 0.192),
-      outCanopy.w.mul(0.6).add(outFine.w.mul(0.4)),
-    );
-    const borderGrass = grassMicro.mul(mix(vec3(1.0), meadowTint.mul(1.85), 0.38));
-    const macroDirt = smoothstep(
-      0.55,
-      0.78,
-      ftdValueNoise(terP.div(12.5).add(91.3))
-        .mul(0.68)
-        .add(ftdValueNoise(terP.div(3.8).add(17.7)).mul(0.32)),
-    );
-    const borderDirt = vec3(0.33, 0.29, 0.23).mul(float(0.86).add(outFine.w.mul(0.28)));
-    const borderCobble = vec3(0.225, 0.22, 0.2)
-      .mul(float(0.84).add(outFine.w.mul(0.32)))
-      .mul(mix(1.05, 0.72, outBankWet));
-    const borderForest = vec3(0.16, 0.22, 0.12).mul(float(0.82).add(outCanopy.w.mul(0.36)));
-    const borderRock = vec3(0.34, 0.34, 0.32)
-      .mul(float(0.84).add(outCrag.w.mul(0.32)))
-      .mul(mix(vec3(1.0), uCliffColor.mul(1.65), 0.25));
-    const inBoundsSoft = float(1.0).sub(smoothstep(0.0, 0.55, dOutAny));
-    const borderWaterFade = float(1.0).sub(smoothstep(2.0, 14.0, dOutAny));
-    const borderCobbleW = outBankWet.mul(borderWaterFade);
-    const borderDirtW =
-      t.dirt !== undefined
-        ? smoothstep(0.22, 0.92, macroDirt).mul(0.16).mul(float(1.0).sub(borderCobbleW))
-        : float(0);
-    const borderDry = mix(
-      mix(mix(borderGrass, borderDirt, borderDirtW), borderCobble, borderCobbleW),
-      borderForest,
-      clamp(outBiomeSample.g.mul(1.15), 0.0, 1.0).mul(inBoundsSoft),
-    );
-    const nyBorder = clamp(vTerNormal.y, 0, 1);
-    const outWaterBedMask = smoothstep(0.16, 0.36, outWaterRaw);
-    const borderEdgeOcc = mix(float(1).sub(uEdgeOcc), float(1.0), max(oobMask, outWaterBedMask));
-    const borderCol = mix(
-      borderDry,
-      borderRock,
-      clamp(outBiomeSample.b.mul(1.1), 0.0, 1.0).mul(inBoundsSoft),
-    )
-      .mul(
-        float(1).sub(uSlopeDarken.mul(float(1).sub(nyBorder)).mul(1.45).mul(float(1).sub(oobMask))),
-      )
-      .mul(borderEdgeOcc);
+    const borderCol = vec3(outAtlasReady).toVar('vOutBorderCol');
+    // Beyond 22m outside the map border, `borderCol` has exact weight 0 (`oobMask == 1`
+    // and `smoothstep(2, 22, dOutAny) == 1`), so 96% of outskirts skips all 5 border noises.
+    If(dOutAny.lessThan(22.0), () => {
+      const hNorm = clamp(positionWorld.y.sub(uHRange.x).div(uHRange.y.sub(uHRange.x)), 0, 1);
+      const macro = ftdValueNoise(terP.div(36))
+        .mul(0.45)
+        .add(ftdValueNoise(terP.div(16).add(13.7)).mul(0.35))
+        .add(ftdValueNoise(terP.div(7.5).add(41.3)).mul(0.2));
+      const meadowTint = mix(
+        uRampLow,
+        uRampHigh,
+        clamp(hNorm.mul(0.55).add(macro.mul(0.45)), 0, 1),
+      );
+      const grassMicro = mix(
+        vec3(0.212, 0.268, 0.146),
+        vec3(0.294, 0.35, 0.192),
+        outCanopy.w.mul(0.6).add(outFine.w.mul(0.4)),
+      );
+      const borderGrass = grassMicro.mul(mix(vec3(1.0), meadowTint.mul(1.85), 0.38));
+      const macroDirt = smoothstep(
+        0.55,
+        0.78,
+        ftdValueNoise(terP.div(12.5).add(91.3))
+          .mul(0.68)
+          .add(ftdValueNoise(terP.div(3.8).add(17.7)).mul(0.32)),
+      );
+      const borderDirt = vec3(0.33, 0.29, 0.23).mul(float(0.86).add(outFine.w.mul(0.28)));
+      const borderCobble = vec3(0.225, 0.22, 0.2)
+        .mul(float(0.84).add(outFine.w.mul(0.32)))
+        .mul(mix(1.05, 0.72, outBankWet));
+      const borderForest = vec3(0.16, 0.22, 0.12).mul(float(0.82).add(outCanopy.w.mul(0.36)));
+      const borderRock = vec3(0.34, 0.34, 0.32)
+        .mul(float(0.84).add(outCrag.w.mul(0.32)))
+        .mul(mix(vec3(1.0), uCliffColor.mul(1.65), 0.25));
+      const inBoundsSoft = float(1.0).sub(smoothstep(0.0, 0.55, dOutAny));
+      const borderWaterFade = float(1.0).sub(smoothstep(2.0, 14.0, dOutAny));
+      const borderCobbleW = outBankWet.mul(borderWaterFade);
+      const borderDirtW =
+        t.dirt !== undefined
+          ? smoothstep(0.22, 0.92, macroDirt).mul(0.16).mul(float(1.0).sub(borderCobbleW))
+          : float(0);
+      const borderDry = mix(
+        mix(mix(borderGrass, borderDirt, borderDirtW), borderCobble, borderCobbleW),
+        borderForest,
+        clamp(outBiomeSample.g.mul(1.15), 0.0, 1.0).mul(inBoundsSoft),
+      );
+      const nyBorder = clamp(vTerNormal.y, 0, 1);
+      const outWaterBedMask = smoothstep(0.16, 0.36, outWaterRaw);
+      const borderEdgeOcc = mix(float(1).sub(uEdgeOcc), float(1.0), max(oobMask, outWaterBedMask));
+      borderCol.assign(
+        mix(borderDry, borderRock, clamp(outBiomeSample.b.mul(1.1), 0.0, 1.0).mul(inBoundsSoft))
+          .mul(
+            float(1).sub(
+              uSlopeDarken.mul(float(1).sub(nyBorder)).mul(1.45).mul(float(1).sub(oobMask)),
+            ),
+          )
+          .mul(borderEdgeOcc),
+      );
+    });
 
-    const elev = outBiomeSample.a;
-    const outForest = outBiomeSample.g;
-    const outRock = outBiomeSample.b;
-    const cragTex = outCrag.w.mul(0.58).add(outFine.w.mul(0.42));
-    const rockBreak = outCrag.w.sub(0.5).mul(0.18).add(outFine.w.sub(0.5).mul(0.11));
-    const slopeSteep = smoothstep(0.955, 0.78, outNy.add(rockBreak));
-    const geoMacro = ftdValueNoise(terP.div(54.0).add(vec2(7.3, 19.1)))
-      .mul(0.46)
-      .add(ftdValueNoise(terP.div(18.0).add(vec2(41.2, 11.7))).mul(0.34))
-      .add(ftdValueNoise(terP.div(5.8).add(vec2(83.5, 29.4))).mul(0.2));
+    const outBase = borderCol.toVar('vOutBaseCol');
+    If(outWaterW.lessThan(0.999), () => {
+      const elev = outBiomeSample.a;
+      const outForest = outBiomeSample.g;
+      const outRock = outBiomeSample.b;
+      const cragTex = outCrag.w.mul(0.58).add(outFine.w.mul(0.42));
+      const rockBreak = outCrag.w.sub(0.5).mul(0.18).add(outFine.w.sub(0.5).mul(0.11));
+      const slopeSteep = smoothstep(0.955, 0.78, outNy.add(rockBreak));
+      const geoMacro = ftdValueNoise(terP.div(54.0).add(vec2(7.3, 19.1)))
+        .mul(0.46)
+        .add(ftdValueNoise(terP.div(18.0).add(vec2(41.2, 11.7))).mul(0.34))
+        .add(ftdValueNoise(terP.div(5.8).add(vec2(83.5, 29.4))).mul(0.2));
 
-    const fieldPatch = ftdValueNoise(terP.div(15.0).add(vec2(31.7, 57.3)))
-      .mul(0.52)
-      .add(outCanopy.w.mul(0.3))
-      .add(outFine.w.mul(0.18));
-    const pastoralValley = mix(
-      uOutValleyGreen,
-      uOutMeadowWarm,
-      smoothstep(0.3, 0.74, fieldPatch),
-    ).mul(float(0.76).add(outCanopy.w.mul(0.28)).add(fieldPatch.mul(0.2)));
-    const outBase = mix(
-      mix(borderCol, pastoralValley, smoothstep(2.0, 22.0, dOutAny)),
-      uOutDrySlope.mul(float(0.82).add(outFine.w.mul(0.36))),
-      smoothstep(0.05, 0.3, elev).mul(float(0.42).add(geoMacro.mul(0.58))),
-    ).toVar('vOutBaseCol');
+      const fieldPatch = ftdValueNoise(terP.div(15.0).add(vec2(31.7, 57.3)))
+        .mul(0.52)
+        .add(outCanopy.w.mul(0.3))
+        .add(outFine.w.mul(0.18));
+      const pastoralValley = mix(
+        uOutValleyGreen,
+        uOutMeadowWarm,
+        smoothstep(0.3, 0.74, fieldPatch),
+      ).mul(float(0.76).add(outCanopy.w.mul(0.28)).add(fieldPatch.mul(0.2)));
+      outBase.assign(
+        mix(
+          mix(borderCol, pastoralValley, smoothstep(2.0, 22.0, dOutAny)),
+          uOutDrySlope.mul(float(0.82).add(outFine.w.mul(0.36))),
+          smoothstep(0.05, 0.3, elev).mul(float(0.42).add(geoMacro.mul(0.58))),
+        ),
+      );
 
-    const canopyStipple = smoothstep(0.2, 0.8, outCanopy.w.mul(0.6).add(outFine.w.mul(0.4)));
-    const coniferCol = mix(uOutConifer, uOutConiferLit, canopyStipple).mul(
-      float(0.68).add(outCanopy.w.mul(0.52)),
-    );
-    const coniferMaskRaw = outForest.mul(1.62).add(outCanopy.w.sub(0.5).mul(0.32));
-    const coniferWeight = clamp(coniferMaskRaw, 0.0, 1.0).mul(float(1.0).sub(slopeSteep.mul(0.7)));
-    outBase.assign(mix(outBase, coniferCol, coniferWeight));
+      const canopyStipple = smoothstep(0.2, 0.8, outCanopy.w.mul(0.6).add(outFine.w.mul(0.4)));
+      const coniferCol = mix(uOutConifer, uOutConiferLit, canopyStipple).mul(
+        float(0.68).add(outCanopy.w.mul(0.52)),
+      );
+      const coniferMaskRaw = outForest.mul(1.62).add(outCanopy.w.sub(0.5).mul(0.32));
+      const coniferWeight = clamp(coniferMaskRaw, 0.0, 1.0).mul(
+        float(1.0).sub(slopeSteep.mul(0.7)),
+      );
+      outBase.assign(mix(outBase, coniferCol, coniferWeight));
 
-    const rockMask = smoothstep(
-      0.16,
-      0.58,
-      max(slopeSteep.mul(1.22), outRock.mul(1.12)).add(outFine.w.sub(0.5).mul(0.24)),
-    );
-    const fissureDark = smoothstep(0.52, 0.86, outCrag.w.mul(0.52).add(outFine.w.mul(0.48)));
-    const rockElevCol = mix(uOutRockMid, uOutRockHigh, smoothstep(0.14, 0.58, elev));
-    const strataPocket = smoothstep(
-      0.24,
-      0.8,
-      sin(positionWorld.y.mul(0.92).add(geoMacro.mul(11.5)).add(cragTex.mul(3.8)))
-        .mul(0.5)
-        .add(0.5),
-    );
-    const rockBed = mix(rockElevCol, uOutRockWarm, strataPocket.mul(0.46))
-      .mul(float(0.7).add(cragTex.mul(0.54)))
-      .mul(float(1.0).sub(fissureDark.mul(0.36)));
-    outBase.assign(mix(outBase, rockBed, rockMask));
+      const rockMask = smoothstep(
+        0.16,
+        0.58,
+        max(slopeSteep.mul(1.22), outRock.mul(1.12)).add(outFine.w.sub(0.5).mul(0.24)),
+      );
+      const fissureDark = smoothstep(0.52, 0.86, outCrag.w.mul(0.52).add(outFine.w.mul(0.48)));
+      const rockElevCol = mix(uOutRockMid, uOutRockHigh, smoothstep(0.14, 0.58, elev));
+      const strataPocket = smoothstep(
+        0.24,
+        0.8,
+        sin(positionWorld.y.mul(0.92).add(geoMacro.mul(11.5)).add(cragTex.mul(3.8)))
+          .mul(0.5)
+          .add(0.5),
+      );
+      const rockBed = mix(rockElevCol, uOutRockWarm, strataPocket.mul(0.46))
+        .mul(float(0.7).add(cragTex.mul(0.54)))
+        .mul(float(1.0).sub(fissureDark.mul(0.36)));
+      outBase.assign(mix(outBase, rockBed, rockMask));
 
-    const peakDust = smoothstep(0.48, 0.78, elev)
-      .mul(smoothstep(0.44, 0.84, outNy.add(outFine.w.sub(0.5).mul(0.2))))
-      .mul(float(0.55).add(geoMacro.mul(0.45)));
-    outBase.assign(mix(outBase, uOutAlpinePeak, peakDust.mul(0.82)));
-    outBase.mulAssign(mix(float(0.46), float(1.15), outValleyAo));
+      const peakDust = smoothstep(0.48, 0.78, elev)
+        .mul(smoothstep(0.44, 0.84, outNy.add(outFine.w.sub(0.5).mul(0.2))))
+        .mul(float(0.55).add(geoMacro.mul(0.45)));
+      outBase.assign(mix(outBase, uOutAlpinePeak, peakDust.mul(0.82)));
+      outBase.mulAssign(mix(float(0.46), float(1.15), outValleyAo));
 
-    // Shoreline & river/ocean water on outskirts.
-    const shoreCol = mix(uOutBankWet, uOutSandShore, farWaterT.mul(0.86));
-    const shoreMask = outBankWet.mul(float(1.0).sub(outWaterW));
-    outBase.assign(mix(outBase, shoreCol, shoreMask.mul(0.8)));
+      // Shoreline wet bank / sand tint where dry land meets water.
+      const shoreCol = mix(uOutBankWet, uOutSandShore, farWaterT.mul(0.86));
+      const shoreMask = outBankWet.mul(float(1.0).sub(outWaterW));
+      outBase.assign(mix(outBase, shoreCol, shoreMask.mul(0.8)));
+    });
 
-    const nearRiverCol = mix(
-      uOutRiverShallow.mul(float(0.86).add(waterCrestH.mul(0.28))),
-      uOutRiverDeep.mul(float(0.84).add(waterCrestH.mul(0.32))),
-      outDeepT,
-    );
-    const farSeaCol = mix(
-      uOutOceanShoal.mul(float(0.86).add(waterCrestH.mul(0.28))),
-      uOutOceanDeep.mul(float(0.82).add(waterCrestH.mul(0.34))),
-      outDeepT,
-    );
-    const waterDepthCol = mix(nearRiverCol, farSeaCol, farWaterT);
-    const foamNoise = ftdValueNoise(terP.mul(0.85).add(uniforms.uTime.mul(vec2(0.09, -0.06))))
-      .mul(0.55)
-      .add(waterCrestH.mul(0.45));
-    const foamBand = smoothstep(0.18, 0.38, outWaterW).mul(
-      float(1.0).sub(smoothstep(0.42, 0.72, outWaterW)),
-    );
-    const foamAmt = foamBand
-      .mul(smoothstep(0.38, 0.76, foamNoise))
-      .mul(mix(float(0.36), float(0.68), farWaterT));
-    const waterFinalCol = mix(waterDepthCol, vec3(0.86, 0.94, 0.98), foamAmt);
-    outBase.assign(mix(outBase, waterFinalCol, outWaterW));
+    If(outWaterW.greaterThan(0.001), () => {
+      const nearRiverCol = mix(
+        uOutRiverShallow.mul(float(0.86).add(waterCrestH.mul(0.28))),
+        uOutRiverDeep.mul(float(0.84).add(waterCrestH.mul(0.32))),
+        outDeepT,
+      );
+      const farSeaCol = mix(
+        uOutOceanShoal.mul(float(0.86).add(waterCrestH.mul(0.28))),
+        uOutOceanDeep.mul(float(0.82).add(waterCrestH.mul(0.34))),
+        outDeepT,
+      );
+      const waterFinalCol = mix(nearRiverCol, farSeaCol, farWaterT).toVar('vOutWaterCol');
+      const foamBand = smoothstep(0.18, 0.38, outWaterW).mul(
+        float(1.0).sub(smoothstep(0.42, 0.72, outWaterW)),
+      );
+      If(foamBand.greaterThan(0.001), () => {
+        const foamNoise = ftdValueNoise(terP.mul(0.85).add(uniforms.uTime.mul(vec2(0.09, -0.06))))
+          .mul(0.55)
+          .add(waterCrestH.mul(0.45));
+        const foamAmt = foamBand
+          .mul(smoothstep(0.38, 0.76, foamNoise))
+          .mul(mix(float(0.36), float(0.68), farWaterT));
+        waterFinalCol.assign(mix(waterFinalCol, vec3(0.86, 0.94, 0.98), foamAmt));
+      });
+      outBase.assign(mix(outBase, waterFinalCol, outWaterW));
+    });
 
     return mix(borderCol, outBase, max(oobMask, outWaterW));
   })();
@@ -323,7 +396,7 @@ export function createOutskirtsTerrainMaterial(
   const roughnessNode = mix(dryRough, float(0.055), outWaterW);
 
   const normalNode = Fn(() => {
-    const cragN = outCrag.xy.mul(2.0).sub(1.0);
+    const cragN = outCrag.xy.mul(2.0).sub(1.0).add(outAtlasReady);
     const fineN = outFine.xy.mul(2.0).sub(1.0);
     const canopyN = outCanopy.xy.mul(2.0).sub(1.0);
     const outRockStrength = float(0.42)
@@ -382,7 +455,7 @@ export function createOutskirtsTerrainMaterial(
     roughnessNode,
     normalNode,
     preFogOutput,
-    cacheKeyTag: `terrain-outskirts-v8:r${t.dirt !== undefined ? 1 : 0}`,
+    cacheKeyTag: `terrain-outskirts-v9:r${t.dirt !== undefined ? 1 : 0}`,
   });
   applyFtdFog(mat, params.fog, undefined, { surfaceGraphics: true });
   return { material: mat, uniforms };
