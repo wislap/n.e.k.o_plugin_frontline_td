@@ -27,6 +27,7 @@ describe('perf-probe CLI and aggregation helpers', () => {
     expect(defaults.outPath).toBeNull();
     expect(defaults.coldCache).toBe(false);
     expect(defaults.headed).toBe(false);
+    expect(defaults.quickStart).toBe(false);
     expect(defaults.checkBudgets).toBe(false);
     expect(defaults.useStatic).toBe(false);
 
@@ -37,6 +38,7 @@ describe('perf-probe CLI and aggregation helpers', () => {
         '--strict',
         '--cold-cache',
         '--headed',
+        '--quick-start',
         '--check-budgets',
         '--use-static',
         '--out=report.json',
@@ -48,6 +50,7 @@ describe('perf-probe CLI and aggregation helpers', () => {
     expect(parsed.strict).toBe(true);
     expect(parsed.coldCache).toBe(true);
     expect(parsed.headed).toBe(true);
+    expect(parsed.quickStart).toBe(true);
     expect(parsed.checkBudgets).toBe(true);
     expect(parsed.useStatic).toBe(true);
     expect(parsed.outPath).toBe('report.json');
@@ -85,14 +88,50 @@ describe('perf-probe CLI and aggregation helpers', () => {
     expect(classifyProbePhase(4200, legacyMarks)).toBe('hub');
   });
 
+  it('uses browser event times for deployment even when the automation observes the HUD later', () => {
+    const summary = summarizeProbeRun({
+      backend: 'chromium',
+      runtime: 'webgpu',
+      marks: {
+        titleVisibleMs: 281.8,
+        bootDoneMs: 1850.2,
+        deployClickMs: 5140.8,
+        hubDetachedMs: 5145.7,
+        battleFrameMs: 6097.8,
+        simAttachedMs: 6571.5,
+      },
+      frames: [],
+      pipelines: [{ atMs: 6590, kind: 'sync', label: 'renderPipeline_GTAO_130' }],
+      warnings: [],
+    });
+    expect(summary).toMatchObject({
+      tTitleMs: 282,
+      tBootMs: 1850,
+      tHubDetachedMs: 5,
+      tBattleFrameMs: 957,
+      tDeployMs: 1431,
+    });
+    expect(summary.phases.deploy.syncPipelines).toBe(0);
+    expect(summary.phases['post-deploy'].syncPipelines).toBe(1);
+    expect(summary.battleSteady).toBeNull();
+    expect(summary.hubSteady).toBeNull();
+  });
+
+  it('keeps sub-millisecond precision in high refresh steady windows and reports outliers', () => {
+    const sample = computeSteadyWindowStats([10, 10, ...Array<number>(97).fill(6.25), 6.9, 8, 21]);
+    expect(sample).toMatchObject({
+      frames: 100,
+      p50FrameMs: 6.25,
+      p95FrameMs: 6.25,
+      p99FrameMs: 21,
+      maxFrameMs: 21,
+    });
+  });
+
   it('aggregates per-phase stalls, linkProgram counts, top 5 long frames, and skipped runs', () => {
     const raw: RawProbeRun = {
       backend: 'chromium',
       runtime: 'webgl-fallback',
-      tTitleMs: 250,
-      tBootMs: 4000,
-      tHubDetachedMs: 45,
-      tDeployMs: 3400,
       marks: { bootDoneMs: 4000, deployClickMs: 7500, simAttachedMs: 10900, battleFrameMs: 8300 },
       frames: [
         { atMs: 1100, dtMs: 350, links: 4 },
@@ -139,10 +178,6 @@ describe('perf-probe CLI and aggregation helpers', () => {
     const skipped = summarizeProbeRun({
       backend: 'msedge',
       skippedReason: 'browser channel msedge not installed',
-      tTitleMs: null,
-      tBootMs: null,
-      tHubDetachedMs: null,
-      tDeployMs: null,
       marks: { bootDoneMs: null, deployClickMs: null, simAttachedMs: null },
       frames: [],
       warnings: [],
@@ -162,10 +197,6 @@ describe('perf-probe CLI and aggregation helpers', () => {
     const cleanWebGpu = summarizeProbeRun({
       backend: 'msedge',
       runtime: 'webgpu',
-      tTitleMs: 300,
-      tBootMs: 1800,
-      tHubDetachedMs: 40,
-      tDeployMs: 900,
       marks: { bootDoneMs: 1800, titleIdleDoneMs: 3000, deployClickMs: 4000, simAttachedMs: 4900 },
       frames: [],
       shaderModules: [{ atMs: 900 }, { atMs: 1100 }, { atMs: 4200 }],
@@ -192,10 +223,6 @@ describe('perf-probe CLI and aggregation helpers', () => {
     const regressed = summarizeProbeRun({
       backend: 'msedge',
       runtime: 'webgpu',
-      tTitleMs: 300,
-      tBootMs: 5700,
-      tHubDetachedMs: 40,
-      tDeployMs: 2700,
       marks: { bootDoneMs: 5700, titleIdleDoneMs: 6900, deployClickMs: 8000, simAttachedMs: 10700 },
       frames: [],
       pipelines: [
@@ -234,10 +261,6 @@ describe('perf-probe CLI and aggregation helpers', () => {
     const rankedLow = summarizeProbeRun({
       backend: 'msedge',
       runtime: 'webgpu',
-      tTitleMs: 300,
-      tBootMs: 1200,
-      tHubDetachedMs: 40,
-      tDeployMs: 1400,
       marks: { bootDoneMs: 1200, titleIdleDoneMs: 2400, deployClickMs: 3000, simAttachedMs: 4400 },
       frames: [],
       pipelines: [
@@ -276,7 +299,9 @@ describe('perf-probe CLI and aggregation helpers', () => {
     expect(stats).toEqual({
       fps: 57.7,
       avgFrameMs: 17.32,
+      p50FrameMs: 16.7,
       p95FrameMs: 20,
+      p99FrameMs: 20,
       maxFrameMs: 20,
       frames: 5,
     });
@@ -286,10 +311,6 @@ describe('perf-probe CLI and aggregation helpers', () => {
       runtime: 'webgpu',
       deviceLabel: 'intel xe-3lpg',
       bufferSize: '1600x900 (dpr=1)',
-      tTitleMs: 320,
-      tBootMs: 2600,
-      tHubDetachedMs: 42,
-      tDeployMs: 2200,
       hubSteadyDtsMs: [30, 22, 12.5, 12.5, 12.5, 12.5, 12.5],
       battleSteadyDtsMs: [60, 45, 50, 50, 50, 50, 50],
       marks: { bootDoneMs: 2600, titleIdleDoneMs: 3800, deployClickMs: 5200, simAttachedMs: 7400 },

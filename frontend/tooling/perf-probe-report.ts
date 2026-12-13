@@ -3,6 +3,8 @@ export type ProbePhase = 'boot' | 'title-idle' | 'hub' | 'deploy' | 'post-deploy
 export type ProbeRuntimeKind = 'webgpu' | 'webgl-fallback' | 'webgl' | 'skipped' | 'unknown';
 
 export interface ProbePhaseMarks {
+  readonly titleVisibleMs?: number | null;
+  readonly hubDetachedMs?: number | null;
   readonly bootDoneMs: number | null;
   readonly titleIdleDoneMs?: number | null | undefined;
   readonly deployClickMs: number | null;
@@ -29,12 +31,15 @@ export interface ProbeShaderSample {
 export interface SteadyFrameWindowStats {
   readonly fps: number;
   readonly avgFrameMs: number;
+  readonly p50FrameMs: number;
+  readonly p99FrameMs: number;
   readonly p95FrameMs: number;
   readonly maxFrameMs: number;
   readonly frames: number;
 }
 
 export interface CameraSwitchSample {
+  readonly sinceHudMs: number;
   readonly maxFrameMs: number;
   readonly syncPipelines: number;
   readonly links: number;
@@ -47,10 +52,6 @@ export interface RawProbeRun {
   readonly runtime?: Exclude<ProbeRuntimeKind, 'skipped'> | undefined;
   readonly deviceLabel?: string | null | undefined;
   readonly bufferSize?: string | null | undefined;
-  readonly tTitleMs: number | null;
-  readonly tBootMs: number | null;
-  readonly tHubDetachedMs: number | null;
-  readonly tDeployMs: number | null;
   readonly hubSteadyDtsMs?: readonly number[] | undefined;
   readonly battleSteadyDtsMs?: readonly number[] | undefined;
   readonly marks: ProbePhaseMarks;
@@ -206,13 +207,15 @@ export function computeSteadyWindowStats(
   const sorted = [...trimmed].sort((a, b) => a - b);
   const sum = sorted.reduce((acc, v) => acc + v, 0);
   const avg = sum / sorted.length;
-  const p95Idx = Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95));
-  const p95 = sorted[p95Idx] ?? avg;
+  const percentile = (p: number) =>
+    Math.round((sorted[Math.floor(sorted.length * p)] ?? avg) * 100) / 100;
   const max = sorted[sorted.length - 1] ?? avg;
   return {
     fps: Math.round((1000 / Math.max(0.01, avg)) * 10) / 10,
     avgFrameMs: Math.round(avg * 100) / 100,
-    p95FrameMs: Math.round(p95 * 100) / 100,
+    p50FrameMs: percentile(0.5),
+    p95FrameMs: percentile(0.95),
+    p99FrameMs: percentile(0.99),
     maxFrameMs: Math.round(max * 100) / 100,
     frames: trimmed.length,
   };
@@ -296,6 +299,13 @@ export function summarizeProbeRun(raw: RawProbeRun): PerfProbeSummary {
     .sort((a, b) => b.dtMs - a.dtMs || b.links - a.links)
     .slice(0, TOP_FRAME_LIMIT);
 
+  // All milestones are captured on the page's monotonic clock. Playwright
+  // may observe them much later, especially during a cold deployment.
+  const { titleVisibleMs, bootDoneMs, hubDetachedMs, deployClickMs, simAttachedMs, battleFrameMs } =
+    raw.marks;
+  const sinceDeploy = (end: number | null | undefined) =>
+    end == null || deployClickMs === null ? null : Math.round(end - deployClickMs);
+
   return {
     backend: raw.backend,
     runtime: raw.runtime ?? 'unknown',
@@ -303,14 +313,11 @@ export function summarizeProbeRun(raw: RawProbeRun): PerfProbeSummary {
     skippedReason: null,
     deviceLabel: raw.deviceLabel ?? null,
     bufferSize: raw.bufferSize ?? null,
-    tTitleMs: raw.tTitleMs,
-    tBootMs: raw.tBootMs,
-    tHubDetachedMs: raw.tHubDetachedMs,
-    tDeployMs: raw.tDeployMs,
-    tBattleFrameMs:
-      raw.marks.battleFrameMs != null && raw.marks.deployClickMs !== null
-        ? Math.round(raw.marks.battleFrameMs - raw.marks.deployClickMs)
-        : null,
+    tTitleMs: titleVisibleMs == null ? null : Math.round(titleVisibleMs),
+    tBootMs: bootDoneMs === null ? null : Math.round(bootDoneMs),
+    tHubDetachedMs: sinceDeploy(hubDetachedMs),
+    tDeployMs: sinceDeploy(simAttachedMs),
+    tBattleFrameMs: sinceDeploy(battleFrameMs),
     hubSteady: computeSteadyWindowStats(raw.hubSteadyDtsMs),
     battleSteady: computeSteadyWindowStats(raw.battleSteadyDtsMs),
     phases,
@@ -381,9 +388,9 @@ function fmtFps(stats: SteadyFrameWindowStats | null): string {
 
 function fmtSteadyDetail(label: string, stats: SteadyFrameWindowStats | null): string {
   if (stats === null) {
-    return `${label}: -`;
+    return `${label}: not sampled`;
   }
-  return `${label}: ${stats.fps.toFixed(1)} FPS (avg ${stats.avgFrameMs.toFixed(2)}ms, p95 ${stats.p95FrameMs.toFixed(2)}ms, n=${stats.frames})`;
+  return `${label}: ${stats.fps.toFixed(1)} FPS (avg ${stats.avgFrameMs.toFixed(2)}ms, p50 ${stats.p50FrameMs.toFixed(2)}ms, p95 ${stats.p95FrameMs.toFixed(2)}ms, p99 ${stats.p99FrameMs.toFixed(2)}ms, max ${stats.maxFrameMs.toFixed(2)}ms, n=${stats.frames})`;
 }
 
 export function formatProbeReport(summaries: readonly PerfProbeSummary[]): string {
@@ -460,7 +467,7 @@ export function formatProbeReport(summaries: readonly PerfProbeSummary[]): strin
     }
     for (const [index, sample] of s.tacticalSwitches.entries()) {
       lines.push(
-        `  Tactical entry ${index + 1}: max RAF gap=${fmtMs(sample.maxFrameMs)}, sync pipelines=${sample.syncPipelines}, links=${sample.links}`,
+        `  Tactical entry ${index + 1}: HUD +${fmtMs(sample.sinceHudMs)}, max RAF gap=${sample.maxFrameMs.toFixed(2)}ms, sync pipelines=${sample.syncPipelines}, links=${sample.links}`,
       );
     }
     lines.push(`[${s.backend}] Top long frames (${s.runtime}):`);

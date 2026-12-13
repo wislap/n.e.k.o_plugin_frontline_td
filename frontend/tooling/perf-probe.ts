@@ -12,6 +12,7 @@
  *
  * Usage:
  *   npm run perf:probe
+ *   npm run perf:probe -- --cold-cache --quick-start --headed
  *   node tooling/perf-probe.ts --backends=chromium,msedge --json [--use-static]
  */
 import { spawn, type ChildProcess } from 'node:child_process';
@@ -68,6 +69,7 @@ export interface PerfProbeCliOptions {
   readonly outPath: string | null;
   readonly coldCache: boolean;
   readonly headed: boolean;
+  readonly quickStart: boolean;
   readonly checkBudgets: boolean;
   readonly useStatic: boolean;
 }
@@ -87,9 +89,9 @@ interface RawBrowserDiag {
 const SAMPLE_RAF_WINDOW_SCRIPT = `(durationMs) => new Promise((resolve) => {
   const dts = [];
   const start = performance.now();
-  let last = start;
+  let last = null;
   function step(now) {
-    dts.push(Math.round((now - last) * 100) / 100);
+    if (last !== null) dts.push(Math.round((now - last) * 100) / 100);
     last = now;
     if (now - start >= durationMs && dts.length >= 6) {
       resolve(dts);
@@ -122,6 +124,7 @@ export function parseProbeArgs(
   let outPath: string | null = null;
   let coldCache = false;
   let headed = false;
+  let quickStart = false;
   let checkBudgets = false;
   let useStatic = false;
 
@@ -134,6 +137,8 @@ export function parseProbeArgs(
       coldCache = true;
     } else if (arg === '--headed') {
       headed = true;
+    } else if (arg === '--quick-start') {
+      quickStart = true;
     } else if (arg === '--check-budgets') {
       checkBudgets = true;
     } else if (arg === '--use-static') {
@@ -170,7 +175,17 @@ export function parseProbeArgs(
     }
   }
 
-  return { backends, json, strict, outPath, coldCache, headed, checkBudgets, useStatic };
+  return {
+    backends,
+    json,
+    strict,
+    outPath,
+    coldCache,
+    headed,
+    quickStart,
+    checkBudgets,
+    useStatic,
+  };
 }
 
 // Executed inside browser context via page.addInitScript(string) so tooling
@@ -179,7 +194,28 @@ const PROBE_INIT_SCRIPT = `(() => {
   const frames = [];
   const pipelines = [];
   const shaderModules = [];
-  const marks = { bootDoneMs: null, titleIdleDoneMs: null, deployClickMs: null, simAttachedMs: null };
+  const marks = {
+    titleVisibleMs: null, bootDoneMs: null, titleIdleDoneMs: null,
+    deployClickMs: null, hubDetachedMs: null, simAttachedMs: null,
+  };
+  document.addEventListener('click', (event) => {
+    if (!event.target.closest?.('[data-testid="hub-deploy-btn"]')) return;
+    marks.deployClickMs = performance.now();
+    document.querySelector('canvas:not([role="img"])').setAttribute('data-await-battle-frame', '');
+    const observer = new MutationObserver(() => {
+      if (marks.hubDetachedMs === null && !document.querySelector('[data-testid="hub-screen"]')) {
+        marks.hubDetachedMs = performance.now();
+      }
+      if (document.querySelector('[data-sim-tick]')) {
+        marks.simAttachedMs = performance.now();
+        observer.disconnect();
+      }
+    });
+    observer.observe(document, { childList: true, subtree: true });
+  }, true);
+  document.addEventListener('keydown', (event) => {
+    if (event.code === 'Tab') globalThis.__ftdPerfProbe.tabMs = performance.now();
+  }, true);
   let links = 0;
   if (typeof WebGL2RenderingContext !== 'undefined') {
     const origLink = WebGL2RenderingContext.prototype.linkProgram;
@@ -201,7 +237,7 @@ const PROBE_INIT_SCRIPT = `(() => {
     const origShader = proto.createShaderModule;
     if (typeof origShader === 'function') {
       proto.createShaderModule = function(desc) {
-        shaderModules.push({ atMs: Math.round(performance.now()) });
+        shaderModules.push({ atMs: performance.now() });
         return origShader.call(this, desc);
       };
     }
@@ -211,7 +247,7 @@ const PROBE_INIT_SCRIPT = `(() => {
     if (typeof origSync === 'function') {
       proto.createRenderPipeline = function(desc) {
         const label = readLabel(desc);
-        pipelines.push({ atMs: Math.round(performance.now()), kind: 'sync', label });
+        pipelines.push({ atMs: performance.now(), kind: 'sync', label });
         return origSync.call(this, desc);
       };
     }
@@ -220,16 +256,25 @@ const PROBE_INIT_SCRIPT = `(() => {
       proto.createRenderPipelineAsync = function(desc) {
         // Capture descriptor label synchronously before Three.js resets _renderPipelineDescriptor.
         const label = readLabel(desc);
-        pipelines.push({ atMs: Math.round(performance.now()), kind: 'async', label });
+        pipelines.push({ atMs: performance.now(), kind: 'async', label });
         return origAsync.call(this, desc);
       };
     }
   }
-  let last = performance.now();
+  let last = null;
   function tick() {
     const now = performance.now();
-    const dt = now - last;
-    frames.push({ atMs: Math.round(now), dtMs: Math.round(dt * 100) / 100, links });
+    if (marks.bootDoneMs === null) {
+      const button = document.querySelector('[data-testid="title-enter-btn"]');
+      if (button && button.getClientRects().length) {
+        marks.titleVisibleMs ??= now;
+        const overlay = document.querySelector('[data-testid="loading-overlay"]');
+        if (!button.disabled && (!overlay || getComputedStyle(overlay).opacity === '0')) {
+          marks.bootDoneMs = now;
+        }
+      }
+    }
+    if (last !== null) frames.push({ atMs: now, dtMs: Math.round((now - last) * 100) / 100, links });
     links = 0;
     last = now;
     requestAnimationFrame(tick);
@@ -363,10 +408,9 @@ async function measureCameraSwitch(
   page: Page,
   target: 'tactical:1' | 'spectate:0',
 ): Promise<CameraSwitchSample> {
-  const start = await page.evaluate<number>(`(() => {
-    document.querySelector('canvas:not([role="img"])').setAttribute('data-camera-transition','');
-    return performance.now();
-  })()`);
+  await page.evaluate(
+    `document.querySelector('canvas:not([role="img"])').setAttribute('data-camera-transition','')`,
+  );
   await page.keyboard.press('Tab');
   await page
     .locator(`canvas[data-camera-transition="${target}"]`)
@@ -374,10 +418,12 @@ async function measureCameraSwitch(
   await page.waitForTimeout(350);
   return page.evaluate<CameraSwitchSample>(`(() => {
     const probe = globalThis.__ftdPerfProbe;
-    const frames = probe.frames.filter(f => f.atMs >= ${start});
+    const start = probe.tabMs;
+    const frames = probe.frames.filter(f => f.atMs >= start);
     return {
+      sinceHudMs: Math.round(start - probe.marks.simAttachedMs),
       maxFrameMs: Math.max(...frames.map(f => f.dtMs)),
-      syncPipelines: probe.pipelines.filter(p => p.atMs >= ${start} && p.kind === 'sync').length,
+      syncPipelines: probe.pipelines.filter(p => p.atMs >= start && p.kind === 'sync').length,
       links: frames.reduce((total, f) => total + f.links, 0)
     };
   })()`);
@@ -386,7 +432,7 @@ async function measureCameraSwitch(
 async function runSingleBackend(
   backend: ProbeBackendId,
   baseUrl: string,
-  opts: Pick<PerfProbeCliOptions, 'strict' | 'coldCache' | 'headed'>,
+  opts: Pick<PerfProbeCliOptions, 'strict' | 'coldCache' | 'headed' | 'quickStart'>,
 ): Promise<RawProbeRun> {
   let browser: Browser | null = null;
   let persistentContext: BrowserContext | null = null;
@@ -413,10 +459,6 @@ async function runSingleBackend(
     return {
       backend,
       skippedReason: msg,
-      tTitleMs: null,
-      tBootMs: null,
-      tHubDetachedMs: null,
-      tDeployMs: null,
       marks: { bootDoneMs: null, titleIdleDoneMs: null, deployClickMs: null, simAttachedMs: null },
       frames: [],
       pipelines: [],
@@ -444,57 +486,35 @@ async function runSingleBackend(
     await page.addInitScript(PROBE_INIT_SCRIPT);
 
     const url = backend === 'webgl' ? `${baseUrl}?renderer=webgl` : baseUrl;
-    const tNav0 = Date.now();
     await page.goto(url, { waitUntil: 'domcontentloaded' });
+    await page.waitForFunction('globalThis.__ftdPerfProbe.marks.bootDoneMs !== null', undefined, {
+      timeout: STEP_TIMEOUT_MS,
+    });
+    if (!opts.quickStart) {
+      await page.waitForTimeout(1200);
+      await page.evaluate('globalThis.__ftdPerfProbe.marks.titleIdleDoneMs = performance.now()');
+    }
 
-    const enterBtn = page.getByTestId('title-enter-btn');
-    await enterBtn.waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
-    const tTitleMs = Date.now() - tNav0;
-
-    await page.waitForFunction(
-      '(() => { const el = document.querySelector("[data-testid=loading-overlay]"); return el === null || getComputedStyle(el).opacity === "0"; })()',
-      undefined,
-      { timeout: STEP_TIMEOUT_MS },
-    );
-    const tBootMs = Date.now() - tNav0;
-    await page.evaluate(
-      'globalThis.__ftdPerfProbe.marks.bootDoneMs = Math.round(performance.now());',
-    );
-    await page.waitForTimeout(1200);
-    await page.evaluate(
-      'globalThis.__ftdPerfProbe.marks.titleIdleDoneMs = Math.round(performance.now());',
-    );
-
-    await enterBtn.click();
+    await page.getByTestId('title-enter-btn').click();
     await page.getByTestId('hub-screen').waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
-    await page.waitForTimeout(800);
-    const hubSteadyDtsMs = await page.evaluate<readonly number[]>(
-      `(${SAMPLE_RAF_WINDOW_SCRIPT})(1000)`,
-    );
+    const sampleSteady = async (settleMs: number, durationMs: number) => {
+      if (opts.quickStart) return undefined;
+      await page.waitForTimeout(settleMs);
+      return page.evaluate<readonly number[]>(`(${SAMPLE_RAF_WINDOW_SCRIPT})(${durationMs})`);
+    };
+    const hubSteadyDtsMs = await sampleSteady(800, 1000);
 
     await page.getByTestId('hub-wartable-btn').click();
     await page.getByTestId('wt-planet-proto_01').click();
-
-    const deployBtn = page.getByTestId('hub-deploy-btn');
-    await deployBtn.waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
-    const tDeploy0 = Date.now();
-    await page.evaluate(
-      `document.querySelector('canvas:not([role="img"])').setAttribute('data-await-battle-frame', '');
-      globalThis.__ftdPerfProbe.marks.deployClickMs = Math.round(performance.now());`,
+    await page.getByTestId('hub-deploy-btn').click();
+    await page.waitForFunction(
+      'globalThis.__ftdPerfProbe.marks.simAttachedMs !== null',
+      undefined,
+      {
+        timeout: STEP_TIMEOUT_MS,
+      },
     );
-    await deployBtn.click();
-    await page.getByTestId('hub-screen').waitFor({ state: 'detached', timeout: STEP_TIMEOUT_MS });
-    const tHubDetachedMs = Date.now() - tDeploy0;
-    await page.locator('[data-sim-tick]').waitFor({ state: 'attached', timeout: STEP_TIMEOUT_MS });
-    const tDeployMs = Date.now() - tDeploy0;
-    await page.evaluate(
-      'globalThis.__ftdPerfProbe.marks.simAttachedMs = Math.round(performance.now());',
-    );
-    // Allow deploy-dive portal expansion to settle before measuring steady-state Battle FPS.
-    await page.waitForTimeout(1400);
-    const battleSteadyDtsMs = await page.evaluate<readonly number[]>(
-      `(${SAMPLE_RAF_WINDOW_SCRIPT})(1200)`,
-    );
+    const battleSteadyDtsMs = await sampleSteady(1400, 1200);
 
     const diag = await page.evaluate<RawBrowserDiag>(
       `(async () => {
@@ -543,10 +563,6 @@ async function runSingleBackend(
       tacticalSwitches: [first, repeat],
       deviceLabel: diag.deviceLabel,
       bufferSize: diag.bufferSize,
-      tTitleMs,
-      tBootMs,
-      tHubDetachedMs,
-      tDeployMs,
       hubSteadyDtsMs,
       battleSteadyDtsMs,
       marks: diag.marks,
