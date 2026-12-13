@@ -51,13 +51,14 @@
 
 ### TSL 频域分层与硬件限值
 
-- **静态场预烘焙、逐帧受控采样**：`render/noise.ts` 集中维护同构 GPU/CPU 确定性噪声与周期图集算子。凡视角无关的静态/周期场（5 层可平铺地形 PBR 数组纹理、超采样生物群系与冠缘/坡麓 SDF、宏观草甸色调与起伏法线梯度图、界外高度场法线/太阳自阴影/山谷 AO 图、周期冷霭薄雾高度/法线图集）一律在加载或初始化期预烘焙为紧凑纹理；逐帧片元着色器仅在一致控制流（显式导数 `textureSampleGrad` / 预提 `.toVar()`）下按激活权重采样必要图层，禁止逐像素无条件遍历全数组层或执行多倍频有限差分哈希噪声。
+- **静态场预烘焙、逐帧受控采样**：`render/noise.ts` 维护 CPU 确定性噪声与周期图集算子，`render/noise-nodes.ts` 维护同构 TSL 节点。凡视角无关的静态/周期场（5 层可平铺地形 PBR 数组纹理、超采样生物群系与冠缘/坡麓 SDF、宏观草甸色调与起伏法线梯度图、界外高度场法线/太阳自阴影/山谷 AO 图、周期冷霭薄雾高度/法线图集）一律在加载或初始化期预烘焙为紧凑纹理；逐帧片元着色器仅在一致控制流（显式导数 `textureSampleGrad` / 预提 `.toVar()`）下按激活权重采样必要图层，禁止逐像素无条件遍历全数组层或执行多倍频有限差分哈希噪声。
 - **硬件槽位与变体守卫**：场内地形（`createThemedTerrainMaterial`）与周界自适应地质界外区（`createOutskirtsTerrainMaterial`）保持独立材质图（界外零 `texture_2d_array` 绑定），各自严格控制在 WebGPU 单阶段 **16 张采样纹理**上限内；全仓自定义插值器严格受 **WGSL `@location(< 16)`** 约束，`new *NodeMaterial(` 构造总数受 `ratchet.json` `customNodeMaterials` 棘轮守门。
 
 ### 材质与战争迷雾
 
 - **共享材质工厂**：`FtdStandardNodeMaterial` / `ScatterStandardNodeMaterial` 必须显式声明 `static get type()` 与 `customProgramCacheKey()`；建筑与单位共用 4 槽位工业 PBR（`slot-pbr-material.ts` 单次三平面采样跨法线前后阶段复用）、基座 `pad-material.ts` 与碎石接地裙边 `ground-skirt-material.ts`；建造幽灵与迷雾记忆共用 `holo-material.ts`。
 - 场内与界外水面共用 `micro-detail-atlas.ts` 与单一 GGX + PMREM 光照模型实现跨边界连续水体；草叶与灌木带朝上混合法线与背光透射。
+- **[静态地形数据](../../frontend/src/features/terrain/render/terrain-data.ts)**：地形准备独立于 Three.js。场内、界外与水面的派生数组按实际地形内容和烘焙参数跨局复用，缓存按字节限制保留量。每次挂载独立创建和释放渲染资源，渲染器恢复时只复用 CPU 数组。交互软件路径不创建界外区。
 - **[地表散布实例](../../frontend/src/features/terrain/render/scatter-instances.ts)**：按地图与高度数据持有占地掩码和各批次的可见实例顺序。建筑类型及位置、道路、施工格和回收物位置决定占地，快照通道换引用不触发重建。矿晶按探索状态筛选，草花按实际镜头中心裁剪，草密度只影响草。战术视角隐藏的草花在首个可见帧按最新输入刷新。批次在实例顺序或数量变化、地形替换或网格重新挂载时提交，风动画与迷雾着色独立更新。
 - [战争迷雾](../../frontend/src/features/vision/render/fog-of-war.tsx)采用 RGBA 双模 `DataTexture`，同核帐篷滤波后的平滑通道供 3D 半影与地物轴心沉降，二值通道对齐 2D 战术格。硬件渲染的地图外框采用零外边界调和延拓，软件渲染无外框，地图边缘按实际视野写入。当前观察者的探索范围和可见范围分别决定对应通道是否更新，内容不变时复用纹理，相机混合与时间参数逐帧更新。
 - [贴地冷霭雾纱](../../frontend/src/features/vision/render/cold-mist.ts)使用预烘焙周期法线图集与 `maskNode` 前置 `discard`，动态剔除已探索区域的三角面。雾面仅在显示时同步最新探索场与当前网格。

@@ -39,7 +39,7 @@ import { renderNowMs } from '../../../client/capture-mode';
 import type { ContentDb } from '../../../content/index';
 import type { RenderVisual } from '../../../render/theme/index';
 import { cellHash, U32 } from './scatter-geometries';
-import { evalForestClearing, forestWarpOffset } from './surface-texture';
+import { evalForestClearing, forestWarpOffset } from './surface-fields';
 
 export interface PropInstance {
   x: number;

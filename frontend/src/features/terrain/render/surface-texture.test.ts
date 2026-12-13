@@ -1,10 +1,10 @@
 import * as THREE from 'three';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { loadContent } from '../../../content/index';
+import { buildSurfaceFields, buildSurfaceRgba } from './surface-fields';
 import {
   buildDepositMask,
-  buildSupersampledBiomeMaps,
-  buildSurfaceRgba,
+  createSurfaceTextures,
   createRampMaskTexture,
   resolveRequiredDepositCargo,
 } from './surface-texture';
@@ -79,18 +79,19 @@ describe('surface-texture', () => {
     if (canyon === undefined) {
       throw new Error('missing canyon_02');
     }
-    const canyonMaps = buildSupersampledBiomeMaps(
-      canyon.grid.surfaces,
-      canyon.grid.heights,
-      canyon.grid.ramps,
-      canyon.grid.width,
-      canyon.grid.height,
-      db,
-    );
-    const cw = canyonMaps.superWidth;
+    const canyonMaps = buildSurfaceFields({
+      ...canyon.grid,
+      surfaceRgba: buildSurfaceRgba(
+        canyon.grid.surfaces,
+        canyon.grid.width,
+        canyon.grid.height,
+        db,
+      ),
+    });
+    const cw = canyonMaps.biome.width;
     const ss = cw / canyon.grid.width;
     const waterAt = (wx: number, wy: number) =>
-      (canyonMaps.biomeData[(Math.floor(wy * ss) * cw + Math.floor(wx * ss)) * 4 + 1] ?? 0) / 255;
+      (canyonMaps.biome.data[(Math.floor(wy * ss) * cw + Math.floor(wx * ss)) * 4 + 1] ?? 0) / 255;
 
     // 4x4 pond center (21, 10) remains shallow water while raw box corner (19.05, 8.05) is eroded rounded.
     expect(waterAt(21, 10)).toBeGreaterThan(0.35);
@@ -100,17 +101,13 @@ describe('surface-texture', () => {
     expect(waterAt(73.5, 50)).toBeGreaterThan(0.32);
     expect(waterAt(72.05, 48.05)).toBeLessThan(waterAt(73.5, 50));
 
-    const protoMaps = buildSupersampledBiomeMaps(
-      map.grid.surfaces,
-      map.grid.heights,
-      map.grid.ramps,
-      map.grid.width,
-      map.grid.height,
-      db,
-    );
-    const pw = protoMaps.superWidth;
+    const protoMaps = buildSurfaceFields({
+      ...map.grid,
+      surfaceRgba: buildSurfaceRgba(map.grid.surfaces, map.grid.width, map.grid.height, db),
+    });
+    const pw = protoMaps.biome.width;
     const forestAt = (wx: number, wy: number) =>
-      (protoMaps.biomeData[(Math.floor(wy * ss) * pw + Math.floor(wx * ss)) * 4 + 3] ?? 0) / 255;
+      (protoMaps.biome.data[(Math.floor(wy * ss) * pw + Math.floor(wx * ss)) * 4 + 3] ?? 0) / 255;
 
     // Bottom-right forest block (70..80, 40..47) dissolves corners and varies organically inside.
     let cornerMax = 0;
@@ -124,11 +121,6 @@ describe('surface-texture', () => {
     }
     expect(cornerMax).toBeLessThan(0.65);
     expect(forestAt(75.5, 44.0)).toBeGreaterThan(0.35);
-
-    canyonMaps.biomeTex.dispose();
-    canyonMaps.geoFieldTex.dispose();
-    protoMaps.biomeTex.dispose();
-    protoMaps.geoFieldTex.dispose();
   });
 
   it('builds nearest-filtered RedFormat ramp mask and 4x supersampled biome/geoField textures', () => {
@@ -140,37 +132,32 @@ describe('surface-texture', () => {
     expect(Array.from(rampTex.image.data as Uint8Array)).toEqual([0, 255, 0, 255]);
     rampTex.dispose();
 
-    const maps = buildSupersampledBiomeMaps(
-      map.grid.surfaces,
-      map.grid.heights,
-      map.grid.ramps,
-      map.grid.width,
-      map.grid.height,
-      db,
-    );
-    expect(maps.superWidth).toBe(map.grid.width * 4);
-    expect(maps.superHeight).toBe(map.grid.height * 4);
-    expect(maps.biomeTex.image.width).toBe(map.grid.width * 4);
-    expect(maps.biomeTex.image.height).toBe(map.grid.height * 4);
-    expect((maps.geoFieldTex.image.data as Uint8Array).length).toBe(
+    const maps = buildSurfaceFields({
+      ...map.grid,
+      surfaceRgba: buildSurfaceRgba(map.grid.surfaces, map.grid.width, map.grid.height, db),
+    });
+    expect(maps.biome.width).toBe(map.grid.width * 4);
+    expect(maps.biome.height).toBe(map.grid.height * 4);
+    const textures = createSurfaceTextures(maps);
+    expect(textures.biomeTex.image.width).toBe(map.grid.width * 4);
+    expect(textures.biomeTex.image.height).toBe(map.grid.height * 4);
+    expect((textures.geoFieldTex.image.data as Uint8Array).length).toBe(
       map.grid.width * 4 * (map.grid.height * 4) * 4,
     );
 
-    const precomputed = buildSurfaceRgba(map.grid.surfaces, map.grid.width, map.grid.height, db);
-    const reusedMaps = buildSupersampledBiomeMaps(
-      map.grid.surfaces,
-      map.grid.heights,
-      map.grid.ramps,
-      map.grid.width,
-      map.grid.height,
-      db,
-      precomputed,
-    );
-    expect(reusedMaps.biomeTex.image.data).toEqual(maps.biomeTex.image.data);
-    expect(reusedMaps.geoFieldTex.image.data).toEqual(maps.geoFieldTex.image.data);
-    reusedMaps.biomeTex.dispose();
-    reusedMaps.geoFieldTex.dispose();
-    maps.biomeTex.dispose();
-    maps.geoFieldTex.dispose();
+    expect(textures.biomeTex.image.data).toBe(maps.biome.data);
+    expect(textures.geoFieldTex.image.data).toBe(maps.geo.data);
+    expect(textures.macroFieldTex.image.data).toBe(maps.macro.data);
+    // Even the same cached bytes must bind to new Three.js texture sources after recovery.
+    const rebound = createSurfaceTextures(maps);
+    const disposed = vi.fn();
+    rebound.biomeTex.addEventListener('dispose', disposed);
+    expect(rebound.biomeTex).not.toBe(textures.biomeTex);
+    expect(rebound.biomeTex.source).not.toBe(textures.biomeTex.source);
+    expect(rebound.biomeTex.image.data).toBe(textures.biomeTex.image.data);
+    for (const texture of Object.values(textures)) texture.dispose();
+    expect(disposed).not.toHaveBeenCalled();
+    for (const texture of Object.values(rebound)) texture.dispose();
+    expect(disposed).toHaveBeenCalledTimes(1);
   });
 });

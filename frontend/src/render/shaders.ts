@@ -41,7 +41,7 @@ import {
   sampleFogMap,
 } from './fow-shader';
 import { getAovMode } from './lookdev/aov-debug';
-import { ftdHash, ftdValueNoise } from './noise';
+import { ftdHash, ftdValueNoise } from './noise-nodes';
 
 export {
   createInstancedFogCollapsePositionNode,

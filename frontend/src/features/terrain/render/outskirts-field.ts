@@ -1,6 +1,6 @@
 // Pure-code procedural outskirts geological field, map-edge biome continuation,
 // and precomputed 512x512 high-res normal / heightfield sun self-shadow /
-// valley AO / macro biome DataTextures.
+// valley AO / macro biome bytes.
 //
 // Automatically adapts to any map layout purely from perimeter heights & surface
 // masks (zero hardcoded map IDs):
@@ -9,15 +9,10 @@
 //   - Rocky canyon/citadel rims -> stepped sedimentary mesa benches & stratified highland crags
 //   - Continental plains -> sculpted rolling foothills rising to 52-88m domain-warped ridged peaks
 import { cellCornerHeights } from '../../../client/world';
-import {
-  bakeOutskirtsTextures,
-  type OutskirtsBounds,
-  type OutskirtsTextures,
-} from './outskirts-bake';
+import { bakeOutskirtsFields, type OutskirtsBounds, type OutskirtsFields } from './outskirts-bake';
 
 export const OUTSKIRTS_TEX_SIZE = 512;
 export const OUTSKIRTS_WATER_LEVEL = -0.028;
-export type { OutskirtsTextures };
 
 interface RiverExit {
   readonly edge: 'N' | 'S' | 'W' | 'E';
@@ -36,10 +31,10 @@ export interface OutskirtsField {
   readonly bounds: OutskirtsBounds;
   readonly sampleHeight: (x: number, z: number) => number;
   readonly sampleWater: (x: number, z: number) => number;
-  readonly bakeTextures: (
+  readonly bakeFields: (
     sunDir: readonly [number, number, number],
     texSize?: number,
-  ) => OutskirtsTextures;
+  ) => OutskirtsFields;
 }
 
 function clamp01(v: number): number {
@@ -160,43 +155,6 @@ function evalRiverMask(x: number, z: number, exits: readonly RiverExit[]): numbe
     if (wMask > maxMask) maxMask = wMask;
   }
   return maxMask;
-}
-
-function hashPerimeterSignature(
-  width: number,
-  height: number,
-  skirtCells: number,
-  northEdgeH: Float32Array,
-  southEdgeH: Float32Array,
-  westEdgeH: Float32Array,
-  eastEdgeH: Float32Array,
-  isOceanMap: boolean,
-  borderRockRatio: number,
-  riverCount: number,
-): number {
-  let h =
-    (Math.imul(width, 73856093) ^ Math.imul(height, 19349663) ^ Math.imul(skirtCells, 83492791)) >>>
-    0;
-  h =
-    Math.imul(
-      h ^ (isOceanMap ? 1 : 0) ^ (riverCount << 4) ^ Math.round(borderRockRatio * 1000),
-      0x2c1b3c6d,
-    ) >>> 0;
-  for (let i = 0; i < northEdgeH.length; i += 2) {
-    h =
-      Math.imul(
-        h ^ Math.round((northEdgeH[i] ?? 0) * 100) ^ (Math.round((southEdgeH[i] ?? 0) * 100) << 11),
-        0x297a2d39,
-      ) >>> 0;
-  }
-  for (let i = 0; i < westEdgeH.length; i += 2) {
-    h =
-      Math.imul(
-        h ^ Math.round((westEdgeH[i] ?? 0) * 100) ^ (Math.round((eastEdgeH[i] ?? 0) * 100) << 11),
-        0x297a2d39,
-      ) >>> 0;
-  }
-  return h;
 }
 
 interface PerimeterAnalysis {
@@ -402,19 +360,6 @@ export function createOutskirtsField(
     westEdgeH[z] = sampleEdgeRaw(0, z);
     eastEdgeH[z] = sampleEdgeRaw(width, z);
   }
-  const perimHash = hashPerimeterSignature(
-    width,
-    height,
-    safeSkirt,
-    northEdgeH,
-    southEdgeH,
-    westEdgeH,
-    eastEdgeH,
-    perim.isOceanMap,
-    perim.borderRockRatio,
-    perim.riverExits.length,
-  );
-
   const edgeH = (x: number, z: number): number => {
     const bx = Math.min(Math.max(x, 0), width);
     const bz = Math.min(Math.max(z, 0), height);
@@ -699,16 +644,15 @@ export function createOutskirtsField(
     return sharp * 2.9 * smoothstep(2.2, 18.0, y);
   };
 
-  const bakeTextures = (
+  const bakeFields = (
     sunDir: readonly [number, number, number],
     texSize = OUTSKIRTS_TEX_SIZE,
-  ): OutskirtsTextures =>
-    bakeOutskirtsTextures({
+  ): OutskirtsFields =>
+    bakeOutskirtsFields({
       width,
       height,
       bounds,
       isOceanMap: perim.isOceanMap,
-      perimHash,
       sunDir,
       texSize,
       evalSample,
@@ -721,6 +665,6 @@ export function createOutskirtsField(
     bounds,
     sampleHeight,
     sampleWater,
-    bakeTextures,
+    bakeFields,
   };
 }

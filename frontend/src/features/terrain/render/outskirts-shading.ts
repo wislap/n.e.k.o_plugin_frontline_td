@@ -38,7 +38,7 @@ import {
   type FtdStandardNodeMaterial,
 } from '../../../render/shaders';
 import type { RenderVisual } from '../../../render/theme/index';
-import type { OutskirtsTextures } from './outskirts-field';
+import type { OutskirtsTextures } from './surface-texture';
 import {
   BASE_TERRAIN_ROUGHNESS,
   instantiateTerrainStandardMaterial,

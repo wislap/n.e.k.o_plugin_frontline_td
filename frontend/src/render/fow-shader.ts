@@ -31,7 +31,7 @@ import {
 } from 'three/tsl';
 import type { Node, NodeBuilder, TextureNode, UniformNode } from 'three/webgpu';
 import { getAovMode } from './lookdev/aov-debug';
-import { ftdValueNoise } from './noise';
+import { ftdValueNoise } from './noise-nodes';
 import {
   evalAnalyticalHeightFog,
   evalGroundCloudShadow,
