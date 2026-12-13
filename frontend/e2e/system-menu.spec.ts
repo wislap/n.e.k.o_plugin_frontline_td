@@ -310,13 +310,19 @@ test('Pause Hub confirm drawer keeps title anchored with 0px jump and Controls t
   await expect(page.locator('[data-system-overlay="settings"]')).toBeVisible();
   await page.getByRole('tab', { name: '键位与操控' }).click();
 
-  const searchBox = await page.getByRole('searchbox').boundingBox();
-  const categoryGroup = await page.getByRole('radiogroup', { name: '键位与操控' }).boundingBox();
-  expect(searchBox).not.toBeNull();
-  expect(categoryGroup).not.toBeNull();
-  if (searchBox !== null && categoryGroup !== null) {
-    expect(Math.abs(searchBox.y - categoryGroup.y)).toBeLessThan(10);
-  }
+  const searchBox = page.getByRole('searchbox');
+  const categoryGroup = page.getByRole('radiogroup', { name: '键位与操控' });
+  await expect(searchBox).toBeVisible();
+  await expect(categoryGroup).toBeVisible();
+  // Sample both centers in one frame during the tab transition. Control heights vary by font.
+  const centers = await searchBox.or(categoryGroup).evaluateAll((controls) =>
+    controls.map((control) => {
+      const rect = control.getBoundingClientRect();
+      return rect.y + rect.height / 2;
+    }),
+  );
+  expect(centers).toHaveLength(2);
+  expect(Math.max(...centers) - Math.min(...centers)).toBeLessThanOrEqual(1);
 
   expect(failures).toEqual([]);
 });
@@ -324,6 +330,8 @@ test('Pause Hub confirm drawer keeps title anchored with 0px jump and Controls t
 test('Restart confirmation resets the match while preserving toggled Bloom preference across restart and reload', async ({
   page,
 }) => {
+  // Two full deployments plus a restart can exceed the default timeout on software GL.
+  test.setTimeout(180_000);
   const failures = collectFailures(page);
   await bootAndWaitForTick(page);
 

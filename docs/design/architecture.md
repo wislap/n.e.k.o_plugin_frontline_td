@@ -69,7 +69,7 @@ M2、M3 是团队后续开发时 AI 和人都会模仿的参考实现，逐行�
 - 只做 PC 键鼠单机。不写联机代码；确定性 + 命令协议为将来的 lockstep（例如 PVP）留出余地。不做触屏。
 - 当前版本只有攻占模式；PVP、对称 AI、感染模式等是可能的方向，随时可能加入或删掉（`game_design.md` §4.9）。
 - 规模按大地图、大量单位设计（具体数值随地图设计变化，按上限考虑）。
-- 性能基准硬件：RTX 5060。先实现，再根据实测优化。
+- 渲染与模拟流畅度：常规画质必须在主流核显（如 Intel Xe）与高分屏上保持流畅，禁止以独显（如 RTX 5060）算力掩盖逐像素暴力着色器或全屏过绘制开销；先实现正统频域建模（静态场预烘焙、动态场控采样），再根据 `perf:probe` 实测优化。
 
 ### 3.3 模拟
 - 固定步长，每 tick 推进 **50ms 模拟时间**，1x = 20Hz。
@@ -382,7 +382,7 @@ Rogue 奖励、前哨加成、相邻加成、补给不足减益、驻防加成�
 - **代码测试只管正确性**：确定性与状态哈希、场景行为、内容 schema 与引用完整性、运行时不变量（无 NaN、无悬空句柄）、阵营对称性。性能与平衡不写成代码测试，由评估框架负责（ADR 0024）。
 - **无头运行器** `runScenario(地图, 种子, 命令序列, tick 数, 探针) → 统计` 由测试与评估框架共用，不为评估另写模拟逻辑。
 - 测试直接调用 sim，不经 Worker。
-- 浏览器端到端检查由 Playwright 覆盖（[ADR 0041](../adr/0041-governance-and-indexes-v2.md)、[client-hud-input.md](../specs/client-hud-input.md)），共 7 个套件（`smoke`、`hub`、`hud-and-modes`、`camera-transition`、`command-waypoints`、`system-menu`、`resilience`）；视觉回归通过 `npm run shots -- <label>` + `npm run shots:diff -- <label> base` 在同 GPU 同后端下核对。
+- 浏览器端到端检查由 Playwright 覆盖（[ADR 0041](../adr/0041-governance-and-indexes-v2.md)、[client-hud-input.md](../specs/client-hud-input.md)），共 7 个套件（`smoke`、`hub`、`hud-and-modes`、`camera-transition`、`command-waypoints`、`system-menu`、`resilience`）；视觉核对通过 `npm run shots -- <label>` + `npm run shots:diff -- <label> base` 生成差异统计与 `.diff.png` 供人眼/多模态读图确认**外观高度相似且无 UI/渲染 Bug**（`shots:diff` 默认退出码为 `0`，不作 `0%` 像素死锁门槛；仅纯非视觉管线搬家按需传 `--strict` 或 `--max-mismatch`）；启动/出击耗时、同步管线编译归因及 Hub / Battle 稳态帧率通过 `npm run perf:probe` 实机采样汇报。
 
 ---
 
