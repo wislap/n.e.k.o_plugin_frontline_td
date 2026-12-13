@@ -25,7 +25,7 @@
 - [StagePreloadCoordinator](../../frontend/src/render/StagePreloadCoordinator.tsx) 协调首屏与后台预热。[加载状态](../../frontend/src/client/preload-store.ts)按会话跟踪任务。首屏只预热可见的标题、舰桥与 VRM，主画布的后处理或软件直渲实际绘制后才完成首帧任务。遮罩退出会清空 `mode`，后台准入依据保留的任务结果。初始空闲、超时放行、取消及着色器编译失败均不启动后台预热。
 - 原生 WebGPU 在标题或舰桥无转场时可异步预热隐藏的 WarTable 子树。标题空闲期禁止同步编译管线。战场天空 PMREM 由 `SceneLighting` 在离屏战场挂载时按需生成，沿用渲染器缓存。[舰桥预热](../../frontend/src/render/hub/hub-prewarm.ts)、换装编译与战场共用[渲染器编译队列](../../frontend/src/render/stage-renderer-lifecycle.ts)。出击时取消后台计时，排队任务在真正开始前复查舞台状态，已经开始的编译正常排空。
 - [出击预热](../../frontend/src/render/deploy-prewarm.ts)仅在 `deploy-dive` 中为当前 `matchKey` 的离屏战场启动。[战场图层](../../frontend/src/render/use-battle-layers.ts)在硬件路径按注册顺序分批挂载地形和实体、覆盖层、迷雾及其后续图层，隐藏期每个订阅者最多执行两次实例初始化，随后跳过战场更新。可选编译受超时保护，WebGL 回退跳过离屏编译。撤离、取消、设备丢失及旧局迟到的回调不得放行新局。
-- [转场中点](../../frontend/src/render/StageTransitionDirector.tsx)按渲染器和对局确认战场可绘制。硬件路径须完成图层挂载和两次隐藏初始化，中点放行后的镜头进度按实际时间有界追赶，软件交互在图层准备完成后一次挂齐图层。编译和传送门快照可以超时降级，不能跳过战场数据与挂载。等待过久时保留舰桥并允许取消出击，模拟保持暂停。软件交互可复用上一帧，画布尺寸改变时补绘舰桥。Worker 启动出错时允许进入 HUD 显示错误。直拍沿用独立的就绪流程。
+- [转场中点](../../frontend/src/render/StageTransitionDirector.tsx)按渲染器和对局确认战场可绘制。硬件路径须完成图层挂载和两次隐藏初始化，中点放行后的镜头按剩余时间均匀追赶，并限制最大追赶速度，软件交互在图层准备完成后一次挂齐图层。编译和传送门快照可以超时降级，不能跳过战场数据与挂载。等待过久时保留舰桥并允许取消出击，模拟保持暂停。软件交互可复用上一帧，画布尺寸改变时补绘舰桥。Worker 启动出错时允许进入 HUD 显示错误。直拍沿用独立的就绪流程。
 - 原生 WebGPU 从战场首次绘制后的空闲期开始预热正交相机可见颜色通道，任务跨着陆保留。任务与部署共享串行编译队列，不阻塞着陆或 Tab 输入。切换视角、结束对局、通道退役或设备丢失时放弃未开始的任务。直拍、软件交互及 WebGL 回退跳过。
 - 冷启和出击分别验证。覆盖首屏刚解锁就出击的路径，结合[性能探针](../../README.md#视觉与性能验证)检查后台工作是否推迟战场着陆。
 - `RenderWatchdog` 监测渲染报错与帧健康；Active Pause 保持 `frameloop="always"`，仅在 `document.hidden` 或 `'context-lost'` 时停帧。

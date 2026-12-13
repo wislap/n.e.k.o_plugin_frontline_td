@@ -158,6 +158,28 @@ describe('stage-transition-state', () => {
     },
   );
 
+  it.each([60, 144, 165])('spreads a late handoff over the remaining arrival at %i Hz', (hz) => {
+    const dt = 1 / hz;
+    const frameMs = dt * 1000;
+    // An early arrival should progress smoothly. A late one should still land on time.
+    for (const start of [900, 1140]) {
+      const frames = Math.ceil((1400 - start) / frameMs);
+      let progress = 0.5;
+      for (let i = 1; i <= frames; i++) {
+        const elapsed = start + i * frameMs;
+        const step = stepDeployDiveProgress(progress, dt, 1400, 'ready', elapsed, false);
+        expect(step.progress).toBeCloseTo(
+          Math.min(1, 0.5 + (0.5 * (elapsed - start)) / (1400 - start)),
+          5,
+        );
+        progress = step.progress;
+      }
+    }
+    const overrun = stepDeployDiveProgress(0.5, dt, 1400, 'ready', 1800, false);
+    expect(overrun.progress).toBeGreaterThan(0.5);
+    expect(overrun.progress).toBeLessThanOrEqual(0.5 + (3 * dt) / 1.4);
+  });
+
   it('catches up post-midpoint against wall-clock time when shader compile stalls dtSec', () => {
     const partialCatchUp = stepDeployDiveProgress(0.51, 0.45, 1400, 'ready', 1120, false);
     expect(partialCatchUp.progress).toBeCloseTo(0.8, 5);

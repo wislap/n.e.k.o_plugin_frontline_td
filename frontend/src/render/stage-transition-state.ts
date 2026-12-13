@@ -25,8 +25,9 @@ export const HUB_SURFACE_ORE = 5;
 const DIVE_MIDPOINT_HOLD_EPSILON = 0.001;
 export const STAGE_COMPILE_SAFETY_CAP_MS = 2500;
 const MAX_DIVE_STEP_SEC = 0.05;
-// Limit catch-up to twice the normal pace so a late handoff keeps an arrival arc.
-const MAX_ARRIVAL_RATE = 2;
+// Preserve at least a third of the normal arrival arc after a very late
+// handoff, subject to the wall-clock safety cap.
+const MAX_ARRIVAL_RATE = 3;
 
 export type StageCameraOwner = 'hub' | 'battle';
 
@@ -222,12 +223,14 @@ export function stepDeployDiveProgress(
   const step = clampedDt / durationSec;
   let next = currentProgress + step;
 
-  // A hold before handoff costs time even when every frame is short. Recover
-  // it at a bounded rate on all displays, without crossing the midpoint early.
-  if (currentProgress >= DIVE_MIDPOINT_RATIO) {
+  // Distribute any prewarm hold over the time left in the arrival. Catch
+  // up at a uniform pace instead of jumping to the wall clock after a stall.
+  if (currentProgress >= DIVE_MIDPOINT_RATIO && dtSec > 0) {
     const wallProgress = clamp01(elapsedWallMs / Math.max(1, durationMs));
-    const limit = currentProgress + (MAX_ARRIVAL_RATE * dtSec) / durationSec;
-    next = Math.max(next, Math.min(limit, wallProgress));
+    const elapsedStep = dtSec / durationSec;
+    const share = elapsedStep / (1 - wallProgress + elapsedStep);
+    const advance = Math.min((1 - currentProgress) * share, MAX_ARRIVAL_RATE * elapsedStep);
+    next = Math.max(next, Math.min(wallProgress, currentProgress + advance));
   }
 
   // A missing world cannot be made drawable by a shader deadline. Once
