@@ -54,14 +54,14 @@ import {
   type FtdStandardNodeMaterialParameters,
 } from '../../../render/shaders';
 import type { RenderVisual } from '../../../render/theme/index';
-import { type TerrainPbrArrays, TERRAIN_LAYER } from './terrain-pbr-atlas';
+import { type TerrainPbrAtlas, TERRAIN_LAYER } from './terrain-pbr-atlas';
 import { buildTerrainOverlayPass } from './terrain-overlays';
 
 export const HEIGHT_RAMP_LEVELS = 3;
 export const BASE_TERRAIN_ROUGHNESS = 0.88;
 
 export interface ThemedTerrainParams {
-  readonly atlas: TerrainPbrArrays;
+  readonly atlas: TerrainPbrAtlas;
   heightMin: number;
   heightMax: number;
   mapWidth: number;

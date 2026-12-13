@@ -17,7 +17,7 @@ import { readLayer } from '../../../core/index';
 import type { SceneContext, SceneLayerProps } from '../../../render/scene';
 import { useGpuResource } from '../../../render/use-gpu-resource';
 import type { TerrainData } from './terrain-data';
-import { getTerrainPbrArrays, type TerrainPbrArrays } from './terrain-pbr-atlas';
+import { getTerrainPbrAtlas, type TerrainPbrAtlas } from './terrain-pbr-atlas';
 import { terrainCache } from './terrain-loader';
 import { buildSurfaceRgba } from './surface-fields';
 import { createOutskirtsTerrainMaterial, type OutskirtsTerrainUniforms } from './outskirts-shading';
@@ -128,7 +128,7 @@ export async function prepareTerrainMesh(
   const surfaces =
     readLayer(client.snapshots().latest, TERRAIN_SURFACE_LAYER_ID) ?? map.grid.surfaces;
   const [atlas, terrain] = await Promise.all([
-    getTerrainPbrArrays(),
+    getTerrainPbrAtlas(),
     terrainCache.prepare(
       {
         width,
@@ -154,7 +154,7 @@ function TerrainMesh({
   terrain,
   surfaces,
 }: SceneLayerProps & {
-  atlas: TerrainPbrArrays;
+  atlas: TerrainPbrAtlas;
   terrain: TerrainData;
   surfaces: ArrayLike<number>;
 }) {
@@ -217,6 +217,7 @@ function TerrainMesh({
       return null;
     }
     return createOutskirtsTerrainMaterial(theme, {
+      atlas,
       heightMin: 0,
       heightMax: HEIGHT_RAMP_LEVELS * HEIGHT_STEP,
       mapWidth: width,
@@ -224,7 +225,7 @@ function TerrainMesh({
       fog,
       outskirts: outskirtsTextures,
     });
-  }, [theme, width, height, fog, outskirtsTextures]);
+  }, [atlas, theme, width, height, fog, outskirtsTextures]);
 
   useGpuResource(themed.material);
   useGpuResource(outskirtsThemed?.material);

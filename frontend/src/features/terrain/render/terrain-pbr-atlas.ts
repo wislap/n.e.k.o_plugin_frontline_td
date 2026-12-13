@@ -1,6 +1,7 @@
 // Boot starts one bake for the lifetime of the page. Only battle layers
 // wait for the textures, never the title or bridge.
 import * as THREE from 'three';
+import { createMicroDetailTexture } from '../../../render/micro-detail-atlas';
 import { loadTerrainAtlas } from './terrain-loader';
 
 export const TERRAIN_LAYER = {
@@ -31,22 +32,24 @@ function createPbrDataArrayTexture(
   return tex;
 }
 
-export interface TerrainPbrArrays {
+export interface TerrainPbrAtlas {
   readonly albedoArray: THREE.DataArrayTexture;
   readonly nrhArray: THREE.DataArrayTexture;
+  readonly waveTexture: THREE.DataTexture;
 }
 
-let cachedArrays: Promise<TerrainPbrArrays> | undefined;
+let cachedAtlas: Promise<TerrainPbrAtlas> | undefined;
 
-async function createTerrainPbrArrays(): Promise<TerrainPbrArrays> {
-  const { size, layers, albedoData, nrhData } = await loadTerrainAtlas();
+async function createTerrainPbrAtlas(): Promise<TerrainPbrAtlas> {
+  const { size, layers, albedoData, nrhData, waves } = await loadTerrainAtlas();
   return {
+    waveTexture: createMicroDetailTexture(waves, 8),
     albedoArray: createPbrDataArrayTexture(albedoData, size, layers, THREE.SRGBColorSpace),
     nrhArray: createPbrDataArrayTexture(nrhData, size, layers, THREE.NoColorSpace),
   };
 }
 
-export function getTerrainPbrArrays(): Promise<TerrainPbrArrays> {
-  cachedArrays ??= createTerrainPbrArrays();
-  return cachedArrays;
+export function getTerrainPbrAtlas(): Promise<TerrainPbrAtlas> {
+  cachedAtlas ??= createTerrainPbrAtlas();
+  return cachedAtlas;
 }

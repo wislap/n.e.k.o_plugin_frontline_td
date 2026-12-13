@@ -5,6 +5,7 @@
 //   Layer 2: Stratified slate / basalt cliff & rock
 //   Layer 3: Wet riverbank cobble & silt
 //   Layer 4: Shaded forest moss & leaf litter
+import { bakeWaterWaves } from '../../../render/micro-detail-data';
 import {
   clampByte,
   periodicCells2D as periodicCells,
@@ -317,5 +318,5 @@ export function bakeTerrainAtlas() {
     }
   }
 
-  return { size, layers: TERRAIN_LAYER_COUNT, albedoData, nrhData };
+  return { size, layers: TERRAIN_LAYER_COUNT, albedoData, nrhData, waves: bakeWaterWaves() };
 }

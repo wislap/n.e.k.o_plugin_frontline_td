@@ -2,7 +2,7 @@
 // exports the battle scene group (SceneLighting, ThemeBackground, feature
 // layers, MoveMarker, InputBridge, CameraRig) and shared Canvas probes/bridges
 // (PerfProbe, ContextLossBridge) consumed by PersistentStage.
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { useBoxStore } from '../client/box-store';
@@ -21,19 +21,13 @@ import type { Snapshot } from '../core/index';
 import type { Intent } from '../input/intents';
 import type { PanTracker } from '../input/pan';
 import { installPointer } from '../input/pointer';
-import { isDeployingMatch, mountBattleLayers, startBattlePrewarm } from './deploy-prewarm';
-import { scheduleTacticalPrewarm } from './battle-prewarm';
+import { useBattleLayers } from './use-battle-layers';
 import { CameraRig } from './camera/CameraRig';
 import { FRAME_PRIORITY, getActiveSceneCamera } from './composer-ref';
 import { installGpuInstrumentation, type GpuInstrumentation } from './gpu-instrument';
 import { createCoverUniforms } from './cover-uniforms';
 import { OVERLAY_Y } from './overlay-elevation';
-import {
-  prepareSceneLayers,
-  type PreparedSceneLayer,
-  type SceneContext,
-  type SceneLayerDef,
-} from './scene';
+import type { SceneContext, SceneLayerDef } from './scene';
 import { createFogUniforms } from './shaders';
 import {
   getRendererDeviceLabel,
@@ -45,7 +39,7 @@ import {
 import { createCanvasInput } from './input-dispatch';
 import { LookDevCalibrationRig } from './lookdev/LookDevCalibrationRig';
 import { stageCameraOwnerState } from './stage-transition-state';
-import { isSoftwareRenderer, SceneLighting, ThemeBackground, VISUAL } from './theme/index';
+import { SceneLighting, ThemeBackground, VISUAL } from './theme/index';
 
 const MARKER_COLOR = VISUAL.markers.move;
 const lastSnapshotsByClient = new WeakMap<SimClient, SnapshotPair>();
@@ -363,9 +357,6 @@ export function BattleSceneContent({
   contextLost,
   matchKey = 0,
 }: BattleSceneProps) {
-  const gl = useThree((s) => s.gl);
-  const mountedScene = useThree((s) => s.scene);
-  const software = useMemo(() => !isCaptureMode() && isSoftwareRenderer(gl), [gl]);
   const router = useIntentRouter();
   const pointerCancelRef = useRef<(() => void) | null>(null);
   const contextLostRef = useRef(contextLost);
@@ -462,82 +453,15 @@ export function BattleSceneContent({
     [ctxClient, db, map, heights, isHostile, fogUniforms, coverUniforms],
   );
 
-  // BattleSceneContent is keyed by match. Never publish an old worker's
-  // result after cancellation or renderer replacement.
-  const [preparedLayers, setPreparedLayers] = useState<readonly PreparedSceneLayer[] | null>(null);
-  useEffect(() => {
-    if (!snapshotReady || contextLost || preparedLayers !== null) return;
-    const controller = new AbortController();
-    const { signal } = controller;
-    void prepareSceneLayers(layers, ctx, software, signal).then(
-      (resolved) => {
-        if (!signal.aborted) setPreparedLayers(resolved);
-      },
-      (error: unknown) => {
-        if (signal.aborted) return;
-        setPreparedLayers(() => {
-          throw error;
-        });
-      },
-    );
-    return () => {
-      controller.abort();
-    };
-  }, [snapshotReady, contextLost, preparedLayers, layers, ctx, software]);
-  const ready = preparedLayers !== null;
-
-  const deploying = useHubStageStore((stage) => isDeployingMatch(stage, matchKey));
-  const inMatch = useHubStageStore(
-    (stage) => stage.screen === 'match' && stage.transition.kind === 'idle',
-  );
-  const stagger = deploying && !visible && !software && !isCaptureMode();
-  const [mountedLayerCount, setMountedLayerCount] = useState(0);
-  const activeLayerCount = stagger ? Math.min(layers.length, mountedLayerCount) : layers.length;
-  const visibleLayers = useMemo(
-    () => preparedLayers?.slice(0, activeLayerCount) ?? [],
-    [preparedLayers, activeLayerCount],
-  );
-
-  // Keep the ground's GPU setup and the remaining layer mounts on separate frames.
-  useEffect(() => {
-    if (!ready || !stagger || mountedLayerCount >= layers.length) {
-      return;
-    }
-    const rafId = requestAnimationFrame(() => {
-      setMountedLayerCount((prev) => {
-        if (prev >= layers.length) return prev;
-        // Mount TerrainMesh first, then batch the remaining layers on the next frame.
-        return prev === 0 ? 1 : layers.length;
-      });
-    });
-    return () => {
-      cancelAnimationFrame(rafId);
-    };
-  }, [ready, stagger, mountedLayerCount, layers.length]);
-
-  useLayoutEffect(() => {
-    if (software && ready && !contextLost) return mountBattleLayers(gl, matchKey);
-  }, [gl, matchKey, software, ready, contextLost]);
-
-  const prepare = stagger && ready && activeLayerCount === layers.length && !contextLost;
-  useEffect(() => {
-    if (!prepare) return;
-    return startBattlePrewarm({
-      gl,
-      scene: mountedScene,
-      matchKey,
-      width: grid.width,
-      height: grid.height,
-    });
-  }, [prepare, gl, mountedScene, matchKey, grid.width, grid.height]);
-
-  // Visible becomes true after the first battle draw. Keep this job alive
-  // across touchdown so Tab can use the remaining flight time without gating it.
-  const warmTactical = visible && (deploying || inMatch) && ready && !contextLost && !software;
-  useEffect(() => {
-    if (!warmTactical || isCaptureMode()) return;
-    return scheduleTacticalPrewarm(gl, mountedScene);
-  }, [warmTactical, gl, mountedScene]);
+  const visibleLayers = useBattleLayers({
+    layers,
+    ctx,
+    snapshotReady,
+    matchKey,
+    visible,
+    contextLost,
+  });
+  const ready = visibleLayers !== null;
 
   return (
     <>

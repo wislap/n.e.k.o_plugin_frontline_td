@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
-import { getTerrainPbrArrays, TERRAIN_LAYER } from './terrain-pbr-atlas';
+import { getTerrainPbrAtlas, TERRAIN_LAYER } from './terrain-pbr-atlas';
 
 function layerStats(albedoData: Uint8Array, nrhData: Uint8Array, layerIndex: number, size: number) {
   const layerPixels = size * size;
@@ -44,12 +44,15 @@ function layerStats(albedoData: Uint8Array, nrhData: Uint8Array, layerIndex: num
 
 describe('terrain-pbr-atlas', () => {
   it('shares one in-flight bake between boot and battle and memoizes the 256x256x5 textures', async () => {
-    const pending = getTerrainPbrArrays();
+    const pending = getTerrainPbrAtlas();
     expect(pending).toBeInstanceOf(Promise);
-    expect(getTerrainPbrArrays()).toBe(pending);
+    expect(getTerrainPbrAtlas()).toBe(pending);
     const first = await pending;
-    const second = await getTerrainPbrArrays();
+    const second = await getTerrainPbrAtlas();
     expect(second).toBe(first);
+    expect(second.waveTexture).toBeInstanceOf(THREE.DataTexture);
+    expect(second.waveTexture).toBe(first.waveTexture);
+    expect(second.waveTexture.anisotropy).toBe(8);
 
     for (const tex of [first.albedoArray, first.nrhArray]) {
       expect(tex).toBeInstanceOf(THREE.DataArrayTexture);
@@ -69,7 +72,7 @@ describe('terrain-pbr-atlas', () => {
   });
 
   it('authoring produces opaque albedo, centered normals, height relief, and wet cobble roughness separation', async () => {
-    const { albedoArray, nrhArray } = await getTerrainPbrArrays();
+    const { albedoArray, nrhArray } = await getTerrainPbrAtlas();
     const albedoData = albedoArray.image.data as Uint8Array;
     const nrhData = nrhArray.image.data as Uint8Array;
     expect(albedoData.length).toBe(256 * 256 * 5 * 4);

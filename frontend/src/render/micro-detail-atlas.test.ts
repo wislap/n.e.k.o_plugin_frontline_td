@@ -5,10 +5,10 @@ import { describe, expect, it } from 'vitest';
 import {
   getIndustrialMicroDetailTexture,
   getTerrainMicroDetailTexture,
-  getWaterWaveAtlasTexture,
-  MICRO_DETAIL_SIZE,
+  createMicroDetailTexture,
   sampleTriplanarMicroDetail,
 } from './micro-detail-atlas';
+import { bakeWaterWaves, MICRO_DETAIL_SIZE } from './micro-detail-data';
 
 function assertValidAtlasTexture(tex: THREE.DataTexture, expectedAniso = 4): void {
   expect(tex).toBeInstanceOf(THREE.DataTexture);
@@ -67,10 +67,8 @@ describe('micro-detail-atlas', () => {
     assertValidAtlasTexture(terA);
   });
 
-  it('caches and returns an isotropic 256x256 water-wave and crag atlas without horizontal banding', () => {
-    const waveA = getWaterWaveAtlasTexture();
-    const waveB = getWaterWaveAtlasTexture();
-    expect(waveB).toBe(waveA);
+  it('bakes isotropic 256x256 water waves and crags without horizontal banding', () => {
+    const waveA = createMicroDetailTexture(bakeWaterWaves(), 8);
     assertValidAtlasTexture(waveA, 8);
 
     const data = waveA.image.data as Uint8Array;
@@ -86,6 +84,7 @@ describe('micro-detail-atlas', () => {
     const ratio = varX / Math.max(varY, 1e-6);
     expect(ratio).toBeGreaterThan(0.65);
     expect(ratio).toBeLessThan(1.55);
+    waveA.dispose();
   });
 
   it('builds a valid triplanar TSL micro-detail node bundle', () => {

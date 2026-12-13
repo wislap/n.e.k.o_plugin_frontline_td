@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { WebGPURenderer, WGSLNodeBuilder } from 'three/webgpu';
 import { describe, expect, it } from 'vitest';
 import { createFogUniforms, FtdStandardNodeMaterial } from '../../../render/shaders';
-import { getTerrainPbrArrays } from './terrain-pbr-atlas';
+import { getTerrainPbrAtlas } from './terrain-pbr-atlas';
 import { createWaterMaterial } from './water-material';
 
 interface BuiltWgslNodeBuilder {
@@ -28,7 +28,7 @@ describe('createWaterMaterial', () => {
 
     const fog = createFogUniforms();
     const { material, uTime, uTacticalBlend } = createWaterMaterial({
-      atlas: await getTerrainPbrArrays(),
+      atlas: await getTerrainPbrAtlas(),
       mapWidth: 16,
       mapHeight: 16,
       biomeMap,
