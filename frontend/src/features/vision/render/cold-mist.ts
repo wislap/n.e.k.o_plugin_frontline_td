@@ -23,74 +23,15 @@ import {
   vec3,
 } from 'three/tsl';
 import { getCameraElevationField, HEIGHT_STEP, sampleCameraElevation } from '../../../client/world';
-import { clampByte, periodicValueNoise2D } from '../../../render/noise';
+import { MIST_WORLD_PERIOD } from '../../../render/battle-detail-data';
+import { getColdMistAtlasTexture } from '../../../render/micro-detail-atlas';
+import { smoothstepCpu } from '../../../render/noise';
 import { sampleFogMap, type FogUniforms } from '../../../render/shaders';
 import { evalAnalyticalHeightFog, evalPhysicalSkyRadiance } from '../../../render/theme/index';
 
 const MIST_PAD = 28;
 const MIST_STEP = 0.85;
 const MIST_BASE_CLEARANCE = 0.14;
-const MIST_ATLAS_SIZE = 128;
-const MIST_WORLD_PERIOD = 44.0;
-
-let cachedColdMistAtlas: THREE.DataTexture | null = null;
-
-function evalPeriodicMistHeight(u: number, v: number): number {
-  const wx = (periodicValueNoise2D(u, v, 3, 401) - 0.5) * 0.11;
-  const wz = (periodicValueNoise2D(u, v, 3, 419) - 0.5) * 0.11;
-  const pu = u + wx;
-  const pv = v + wz;
-  const n0 = periodicValueNoise2D(pu, pv, 3, 433);
-  const n1 = periodicValueNoise2D(pu, pv, 6, 457);
-  const n2 = periodicValueNoise2D(pu, pv, 14, 479);
-  const raw = n0 * 0.48 + n1 * 0.34 + n2 * 0.18;
-  return Math.pow(smoothstepCpu(0.18, 0.82, raw), 1.15);
-}
-
-/**
- * Tileable 128x128 RGBA8 cold-mist turbulence & analytical slope atlas:
- *   R = billow height `h0` [0..1]
- *   G = finite-difference slope `(h(u) - h(u + du)) * 4.5` mapped from [-3, +3] -> [0..1]
- *   B = finite-difference slope `(h(v) - h(v + dv)) * 4.5` mapped from [-3, +3] -> [0..1]
- *   A = periodic organic frontier micro-wave [0..1]
- * Replaces 16 per-pixel real-time `ftdValueNoise` fragment evaluations with 2 scrolling taps.
- */
-function getColdMistAtlasTexture(): THREE.DataTexture {
-  if (cachedColdMistAtlas !== null) {
-    return cachedColdMistAtlas;
-  }
-  const N = MIST_ATLAS_SIZE;
-  const data = new Uint8Array(N * N * 4);
-  const du = 0.55 / MIST_WORLD_PERIOD;
-  for (let iy = 0; iy < N; iy++) {
-    const v = iy / N;
-    for (let ix = 0; ix < N; ix++) {
-      const u = ix / N;
-      const h0 = evalPeriodicMistHeight(u, v);
-      const hx = evalPeriodicMistHeight(u + du, v);
-      const hz = evalPeriodicMistHeight(u, v + du);
-      const slopeX = ((h0 - hx) * 4.5) / 3.0;
-      const slopeZ = ((h0 - hz) * 4.5) / 3.0;
-      const micro = periodicValueNoise2D(u, v, 9, 503);
-      const out = (iy * N + ix) * 4;
-      data[out] = clampByte(h0 * 255);
-      data[out + 1] = clampByte((slopeX * 0.5 + 0.5) * 255);
-      data[out + 2] = clampByte((slopeZ * 0.5 + 0.5) * 255);
-      data[out + 3] = clampByte(micro * 255);
-    }
-  }
-  const tex = new THREE.DataTexture(data, N, N, THREE.RGBAFormat, THREE.UnsignedByteType);
-  tex.colorSpace = THREE.NoColorSpace;
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  tex.magFilter = THREE.LinearFilter;
-  tex.minFilter = THREE.LinearFilter;
-  tex.generateMipmaps = false;
-  tex.unpackAlignment = 1;
-  tex.needsUpdate = true;
-  cachedColdMistAtlas = tex;
-  return tex;
-}
 
 function buildProgressivePaddedAxis(span: number): number[] {
   const outDist: readonly number[] = [0.7, 2, 4.5, 8, 13, 20, MIST_PAD];
@@ -107,11 +48,6 @@ function buildProgressivePaddedAxis(span: number): number[] {
     if (d <= MIST_PAD) coords.push(span + d);
   }
   return coords;
-}
-
-function smoothstepCpu(edge0: number, edge1: number, x: number): number {
-  const t = Math.min(1, Math.max(0, (x - edge0) / (edge1 - edge0)));
-  return t * t * (3 - 2 * t);
 }
 
 function sampleExpBilinear(

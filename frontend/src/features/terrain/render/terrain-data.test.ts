@@ -1,3 +1,4 @@
+import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import { createTerrainCache, prepareTerrainData, terrainBuffers } from './terrain-data';
 
@@ -80,7 +81,8 @@ describe('terrain preparation across deployments', () => {
       fields.geo.data.byteLength +
       fields.macro.data.byteLength +
       ground.positions.buffer.byteLength +
-      ground.indices.buffer.byteLength;
+      ground.indices.buffer.byteLength +
+      ground.normals.buffer.byteLength;
     expect(probe.retainedBytes).toBe(bytes);
     const cache = testCache(bytes * 2);
     const original = await cache.prepare(a);
@@ -102,12 +104,24 @@ describe('terrain preparation across deployments', () => {
   it('transfers the full result without detaching any input or retaining worker copies', () => {
     const input = { ...flat(), skirtCells: 80 };
     input.surfaceRgba[1] = 255;
+    input.heights[102] = 2;
     const data = prepareTerrainData(input);
     const buffers = terrainBuffers(data);
-    expect(buffers).toHaveLength(11);
+    expect(buffers).toHaveLength(14);
     const copy = structuredClone(data, { transfer: buffers });
     expect(buffers.every((b) => b.byteLength === 0)).toBe(true);
     expect(terrainBuffers(copy).every((b) => b.byteLength > 0)).toBe(true);
+    for (const mesh of [copy.ground, copy.water, copy.outskirts?.geometry]) {
+      if (!mesh) throw new Error('expected ground, water and outskirts');
+      const reference = new THREE.BufferGeometry();
+      reference.setAttribute('position', new THREE.BufferAttribute(mesh.positions, 3));
+      reference.setIndex(new THREE.BufferAttribute(mesh.indices, 1));
+      reference.computeVertexNormals();
+      expect(mesh.normals.length).toBe(mesh.positions.length);
+      const expected = reference.getAttribute('normal').array;
+      expect(mesh.normals.every((value, index) => value === expected[index])).toBe(true);
+      reference.dispose();
+    }
     expect(input.surfaceRgba[1]).toBe(255);
     expect(input.heights.length).toBe(256);
   });

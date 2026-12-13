@@ -4,6 +4,9 @@ import { texture } from 'three/tsl';
 import { describe, expect, it } from 'vitest';
 import {
   getIndustrialMicroDetailTexture,
+  getCloudNoiseAtlasTexture,
+  getColdMistAtlasTexture,
+  prepareBattleDetails,
   getTerrainMicroDetailTexture,
   createMicroDetailTexture,
   sampleTriplanarMicroDetail,
@@ -54,6 +57,27 @@ function assertValidAtlasTexture(tex: THREE.DataTexture, expectedAniso = 4): voi
 }
 
 describe('micro-detail-atlas', () => {
+  it('shares one bake and keeps cloud, mist and industrial sampling independent', async () => {
+    const pending = prepareBattleDetails();
+    expect(prepareBattleDetails()).toBe(pending);
+    await pending;
+    const clouds = getCloudNoiseAtlasTexture();
+    const mist = getColdMistAtlasTexture();
+    const industrial = getIndustrialMicroDetailTexture();
+    expect(clouds).not.toBe(industrial);
+    expect(clouds.image.width).toBe(256);
+    expect(clouds.anisotropy).toBe(8);
+    expect(clouds.minFilter).toBe(THREE.LinearMipmapLinearFilter);
+    expect(mist.image.width).toBe(128);
+    expect(mist.minFilter).toBe(THREE.LinearFilter);
+    expect(mist.generateMipmaps).toBe(false);
+    expect(mist.image.data?.byteLength).toBe(128 * 128 * 4);
+    await prepareBattleDetails();
+    expect(getCloudNoiseAtlasTexture()).toBe(clouds);
+    expect(getColdMistAtlasTexture()).toBe(mist);
+    expect(getIndustrialMicroDetailTexture()).toBe(industrial);
+  });
+
   it('caches and returns deterministic 256x256 seamless industrial and terrain atlases', () => {
     const indA = getIndustrialMicroDetailTexture();
     const indB = getIndustrialMicroDetailTexture();

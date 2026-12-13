@@ -1,19 +1,29 @@
-// Deterministic seamless procedural 256x256 RGBA micro-detail atlases and
-// triplanar TSL sampler for industrial structures/units and natural terrain.
+// Page-owned seamless detail textures and triplanar TSL sampling.
 import * as THREE from 'three';
 import { abs, max, normalize, pow, vec3 } from 'three/tsl';
 import type { Node, TextureNode } from 'three/webgpu';
+import {
+  bakeBattleDetails,
+  bakeClouds,
+  bakeColdMist,
+  CLOUD_ATLAS_SIZE,
+  MIST_ATLAS_SIZE,
+} from './battle-detail-data';
+import { runBake } from './run-bake';
 import { bakeIndustrialDetail, bakeTerrainDetail, MICRO_DETAIL_SIZE } from './micro-detail-data';
 
 export function createMicroDetailTexture(data: Uint8Array, anisotropy = 4): THREE.DataTexture {
-  const size = MICRO_DETAIL_SIZE;
+  return createDetailTexture(data, MICRO_DETAIL_SIZE, anisotropy);
+}
+
+function createDetailTexture(data: Uint8Array, size: number, anisotropy: number, mipmaps = true) {
   const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat, THREE.UnsignedByteType);
   tex.colorSpace = THREE.NoColorSpace;
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   tex.magFilter = THREE.LinearFilter;
-  tex.minFilter = THREE.LinearMipmapLinearFilter;
-  tex.generateMipmaps = true;
+  tex.minFilter = mipmaps ? THREE.LinearMipmapLinearFilter : THREE.LinearFilter;
+  tex.generateMipmaps = mipmaps;
   tex.anisotropy = anisotropy;
   tex.needsUpdate = true;
   return tex;
@@ -21,9 +31,41 @@ export function createMicroDetailTexture(data: Uint8Array, anisotropy = 4): THRE
 
 let cachedIndustrialTexture: THREE.DataTexture | null = null;
 let cachedTerrainTexture: THREE.DataTexture | null = null;
+let cachedCloudAtlas: THREE.DataTexture | null = null;
+let cachedColdMistAtlas: THREE.DataTexture | null = null;
+let baked: ReturnType<typeof bakeBattleDetails> | undefined;
+let pending: Promise<void> | undefined;
+
+// Prepare bytes alongside the first map. Keep texture creation lazy so the
+// software path skips unused samplers and standalone materials still work.
+export function prepareBattleDetails(): Promise<void> {
+  pending ??= runBake(
+    () => new Worker(new URL('./battle-detail-worker.ts', import.meta.url), { type: 'module' }),
+    null,
+    bakeBattleDetails,
+  ).then((data) => {
+    baked = data;
+  });
+  return pending;
+}
+
+export function getCloudNoiseAtlasTexture(): THREE.DataTexture {
+  cachedCloudAtlas ??= createDetailTexture(baked?.clouds ?? bakeClouds(), CLOUD_ATLAS_SIZE, 8);
+  return cachedCloudAtlas;
+}
+
+export function getColdMistAtlasTexture(): THREE.DataTexture {
+  cachedColdMistAtlas ??= createDetailTexture(
+    baked?.mist ?? bakeColdMist(),
+    MIST_ATLAS_SIZE,
+    1,
+    false,
+  );
+  return cachedColdMistAtlas;
+}
 
 export function getIndustrialMicroDetailTexture(): THREE.DataTexture {
-  cachedIndustrialTexture ??= createMicroDetailTexture(bakeIndustrialDetail());
+  cachedIndustrialTexture ??= createMicroDetailTexture(baked?.industrial ?? bakeIndustrialDetail());
   return cachedIndustrialTexture;
 }
 

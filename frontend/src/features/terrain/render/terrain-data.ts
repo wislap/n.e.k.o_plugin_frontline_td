@@ -1,5 +1,6 @@
 // Immutable map-derived bytes and mesh data. A renderer owns its own textures,
-// attributes, materials and normals, even when this data survives a match.
+// attributes and materials, even when these arrays survive a match.
+import { BufferAttribute, BufferGeometry } from 'three';
 import { HEIGHT_STEP } from '../../../client/world';
 import { buildOutskirtsGeometry, buildTerrainGeometry } from './geometry';
 import { createOutskirtsField } from './outskirts-field';
@@ -12,6 +13,20 @@ export interface TerrainInputs extends SurfaceInputs {
 }
 
 const WATER_SURFACE_Y_OFFSET = -0.028;
+
+// Compute the same indexed normals as the live mesh, after sculpting. The
+// temporary geometry is never uploaded or retained by the map cache.
+function withNormals<T extends { positions: Float32Array; indices: Uint16Array | Uint32Array }>(
+  mesh: T,
+) {
+  const geometry = new BufferGeometry();
+  geometry.setAttribute('position', new BufferAttribute(mesh.positions, 3));
+  geometry.setIndex(new BufferAttribute(mesh.indices, 1));
+  geometry.computeVertexNormals();
+  const normals = geometry.getAttribute('normal').array as Float32Array;
+  geometry.dispose();
+  return { ...mesh, normals };
+}
 
 function buildWaterSurface(
   width: number,
@@ -50,7 +65,7 @@ function buildWaterSurface(
     return null;
   }
   const Index = positions.length / 3 > 65535 ? Uint32Array : Uint16Array;
-  return { positions: new Float32Array(positions), indices: new Index(indices) };
+  return withNormals({ positions: new Float32Array(positions), indices: new Index(indices) });
 }
 
 function prepareOutskirts({
@@ -66,7 +81,7 @@ function prepareOutskirts({
   const field = createOutskirtsField(width, height, heights, ramps, skirtCells, surfaceRgba);
   return {
     fields: field.bakeFields(sunDir),
-    geometry: buildOutskirtsGeometry(width, height, heights, ramps, skirtCells, field),
+    geometry: withNormals(buildOutskirtsGeometry(width, height, heights, ramps, skirtCells, field)),
   };
 }
 
@@ -81,16 +96,18 @@ export function prepareTerrainData(inputs: TerrainInputs) {
   const { biome } = fields;
   return {
     fields,
-    ground: sculptTerrainFeatures(
-      base,
-      width,
-      height,
-      heights,
-      ramps,
-      waterMask,
-      biome.data,
-      biome.width,
-      biome.height,
+    ground: withNormals(
+      sculptTerrainFeatures(
+        base,
+        width,
+        height,
+        heights,
+        ramps,
+        waterMask,
+        biome.data,
+        biome.width,
+        biome.height,
+      ),
     ),
     water: buildWaterSurface(width, height, heights, ramps, waterMask),
     outskirts: prepareOutskirts(inputs),
@@ -107,12 +124,14 @@ export function terrainBuffers({ fields, ground, water, outskirts }: TerrainData
     fields.geo.data.buffer,
     fields.macro.data.buffer,
     ground.positions.buffer,
+    ground.normals.buffer,
     ground.indices.buffer,
   ];
-  if (water) buffers.push(water.positions.buffer, water.indices.buffer);
+  if (water) buffers.push(water.positions.buffer, water.normals.buffer, water.indices.buffer);
   if (outskirts) {
     buffers.push(
       outskirts.geometry.positions.buffer,
+      outskirts.geometry.normals.buffer,
       outskirts.geometry.indices.buffer,
       outskirts.fields.geoBytes.buffer,
       outskirts.fields.biomeBytes.buffer,

@@ -100,11 +100,15 @@ function updateDepositHighlightUniform(
 }
 
 const NO_RAYCAST: THREE.Object3D['raycast'] = () => {};
-function createGeometry(data: { positions: Float32Array; indices: Uint16Array | Uint32Array }) {
+function createGeometry(data: {
+  positions: Float32Array;
+  normals: Float32Array;
+  indices: Uint16Array | Uint32Array;
+}) {
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(data.positions, 3));
   geo.setIndex(new THREE.BufferAttribute(data.indices, 1));
-  geo.computeVertexNormals();
+  geo.setAttribute('normal', new THREE.BufferAttribute(data.normals, 3));
   return geo;
 }
 

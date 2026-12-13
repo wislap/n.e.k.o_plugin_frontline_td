@@ -4,6 +4,7 @@ import { useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import { useThree } from '@react-three/fiber';
 import { isCaptureMode } from '../client/capture-mode';
 import { useHubStageStore } from '../client/hub-stage-store';
+import { prepareBattleDetails } from './micro-detail-atlas';
 import { scheduleTacticalPrewarm } from './battle-prewarm';
 import { isDeployingMatch, mountBattleLayers, startBattlePrewarm } from './deploy-prewarm';
 import {
@@ -41,8 +42,13 @@ export function useBattleLayers({
     if (!snapshotReady || contextLost || preparedLayers !== null) return;
     const controller = new AbortController();
     const { signal } = controller;
-    void prepareSceneLayers(layers, ctx, software, signal).then(
-      (resolved) => {
+    // Page-owned detail maps can finish after a cancellation. Only the scene
+    // for the current match may consume the results of either job.
+    void Promise.all([
+      prepareSceneLayers(layers, ctx, software, signal),
+      prepareBattleDetails(),
+    ]).then(
+      ([resolved]) => {
         if (!signal.aborted) setPreparedLayers(resolved);
       },
       (error: unknown) => {
