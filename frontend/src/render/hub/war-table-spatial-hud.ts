@@ -65,7 +65,7 @@ function drawPanelFrame(
   accent: string,
 ): void {
   ctx.clearRect(0, 0, SPATIAL_HUD_CANVAS_W, SPATIAL_HUD_CANVAS_H);
-  // Translucent obsidian-navy plate with chamfered corner
+  // The plate masks bright bridge geometry. Keep the chamfer transparent.
   ctx.beginPath();
   ctx.moveTo(0, 0);
   ctx.lineTo(SPATIAL_HUD_CANVAS_W - 36, 0);
@@ -74,8 +74,8 @@ function drawPanelFrame(
   ctx.lineTo(0, SPATIAL_HUD_CANVAS_H);
   ctx.closePath();
   const bg = ctx.createLinearGradient(0, 0, 0, SPATIAL_HUD_CANVAS_H);
-  bg.addColorStop(0, 'rgba(5, 13, 25, 0.86)');
-  bg.addColorStop(1, 'rgba(3, 9, 18, 0.93)');
+  bg.addColorStop(0, '#091725');
+  bg.addColorStop(1, '#040d19');
   ctx.fillStyle = bg;
   ctx.fill();
 
@@ -302,18 +302,18 @@ function drawThreatLeftPanel(
   let rowY = 152;
   for (const u of tac.enemyBreakdown.slice(0, 5)) {
     const ratio = u.count / maxCount;
-    ctx.font = '700 32px "Noto Sans SC", "Microsoft YaHei UI", sans-serif';
+    ctx.font = '700 38px "Noto Sans SC", "Microsoft YaHei UI", sans-serif';
     ctx.fillStyle = u.isAir ? '#ffb347' : u.isHeavy ? '#ff886a' : '#e6f2ff';
-    ctx.fillText(t(u.titleKey), 32, rowY + 32, 240);
+    ctx.fillText(t(u.titleKey), 32, rowY + 35, 252);
 
-    const barX = 284;
-    const barW = 592;
+    const barX = 304;
+    const barW = 558;
     ctx.fillStyle = 'rgba(20, 34, 52, 0.9)';
     ctx.fillRect(barX, rowY + 8, barW, 30);
     ctx.fillStyle = u.isAir ? '#ffb347' : u.isHeavy ? '#ff6b42' : '#5ce1ff';
     ctx.fillRect(barX, rowY + 8, Math.max(20, barW * ratio), 30);
 
-    ctx.font = '700 36px "Cascadia Mono", Consolas, monospace';
+    ctx.font = '700 40px "Cascadia Mono", Consolas, monospace';
     ctx.fillStyle = '#ffffff';
     ctx.fillText(String(u.count).padStart(2, '0'), barX + barW + 24, rowY + 35);
     rowY += 74;
@@ -502,7 +502,7 @@ function createCurvedHoloMat(tex: THREE.CanvasTexture): CurvedHoloMaterialHandle
   const vUv = uv();
   const suv = vec2(float(1.0).sub(vUv.x), vUv.y);
   const src = texture(tex, suv);
-  const scan = float(0.96).add(float(0.04).mul(sin(suv.y.mul(160.0).sub(uTime.mul(3.0)))));
+  const scan = float(0.985).add(float(0.015).mul(sin(suv.y.mul(160.0).sub(uTime.mul(3.0)))));
   const edgeX = float(1.0).sub(smoothstep(0.012, 0.036, min(suv.x, float(1.0).sub(suv.x))));
   const edgeY = float(1.0).sub(smoothstep(0.018, 0.045, min(suv.y, float(1.0).sub(suv.y))));
   const frame = max(edgeX.mul(0.45), edgeY.mul(0.65));
@@ -514,8 +514,8 @@ function createCurvedHoloMat(tex: THREE.CanvasTexture): CurvedHoloMaterialHandle
   const fres = pow(float(1.0).sub(ndotv), 2.2);
 
   const material = createWarTableHoloMaterial({ side: THREE.DoubleSide });
-  material.colorNode = src.rgb.mul(scan).add(uCyan.mul(frame.mul(0.32).add(fres.mul(0.14))));
-  material.opacityNode = clamp(src.a.add(frame.mul(0.22)).mul(uOpacity), 0.0, 0.97);
+  material.colorNode = src.rgb.mul(scan).add(uCyan.mul(frame.mul(float(0.28).add(fres.mul(0.16)))));
+  material.opacityNode = src.a.mul(uOpacity);
 
   return {
     material,
@@ -682,7 +682,7 @@ export function createWarTableSpatialHudSystem(): WarTableSpatialHudSystem {
       }
     },
     update: (timeSec, dt, camAzimuth, visible, mode) => {
-      const targetOpacity = visible ? 0.97 : 0;
+      const targetOpacity = visible ? 1 : 0;
       fadeOpacity += (targetOpacity - fadeOpacity) * (1 - Math.exp(-dt * 9.5));
       group.visible = fadeOpacity > 0.015;
       if (!group.visible) return;

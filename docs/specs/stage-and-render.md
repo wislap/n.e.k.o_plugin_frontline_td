@@ -30,7 +30,7 @@
 
 - **低轨舰桥与频域资源去重**：舰桥由程序化结构与仓内脚本构建的 GLB（`war-table.glb`、`holo-props.glb`）组成；星空等视角无关背景统一在初始化期 CPU 预烘焙为图集（替代逐像素三维哈希），舰壳与各控制台共享 Canvas2D 纹理避免重复显存峰值，全息地形与动态 props 分层构建防冷启双建，甲板平面反射 `ReflectorNode` 经 `guardBridgeReflectorNode` 保护（预编译期与非激活态跳过虚拟相机重绘）。
 - **VRM 指挥官隔离与释放**：`@pixiv/three-vrm*`（MIT）经 `dependency-cruiser` 双规则严格隔离在 `render/hub/**` 内；内置默认形象为 `sensei.vrm`，缺失资产或软件光栅回退为程序化替身。聚焦全息沙盘且无转场时自动隐藏视锥外角色与补光灯并暂停骨骼/弹簧骨解算；卸载通过 `disposeTextureWithBitmap` 关闭 `ImageBitmap`，挂载与瞬移后先更新完整父链 `matrixWorld` 再 `resetVrmSpringBones`；自定义 `.vrm` 经 `host/vrm-storage.ts` FIFO 串行持久化至 IndexedDB。
-- **WarTable 沙盘与单指针状态机**：`useWarTableStore.selectedPlanetId` 为唯一选中星区真源；全息材质统一经 `createWarTableHoloMaterial` 构造并原子绑定 uniform 注册表（零贡献透明片段前置 `Discard` 规避 ROP 过绘，地形与水面共用单例 `EMPTY_HOLO_SURFACE_TEX` 占位纹理，边缘射灯合并绘制）；指针交互收口于 `war-table-interaction.ts`，轨道物理写入非响应式 `warTableOrbitState` 并在旋转后立即 `updateMatrixWorld()` 保持 2D 空间锚点零帧滞后。
+- **WarTable 沙盘与单指针状态机**：`useWarTableStore.selectedPlanetId` 为唯一选中星区真源；全息材质统一经 `createWarTableHoloMaterial` 构造并原子绑定 uniform 注册表（零贡献透明片段前置 `Discard` 规避 ROP 过绘，地形与水面共用单例 `EMPTY_HOLO_SURFACE_TEX` 占位纹理，边缘射灯合并绘制）；曲面情报面板在稳定显示时遮住背后的舰桥亮面，保留边框和转场淡入淡出。指针交互收口于 `war-table-interaction.ts`，轨道物理写入非响应式 `warTableOrbitState` 并在旋转后立即 `updateMatrixWorld()` 保持 2D 空间锚点零帧滞后。
 
 ## 3. WebGPU/TSL 渲染管线、频域建模与验证约定
 
@@ -50,7 +50,7 @@
 
 - **共享材质工厂**：`FtdStandardNodeMaterial` / `ScatterStandardNodeMaterial` 必须显式声明 `static get type()` 与 `customProgramCacheKey()`；建筑与单位共用 4 槽位工业 PBR（`slot-pbr-material.ts` 单次三平面采样跨法线前后阶段复用）、基座 `pad-material.ts` 与碎石接地裙边 `ground-skirt-material.ts`；建造幽灵与迷雾记忆共用 `holo-material.ts`。
 - 场内与界外水面共用 `micro-detail-atlas.ts` 与单一 GGX + PMREM 光照模型实现跨边界连续水体；草叶与灌木带朝上混合法线与背光透射。战术视角隐藏草和花时，若占用或视野发生变化，切回 3D 的首个可见帧须按最新状态刷新草和花。
-- 战争迷雾采用 RGBA 双模 `DataTexture`（平滑通道供 3D 半影与地物轴心沉降，二值通道供 2D 战术坐标网对齐）及同核帐篷滤波，叠加贴地冷霭雾纱（`FogOfWar`：预烘焙周期法线图集 + `maskNode` 前置 `discard` + 视野更新时动态剔除已探索三角面，彻底规避已探索区透明过绘）。硬件渲染的地图外框采用零外边界调和延拓，软件渲染无外框，地图边缘按实际视野写入。记忆通道中的 `visionLandmark` 地标可在未探索区显示全息轮廓，周围地形仍受迷雾遮挡。
+- 战争迷雾采用 RGBA 双模 `DataTexture`（平滑通道供 3D 半影与地物轴心沉降，二值通道供 2D 战术坐标网对齐）及同核帐篷滤波，叠加贴地冷霭雾纱（`FogOfWar`：预烘焙周期法线图集 + `maskNode` 前置 `discard` + 视野更新时动态剔除已探索三角面，彻底规避已探索区透明过绘）。硬件渲染的地图外框采用零外边界调和延拓，软件渲染无外框，地图边缘按实际视野写入。记忆通道中的 `visionLandmark` 地标在占地完全未探索时显示与建筑共用的战术徽记，重叠徽记在屏幕空间错开。已探索的建筑记忆按探索度显示低亮轮廓，周围地形仍受迷雾遮挡。
 - 3D 战术 FUI（`dash-ring.ts`、`LogisticsOverlay`、`command-route-shader.ts`）采用暗色外框衬底，HUD 浮空文字使用 `--surface-hud-scrim` 磨砂衬底并隔离浅底徽章字影。
 
 ### 编译与后端验证

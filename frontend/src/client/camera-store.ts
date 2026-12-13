@@ -205,17 +205,19 @@ export const useCameraStore = create<CameraState>((set, get) => ({
       if (mode === state.mode) {
         return { autoSwitch: auto };
       }
-      // Keep the viewed ground extent across the swap (no visible jump);
-      // auto-switch and manual toggle share this conversion while preserving yaw.
-      return {
-        mode,
-        zoom:
-          mode === 'tactical'
-            ? matchZoomForMode('tactical', state.zoom, state.pitchOffsetDeg)
-            : spectateDistance(state),
-        returnDistance: mode === 'tactical' ? state.zoom : null,
-        autoSwitch: auto,
-      };
+      if (mode === 'spectate') {
+        return { mode, zoom: spectateDistance(state), returnDistance: null, autoSwitch: auto };
+      }
+      // A grazing angle exaggerates ground extent. Auto-entry caps that
+      // expansion at the un-tilted overview for the player's chosen distance.
+      const extent = matchZoomForMode('tactical', state.zoom, state.pitchOffsetDeg);
+      const zoom = auto
+        ? Math.min(
+            extent,
+            matchZoomForMode('tactical', Math.max(SPECTATE_DEFAULT_DIST, state.zoom)),
+          )
+        : extent;
+      return { mode, zoom, returnDistance: state.zoom, autoSwitch: auto };
     });
   },
   toggleLocked: () => {

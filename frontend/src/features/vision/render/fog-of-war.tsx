@@ -96,11 +96,12 @@ function binomialBlurPass(
   }
 }
 
-function applyCaptureFowDemoOverlay(
+export function renderedVisionLayer(
   layer: ArrayLike<number>,
   width: number,
   height: number,
-): Uint8Array {
+): ArrayLike<number> {
+  if (!getCapture()?.fowDemo) return layer;
   const out = new Uint8Array(width * height);
   const invW = width > 0 ? 1 / width : 1;
   const invH = height > 0 ? 1 / height : 1;
@@ -200,8 +201,7 @@ export function uploadFog(
   scratch: FogScratchBuffers,
   pad: number = FOG_PAD_CELLS,
 ): void {
-  const layer =
-    getCapture()?.fowDemo === true ? applyCaptureFowDemoOverlay(rawLayer, width, height) : rawLayer;
+  const layer = renderedVisionLayer(rawLayer, width, height);
   const texW = width + pad * 2;
   const texH = height + pad * 2;
   const data = texture.image.data as Uint8Array;

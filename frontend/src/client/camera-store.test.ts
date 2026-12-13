@@ -53,6 +53,24 @@ describe('camera store', () => {
     },
   );
 
+  it.each(['build', 'logistics'] as const)(
+    'keeps %s usable at minimum pitch without changing manual Tab',
+    (mode) => {
+      const camera = useCameraStore.getState();
+      camera.orbitBy(0, -90);
+      const start = useCameraStore.getState();
+      camera.syncForPrimaryMode(mode);
+      const workHeight = useCameraStore.getState().zoom;
+      expect(workHeight).toBeCloseTo(visibleGroundHeight('spectate', start.zoom));
+      camera.syncForPrimaryMode('command');
+      camera.toggleMode();
+      expect(useCameraStore.getState().zoom).toBeCloseTo(
+        visibleGroundHeight('spectate', start.zoom, start.pitchOffsetDeg),
+      );
+      expect(useCameraStore.getState().zoom).toBeGreaterThan(workHeight);
+    },
+  );
+
   it('honors tactical zoom through both direct and anchored controls', () => {
     const camera = useCameraStore.getState();
     camera.toggleMode();
