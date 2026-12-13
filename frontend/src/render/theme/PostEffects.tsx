@@ -70,6 +70,7 @@ import { isSoftwareRenderer } from './software-gl';
 import { HUB_TONE_EXPOSURE, lockStageRendererNoToneMapping } from './stage-tone';
 import { VISUAL } from './visual';
 
+const HUB_BLOOM = { bloomIntensity: 0.24, bloomRadius: 0.3 };
 const HUB_CONTRAST = 1.06;
 const HUB_SATURATION = 1.08;
 const HUB_CAS_STRENGTH = 0.08;
@@ -167,8 +168,9 @@ export function createStagePipelineBundle(
   );
   const uProjMatrix = uniform(initialCamera.projectionMatrix.clone());
   const uInvProjMatrix = uniform(initialCamera.projectionMatrixInverse.clone());
-  const uBloomStrength = uniform(post.bloomIntensity);
-  const uBloomRadius = uniform(post.bloomRadius);
+  const initialBloom = initialHubActive ? HUB_BLOOM : post;
+  const uBloomStrength = uniform(initialBloom.bloomIntensity);
+  const uBloomRadius = uniform(initialBloom.bloomRadius);
   const uBloomThreshold = uniform(post.bloomThreshold);
   const uContrast = uniform(initialHubActive ? HUB_CONTRAST : post.contrast);
   const uSaturation = uniform(initialHubActive ? HUB_SATURATION : post.saturation);
@@ -440,6 +442,9 @@ export function createStagePipelineBundle(
       const targetHubTone = hubActive ? 1 : 0;
       if (uHubTone.value !== targetHubTone) {
         uHubTone.value = targetHubTone;
+        const worldBloom = hubActive ? HUB_BLOOM : post;
+        uBloomStrength.value = worldBloom.bloomIntensity;
+        uBloomRadius.value = worldBloom.bloomRadius;
       }
       const targetCas = hubActive ? HUB_CAS_STRENGTH : BATTLE_CAS_STRENGTH;
       if (Math.abs(uCasStrength.value - targetCas) > 1e-4) {
