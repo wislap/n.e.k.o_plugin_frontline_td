@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { collectFailures, deployFromHub, MAIN_STAGE_CANVAS_SELECTOR } from './helpers';
+import { collectFailures, openBattle, MAIN_STAGE_CANVAS_SELECTOR } from './helpers';
 
 import { TRANSITION_MS, easeInOut } from '../src/client/camera-math';
 
@@ -17,18 +17,8 @@ interface FrameMetrics {
 
 async function bootAndWaitForScene(page: Page): Promise<Locator> {
   await page.setViewportSize({ width: 1280, height: 720 });
-  await page.goto('/');
-  await deployFromHub(page);
-
-  const canvas = page.locator(MAIN_STAGE_CANVAS_SELECTOR).first();
-  const tickEl = page.locator('[data-sim-tick]');
-  await expect
-    .poll(async () => Number((await tickEl.getAttribute('data-sim-tick')) ?? '-1'), {
-      timeout: 15_000,
-    })
-    .toBeGreaterThan(0);
-
-  return canvas;
+  await openBattle(page, 'full');
+  return page.locator(MAIN_STAGE_CANVAS_SELECTOR).first();
 }
 
 async function analyzePngFrames(page: Page, buffers: readonly Buffer[]): Promise<FrameMetrics[]> {

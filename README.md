@@ -45,6 +45,10 @@ npm run e2e       # Playwright 浏览器端到端 7 套件：冒烟 / 指挥中�
 npm run build     # 构建到 ../static/
 ```
 
+前端 CI 将 Playwright 用例按历史耗时估算分成 6 组，和构建并行运行。各分片加载同一提交中的 `static/`，构建任务独立检查产物一致性。本地复现分片时先构建，再运行 `npx playwright test --shard=1/6`。保留项目默认 reporter，命令行覆盖 reporter 会切回 Playwright 内置分片。查看 `[timing]` 日志可区分加载、进入 Hub、出击与首个模拟 tick 的用时。
+
+HUD 与系统菜单的交互测试在软件渲染下减少重复绘制，调试面板打开时恢复逐帧绘制。可设置 `FTD_E2E_FULL_RENDER=1` 对照复测。相机、路径点、设备恢复、冒烟与截图保持完整绘制。
+
 Linux 本地可在命令前加 `FTD_GPU=webgpu` 使用 Vulkan，CI 与 `FTD_GL=software` 保持软件渲染。截图默认在 4299 端口启动独立预览，端口占用时可设 `FTD_SHOTS_PORT`。不同预设集合或 AOV 通道请用独立标签。快速模式适合初筛，正式比图沿用默认等待。空目录、未完成采集、文件清单或校验值不符会导致比图失败。相同 PNG 通过校验后跳过浏览器解码，旧截图仍走像素比对。
 
 `npm run perf:probe -- --strict --check-budgets` 要求实际运行原生 WebGPU 并通过管线预算检查。只测 WebGL2 时用 `--backends=webgl --strict`。

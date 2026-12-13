@@ -1,4 +1,4 @@
-import { expect, type Page } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 
 const SDK_404 = '/plugin-ui-sdk/display.js';
 const FATAL_CONSOLE_RE =
@@ -52,6 +52,28 @@ export function collectFailures(
   return failures;
 }
 
+// Only non-visual UI tests opt in. Keep the production frame loop, input,
+// worker and camera updates active even when software drawing is expensive.
+export async function openBattle(page: Page, drawing: 'interactive' | 'full'): Promise<void> {
+  if (drawing === 'interactive' && process.env['FTD_E2E_FULL_RENDER'] !== '1') {
+    await page.addInitScript(() => {
+      Reflect.set(globalThis, '__ftdE2eInteractive', true);
+    });
+  }
+  await test.step('Load the production bundle', async () => {
+    await page.goto('/');
+  });
+  await deployFromHub(page);
+  await test.step('First simulation tick', async () => {
+    const tick = page.locator('[data-sim-tick]');
+    await expect
+      .poll(async () => Number(await tick.getAttribute('data-sim-tick')), {
+        timeout: 15_000,
+      })
+      .toBeGreaterThan(0);
+  });
+}
+
 export async function enterHubFromTitle(page: Page): Promise<void> {
   const titleScreen = page.getByTestId('title-screen');
   const hubScreen = page.getByTestId('hub-screen');
@@ -68,7 +90,11 @@ export async function deployFromHub(
   page: Page,
   sectorLocalName: string = 'proto_01',
 ): Promise<void> {
-  await enterHubFromTitle(page);
+  await test.step('Enter Hub', () => enterHubFromTitle(page));
+  await test.step('Select sector and deploy', () => deploySector(page, sectorLocalName));
+}
+
+async function deploySector(page: Page, sectorLocalName: string): Promise<void> {
   const modeGalaxy = page.getByTestId('wt-mode-galaxy');
   if (!(await modeGalaxy.isVisible())) {
     await page.getByTestId('hub-wartable-btn').click();

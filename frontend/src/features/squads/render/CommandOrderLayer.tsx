@@ -223,6 +223,11 @@ export function CommandOrderLayer({ ctx }: SceneLayerProps) {
       for (const entry of labelsRef.current.values()) {
         entry.sprite.visible = false;
       }
+      if (gl.domElement.hasAttribute('data-route-nodes')) {
+        gl.domElement.setAttribute('data-route-indices', '0');
+        gl.domElement.removeAttribute('data-route-preview');
+        gl.domElement.setAttribute('data-route-nodes', '0');
+      }
       cacheKeyRef.current = '';
       return;
     }
@@ -422,10 +427,14 @@ export function CommandOrderLayer({ ctx }: SceneLayerProps) {
       }
     }
 
-    if (gl.domElement.hasAttribute('data-route-labels')) {
+    if (gl.domElement.hasAttribute('data-route-nodes')) {
       const nodes = out.labels.filter((label) => label.tone === 'node').length;
-      const preview = out.labels.some((label) => label.tone === 'eta_delta');
-      gl.domElement.setAttribute('data-route-labels', `${nodes}:${preview}`);
+      const preview = out.labels.find((label) => label.tone === 'eta_delta');
+      const indices = ribbonMesh.visible && group.visible ? ribbonMesh.geometry.drawRange.count : 0;
+      gl.domElement.setAttribute('data-route-nodes', String(nodes));
+      gl.domElement.setAttribute('data-route-indices', String(indices));
+      if (preview) gl.domElement.setAttribute('data-route-preview', `${preview.x},${preview.y}`);
+      else gl.domElement.removeAttribute('data-route-preview');
     }
     cacheKeyRef.current = dirtyKey;
     lastLatestRef.current = latest;

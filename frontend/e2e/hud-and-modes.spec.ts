@@ -1,18 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
-import { collectFailures, deployFromHub, MAIN_STAGE_CANVAS_SELECTOR } from './helpers';
+import { collectFailures, openBattle, MAIN_STAGE_CANVAS_SELECTOR } from './helpers';
 
 test.use({ locale: 'zh-CN' });
-
-async function bootAndWaitForTick(page: Page): Promise<void> {
-  await page.goto('/');
-  await deployFromHub(page);
-  const tickEl = page.locator('[data-sim-tick]');
-  await expect
-    .poll(async () => Number((await tickEl.getAttribute('data-sim-tick')) ?? '-1'), {
-      timeout: 15_000,
-    })
-    .toBeGreaterThan(0);
-}
 
 async function parseSectorBadge(page: Page): Promise<{ x: number; y: number }> {
   const text =
@@ -146,7 +135,7 @@ test('primary modes, auto-tactical camera, view lock, Tab toggle, and pause came
   page,
 }) => {
   const failures = collectFailures(page);
-  await bootAndWaitForTick(page);
+  await openBattle(page, 'interactive');
 
   const topLeft = page.locator('[data-hud-slot="topLeft"]');
   const middleRight = page.locator('[data-hud-slot="middleRight"]');
@@ -221,7 +210,7 @@ test('secondary tools, Esc and right-click exit hierarchy, K/? key guide rail, a
   page,
 }) => {
   const failures = collectFailures(page);
-  await bootAndWaitForTick(page);
+  await openBattle(page, 'interactive');
 
   const middleLeft = page.locator('[data-hud-slot="middleLeft"]');
   const middleRight = page.locator('[data-hud-slot="middleRight"]');
@@ -356,7 +345,7 @@ test('secondary tools, Esc and right-click exit hierarchy, K/? key guide rail, a
 
 test('minimap sector jump on canvas click and collapse/expand toggle', async ({ page }) => {
   const failures = collectFailures(page);
-  await bootAndWaitForTick(page);
+  await openBattle(page, 'interactive');
 
   const minimapPanel = page.locator('[data-testid="minimap-panel"]');
   const minimapCanvas = page.locator('[data-testid="minimap-frame"] canvas');
@@ -403,7 +392,7 @@ for (const vp of HUD_VIEWPORTS) {
   test(`HUD panels stay in-bounds and non-overlapping at ${label}`, async ({ page }) => {
     const failures = collectFailures(page);
     await page.setViewportSize(vp);
-    await bootAndWaitForTick(page);
+    await openBattle(page, 'interactive');
 
     const topRight = page.locator('[data-hud-slot="topRight"]');
     const topCenter = page.locator('[data-hud-slot="topCenter"]');
@@ -441,7 +430,7 @@ test('right rail circles stay right-aligned and anchored when the inspector appe
 }) => {
   const failures = collectFailures(page);
   await page.setViewportSize({ width: 1280, height: 720 });
-  await bootAndWaitForTick(page);
+  await openBattle(page, 'interactive');
 
   const slot = page.locator('[data-hud-slot="middleRight"]');
   const buttons = slot.getByRole('button');
@@ -501,7 +490,7 @@ test('800x600 full HUD with InspectorPanel, SquadPanel (bottomCenter), DebugPane
 }) => {
   const failures = collectFailures(page);
   await page.setViewportSize({ width: 800, height: 600 });
-  await bootAndWaitForTick(page);
+  await openBattle(page, 'interactive');
 
   const topLeft = page.locator('[data-hud-slot="topLeft"]');
   const topCenter = page.locator('[data-hud-slot="topCenter"]');
@@ -555,7 +544,7 @@ test('3D orbital rotation via Q/E and middle-drag updates compass and resets smo
   page,
 }) => {
   const failures = collectFailures(page);
-  await bootAndWaitForTick(page);
+  await openBattle(page, 'interactive');
 
   const compass = page.locator('[data-testid="camera-compass"]');
   await expect(compass).toBeVisible();
@@ -566,9 +555,21 @@ test('3D orbital rotation via Q/E and middle-drag updates compass and resets smo
     const direction = key === 'KeyE' ? 1 : -1;
     await page.keyboard.down(key);
     try {
-      await expect
-        .poll(async () => direction * Number(await compass.getAttribute('data-compass-deg')))
-        .toBeGreaterThan(5);
+      // Stop on displacement in either direction. Waiting for the desired sign
+      // alone lets a reversed key pass when the compass wraps past 180°.
+      const heading = await page.waitForFunction(
+        () => {
+          const deg = Number(
+            document
+              .querySelector('[data-testid="camera-compass"]')
+              ?.getAttribute('data-compass-deg'),
+          );
+          return Math.abs(deg) > 5 ? deg : false;
+        },
+        undefined,
+        { timeout: 5000 },
+      );
+      expect(direction * Number(await heading.jsonValue())).toBeGreaterThan(5);
     } finally {
       await page.keyboard.up(key);
     }
@@ -620,7 +621,7 @@ test.describe('en-US HUD layout', () => {
   }) => {
     const failures = collectFailures(page);
     await page.setViewportSize({ width: 800, height: 600 });
-    await bootAndWaitForTick(page);
+    await openBattle(page, 'interactive');
 
     const topLeft = page.locator('[data-hud-slot="topLeft"]');
     const topCenter = page.locator('[data-hud-slot="topCenter"]');
@@ -767,7 +768,7 @@ test.describe('en-US HUD layout', () => {
   }) => {
     const failures = collectFailures(page);
     await page.setViewportSize({ width: 720, height: 560 });
-    await bootAndWaitForTick(page);
+    await openBattle(page, 'interactive');
 
     const topLeft = page.locator('[data-hud-slot="topLeft"]');
     const bottomCenter = page.locator('[data-hud-slot="bottomCenter"]');
@@ -891,7 +892,7 @@ test.describe('en-US HUD layout', () => {
       }
       window.Worker = PatchedWorker;
     });
-    await bootAndWaitForTick(page);
+    await openBattle(page, 'interactive');
 
     const topLeft = page.locator('[data-hud-slot="topLeft"]');
     const middleLeft = page.locator('[data-hud-slot="middleLeft"]');
@@ -928,7 +929,7 @@ test('build menu 1-9 hotkeys, bottomLeft BuildPreviewPanel, and bottomRight paus
 }) => {
   const failures = collectFailures(page);
   await page.setViewportSize({ width: 1280, height: 720 });
-  await bootAndWaitForTick(page);
+  await openBattle(page, 'interactive');
 
   const bottomLeft = page.locator('[data-hud-slot="bottomLeft"]');
   const bottomCenter = page.locator('[data-hud-slot="bottomCenter"]');
@@ -979,7 +980,7 @@ test('1280x720 colRight keeps StockPanel warnings, RightRail buttons, and pinned
 }) => {
   const failures = collectFailures(page);
   await page.setViewportSize({ width: 1280, height: 720 });
-  await bootAndWaitForTick(page);
+  await openBattle(page, 'interactive');
 
   const topCenter = page.locator('[data-hud-slot="topCenter"]');
   const topRight = page.locator('[data-hud-slot="topRight"]');
@@ -1056,7 +1057,7 @@ test('1280x720 colRight keeps StockPanel warnings, RightRail buttons, and pinned
 test('BuildMenu Digit 7 scrolls off-screen active card into .grid viewport', async ({ page }) => {
   const failures = collectFailures(page);
   await page.setViewportSize({ width: 1280, height: 720 });
-  await bootAndWaitForTick(page);
+  await openBattle(page, 'interactive');
 
   await page.keyboard.press('F2');
   await expect(page.locator('[data-mode="build"]')).toBeVisible();

@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { expect, test, type Page, type TestInfo } from '@playwright/test';
-import { collectFailures, deployFromHub, MAIN_STAGE_CANVAS_SELECTOR } from './helpers';
+import { collectFailures, openBattle, MAIN_STAGE_CANVAS_SELECTOR } from './helpers';
 
 test.use({ locale: 'zh-CN' });
 
@@ -22,15 +22,8 @@ test('command waypoints, help entries, pause planning, chronological Ctrl+Z undo
 }, testInfo) => {
   const failures = collectFailures(page);
   await page.setViewportSize({ width: 1280, height: 720 });
-  await page.goto('/');
-  await deployFromHub(page);
-
+  await openBattle(page, 'full');
   const tickEl = page.locator('[data-sim-tick]');
-  await expect
-    .poll(async () => Number((await tickEl.getAttribute('data-sim-tick')) ?? '-1'), {
-      timeout: 15_000,
-    })
-    .toBeGreaterThan(0);
 
   const middleLeft = page.locator('[data-hud-slot="middleLeft"]');
   const topCenter = page.locator('[data-hud-slot="topCenter"]');
@@ -79,9 +72,28 @@ test('command waypoints, help entries, pause planning, chronological Ctrl+Z undo
 
   const canvas = page.locator(MAIN_STAGE_CANVAS_SELECTOR).first();
   await canvas.evaluate((el) => {
-    el.setAttribute('data-route-labels', '');
+    el.setAttribute('data-route-nodes', '');
     el.setAttribute('data-camera-transition', '');
   });
+
+  const checkPreview = async (fileName: string) => {
+    // Only intermediate waypoints have number labels. The terminal leg has an ETA.
+    await page.mouse.move(1280 * 0.48, 720 * 0.62, { steps: 4 });
+    await expect(canvas).toHaveAttribute('data-route-nodes', '3');
+    await expect(canvas).toHaveAttribute('data-route-indices', /^[1-9]\d*$/);
+    await expect(canvas).toHaveAttribute('data-route-preview', /.+/);
+    await saveShot(page, testInfo, fileName);
+    // Require a full cell of movement so small camera-settling offsets cannot pass.
+    const previewX = async () =>
+      Number((await canvas.getAttribute('data-route-preview'))?.split(',')[0]);
+    const previous = await previewX();
+    await page.mouse.move(1280 * 0.4, 720 * 0.58);
+    await expect.poll(async () => Math.abs((await previewX()) - previous)).toBeGreaterThan(1);
+    await page.keyboard.up('Shift');
+    await expect(canvas).toHaveAttribute('data-route-nodes', '2');
+    await expect(canvas).not.toHaveAttribute('data-route-preview');
+    await expect(canvas).toHaveAttribute('data-route-indices', /^[1-9]\d*$/);
+  };
 
   // 4) Build a 3-waypoint route while paused (Right-click -> Right-drag facing -> Ctrl+Shift+Right-click)
   //    and hold Shift over canvas to preview a 4th leg in 3D Spectate view.
@@ -97,22 +109,14 @@ test('command waypoints, help entries, pause planning, chronological Ctrl+Z undo
   await page.mouse.click(1280 * 0.6, 720 * 0.62, { button: 'right' });
   await page.keyboard.up('Control');
 
-  await page.mouse.move(1280 * 0.48, 720 * 0.62, { steps: 4 });
-  await expect(canvas).toHaveAttribute('data-route-labels', '3:true');
-  await saveShot(page, testInfo, 'command_waypoints_3d.png');
-  await page.keyboard.up('Shift');
-  await expect(canvas).toHaveAttribute('data-route-labels', '2:false');
+  await checkPreview('command_waypoints_3d.png');
 
   // 5) Toggle 2D Tactical view (Tab), settle camera, and capture 2D multi-waypoint + live Shift preview.
   await page.keyboard.press('Tab');
   await expect(middleRight.getByRole('button', { name: /战术视角/ })).toBeVisible();
   await expect(canvas).toHaveAttribute('data-camera-transition', 'tactical:1');
   await page.keyboard.down('Shift');
-  await page.mouse.move(1280 * 0.48, 720 * 0.62, { steps: 4 });
-  await expect(canvas).toHaveAttribute('data-route-labels', '3:true');
-  await saveShot(page, testInfo, 'command_waypoints_2d.png');
-  await page.keyboard.up('Shift');
-  await expect(canvas).toHaveAttribute('data-route-labels', '2:false');
+  await checkPreview('command_waypoints_2d.png');
 
   // 6) Resume (Space): drafts flush atomically and simulation continues cleanly.
   const tickBeforeResume = Number((await tickEl.getAttribute('data-sim-tick')) ?? '0');
