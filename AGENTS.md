@@ -10,6 +10,8 @@
 - 架构决策：[docs/adr/](docs/adr/)（索引见 [adr-index.md](docs/generated/adr-index.md)）；`game_design.md` 仅作早期概念归档，无直接约束力（[ADR 0064](docs/adr/0064-downgrade-game-design-doc-to-historical-draft.md)）。
 
 ## 动手前的阅读顺序
+可在 `frontend/` 用 [本地上下文检索](README.md#本地上下文检索) 合并查询，如 `npm run --silent context -- movement --brief`。候选路径和专项验证建议需结合源码核对。
+
 1. 读完本文件，按下表选入口。首次检索将规约相关小节、源码入口和对应验证说明合并查询，独立的读取尽量一次完成。工具链从 README 查起。
 2. 按符号查 [公共导出](docs/generated/exports.md)，模拟组件写者、事件与通道查 [模拟契约](docs/generated/contracts.md)。内部实现直接查源码。
 3. 从规约链接和标识符定位实现，按行核对关键函数、调用方与测试。跨目录探索用 `rg -l` 选文件，避免展开全目录关键词匹配或整份索引。说明定位时先给负责目标行为的实现，再列上游入口。

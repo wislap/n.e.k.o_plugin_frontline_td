@@ -45,6 +45,23 @@ npm run e2e       # Playwright 浏览器端到端 7 套件：冒烟 / 指挥中�
 npm run build     # 构建到 ../static/
 ```
 
+### 本地上下文检索
+
+在 `frontend/` 下运行，输出路径相对插件根目录。优先用已知领域、文件或符号缩小范围。只有需求描述时可用 `task` 查候选入口。
+
+```bash
+npm run --silent context -- movement --brief
+npm run --silent context -- task "画质偏好如何保存"
+npm run --silent context -- file src/render/PersistentStage.tsx
+npm run --silent context -- symbol computeApertureProfile --precise
+npm run --silent context -- diff
+```
+
+- 领域可用功能目录名、`src/` 下一级目录名或 `render`、`hud`、`saves`、`locomotion`、`tooling`。`file` 接受相对插件或前端目录的路径。
+- 每次读取工作区前端源码、测试、工具和现行文档。`task` 按连续汉字对、英文词和文档链接排序，建议核对源码行号及测试。`symbol` 默认查文本，支持 CSS 变量。生成索引可能落后于本地改动。
+- `symbol --precise` 从识别到的声明候选出发，按两个 TypeScript 工程查引用，可跟踪导出别名。同名声明合并展示，动态调用和未识别的声明仍需手查。
+- `diff` 按相对 HEAD 的工作区路径和未跟踪文件推荐检查，包含删除路径，不运行测试。默认、`--brief`、`--deep` 的正文上限分别为 4800、1600、12000 个 UTF-16 代码单元，省略数量按各组去重后计。
+
 ### 浏览器测试与分片
 
 [工作流](.github/workflows/frontend.yml)定义并行度，[Playwright 配置](frontend/playwright.config.ts)注册[分片策略](frontend/tooling/e2e-shards.ts)。调整估重时对照多轮日志，检查长尾和重试。存在非并行组时保留 Playwright 内置分组语义。
