@@ -55,3 +55,14 @@ describe('resolveChromiumGpuConfig', () => {
     expect('channel' in chromiumLaunchOptions(linux)).toBe(false);
   });
 });
+
+it('opts Linux into Vulkan explicitly and keeps software overrides', () => {
+  const opts = { platform: 'linux', env: { FTD_GPU: 'webgpu' } } as const;
+  expect(resolveChromiumGpuConfig(opts).args).toContain('--use-angle=vulkan');
+  for (const override of [{ CI: 'true' }, { FTD_GL: 'software' }]) {
+    expect(resolveChromiumGpuConfig({ ...opts, env: { ...opts.env, ...override } }).mode).toBe(
+      'software',
+    );
+  }
+  expect(resolveChromiumGpuConfig({ ...opts, forceMode: 'webgl' }).mode).toBe('software');
+});

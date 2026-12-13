@@ -10,7 +10,7 @@
 // - ratchet.ts tracks discrete source anti-pattern counts ratcheting monotonically
 //   down to 0; bundle byte size grows legitimately with features and locales.
 import { readdirSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const MIB = 1024 * 1024;
@@ -49,5 +49,8 @@ export function main(staticDir: string): number {
 }
 
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  process.exitCode = main(fileURLToPath(new URL('../../static', import.meta.url)));
+  const outDir = process.env['FTD_OUT_DIR']?.trim();
+  process.exitCode = main(
+    outDir ? resolve(outDir) : fileURLToPath(new URL('../../static', import.meta.url)),
+  );
 }

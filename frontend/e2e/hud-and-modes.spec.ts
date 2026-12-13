@@ -561,13 +561,19 @@ test('3D orbital rotation via Q/E and middle-drag updates compass and resets smo
   await expect(compass).toBeVisible();
   await expect(compass).toHaveAttribute('data-compass-deg', '0');
 
-  // Hold KeyE briefly to orbit clockwise away from North.
-  await page.keyboard.down('KeyE');
-  await page.waitForTimeout(350);
-  await page.keyboard.up('KeyE');
-  await expect
-    .poll(async () => Number((await compass.getAttribute('data-compass-deg')) ?? '0'))
-    .toBeGreaterThan(5);
+  // Heading is signed (-180, 180]. Wait for actual input frames even on slow CI.
+  const orbit = async (key: 'KeyE' | 'KeyQ') => {
+    const direction = key === 'KeyE' ? 1 : -1;
+    await page.keyboard.down(key);
+    try {
+      await expect
+        .poll(async () => direction * Number(await compass.getAttribute('data-compass-deg')))
+        .toBeGreaterThan(5);
+    } finally {
+      await page.keyboard.up(key);
+    }
+  };
+  await orbit('KeyE');
 
   const rotatedDeg = Number((await compass.getAttribute('data-compass-deg')) ?? '0');
 
@@ -598,12 +604,7 @@ test('3D orbital rotation via Q/E and middle-drag updates compass and resets smo
   await compass.click();
   await expect(compass).toHaveAttribute('data-compass-deg', '0');
 
-  await page.keyboard.down('KeyQ');
-  await page.waitForTimeout(300);
-  await page.keyboard.up('KeyQ');
-  await expect
-    .poll(async () => Math.abs(Number((await compass.getAttribute('data-compass-deg')) ?? '0')))
-    .toBeGreaterThan(5);
+  await orbit('KeyQ');
 
   await page.keyboard.press('KeyN');
   await expect(compass).toHaveAttribute('data-compass-deg', '0');

@@ -190,7 +190,7 @@ export function CommandOrderLayer({ ctx }: SceneLayerProps) {
     };
   }, []);
 
-  useFrame(() => {
+  useFrame(({ gl }) => {
     const group = groupRef.current;
     const holoMesh = holoMeshRef.current;
     const ribbonMesh = ribbonMeshRef.current;
@@ -422,6 +422,11 @@ export function CommandOrderLayer({ ctx }: SceneLayerProps) {
       }
     }
 
+    if (gl.domElement.hasAttribute('data-route-labels')) {
+      const nodes = out.labels.filter((label) => label.tone === 'node').length;
+      const preview = out.labels.some((label) => label.tone === 'eta_delta');
+      gl.domElement.setAttribute('data-route-labels', `${nodes}:${preview}`);
+    }
     cacheKeyRef.current = dirtyKey;
     lastLatestRef.current = latest;
     lastHeightsRef.current = heights;

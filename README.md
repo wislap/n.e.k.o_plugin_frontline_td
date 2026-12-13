@@ -37,10 +37,17 @@ npm ci            # 安装依赖
 npm run dev         # 浏览器热更新开发
 npm run verify:fast # 日常小步 commit 快检查（并发 typecheck / lint / test:unit）
 npm run verify      # 阶段收口 / 推送前必须通过（run-parallel.ts 并行）：verify:static（类型 / lint / 格式 / 依赖规则 / knip / 索引 / 文档 / 样式 / 棘轮）、test、verify:build（构建 / 包体积，16 MiB 预警 / 32 MiB 硬限）
-npm run perf:probe  # 基于 static/ 采集原生 WebGPU（Chromium/Edge，可 --backends=webgl 测 WebGL2）启动/部署里程碑、长帧与管线/Shader 归因
+npm run shots -- base --preset all       # 14 个预设，默认等待 60 帧
+npm run shots -- candidate --preset all --quick  # 日常快速检查，beauty 等待 12 帧
+npm run shots:diff -- base candidate     # 默认报告像素差异，纯搬迁可加 --strict
+npm run perf:probe  # 默认临时构建，采集原生 WebGPU（Chromium/Edge，可 --backends=webgl 测 WebGL2）启动/部署里程碑、长帧与管线/Shader 归因
 npm run e2e       # Playwright 浏览器端到端 7 套件：冒烟 / 指挥中心与存档 / 系统菜单与改键 / HUD·模式·小地图·防重叠 / 3D↔2D 镜头过渡 / 指令路径点 / WebGPU+WebGL2 恢复（首次需 npx playwright install chromium）
 npm run build     # 构建到 ../static/
 ```
+
+Linux 本地可在命令前加 `FTD_GPU=webgpu` 使用 Vulkan，CI 与 `FTD_GL=software` 保持软件渲染。截图默认在 4299 端口启动独立预览，端口占用时可设 `FTD_SHOTS_PORT`。不同预设集合或 AOV 通道请用独立标签。快速模式适合初筛，正式比图沿用默认等待。空目录、未完成采集、文件清单或校验值不符会导致比图失败。相同 PNG 通过校验后跳过浏览器解码，旧截图仍走像素比对。
+
+`npm run perf:probe -- --strict --check-budgets` 要求实际运行原生 WebGPU 并通过管线预算检查。只测 WebGL2 时用 `--backends=webgl --strict`。
 
 `npm run build` 会更新 `static/`，`npm run gen:index` 会更新 `docs/generated/`——这两处是入库的生成物，不要手改；日常按轮次小步本地 commit 可仅同步 `docs/generated/`，并在阶段收口或推送前重建 `static/` 单独提交，推送远端前需通知负责人确认。
 
