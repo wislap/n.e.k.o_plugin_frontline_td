@@ -1,7 +1,7 @@
 // Scene lighting + renderer setup: hemisphere fill, camera-fitted texel-snapped
 // shadow-casting sun, rim light, and PMREM sky environment.
 // GPU/state changes are applied in effects and per-frame hooks.
-import { useEffect, useLayoutEffect, useMemo } from 'react';
+import { useLayoutEffect, useMemo } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { CSMShadowNode } from 'three/addons/csm/CSMShadowNode.js';
@@ -303,10 +303,14 @@ function attachCsmShadowNode(light: THREE.DirectionalLight, csmNode: CSMShadowNo
 }
 
 function detachCsmShadowNode(light: THREE.DirectionalLight, csmNode: CSMShadowNode | null): void {
+  if (csmNode === null) {
+    light.dispose();
+    return;
+  }
   if (light.shadow.shadowNode === csmNode) {
     Reflect.deleteProperty(light.shadow, 'shadowNode');
   }
-  if (csmNode !== null) disposeCsmShadowNode(csmNode);
+  disposeCsmShadowNode(csmNode);
 }
 
 export function SceneLighting({ ctx }: SceneLayerProps) {
@@ -404,12 +408,6 @@ export function SceneLighting({ ctx }: SceneLayerProps) {
       detachCsmShadowNode(sunLight, csmNode);
     };
   }, [sunLight, csmNode]);
-
-  useEffect(() => {
-    return () => {
-      sunLight.dispose();
-    };
-  }, [sunLight]);
 
   useLayoutEffect(() => {
     const halfExtent = computeFittedShadowHalfExtent(diag, aspect);

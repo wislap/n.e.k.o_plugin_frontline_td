@@ -11,6 +11,7 @@ import {
   collectFailures,
   deployFromHub,
   enterHubFromTitle,
+  expectBattlefieldRendered,
   expectSimulationPaused,
   installGpuPipelineProbe,
   markGpuProbePhase,
@@ -50,7 +51,6 @@ test('app boots into Title, enters Hub, deploys proto_01, sim ticks, canvas rend
 
   await markGpuProbePhase(page, 'deploy');
   await deployFromHub(page, 'proto_01');
-  const canvas = page.locator('canvas:not([role="img"])').first();
 
   await assertTicksAndPause(page);
 
@@ -74,29 +74,7 @@ test('app boots into Title, enters Hub, deploys proto_01, sim ticks, canvas rend
     expect(gpu.deployHubRecompiles).toEqual([]);
   }
 
-  // The rendered scene is not a single flat colour: decode the canvas
-  // screenshot in the browser and count distinct sampled RGB values.
-  const shot = await canvas.screenshot();
-  const distinctColors = await page.evaluate(async (b64) => {
-    const image = new Image();
-    image.src = `data:image/png;base64,${b64}`;
-    await image.decode();
-    const off = document.createElement('canvas');
-    off.width = image.width;
-    off.height = image.height;
-    const ctx = off.getContext('2d');
-    if (ctx === null) {
-      return -1;
-    }
-    ctx.drawImage(image, 0, 0);
-    const { data } = ctx.getImageData(0, 0, off.width, off.height);
-    const colors = new Set<number>();
-    for (let i = 0; i + 2 < data.length; i += 4 * 997) {
-      colors.add(((data[i] ?? 0) << 16) | ((data[i + 1] ?? 0) << 8) | (data[i + 2] ?? 0));
-    }
-    return colors.size;
-  }, shot.toString('base64'));
-  expect(distinctColors).toBeGreaterThan(4);
+  await expectBattlefieldRendered(page);
 
   expect(failures).toEqual([]);
 });

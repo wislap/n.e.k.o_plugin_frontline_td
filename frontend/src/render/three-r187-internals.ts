@@ -7,12 +7,26 @@
 import type { CSMShadowNode } from 'three/addons/csm/CSMShadowNode.js';
 import type { PassNode, RenderTarget, TextureNode, WebGPURenderer } from 'three/webgpu';
 
-// r187 detaches the cascade lights but leaves their ShadowNodes alive.
-// Each child owns its shadow render target and shadow material.
+// In r187 the light owns the cached AnalyticLightNode shadow reference,
+// while each cascade owns its shadow target and material. Retire both.
 export function disposeCsmShadowNode(node: CSMShadowNode): void {
   const { _shadowNodes } = node as CSMShadowNode & { _shadowNodes: { dispose(): void }[] };
   for (const shadow of _shadowNodes) shadow.dispose();
-  node.dispose();
+
+  // Disposing the CSM alone leaves the old children in the light's cached
+  // shader graph. Light.dispose() invalidates it and disposes its cached CSM.
+  // A CSM detached before the renderer first used it has no such listener.
+  const state = { disposed: false };
+  const markDisposed = (): void => {
+    state.disposed = true;
+  };
+  node.addEventListener('dispose', markDisposed);
+  try {
+    node.light.dispose();
+  } finally {
+    node.removeEventListener('dispose', markDisposed);
+    if (!state.disposed) node.dispose();
+  }
 }
 
 export interface RttTextureNodeLike extends TextureNode {

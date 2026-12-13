@@ -38,7 +38,7 @@
 
 ### 光照与管线
 
-- [SceneLighting](../../frontend/src/render/theme/SceneLighting.tsx) 管理战场级联阴影。透视与正交相机分别设置覆盖上限，分割随视锥范围变化。重建阴影节点、切换相机或更改投影时同步级联视锥，移除节点时释放每级阴影贴图。见[相机同步测试](../../frontend/src/render/theme/SceneLighting.test.ts)。
+- [SceneLighting](../../frontend/src/render/theme/SceneLighting.tsx) 管理战场级联阴影。透视与正交相机分别设置覆盖上限，分割随视锥范围变化。重建阴影节点、切换相机或更改投影时同步级联视锥，移除节点时释放每级阴影贴图，并通过光源的释放事件使 Three.js 清除旧阴影节点引用。重新开启阴影时复用光源，重新绑定级联阴影。见[相机同步测试](../../frontend/src/render/theme/SceneLighting.test.ts)。
 - **单一 `WebGPURenderer` 与原生 `RenderPipeline`**：渲染基础设施仅面向 `WebGPURenderer`（覆盖原生 `WebGPUBackend` 与 `?renderer=webgl` 触发的 `WebGLBackend` 回退），per-renderer 状态（pipeline、activeCamera、transition、loss 监听）全部按 `WeakMap` 隔离。后处理零第三方库，管线顺序固定为：
   `半分辨率不透明 normalPre（normalView MRT + ftdNormalPre: true，跳过颜色/雾/微细节贴图）→ 真法线 GTAONode + 标量门控深度双边滤波（经 builtinAOContext 仅作用于间接光/IBL，舰桥与 2D 战术早退）→ ScenePass → 阴影开关门控屏幕空间接触阴影与二阶深度拉普拉斯折痕/凸边（按探索掩码与距离短路深度读取）→ HDR Bloom → 统一标量 If/Else 世界分支色调映射（Hub AgX+CDL vs Battle Zero-Toe PBR Neutral，互不双算且零切屏重编译）→ 后置 SMAA → AMD CAS 锐化 + IGN 抖动（低画质全关档走内联抖动省去额外 convertToTexture RTT）→ DeployPortalNode（按需捕获快照，常态零额外拷贝）→ renderOutput(NoToneMapping + sRGB)`。
   `?aov=*` 与 `?lookdev=1` 诊断模式在非 `'beauty'` 通道自动剪除未引用的后处理 Pass，常态 `'beauty'` 零开销；软件光栅交互模式跳过整条后处理管线及界外光线步进烘焙、天空云层与冷霭薄雾网格。
@@ -65,5 +65,6 @@
 ## 4. GPU 生命周期、上传规范与已知特例
 
 - [PersistentStage.tsx](../../frontend/src/render/PersistentStage.tsx) 的 `StageRendererResourcesSync` 在画布挂载时激活渲染器和相机转场状态，卸载或更换渲染器时调用 [disposeBattleSkyEnvTexture](../../frontend/src/render/theme/battle-env.ts) 清理对应天空环境纹理。
+- **法线预渲染**：[PostEffects](../../frontend/src/render/theme/PostEffects.tsx) 按渲染器复用输出布局固定的法线 MRT 节点。Three.js r187 用 MRT 身份区分渲染上下文。画质切换时各代管线独立持有 Pass 和渲染目标，沿用编译队列的延迟释放规则。设备重建后使用新渲染器的 MRT。
 - **缓冲区与裁剪**：脏门控缓冲在 WebGPU r187 下统一使用 `THREE.StaticDrawUsage`（全仓 ESLint 禁用 `DynamicDrawUsage` 与 `new THREE.WebGLRenderer`）；实例化图层经 `render/instanced-mesh.ts` 按实际计数 `addUpdateRange` 上传，扩容仅释放单属性缓冲而不销毁共享静态几何 VBO；血条（`hp-bars.tsx`）按快照与相机姿态做脏门控；全图动态 `<instancedMesh>` / `<lineSegments>` 必须显式 `frustumCulled={false}`（ESLint 强制）；地表贴花集中引用 `render/overlay-elevation.ts`（`OVERLAY_Y` 保持防 Z-fighting 最小层距），斜坡实体一律传 `ramps`。
 - **统一释放、r187 内部边界与纯 2D 缩略图**：命令式几何、材质、纹理、`LineBuffer`、`RTTNode`、PMREM 与 `ImageBitmap` 卸载或替换时必须 `.dispose()` / `.close()`；Three.js r187 非公开字段访问集中收口于 `render/three-r187-internals.ts`；`GpuProfiler` 仅在调试面板打开时按需开启 `TimestampQuery`；建筑缩略图（`features/construction/render/thumbnails.ts`）采用纯 TypeScript 软光栅写入 2D `<canvas>`（由 `app/` 注入以保持 `ui ↛ render`），零离屏 WebGL/WebGPU 上下文竞争。

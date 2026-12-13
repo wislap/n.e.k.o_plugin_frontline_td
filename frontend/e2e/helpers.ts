@@ -52,6 +52,58 @@ export function collectFailures(
   return failures;
 }
 
+export async function waitForLayoutSettle(page: Page): Promise<void> {
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            resolve();
+          });
+        });
+      }),
+  );
+}
+
+export async function expectBattlefieldRendered(page: Page): Promise<void> {
+  const canvas = page.locator(MAIN_STAGE_CANVAS_SELECTOR).first();
+  await expect(canvas).toBeVisible();
+
+  await expect
+    .poll(
+      async () => {
+        const shot = await canvas.screenshot();
+        return page.evaluate(async (b64) => {
+          const image = new Image();
+          image.src = `data:image/png;base64,${b64}`;
+          await image.decode();
+          const off = document.createElement('canvas');
+          off.width = image.width;
+          off.height = image.height;
+          const ctx = off.getContext('2d');
+          if (ctx === null) {
+            return -1;
+          }
+          ctx.drawImage(image, 0, 0);
+          // HUD elements can still draw over a black battlefield.
+          const { data } = ctx.getImageData(
+            off.width / 4,
+            off.height / 4,
+            off.width / 2,
+            off.height / 2,
+          );
+          const colors = new Set<number>();
+          for (let i = 0; i + 2 < data.length; i += 4 * 997) {
+            colors.add(((data[i] ?? 0) << 16) | ((data[i + 1] ?? 0) << 8) | (data[i + 2] ?? 0));
+          }
+          return colors.size;
+        }, shot.toString('base64'));
+      },
+      { timeout: 15_000 },
+    )
+    .toBeGreaterThan(4);
+}
+
 export async function readSimTick(page: Page): Promise<number> {
   return Number((await page.locator('[data-sim-tick]').getAttribute('data-sim-tick')) ?? '-1');
 }

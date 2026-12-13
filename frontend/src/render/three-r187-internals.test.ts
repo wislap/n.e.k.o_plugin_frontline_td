@@ -1,7 +1,12 @@
 import * as THREE from 'three';
 import { CSMShadowNode } from 'three/addons/csm/CSMShadowNode.js';
 import { context } from 'three/tsl';
-import type { PassNode, WebGPURenderer } from 'three/webgpu';
+import {
+  DirectionalLightNode,
+  type NodeBuilder,
+  type PassNode,
+  type WebGPURenderer,
+} from 'three/webgpu';
 import { describe, expect, it, vi } from 'vitest';
 import {
   advanceRendererInfoFrame,
@@ -36,8 +41,34 @@ describe('three-r187-internals adapter', () => {
       child.shadowMap = new THREE.RenderTarget();
       return vi.spyOn(child.shadowMap, 'dispose');
     });
+    const parent = vi.spyOn(csm, 'dispose');
     disposeCsmShadowNode(csm);
+    expect(parent).toHaveBeenCalledTimes(1);
     for (const dispose of disposals) expect(dispose).toHaveBeenCalledTimes(1);
+    sun.dispose();
+  });
+
+  it('invalidates the cached light node before reusing the sun with new cascades', () => {
+    const sun = new THREE.DirectionalLight();
+    const lightNode = new DirectionalLightNode(sun);
+    const builder = {
+      renderer: { shadowMap: { enabled: true } },
+      context: {},
+    } as unknown as NodeBuilder;
+    for (let i = 0; i < 2; i++) {
+      const csm = new CSMShadowNode(sun, { cascades: 2 });
+      const parent = vi.spyOn(csm, 'dispose');
+      sun.shadow.shadowNode = csm;
+      lightNode.setupShadow(builder);
+      const version = lightNode.version;
+      Reflect.deleteProperty(sun.shadow, 'shadowNode');
+      disposeCsmShadowNode(csm);
+      expect(lightNode.version).toBeGreaterThan(version);
+      expect(parent).toHaveBeenCalledTimes(1);
+      lightNode.disposeShadow();
+      expect(parent).toHaveBeenCalledTimes(1);
+    }
+    lightNode.dispose();
     sun.dispose();
   });
 

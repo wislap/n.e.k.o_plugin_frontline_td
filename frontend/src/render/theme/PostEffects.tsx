@@ -15,7 +15,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
-import { RenderPipeline, type Node, type WebGPURenderer } from 'three/webgpu';
+import { RenderPipeline, type MRTNode, type Node, type WebGPURenderer } from 'three/webgpu';
 import {
   builtinAOContext,
   context,
@@ -79,6 +79,19 @@ const HUB_CONTRAST = 1.06;
 const HUB_SATURATION = 1.08;
 const HUB_CAS_STRENGTH = 0.08;
 const BATTLE_CAS_STRENGTH = 0.14;
+
+// RenderContexts keys on MRT identity in r187. Reuse this fixed output
+// layout across quality changes, never the pass or its render targets.
+const normalMrtByRenderer = new WeakMap<WebGPURenderer, MRTNode>();
+
+function getNormalMrt(renderer: WebGPURenderer): MRTNode {
+  let layout = normalMrtByRenderer.get(renderer);
+  if (layout === undefined) {
+    layout = mrt({ output: normalView });
+    normalMrtByRenderer.set(renderer, layout);
+  }
+  return layout;
+}
 
 interface PipelineBundle {
   readonly handle: StagePipelineHandle;
@@ -201,7 +214,7 @@ export function createStagePipelineBundle(
     });
     normalPre.setResolutionScale(0.5);
     normalPre.transparent = false;
-    normalPre.setMRT(mrt({ output: normalView }));
+    normalPre.setMRT(getNormalMrt(renderer));
     // Override inherited scenePass builtinAOContext so the pre-pass never samples its own depth,
     // and tag ftdNormalPre so FtdStandardNodeMaterial skips color/fog evaluation.
     normalPre.contextNode = context({

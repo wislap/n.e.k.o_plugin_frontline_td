@@ -27,6 +27,44 @@ describe('createStagePipelineBundle AOV pass gating and passCount', () => {
     vi.unstubAllGlobals();
   });
 
+  it('reuses the normal MRT only within its renderer while replacing pass targets', () => {
+    const scene = new THREE.Scene();
+    function build(renderer: WebGPURenderer, bloom: boolean) {
+      const { handle } = createStagePipelineBundle(
+        renderer,
+        scene,
+        getSceneCameras(renderer),
+        true,
+        bloom,
+        'smaa',
+        false,
+        'beauty',
+      );
+      const normal = handle.getPrewarmTargets?.()[1];
+      if (!normal) throw new Error('missing normal pre-pass');
+      return { handle, normal };
+    }
+    const renderer = makeTestRenderer();
+    const initial = build(renderer, true);
+    const layout = initial.normal.getMRT();
+    expect(layout).not.toBeNull();
+    const retired = vi.spyOn(initial.normal.renderTarget, 'dispose');
+    initial.handle.dispose?.();
+    expect(retired).toHaveBeenCalledTimes(1);
+    const next = build(renderer, false);
+    const replacement = build(makeTestRenderer(), false);
+    try {
+      expect(next.normal).not.toBe(initial.normal);
+      expect(next.normal.renderTarget).not.toBe(initial.normal.renderTarget);
+      expect(next.normal.getMRT() === layout).toBe(true);
+      expect(replacement.normal.getMRT()).not.toBeNull();
+      expect(replacement.normal.getMRT()).not.toBe(layout);
+    } finally {
+      next.handle.dispose?.();
+      replacement.handle.dispose?.();
+    }
+  });
+
   it('builds the full beauty pipeline with exact passCount under both SMAA and CAS-owned RTT', () => {
     const renderer = makeTestRenderer();
     const scene = new THREE.Scene();

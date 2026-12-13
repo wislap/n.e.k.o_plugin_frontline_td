@@ -5,10 +5,12 @@ import { expect, test } from '@playwright/test';
 import {
   collectFailures,
   deployFromHub,
+  expectBattlefieldRendered,
   expectSimulationPaused,
   MAIN_STAGE_CANVAS_SELECTOR,
   openBattle,
   readSimTick,
+  waitForLayoutSettle,
 } from './helpers';
 
 const EXPECTED_DEVICE_LOSS_RE =
@@ -87,38 +89,34 @@ test('renderer device/context loss pauses sim, shows recovery overlay, and resto
   await expect(recoveryAlert).toBeHidden({ timeout: 10_000 });
   expectingDeviceLoss = false;
 
-  const restoredCanvas = page.locator(MAIN_STAGE_CANVAS_SELECTOR).first();
-  await expect(restoredCanvas).toBeVisible();
-
-  await expect
-    .poll(
-      async () => {
-        const shot = await restoredCanvas.screenshot();
-        return page.evaluate(async (b64) => {
-          const image = new Image();
-          image.src = `data:image/png;base64,${b64}`;
-          await image.decode();
-          const off = document.createElement('canvas');
-          off.width = image.width;
-          off.height = image.height;
-          const ctx = off.getContext('2d');
-          if (ctx === null) {
-            return -1;
-          }
-          ctx.drawImage(image, 0, 0);
-          const { data } = ctx.getImageData(0, 0, off.width, off.height);
-          const colors = new Set<number>();
-          for (let i = 0; i + 2 < data.length; i += 4 * 997) {
-            colors.add(((data[i] ?? 0) << 16) | ((data[i + 1] ?? 0) << 8) | (data[i + 2] ?? 0));
-          }
-          return colors.size;
-        }, shot.toString('base64'));
-      },
-      { timeout: 15_000 },
-    )
-    .toBeGreaterThan(4);
-
+  await expectBattlefieldRendered(page);
   expect(failures).toEqual([]);
+});
+
+test('low preset keeps the battlefield visible after re-enabling real-time shadows', async ({
+  page,
+}) => {
+  const failures = collectFailures(page);
+  await openBattle(page, 'full');
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: /系统设置|Settings/i }).click();
+  await page.getByRole('tab', { name: /画面与性能|Graphics/i }).click();
+  await page.getByText(/^(流畅|Low)$/).click();
+  const shadows = page.getByRole('switch', { name: /实时阴影|Real.time Shadows/i });
+  await expect(shadows).toHaveAttribute('aria-checked', 'false');
+  for (const checked of ['true', 'false', 'true']) {
+    await shadows.click();
+    await expect(shadows).toHaveAttribute('aria-checked', checked);
+    // Let the renderer see each configuration before the next click.
+    await waitForLayoutSettle(page);
+  }
+  const paused = await readSimTick(page);
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
+  await expect(page.locator('[data-system-overlay="pause"]')).toBeHidden();
+  await expect.poll(() => readSimTick(page)).toBeGreaterThan(paused);
+  expect(failures).toEqual([]);
+  await expectBattlefieldRendered(page);
 });
 
 test('recovery covers settings at 800x600 and keeps the match paused after closing menus', async ({
