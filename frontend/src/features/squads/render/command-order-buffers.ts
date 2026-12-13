@@ -297,6 +297,16 @@ export function createCommandPipBuffer(mesh: THREE.InstancedMesh) {
   const batch = createInstanceBatch(mesh, color, style);
   const writer = new InstanceWriter();
   const tint = new THREE.Color();
+  let lastColor: string | undefined;
+  let previous:
+    | {
+        pips: readonly CommandPipMarker[];
+        heights: ArrayLike<number>;
+        ramps: ArrayLike<number>;
+        mapWidth: number;
+        mapHeight: number;
+      }
+    | undefined;
 
   return function writePips(
     pips: readonly CommandPipMarker[],
@@ -305,15 +315,34 @@ export function createCommandPipBuffer(mesh: THREE.InstancedMesh) {
     mapWidth: number,
     mapHeight: number,
   ): void {
+    // The overlay emits fresh immutable markers. Avoid recomputing matrices
+    // and testing all 16 components of each stationary destination marker.
+    const sameTerrain =
+      previous?.heights === heights &&
+      previous.ramps === ramps &&
+      previous.mapWidth === mapWidth &&
+      previous.mapHeight === mapHeight;
     let i = 0;
     for (const pip of pips) {
-      const y = terrainY(heights, mapWidth, mapHeight, pip.x, pip.y, ramps) + OVERLAY_Y.commandNode;
-      writer.setFlat(batch.matrix, i, pip.x, y, pip.y, pip.radius * 2, pip.radius * 2);
-      tint.set(pip.color);
-      color.setXYZ(i, tint.r, tint.g, tint.b);
-      style.setXY(i, pip.opacity, pip.diamond);
+      const prior = previous?.pips[i];
+      if (!sameTerrain || prior?.x !== pip.x || prior.y !== pip.y || prior.radius !== pip.radius) {
+        const y =
+          terrainY(heights, mapWidth, mapHeight, pip.x, pip.y, ramps) + OVERLAY_Y.commandNode;
+        writer.setFlat(batch.matrix, i, pip.x, y, pip.y, pip.radius * 2, pip.radius * 2);
+      }
+      if (prior?.color !== pip.color) {
+        if (pip.color !== lastColor) {
+          tint.set(pip.color);
+          lastColor = pip.color;
+        }
+        color.setXYZ(i, tint.r, tint.g, tint.b);
+      }
+      if (prior?.opacity !== pip.opacity || prior.diamond !== pip.diamond) {
+        style.setXY(i, pip.opacity, pip.diamond);
+      }
       i++;
     }
+    previous = { pips, heights, ramps, mapWidth, mapHeight };
     batch.commit(i);
   };
 }

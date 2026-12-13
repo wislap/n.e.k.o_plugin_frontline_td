@@ -64,6 +64,35 @@ function versions(geometry: THREE.BufferGeometry) {
 }
 
 describe('command-order-buffers', () => {
+  it('preserves alternating pip colors regardless of their order in the previous frame', () => {
+    const mesh = new THREE.InstancedMesh(
+      new THREE.PlaneGeometry(),
+      new THREE.MeshBasicMaterial(),
+      3,
+    );
+    const write = createCommandPipBuffer(mesh);
+    const pip = { x: 2, y: 4, radius: 0.12, opacity: 0.8, diamond: 0 };
+    for (const colors of [
+      ['#48c8f5', '#48c8f5', '#ffbe4f'],
+      ['#ffbe4f', '#48c8f5', '#ffbe4f'],
+    ]) {
+      write(
+        colors.map((color) => ({ ...pip, color })),
+        heights,
+        ramps,
+        16,
+        16,
+      );
+      for (const [i, color] of colors.entries()) {
+        const value = new THREE.Color();
+        mesh.getColorAt(i, value);
+        expect(value.getHex()).toBe(new THREE.Color(color).getHex());
+      }
+    }
+    mesh.geometry.dispose();
+    mesh.material.dispose();
+  });
+
   it('updates pip pose, tint and style separately, including hide, restore and resize', () => {
     const mesh = new THREE.InstancedMesh(
       new THREE.PlaneGeometry(),
@@ -82,10 +111,17 @@ describe('command-order-buffers', () => {
     expect(draw({ x: 3.2 })).toEqual([2, 1, 1]);
     expect(draw({ x: 3.2, color: '#ffffff' })).toEqual([2, 2, 1]);
     expect(draw({ x: 3.2, color: '#ffffff', diamond: 0 })).toEqual([2, 2, 2]);
+    const raised = heights.slice().fill(2);
+    const moved = { ...pip, x: 3.2, color: '#ffffff', diamond: 0 };
+    write([moved], raised, ramps, 16, 16);
+    const matrix = new THREE.Matrix4();
+    mesh.getMatrixAt(0, matrix);
+    expect(matrix.elements[13]).toBeGreaterThan(0.5);
+    expect(mesh.instanceMatrix.version).toBe(3);
     expect(style.getY(0)).toBe(0);
     write([], heights, ramps, 16, 16);
     expect(mesh.visible).toBe(false);
-    expect(draw({ x: 3.2, color: '#ffffff', diamond: 0 })).toEqual([3, 3, 3]);
+    expect(draw({ x: 3.2, color: '#ffffff', diamond: 0 })).toEqual([4, 3, 3]);
     expect(mesh.visible).toBe(true);
     const larger = new THREE.InstancedMesh(mesh.geometry, mesh.material, 4);
     createCommandPipBuffer(larger)([pip, pip, pip], heights, ramps, 16, 16);

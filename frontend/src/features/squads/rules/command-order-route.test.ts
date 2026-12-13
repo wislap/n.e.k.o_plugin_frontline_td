@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { loadContent } from '../../../content/index';
 import { toFactionId, toTick, type Snapshot } from '../../../core/index';
+import { MoveOrdersChannel } from '../../movement/protocol';
+import { DenseUnitsChannel } from '../../units/protocol';
+import { collectCommandOverlay } from './command-order-geometry';
+import type { CollectCommandOverlayInput } from './command-order-types';
 import { VISION_STATE_LAYER_ID } from '../../vision/protocol';
 import { clusterHandlesSpatially } from './command-order-loose';
 import { collectKnownSpiralSlots } from '../../pathing/rules/index';
@@ -12,6 +16,26 @@ import {
 } from './command-order-route';
 
 describe('loose order grouping', () => {
+  it('merges neighboring cells in input order before expanding the next breadth-first step', () => {
+    const points = new Map([
+      [10, { x: 11, y: 11 }],
+      [9, { x: 22, y: 11 }],
+      [7, { x: 10, y: 3 }],
+      [1, { x: 0, y: 11 }],
+      [8, { x: 22, y: 22 }],
+      [2, { x: 10, y: 0 }],
+      [6, { x: 0, y: 0 }],
+      [4, { x: 33.01, y: 11 }],
+    ]);
+    // The diagonal 8 is outside the seed radius, but within range of 9.
+    // The missing position and the detached fourth column stay independent.
+    expect(clusterHandlesSpatially([10, 8, 9, 2, 7, 1, 6, 4, 3, 9], points)).toEqual([
+      [10, 9, 7, 1, 8, 2, 6],
+      [3],
+      [4],
+    ]);
+  });
+
   it('keeps breadth-first discovery order, including chains and the 11-cell boundary', () => {
     const points = new Map([
       [8, { x: 0, y: 0 }],
@@ -95,4 +119,78 @@ it('reuses only the same ordered loose hover slots on the current observer block
   expect(next).toEqual(collectKnownSpiralSlots(blocked, 13.4, 14.2, 0, [10, 364]));
   const other = getOrBuildKnownGrid(db, map, null, 2, [], cache);
   expect(previewLooseSlots(cache, other, 13.4, 14.2, 0, members)).not.toBe(next);
+});
+
+it('keeps snapshot orders separate from interpolation, observer changes and local editing', () => {
+  const db = loadContent();
+  const map = db.maps.byId('frontline_td:canyon_02');
+  if (!map) throw new Error('missing map');
+  const snapshot: Snapshot = {
+    tick: toTick(15),
+    observer: toFactionId(1),
+    events: [],
+    changedLayers: [],
+    layers: {},
+    channels: {
+      [DenseUnitsChannel.id]: {
+        handles: new Float64Array([61, 62]),
+        x: new Float32Array([6, 7]),
+        y: new Float32Array([10, 10]),
+        kind: new Uint16Array(2),
+        faction: new Uint16Array([1, 1]),
+        moving: new Uint8Array([1, 1]),
+        hpBp: new Uint16Array([10000, 10000]),
+        energyBp: new Uint16Array([10000, 10000]),
+      },
+      [MoveOrdersChannel.id]: {
+        orders: [61, 62].map((handle, i) => ({
+          handle,
+          goalId: 0,
+          targetX: 20.5 + i,
+          targetY: 10.5,
+          waypoints: [],
+        })),
+      },
+    },
+  };
+  const input: CollectCommandOverlayInput = {
+    db,
+    map,
+    snapshot,
+    observer: 1,
+    mode: 'command',
+    unitPositions: new Map(),
+    selected: new Set([61, 62]),
+    hovered: null,
+    pausedSquadPlans: [],
+    pausedUnitPlans: [],
+    pausedBuildPlacements: [],
+    shiftHeld: false,
+    cursorGround: null,
+    cache: createCommandRouteCache(),
+  };
+  const original = collectCommandOverlay(input);
+  expect(original.pips).toHaveLength(2);
+  const edited: Partial<CollectCommandOverlayInput>[] = [
+    { unitPositions: new Map([[62, { x: 26, y: 10 }]]) },
+    { observer: 2 },
+    { selected: new Set([61]), shiftHeld: true, cursorGround: { x: 25, y: 8 } },
+    { facingDrag: { anchorX: 28, anchorY: 10, hx: 0, hy: 1, guard: false, append: false } },
+    {
+      pausedUnitPlans: [
+        { handle: 62, mode: 'replace', waypoints: [{ x: 22, y: 8 }], flushed: false },
+      ],
+    },
+    { selected: new Set([62]), cursorGround: { x: 22, y: 9 }, hoverPreviewAllowed: true },
+    {},
+  ];
+  for (const edit of edited) {
+    const changed = { ...input, ...edit, cache: createCommandRouteCache() };
+    const fresh = collectCommandOverlay({
+      ...changed,
+      snapshot: { ...snapshot },
+      cache: createCommandRouteCache(),
+    });
+    expect(collectCommandOverlay(changed)).toEqual(fresh);
+  }
 });

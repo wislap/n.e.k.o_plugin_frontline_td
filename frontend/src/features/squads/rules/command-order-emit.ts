@@ -182,27 +182,23 @@ function emitGroupCorridorAndDestination(
   isDim: boolean,
   isHover: boolean,
 ): { labelX: number; labelY: number } | null {
-  const { grid, cache, ribbons, fills, pips, unitInfoByHandle, lowThresholdBp, hoveredHandle } =
-    ctx;
+  const { grid, cache, ribbons, pips, unitInfoByHandle, lowThresholdBp, hoveredHandle } = ctx;
   const { cls, halfW, orderedMembers } = subject.summary;
+
+  const placement = {
+    cls,
+    centerX: terminalX,
+    centerY: terminalY,
+    hx: hullHeading.hx,
+    hy: hullHeading.hy,
+    slots: ghostSlots,
+  };
 
   if (isDim) {
     if (!terminalReachable) {
       pushUnreachableCross(ribbons, terminalX, terminalY, 0.28, 0.052, 0.48);
     } else {
-      pushS1DestinationHologram(
-        grid,
-        cls,
-        ribbons,
-        fills,
-        terminalX,
-        terminalY,
-        hullHeading.hx,
-        hullHeading.hy,
-        ghostSlots,
-        'ambient',
-        1,
-      );
+      pushS1DestinationHologram(ctx, subject.ownerKey, placement, 'ambient', 1);
     }
     return null;
   }
@@ -250,15 +246,9 @@ function emitGroupCorridorAndDestination(
   }
 
   const anchor = pushS1DestinationHologram(
-    grid,
-    cls,
-    ribbons,
-    fills,
-    terminalX,
-    terminalY,
-    hullHeading.hx,
-    hullHeading.hy,
-    ghostSlots,
+    ctx,
+    subject.ownerKey,
+    placement,
     hullTier,
     lockProgress01,
   );

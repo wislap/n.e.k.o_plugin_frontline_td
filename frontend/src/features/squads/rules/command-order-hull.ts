@@ -12,6 +12,8 @@ import {
   pushRibbon,
   type CommandHoloFillMesh,
   type CommandRibbonPolyline,
+  type CommandRouteCache,
+  type DestinationPlacement,
   type Pt2D,
 } from './command-order-types';
 
@@ -365,19 +367,70 @@ function extractConcaveBoundaryLoops(cellMask: CellMaskData): Pt2D[][] {
 
 export type DestinationHullTier = 'committed' | 'preview' | 'ambient';
 
+function samePlacement(a: DestinationPlacement, b: DestinationPlacement): boolean {
+  return (
+    a.cls === b.cls &&
+    a.centerX === b.centerX &&
+    a.centerY === b.centerY &&
+    a.hx === b.hx &&
+    a.hy === b.hy &&
+    a.slots.length === b.slots.length &&
+    a.slots.every((point, i) => {
+      const other = b.slots[i];
+      return other !== undefined && point.x === other.x && point.y === other.y;
+    })
+  );
+}
+
+// A moving column continuously changes the leading route and joining lines.
+// Its settled destination depends on the ordered slots and passability only.
+// Keep hover, ambient and committed geometry independent even for one owner.
 export function pushS1DestinationHologram(
-  grid: KnownGrid,
-  cls: number,
-  ribbons: CommandRibbonPolyline[],
-  fills: CommandHoloFillMesh[],
-  centerX: number,
-  centerY: number,
-  hx: number,
-  hy: number,
-  slots: readonly { handle: number; x: number; y: number }[],
+  output: {
+    readonly grid: KnownGrid;
+    readonly cache: CommandRouteCache;
+    readonly ribbons: CommandRibbonPolyline[];
+    readonly fills: CommandHoloFillMesh[];
+  },
+  ownerKey: string,
+  placement: DestinationPlacement,
   hullTier: DestinationHullTier,
   lockProgress01: number,
-): { labelX: number; labelY: number } {
+) {
+  const { grid, cache, ribbons, fills } = output;
+  const key = `${ownerKey}:${hullTier}`;
+  const settled = lockProgress01 >= 1;
+  const hit = cache.destinations.get(key);
+  if (settled && hit && hit.blocked === grid.blocked && samePlacement(hit.placement, placement)) {
+    hit.lastSeenFrame = cache.frameSeq;
+    ribbons.push(...hit.ribbons);
+    fills.push(...hit.fills);
+    return hit.label;
+  }
+  const ribbonStart = ribbons.length;
+  const fillStart = fills.length;
+  const label = drawDestination(grid, ribbons, fills, placement, hullTier, lockProgress01);
+  if (settled) {
+    cache.destinations.set(key, {
+      blocked: grid.blocked,
+      placement,
+      ribbons: ribbons.slice(ribbonStart),
+      fills: fills.slice(fillStart),
+      label,
+      lastSeenFrame: cache.frameSeq,
+    });
+  }
+  return label;
+}
+
+function drawDestination(
+  grid: KnownGrid,
+  ribbons: CommandRibbonPolyline[],
+  fills: CommandHoloFillMesh[],
+  { cls, centerX, centerY, hx, hy, slots }: DestinationPlacement,
+  hullTier: DestinationHullTier,
+  lockProgress01: number,
+) {
   const rx = -hy;
   const ry = hx;
   const isPreview = hullTier === 'preview';
@@ -390,7 +443,7 @@ export function pushS1DestinationHologram(
   const ease = 1 - invLock * invLock * invLock;
   const scale = 1 + 0.13 * (1 - ease);
 
-  const scaledSlots: { handle: number; x: number; y: number; f: number; r: number }[] = [];
+  const scaledSlots: { x: number; y: number; f: number; r: number }[] = [];
   let minF = Infinity;
   let maxF = -Infinity;
   let minR = Infinity;
@@ -406,7 +459,7 @@ export function pushS1DestinationHologram(
     if (f > maxF) maxF = f;
     if (r < minR) minR = r;
     if (r > maxR) maxR = r;
-    scaledSlots.push({ handle: s.handle, x: sx, y: sy, f, r });
+    scaledSlots.push({ x: sx, y: sy, f, r });
   }
   if (!Number.isFinite(minF)) {
     minF = -0.8;

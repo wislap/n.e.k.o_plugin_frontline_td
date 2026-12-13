@@ -31,6 +31,7 @@ export function createCommandRouteCache(): CommandRouteCache {
     routes: new Map(),
     committed: new Map(),
     looseGroups: new Map(),
+    destinations: new Map(),
     loosePreview: null,
     frameSeq: 0,
   };
