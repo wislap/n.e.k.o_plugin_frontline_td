@@ -153,32 +153,28 @@ export function summarizeUnitGroup(
   };
 }
 
-function clusterHandlesSpatially(
+// Insertion order preserves the original member order for every breadth-first
+// expansion. Removing a discovered member also removes it from future scans.
+export function clusterHandlesSpatially(
   handles: readonly number[],
-  unitInfoByHandle: ReadonlyMap<number, UnitDenseInfo>,
+  unitInfoByHandle: ReadonlyMap<number, Pt2D>,
 ): number[][] {
-  const visited = new Set<number>();
+  const remaining = new Set(handles);
   const clusters: number[][] = [];
   for (const seed of handles) {
-    if (visited.has(seed)) continue;
-    visited.add(seed);
-    const cluster: number[] = [seed];
-    const queue: number[] = [seed];
-    while (queue.length > 0) {
-      const curH = queue.shift();
-      if (curH === undefined) continue;
-      const curInfo = unitInfoByHandle.get(curH);
-      if (curInfo === undefined) continue;
-      for (const other of handles) {
-        if (visited.has(other)) continue;
-        const oInfo = unitInfoByHandle.get(other);
-        if (oInfo === undefined) continue;
-        const dx = curInfo.x - oInfo.x;
-        const dy = curInfo.y - oInfo.y;
+    if (!remaining.delete(seed)) continue;
+    const cluster = [seed];
+    for (const current of cluster) {
+      const pos = unitInfoByHandle.get(current);
+      if (pos === undefined) continue;
+      for (const other of remaining) {
+        const candidate = unitInfoByHandle.get(other);
+        if (candidate === undefined) continue;
+        const dx = pos.x - candidate.x;
+        const dy = pos.y - candidate.y;
         if (dx * dx + dy * dy <= LOOSE_CLUSTER_DIST_SQ) {
-          visited.add(other);
+          remaining.delete(other);
           cluster.push(other);
-          queue.push(other);
         }
       }
     }

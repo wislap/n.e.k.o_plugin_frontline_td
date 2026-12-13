@@ -83,6 +83,16 @@ function buildBlockerSignature(
   return `${map.id}:${map.grid.width}x${map.grid.height}:${observer}:${hash}:${draftSig}`;
 }
 
+// Snapshot layers are immutable on the client. Prediction reads only
+// isExplored(), so changes between remembered and visible keep the route.
+function explorationChanged(before: KnownGrid['fogLayer'], after: KnownGrid['fogLayer']): boolean {
+  if (before === null || after === null) return true;
+  for (let i = 0; i < before.length; i++) {
+    if ((before[i] === 0) !== (after[i] === 0)) return true;
+  }
+  return false;
+}
+
 export function getOrBuildKnownGrid(
   db: ContentDb,
   map: ResolvedMap,
@@ -93,14 +103,14 @@ export function getOrBuildKnownGrid(
 ): KnownGrid {
   const activeDrafts = pausedBuildPlacements.filter((p) => !p.flushed && !p.blueprint);
   const sig = buildBlockerSignature(map, snapshot, observer, activeDrafts);
-  const fogChanged =
-    snapshot?.changedLayers.includes(`${VISION_STATE_LAYER_ID}#${observer}`) === true;
   const fogLayer =
     snapshot === null ? null : readLayer(snapshot, `${VISION_STATE_LAYER_ID}#${observer}`);
   if (cache.grid !== null && cache.gridKey === sig && cache.heightsRef === map.grid.heights) {
-    if (fogChanged || cache.grid.fogLayer !== fogLayer) {
+    if (cache.grid.fogLayer !== fogLayer) {
+      if (cache.routes.size > 0 && explorationChanged(cache.grid.fogLayer, fogLayer)) {
+        cache.routes.clear();
+      }
       cache.grid = { ...cache.grid, fogLayer };
-      cache.routes.clear();
     }
     return cache.grid;
   }

@@ -20,6 +20,7 @@
 - 模块状态 `Map<squadId, Squad>` + 单调计数器，随存档完整序列化（含 `cruiseSpeed`/`resupplyTarget`/`blocked`，ADR 0036 / ADR 0081），状态键 `frontline_td:squads`。
 
 ## 不变量
+- 散兵按输入顺序做广度优先分组，已发现成员不再参加邻居搜索。临时路径预测按阻挡物、观察者与已探索范围失效。插值帧复用同一份视野，记忆格和可见格互换时保留路径。已下达命令的路线与阵型仍由各自的提交规则管理。
 - 指令点的变换矩阵、颜色、样式分别更新。行进路线和阵型填充按顶点属性及索引各自提交，隐藏时清空绘制范围。动画时钟独立于缓冲上传，暂停规划和恢复行进沿用原有时间规则。
 - `SquadsCreate`/`SquadsAssign` 先完整校验所有句柄；assign 前先退出原小队；玩家直接 `MoveCommand` 把成员移出小队（读 `MoveOrdered`）。
 - 空小队下次更新删除；集结中小队保留到 `launchTick`，非空则发射并发 `SquadsLaunched`。`SquadsGather` 先对受阻目标格吸附再寻路生成 `squad.route`（优先地面移动类），保证敌方预警线完整（ADR 0081）。
