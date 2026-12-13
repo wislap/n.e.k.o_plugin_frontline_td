@@ -51,7 +51,8 @@
 ### 材质与战争迷雾
 
 - **共享材质工厂**：`FtdStandardNodeMaterial` / `ScatterStandardNodeMaterial` 必须显式声明 `static get type()` 与 `customProgramCacheKey()`；建筑与单位共用 4 槽位工业 PBR（`slot-pbr-material.ts` 单次三平面采样跨法线前后阶段复用）、基座 `pad-material.ts` 与碎石接地裙边 `ground-skirt-material.ts`；建造幽灵与迷雾记忆共用 `holo-material.ts`。
-- 场内与界外水面共用 `micro-detail-atlas.ts` 与单一 GGX + PMREM 光照模型实现跨边界连续水体；草叶与灌木带朝上混合法线与背光透射。战术视角隐藏草和花时，若占用或视野发生变化，切回 3D 的首个可见帧须按最新状态刷新草和花。
+- 场内与界外水面共用 `micro-detail-atlas.ts` 与单一 GGX + PMREM 光照模型实现跨边界连续水体；草叶与灌木带朝上混合法线与背光透射。
+- **[地表散布实例](../../frontend/src/features/terrain/render/scatter-instances.ts)**：按地图与高度数据持有占地掩码和各批次的可见实例顺序。建筑类型及位置、道路、施工格和回收物位置决定占地，快照通道换引用不触发重建。矿晶按探索状态筛选，草花按实际镜头中心裁剪，草密度只影响草。战术视角隐藏的草花在首个可见帧按最新输入刷新。批次在实例顺序或数量变化、地形替换或网格重新挂载时提交，风动画与迷雾着色独立更新。
 - 战争迷雾采用 RGBA 双模 `DataTexture`（平滑通道供 3D 半影与地物轴心沉降，二值通道供 2D 战术坐标网对齐）及同核帐篷滤波，叠加贴地冷霭雾纱（`FogOfWar`：预烘焙周期法线图集 + `maskNode` 前置 `discard` + 视野更新时动态剔除已探索三角面，彻底规避已探索区透明过绘）。硬件渲染的地图外框采用零外边界调和延拓，软件渲染无外框，地图边缘按实际视野写入。记忆通道中的 `visionLandmark` 地标在占地完全未探索时显示与建筑共用的战术徽记，重叠徽记在屏幕空间错开。已探索的建筑记忆按探索度显示低亮轮廓，周围地形仍受迷雾遮挡。
 - 3D 战术 FUI（`dash-ring.ts`、`LogisticsOverlay`、`command-route-shader.ts`）采用暗色外框衬底，HUD 浮空文字使用 `--surface-hud-scrim` 磨砂衬底并隔离浅底徽章字影。
 

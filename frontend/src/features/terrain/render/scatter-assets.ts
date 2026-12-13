@@ -1,6 +1,6 @@
 // Scatter prop assets (split from ScatterLayer): deterministic per-cell
 // prop placement keyed on surface visual kind, wind-swaying grass material,
-// per-theme prop palettes and the per-frame instanced-matrix writer.
+// and per-theme prop palettes.
 import * as THREE from 'three';
 import {
   abs,
@@ -27,8 +27,6 @@ import {
   vec3,
 } from 'three/tsl';
 import type { Node, NodeBuilder, UniformNode } from 'three/webgpu';
-import { commitInstancedMesh, ensureInstanceColor } from '../../../render/instanced-mesh';
-import { InstanceWriter } from '../../../render/instance-writer';
 import { getAovMode } from '../../../render/lookdev/aov-debug';
 import {
   applyFtdFog,
@@ -40,7 +38,6 @@ import {
 import { renderNowMs } from '../../../client/capture-mode';
 import type { ContentDb } from '../../../content/index';
 import type { RenderVisual } from '../../../render/theme/index';
-import { terrainY } from '../../../client/world';
 import { cellHash, U32 } from './scatter-geometries';
 import { evalForestClearing, forestWarpOffset } from './surface-texture';
 
@@ -57,8 +54,6 @@ export interface PropInstance {
 
 export type PropKind = 'grass' | 'flower' | 'stone' | 'ore' | 'shrub';
 
-export const SCATTER_MESH_PREFIX = 'scatter-';
-const FLOWER_COLORS = ['#f4f2e8', '#ffd94d', '#e8ecf4', '#d7e8ff'] as const;
 // Spawn cap is generous — the per-frame camera-distance cull decides how
 // many instances actually get written, so dense fields don't truncate
 // partway through the scan order.
@@ -68,10 +63,6 @@ const MAX_MEADOW_PROPS = 64000;
 // mineral `ore` deposits stay hidden until explored.
 const GRASS_EMISSIVE_INTENSITY = 0;
 const GRASS_PALETTE_MIX = 1 / 3;
-// Meadow grass is culled by distance from the camera focus so dense
-// fields stay cheap; tactical landmarks (ore, stones, shrubs) stay visible everywhere.
-const MEADOW_VIEW_DIST = 85;
-
 function clumpValueNoise(x: number, y: number, salt: number): number {
   const ix = Math.floor(x);
   const iy = Math.floor(y);
@@ -84,117 +75,6 @@ function clumpValueNoise(x: number, y: number, salt: number): number {
   const c = cellHash(ix, iy + 1, salt) * U32;
   const d = cellHash(ix + 1, iy + 1, salt) * U32;
   return a + (b - a) * sx + (c - a) * sy + (a - b - c + d) * sx * sy;
-}
-
-export interface MeadowTint {
-  rampLow: THREE.Color;
-  rampHigh: THREE.Color;
-  hMin: number;
-  hMax: number;
-}
-
-function isInstancedMeshNode(obj: unknown): obj is THREE.InstancedMesh {
-  return obj instanceof THREE.InstancedMesh;
-}
-
-export function ensureScatterInstanceColors(group: THREE.Group | null): void {
-  if (group === null) {
-    return;
-  }
-  group.traverse((child) => {
-    if (isInstancedMeshNode(child) && child.name.startsWith(SCATTER_MESH_PREFIX)) {
-      ensureInstanceColor(child);
-    }
-  });
-}
-
-export interface ApplyScatterOptions {
-  ramps?: ArrayLike<number>;
-  kinds?: readonly PropKind[];
-}
-
-export function applyScatter(
-  group: THREE.Group,
-  props: Readonly<Record<PropKind, PropInstance[]>>,
-  occupied: Uint8Array,
-  vision: ArrayLike<number> | undefined,
-  heights: ArrayLike<number>,
-  mapWidth: number,
-  mapHeight: number,
-  writer: InstanceWriter,
-  scratchColor: THREE.Color,
-  grassScale: number,
-  meadowTint: MeadowTint | null,
-  camX: number,
-  camZ: number,
-  options?: ApplyScatterOptions,
-): void {
-  const ramps = options?.ramps;
-  const kinds = options?.kinds ?? (Object.keys(props) as PropKind[]);
-  const hSpan = meadowTint === null ? 1 : Math.max(meadowTint.hMax - meadowTint.hMin, 1e-3);
-  for (const kind of kinds) {
-    const mesh = group.getObjectByName(`${SCATTER_MESH_PREFIX}${kind}`);
-    if (mesh === undefined || !isInstancedMeshNode(mesh)) {
-      continue;
-    }
-    ensureInstanceColor(mesh);
-    let count = 0;
-    for (const p of props[kind]) {
-      if (occupied[p.cell] !== 0) {
-        continue;
-      }
-      if (kind === 'grass' && p.rotY > grassScale * Math.PI * 2) {
-        continue;
-      }
-      const scale = p.scale;
-      if (kind === 'grass' || kind === 'flower') {
-        const ddx = p.x - camX;
-        const ddz = p.z - camZ;
-        const d2 = ddx * ddx + ddz * ddz;
-        if (d2 > MEADOW_VIEW_DIST * MEADOW_VIEW_DIST) {
-          continue;
-        }
-      }
-      const state = vision?.[p.cell] ?? 2;
-      if (kind === 'ore' && state === 0) {
-        continue;
-      }
-      writer.setEuler(
-        mesh,
-        count,
-        p.x,
-        terrainY(heights, mapWidth, mapHeight, p.x, p.z, ramps) + p.yOffset,
-        p.z,
-        p.lean,
-        p.rotY,
-        0,
-        scale,
-        scale,
-        scale,
-      );
-      const t = p.tint;
-      if (kind === 'flower') {
-        const ci = Math.floor((p.rotY / (Math.PI * 2)) * FLOWER_COLORS.length);
-        scratchColor.set(FLOWER_COLORS[ci % FLOWER_COLORS.length] ?? '#ffffff');
-        scratchColor.multiplyScalar(t);
-      } else if (kind === 'grass' && meadowTint !== null) {
-        // Match the rendered terrain PBR grass linear albedo (pbrGrass * mix(1, meadowTint*1.85, 0.38))
-        // so grass blades blend smoothly into the meadow without over-bright or black spikes.
-        const hNorm = Math.min(1, Math.max(0, ((heights[p.cell] ?? 0) - meadowTint.hMin) / hSpan));
-        scratchColor.copy(meadowTint.rampLow).lerp(meadowTint.rampHigh, hNorm);
-        scratchColor.setRGB(
-          0.265 * (0.62 + scratchColor.r * 1.85 * 0.38) * t,
-          0.325 * (0.62 + scratchColor.g * 1.85 * 0.38) * t,
-          0.175 * (0.62 + scratchColor.b * 1.85 * 0.38) * t,
-        );
-      } else {
-        scratchColor.setRGB(t, t, t);
-      }
-      mesh.setColorAt(count, scratchColor);
-      count += 1;
-    }
-    commitInstancedMesh(mesh, count);
-  }
 }
 
 // Deterministic prop placement driven by each cell's SurfaceVisual kind:
