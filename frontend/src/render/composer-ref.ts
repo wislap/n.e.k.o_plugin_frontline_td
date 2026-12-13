@@ -27,8 +27,6 @@ export interface SceneCameras {
   readonly ortho: THREE.OrthographicCamera;
 }
 
-export type StageAntialiasMode = 'smaa' | 'none';
-
 export interface StagePipelineHandle {
   readonly supportsDeployPortal?: boolean;
   readonly pipeline: RenderPipeline;

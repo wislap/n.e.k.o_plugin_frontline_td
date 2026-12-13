@@ -43,6 +43,9 @@
   `半分辨率不透明 normalPre（normalView MRT + ftdNormalPre: true，跳过颜色/雾/微细节贴图）→ 真法线 GTAONode + 标量门控深度双边滤波（经 builtinAOContext 仅作用于间接光/IBL，舰桥与 2D 战术早退）→ ScenePass → 阴影开关门控屏幕空间接触阴影与二阶深度拉普拉斯折痕/凸边（按探索掩码与距离短路深度读取）→ HDR Bloom → 统一标量 If/Else 世界分支色调映射（Hub AgX+CDL vs Battle Zero-Toe PBR Neutral，互不双算且零切屏重编译）→ 后置 SMAA → AMD CAS 锐化 + IGN 抖动（低画质全关档走内联抖动省去额外 convertToTexture RTT）→ DeployPortalNode（按需捕获快照，常态零额外拷贝）→ renderOutput(NoToneMapping + sRGB)`。
   `?aov=*` 与 `?lookdev=1` 诊断模式在非 `'beauty'` 通道自动剪除未引用的后处理 Pass，常态 `'beauty'` 零开销；软件光栅交互模式跳过整条后处理管线及界外光线步进烘焙、天空云层与冷霭薄雾网格。
 
+- **[后处理配置与重建](../../frontend/src/render/theme/post-config.ts)**：画质开关与诊断模式统一解析为管线结构和逐帧光照参数。在同一渲染器和相机组内，仅 GTAO、泛光或最终输出路径变化时重建后处理管线。阴影开关仍更新级联阴影、接触阴影和折痕。普通画面中，GTAO、泛光、SMAA 都关闭时，单独切换阴影还会在内联抖动与 CAS 锐化之间切换。舰桥、战场和视角过渡共用参数更新路径。
+- **诊断输出与预热**：未参与当前诊断输出的画质开关不触发后处理重建。预热目标和实际绘制通道分别统计。AO 诊断启用 GTAO 时仍预热场景和法线两条路径，最终输出绕过场景颜色。
+
 ### TSL 频域分层与硬件限值
 
 - **静态场预烘焙、逐帧受控采样**：`render/noise.ts` 集中维护同构 GPU/CPU 确定性噪声与周期图集算子。凡视角无关的静态/周期场（5 层可平铺地形 PBR 数组纹理、超采样生物群系与冠缘/坡麓 SDF、宏观草甸色调与起伏法线梯度图、界外高度场法线/太阳自阴影/山谷 AO 图、周期冷霭薄雾高度/法线图集）一律在加载或初始化期预烘焙为紧凑纹理；逐帧片元着色器仅在一致控制流（显式导数 `textureSampleGrad` / 预提 `.toVar()`）下按激活权重采样必要图层，禁止逐像素无条件遍历全数组层或执行多倍频有限差分哈希噪声。

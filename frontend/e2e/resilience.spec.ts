@@ -7,8 +7,10 @@ import {
   deployFromHub,
   expectBattlefieldRendered,
   expectSimulationPaused,
+  installGpuPipelineProbe,
   MAIN_STAGE_CANVAS_SELECTOR,
   openBattle,
+  readGpuPipelineSummary,
   readSimTick,
   waitForLayoutSettle,
 } from './helpers';
@@ -93,31 +95,43 @@ test('renderer device/context loss pauses sim, shows recovery overlay, and resto
   expect(failures).toEqual([]);
 });
 
-test('low preset keeps the battlefield visible after re-enabling real-time shadows', async ({
-  page,
-}) => {
-  const failures = collectFailures(page);
-  await openBattle(page, 'full');
-  await page.keyboard.press('Escape');
-  await page.getByRole('button', { name: /系统设置|Settings/i }).click();
-  await page.getByRole('tab', { name: /画面与性能|Graphics/i }).click();
-  await page.getByText(/^(流畅|Low)$/).click();
-  const shadows = page.getByRole('switch', { name: /实时阴影|Real.time Shadows/i });
-  await expect(shadows).toHaveAttribute('aria-checked', 'false');
-  for (const checked of ['true', 'false', 'true']) {
-    await shadows.click();
-    await expect(shadows).toHaveAttribute('aria-checked', checked);
-    // Let the renderer see each configuration before the next click.
+for (const preset of ['low', 'high'] as const) {
+  test(`${preset} preset keeps the battlefield visible after re-enabling real-time shadows`, async ({
+    page,
+  }) => {
+    const failures = collectFailures(page);
+    await installGpuPipelineProbe(page);
+    await openBattle(page, 'full');
+    await page.keyboard.press('Escape');
+    await page.getByRole('button', { name: /系统设置|Settings/i }).click();
+    await page.getByRole('tab', { name: /画面与性能|Graphics/i }).click();
+    await page.getByText(preset === 'low' ? /^(流畅|Low)$/ : /^(高画质|High)$/).click();
+    const shadows = page.getByRole('switch', { name: /实时阴影|Real.time Shadows/i });
+    const high = preset === 'high';
+    await expect(shadows).toHaveAttribute('aria-checked', String(high));
     await waitForLayoutSettle(page);
-  }
-  const paused = await readSimTick(page);
-  await page.keyboard.press('Escape');
-  await page.keyboard.press('Escape');
-  await expect(page.locator('[data-system-overlay="pause"]')).toBeHidden();
-  await expect.poll(() => readSimTick(page)).toBeGreaterThan(paused);
-  expect(failures).toEqual([]);
-  await expectBattlefieldRendered(page);
-});
+    const before = await readGpuPipelineSummary(page);
+    for (const checked of high ? [false, true] : [true, false, true]) {
+      await shadows.click();
+      await expect(shadows).toHaveAttribute('aria-checked', String(checked));
+      // Let the renderer see each configuration before the next click.
+      await waitForLayoutSettle(page);
+    }
+    const paused = await readSimTick(page);
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Escape');
+    await expect(page.locator('[data-system-overlay="pause"]')).toBeHidden();
+    await expect.poll(() => readSimTick(page)).toBeGreaterThan(paused);
+    expect(failures).toEqual([]);
+    await expectBattlefieldRendered(page);
+    const after = await readGpuPipelineSummary(page);
+    expect(after.uncapturedErrors).toEqual([]);
+    if (high && before.webgpuActive) {
+      expect(before.bloomTargets).toBeGreaterThan(0);
+      expect(after.bloomTargets).toBe(before.bloomTargets);
+    }
+  });
+}
 
 test('recovery covers settings at 800x600 and keeps the match paused after closing menus', async ({
   page,

@@ -49,7 +49,6 @@ import {
   resyncActiveSceneCamera,
   setRenderPipeline,
   type SceneCameras,
-  type StageAntialiasMode,
   type StagePipelineHandle,
 } from '../composer-ref';
 import {
@@ -60,7 +59,7 @@ import {
 } from '../stage-renderer';
 import { stageCameraOwnerState } from '../stage-transition-state';
 import { disposeOwnedRttNode, disposeSmaaPassWithInternalRtt } from '../three-r187-internals';
-import { getAovMode, type AovMode } from '../lookdev/aov-debug';
+import { getAovMode } from '../lookdev/aov-debug';
 import { deployPortal, type DeployPortalNode } from './deploy-portal-pass';
 import {
   buildAgxOklabShaperNode,
@@ -70,6 +69,7 @@ import {
   buildInlineIgnDitherNode,
   type CasResult,
 } from './post-grade-and-crease';
+import { resolvePostConfig, type PostLayout, type PostLighting } from './post-config';
 import { isSoftwareRenderer } from './software-gl';
 import { HUB_TONE_EXPOSURE, lockStageRendererNoToneMapping } from './stage-tone';
 import { VISUAL } from './visual';
@@ -96,7 +96,7 @@ function getNormalMrt(renderer: WebGPURenderer): MRTNode {
 interface PipelineBundle {
   readonly handle: StagePipelineHandle;
   readonly portalNode: DeployPortalNode | null;
-  readonly syncFrameState: (blend: number, hubActive: boolean) => void;
+  readonly syncFrameState: (blend: number, hubActive: boolean, lighting: PostLighting) => void;
 }
 
 // Keep RT and MRT isolated without swapping `renderer.contextNode` — replacing
@@ -142,22 +142,11 @@ export function createStagePipelineBundle(
   renderer: WebGPURenderer,
   initialScene: THREE.Scene,
   cameras: SceneCameras,
-  aoEnabled: boolean,
-  bloomEnabled: boolean,
-  aaMode: StageAntialiasMode,
-  initialHubActive: boolean,
-  aovOverride?: AovMode,
-  shadowsEnabled: boolean = true,
+  layout: PostLayout,
 ): PipelineBundle {
   const { post } = VISUAL;
-  const aovMode = aovOverride ?? getAovMode();
-  const effectiveAo =
-    aoEnabled && (aovMode === 'beauty' || aovMode === 'indirect' || aovMode === 'ao');
-  const creaseEnabled = aoEnabled || bloomEnabled || shadowsEnabled;
-  const casEnabled = creaseEnabled || aaMode !== 'none';
   const initialCamera = activeSceneCameraRef.current ?? cameras.persp;
   const initialCamInfo = readCameraNearFar(initialCamera);
-  const initialAoActive = effectiveAo && !initialHubActive && cameraTransitionState.blend < 1;
   const sizeScratch = new THREE.Vector2();
   renderer.getDrawingBufferSize(sizeScratch);
 
@@ -170,13 +159,11 @@ export function createStagePipelineBundle(
   const uCamNear = uniform(initialCamInfo.near);
   const uCamFar = uniform(initialCamInfo.far);
   const uIsOrtho = uniform(initialCamInfo.isOrtho);
-  const uAoBlend = uniform(initialAoActive ? 1 : 0);
-  const uCreaseBlend = uniform(!creaseEnabled || initialHubActive || aovMode !== 'beauty' ? 0 : 1);
-  const uContactShadowBlend = uniform(
-    shadowsEnabled && !initialHubActive && initialCamInfo.isOrtho === 0 && aovMode === 'beauty'
-      ? 1
-      : 0,
-  );
+  // syncFrameState applies the live settings before the first draw and
+  // every subsequent draw, including changes that do not replace this bundle.
+  const uAoBlend = uniform(0);
+  const uCreaseBlend = uniform(0);
+  const uContactShadowBlend = uniform(0);
   const [sx, sy, sz] = VISUAL.lighting.sunDir;
   const worldSunDir = new THREE.Vector3(sx, sy, sz).normalize();
   const scratchViewSunDir = new THREE.Vector3();
@@ -185,20 +172,17 @@ export function createStagePipelineBundle(
   );
   const uProjMatrix = uniform(initialCamera.projectionMatrix.clone());
   const uInvProjMatrix = uniform(initialCamera.projectionMatrixInverse.clone());
-  const initialBloom = initialHubActive ? HUB_BLOOM : post;
-  const uBloomStrength = uniform(initialBloom.bloomIntensity);
-  const uBloomRadius = uniform(initialBloom.bloomRadius);
+  const uBloomStrength = uniform(post.bloomIntensity);
+  const uBloomRadius = uniform(post.bloomRadius);
   const uBloomThreshold = uniform(post.bloomThreshold);
-  const uContrast = uniform(initialHubActive ? HUB_CONTRAST : post.contrast);
-  const uSaturation = uniform(initialHubActive ? HUB_SATURATION : post.saturation);
-  const uTopDownBlend = uniform(
-    computeTopDownSettledBlend(cameraTransitionState.blend, initialHubActive),
-  );
-  const uExposure = uniform(initialHubActive ? HUB_TONE_EXPOSURE : post.exposure);
-  const uHubTone = uniform(initialHubActive ? 1 : 0);
-  const uCasStrength = uniform(initialHubActive ? HUB_CAS_STRENGTH : BATTLE_CAS_STRENGTH);
+  const uContrast = uniform(post.contrast);
+  const uSaturation = uniform(post.saturation);
+  const uTopDownBlend = uniform(0);
+  const uExposure = uniform(post.exposure);
+  const uHubTone = uniform(0);
+  const uCasStrength = uniform(BATTLE_CAS_STRENGTH);
 
-  const state = { aoActive: initialAoActive, aoWarmed: false };
+  const state = { aoActive: false, aoWarmed: false };
 
   const scenePass = pass(initialScene, initialCamera);
   const sceneDepth = scenePass.getTextureNode('depth');
@@ -206,7 +190,7 @@ export function createStagePipelineBundle(
   let prePass: ReturnType<typeof pass> | null = null;
   let aoPass: ReturnType<typeof ao> | null = null;
   let filteredAoNode: Node<'float'> | null = null;
-  if (effectiveAo) {
+  if (layout.gtao) {
     // Half-res opaque normal+depth pre-pass for true-normal GTAO without lighting/transparent overhead.
     const normalPre = pass(initialScene, initialCamera, {
       minFilter: THREE.LinearFilter,
@@ -275,11 +259,9 @@ export function createStagePipelineBundle(
     uInvProjMatrix,
   });
 
-  const effectiveBloom = bloomEnabled && aovMode === 'beauty';
-
   let bloomPass: ReturnType<typeof bloom> | null = null;
   let litNode: Node<'vec4'> = aoAndCreaseNode;
-  if (effectiveBloom) {
+  if (layout.bloom) {
     bloomPass = bloom(aoAndCreaseNode, uBloomStrength, uBloomRadius, uBloomThreshold);
     bloomPass.smoothWidth.value = 0.12;
     litNode = vec4(aoAndCreaseNode.rgb.add(bloomPass.rgb), aoAndCreaseNode.a);
@@ -300,45 +282,50 @@ export function createStagePipelineBundle(
   let smaaPass: ReturnType<typeof smaa> | null = null;
   let casResult: CasResult | null = null;
   let portalNode: DeployPortalNode | null = null;
-  if (aovMode === 'beauty') {
-    let postAaNode: Node<'vec4'> = tonedShapedNode;
-    if (aaMode === 'smaa') {
-      smaaPass = smaa(tonedShapedNode);
-      postAaNode = smaaPass.getTextureNode();
+  let output: Node<'vec4'>;
+  switch (layout.output) {
+    case 'smaa':
+    case 'cas':
+    case 'inline': {
+      let postAaNode: Node<'vec4'> = tonedShapedNode;
+      if (layout.output === 'smaa') {
+        smaaPass = smaa(tonedShapedNode);
+        postAaNode = smaaPass.getTextureNode();
+      }
+      casResult =
+        layout.output === 'inline'
+          ? buildInlineIgnDitherNode(postAaNode)
+          : buildCasAndIgnDitherNode(postAaNode, uCasStrength, uInvResolution);
+      const portalSourceTexNode = smaaPass?.getTextureNode() ?? casResult.ownedRttNode;
+      portalNode = deployPortal(casResult.node, portalSourceTexNode);
+      output = portalNode;
+      break;
     }
-    casResult = casEnabled
-      ? buildCasAndIgnDitherNode(postAaNode, uCasStrength, uInvResolution)
-      : buildInlineIgnDitherNode(postAaNode);
-    const portalSourceTexNode =
-      smaaPass !== null ? smaaPass.getTextureNode() : casResult.ownedRttNode;
-    portalNode = deployPortal(casResult.node, portalSourceTexNode);
+    case 'ao':
+      if (filteredAoNode === null) throw new Error('AO output requires the GTAO pass');
+      output = vec4(vec3(pow(max(filteredAoNode, float(0.0)), float(2.2))), float(1.0));
+      break;
+    case 'linear':
+      output = vec4(pow(max(sceneColor.rgb, vec3(0.0)), vec3(2.2)), float(1.0));
+      break;
+    case 'graded':
+      output = tonedShapedNode;
+      break;
+    case 'scene':
+      output = vec4(sceneColor.rgb, float(1.0));
+      break;
   }
-  const aoLinearDisplay =
-    filteredAoNode !== null ? pow(max(filteredAoNode, float(0.0)), float(2.2)) : null;
-  const isLinearDataAov = aovMode === 'normal' || aovMode === 'roughness';
-  const rawAovNode =
-    aovMode === 'ao' && aoLinearDisplay !== null
-      ? vec4(vec3(aoLinearDisplay), float(1.0))
-      : aovMode === 'ao' && aoPass !== null
-        ? vec4(pow(max(aoPass.getTextureNode().rgb, vec3(0.0)), vec3(2.2)), float(1.0))
-        : isLinearDataAov
-          ? vec4(pow(max(sceneColor.rgb, vec3(0.0)), vec3(2.2)), float(1.0))
-          : aovMode === 'indirect' || aovMode === 'direct'
-            ? tonedShapedNode
-            : portalNode !== null
-              ? portalNode
-              : vec4(sceneColor.rgb, float(1.0));
   // Pitfall: R3F defaults `renderer.toneMapping = ACESFilmicToneMapping` on `<Canvas>`
   // mount. Locking `NoToneMapping` + `outputColorTransform = false` prevents double
   // tone-mapping on top of `tonedShapedNode` AND prevents mid-session `toneMapping` flips
   // from invalidating global TSL `NodeMaterial` cache keys (which stalls the GPU re-compiling
   // every scene pipeline).
-  const outputNode = renderOutput(rawAovNode, THREE.NoToneMapping, THREE.SRGBColorSpace);
+  const outputNode = renderOutput(output, THREE.NoToneMapping, THREE.SRGBColorSpace);
   lockStageRendererNoToneMapping(renderer);
   const pipeline = new RenderPipeline(renderer, outputNode);
   pipeline.outputColorTransform = false;
 
-  const scenePassActive = !(aovMode === 'ao' && aoPass !== null);
+  const scenePassActive = layout.output !== 'ao';
   const passCount =
     (scenePassActive ? 1 : 0) +
     (prePass !== null ? 1 : 0) +
@@ -409,7 +396,7 @@ export function createStagePipelineBundle(
   return {
     handle,
     portalNode,
-    syncFrameState(blend, hubActive) {
+    syncFrameState(blend, hubActive, lighting) {
       renderer.getDrawingBufferSize(sizeScratch);
       const invW = 1 / Math.max(1, sizeScratch.x);
       const invH = 1 / Math.max(1, sizeScratch.y);
@@ -424,20 +411,18 @@ export function createStagePipelineBundle(
       // Disable GTAO in the dark Orbital Bridge Hub (Decision 6A): Hub lighting is
       // studio-baked + directional, and disabling GTAO eliminates facial darkening
       // on VRM avatars while skipping the half-res normal/depth AO passes on every Hub frame.
-      const aoActive = effectiveAo && !hubActive && blend < 1;
+      const aoActive = layout.gtao && !hubActive && blend < 1;
       state.aoActive = aoActive;
       const targetBlend = aoActive ? 1 - blend : 0;
       if (Math.abs(uAoBlend.value - targetBlend) > 1e-4) {
         uAoBlend.value = targetBlend;
       }
       const targetContact =
-        shadowsEnabled && !hubActive && uIsOrtho.value < 0.5 && aovMode === 'beauty'
-          ? 1 - blend
-          : 0;
+        lighting.contactShadows && !hubActive && uIsOrtho.value < 0.5 ? 1 - blend : 0;
       if (Math.abs(uContactShadowBlend.value - targetContact) > 1e-4) {
         uContactShadowBlend.value = targetContact;
       }
-      const targetCrease = !creaseEnabled || hubActive || aovMode !== 'beauty' ? 0 : 1;
+      const targetCrease = lighting.crease && !hubActive ? 1 : 0;
       if (uCreaseBlend.value !== targetCrease) {
         uCreaseBlend.value = targetCrease;
       }
@@ -475,10 +460,7 @@ export function createStagePipelineBundle(
 function PostEffectsPipeline({
   renderer,
   cameras,
-  aoEnabled,
-  bloomEnabled,
-  shadowsEnabled,
-  aaMode,
+  config,
   hubActive,
   activeScene,
   hubScene,
@@ -486,10 +468,7 @@ function PostEffectsPipeline({
 }: {
   readonly renderer: WebGPURenderer;
   readonly cameras: SceneCameras;
-  readonly aoEnabled: boolean;
-  readonly bloomEnabled: boolean;
-  readonly shadowsEnabled: boolean;
-  readonly aaMode: StageAntialiasMode;
+  readonly config: ReturnType<typeof resolvePostConfig>;
   readonly hubActive: boolean;
   readonly activeScene: THREE.Scene;
   readonly hubScene: THREE.Scene;
@@ -513,18 +492,15 @@ function PostEffectsPipeline({
     bundleRef.current?.handle.setScene?.(activeScene);
   }, [activeScene]);
 
+  // Depend on the resolved layout fields, not the settings object. In
+  // particular, shadows alone can switch the low preset between inline and CAS.
+  const { gtao, bloom: bloomEnabled, output } = config.layout;
   useLayoutEffect(() => {
-    const bundle = createStagePipelineBundle(
-      renderer,
-      initialSceneRef.current,
-      cameras,
-      aoEnabled,
-      bloomEnabled,
-      aaMode,
-      hubActiveRef.current,
-      undefined,
-      shadowsEnabled,
-    );
+    const bundle = createStagePipelineBundle(renderer, initialSceneRef.current, cameras, {
+      gtao,
+      bloom: bloomEnabled,
+      output,
+    });
     bundle.handle.setScene?.(activeSceneRef.current);
     bundleRef.current = bundle;
     setRenderPipeline(bundle.handle, renderer);
@@ -536,7 +512,7 @@ function PostEffectsPipeline({
       }
       bundle.handle.dispose?.();
     };
-  }, [aaMode, aoEnabled, bloomEnabled, cameras, renderer, shadowsEnabled]);
+  }, [gtao, bloomEnabled, output, cameras, renderer]);
 
   // FRAME_PRIORITY.POST_RENDER (1) owns the frame render (disabling R3F's
   // built-in gl.render) after StageTransitionDirector (-510), CameraRig (-500),
@@ -559,7 +535,7 @@ function PostEffectsPipeline({
       frameHubActive = !battleOwnsFrame;
     }
     bundle.handle.setScene?.(frameScene);
-    bundle.syncFrameState(cameraTransitionState.blend, frameHubActive);
+    bundle.syncFrameState(cameraTransitionState.blend, frameHubActive, config.lighting);
     bundle.portalNode?.syncBeforeRender();
     renderIsolatedPipeline(renderer, bundle.handle.pipeline);
     reportBootFrameRendered();
@@ -591,7 +567,6 @@ export function PostEffects({
     [stageRenderer],
   );
   const cost = useUiStore((s) => s.renderCost);
-  const aaMode: StageAntialiasMode = cost.smaa ? 'smaa' : 'none';
 
   useEffect(() => {
     if (software || !webgpu) {
@@ -607,10 +582,7 @@ export function PostEffects({
     <PostEffectsPipeline
       renderer={stageRenderer}
       cameras={cameras}
-      aoEnabled={cost.n8ao}
-      bloomEnabled={cost.bloom}
-      shadowsEnabled={cost.shadows}
-      aaMode={aaMode}
+      config={resolvePostConfig(cost, getAovMode())}
       hubActive={hubActive}
       activeScene={activeScene ?? rootScene}
       hubScene={rootScene}

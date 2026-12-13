@@ -203,6 +203,7 @@ export interface E2eGpuPipelineSummary {
   readonly syncPipelines: number;
   readonly asyncPipelines: number;
   readonly shaderModules: number;
+  readonly bloomTargets: number;
   readonly webglLinks: number;
   readonly deployHubRecompiles: readonly string[];
   readonly uncapturedErrors: readonly string[];
@@ -216,6 +217,7 @@ const E2E_GPU_PROBE_INIT = `(() => {
   let syncPipelines = 0;
   let asyncPipelines = 0;
   let shaderModules = 0;
+  let bloomTargets = 0;
   let webglLinks = 0;
   const deployHubRecompiles = [];
   const uncapturedErrors = [];
@@ -253,6 +255,15 @@ const E2E_GPU_PROBE_INIT = `(() => {
   if (typeof GPUDevice !== 'undefined' && GPUDevice.prototype) {
     const proto = GPUDevice.prototype;
     const readLabel = (d) => (d && typeof d.label === 'string' && d.label !== '' ? d.label : 'unnamed');
+    // r187 names the brightness target once per Bloom instance. A shadow
+    // update may allocate depth maps but should not replace this target.
+    if (typeof proto.createTexture === 'function') {
+      const orig = proto.createTexture;
+      proto.createTexture = function(d) {
+        if (readLabel(d) === 'UnrealBloomPass.bright') bloomTargets += 1;
+        return orig.call(this, d);
+      };
+    }
     if (typeof proto.createShaderModule === 'function') {
       const orig = proto.createShaderModule;
       proto.createShaderModule = function(d) {
@@ -308,6 +319,7 @@ const E2E_GPU_PROBE_INIT = `(() => {
         syncPipelines,
         asyncPipelines,
         shaderModules,
+        bloomTargets,
         webglLinks,
         deployHubRecompiles: [...deployHubRecompiles],
         uncapturedErrors: [...uncapturedErrors],
@@ -340,6 +352,7 @@ export async function readGpuPipelineSummary(page: Page): Promise<E2eGpuPipeline
         syncPipelines: 0,
         asyncPipelines: 0,
         shaderModules: 0,
+        bloomTargets: 0,
         webglLinks: 0,
         deployHubRecompiles: [],
         uncapturedErrors: [],

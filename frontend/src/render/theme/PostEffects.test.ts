@@ -3,6 +3,7 @@ import { WebGPURenderer } from 'three/webgpu';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getSceneCameras } from '../composer-ref';
 import type { AovMode } from '../lookdev/aov-debug';
+import { resolvePostConfig } from './post-config';
 import { createStagePipelineBundle } from './PostEffects';
 
 class MockImage {
@@ -34,11 +35,7 @@ describe('createStagePipelineBundle AOV pass gating and passCount', () => {
         renderer,
         scene,
         getSceneCameras(renderer),
-        true,
-        bloom,
-        'smaa',
-        false,
-        'beauty',
+        resolvePostConfig({ n8ao: true, bloom, smaa: true, shadows: true }, 'beauty').layout,
       );
       const normal = handle.getPrewarmTargets?.()[1];
       if (!normal) throw new Error('missing normal pre-pass');
@@ -74,11 +71,7 @@ describe('createStagePipelineBundle AOV pass gating and passCount', () => {
       renderer,
       scene,
       cameras,
-      true,
-      true,
-      'smaa',
-      false,
-      'beauty',
+      resolvePostConfig({ n8ao: true, bloom: true, smaa: true, shadows: true }, 'beauty').layout,
     );
     expect(smaaBundle.portalNode).not.toBeNull();
     expect(smaaBundle.handle.supportsDeployPortal).toBe(true);
@@ -92,11 +85,7 @@ describe('createStagePipelineBundle AOV pass gating and passCount', () => {
       renderer,
       scene,
       cameras,
-      true,
-      true,
-      'none',
-      false,
-      'beauty',
+      resolvePostConfig({ n8ao: true, bloom: true, smaa: false, shadows: true }, 'beauty').layout,
     );
     expect(noAaBundle.portalNode).not.toBeNull();
     // scenePass (1) + normalPre (1) + gtao (1) + bloom (1) + casResult.ownedRttNode (1) + final output (1) = 6
@@ -107,12 +96,8 @@ describe('createStagePipelineBundle AOV pass gating and passCount', () => {
       renderer,
       scene,
       cameras,
-      false,
-      false,
-      'none',
-      false,
-      'beauty',
-      false,
+      resolvePostConfig({ n8ao: false, bloom: false, smaa: false, shadows: false }, 'beauty')
+        .layout,
     );
     expect(lowBundle.portalNode).not.toBeNull();
     // Low preset fast-path: scenePass (1) + inline tonemap/dither output (1) = 2 passes (zero CAS RTT).
@@ -131,11 +116,7 @@ describe('createStagePipelineBundle AOV pass gating and passCount', () => {
         renderer,
         scene,
         cameras,
-        true,
-        true,
-        'smaa',
-        false,
-        aov,
+        resolvePostConfig({ n8ao: true, bloom: true, smaa: true, shadows: true }, aov).layout,
       );
       expect(bundle.handle.supportsDeployPortal).toBe(false);
       expect(bundle.portalNode, `${aov} portalNode`).toBeNull();
@@ -149,11 +130,7 @@ describe('createStagePipelineBundle AOV pass gating and passCount', () => {
       renderer,
       scene,
       cameras,
-      true,
-      true,
-      'smaa',
-      false,
-      'ao',
+      resolvePostConfig({ n8ao: true, bloom: true, smaa: true, shadows: true }, 'ao').layout,
     );
     expect(aoBundle.portalNode).toBeNull();
     expect(aoBundle.handle.getPrewarmTargets?.()).toHaveLength(2);
@@ -165,11 +142,7 @@ describe('createStagePipelineBundle AOV pass gating and passCount', () => {
       renderer,
       scene,
       cameras,
-      true,
-      true,
-      'smaa',
-      false,
-      'indirect',
+      resolvePostConfig({ n8ao: true, bloom: true, smaa: true, shadows: true }, 'indirect').layout,
     );
     expect(indirectBundle.portalNode).toBeNull();
     expect(indirectBundle.handle.getPrewarmTargets?.()).toHaveLength(2);
