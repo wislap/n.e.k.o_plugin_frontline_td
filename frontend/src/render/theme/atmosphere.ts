@@ -2,7 +2,7 @@
 // cloud atlas, curved spherical cloud shell, synchronized ground cloud shadows,
 // and analytical exponential height fog. Shared across ThemeBackground (sky dome),
 // battle-env (PMREM IBL), shaders.ts (aerial perspective + sunlit cloud-shadow rhythm),
-// and fog-of-war.tsx (horizon cloud-sea edge matching).
+// and cold-mist.ts (horizon cloud-sea edge matching).
 import * as THREE from 'three';
 import {
   abs,

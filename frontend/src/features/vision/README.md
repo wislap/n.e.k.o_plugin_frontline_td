@@ -25,6 +25,8 @@
 - 按固定周期在 `capture_fog` 阶段无缓存刷新：先将可见格降级为记忆格，再按活跃视野源盖出整数圆盘——基础半径 `> 0` 时先经 `ctx.stat(VisionRange)` 求值并追加高地视野半径加成，随后对经
   `isEntityPowerOffline` 判为断电的无武器供电设施（如 `tactical_radar`）硬封顶至 `POWER_OUT_FACILITY_VISION_RADIUS`（`2` 格），防止高地或增益绕过断电缩雾（ADR 0074 / ADR 0081）。
 - 开局 `onPostStart`（tick 0 前）种入 `visionLandmark`（`outpost`/`hive`/`spire_hive`）；记忆占地重入视野时经句柄校验存活，失效逐出、存活交由 `structures` 通道输出（ADR 0040）。
+- 快照沿用上一份视野数组时，渲染层跳过格值比较。收到新数组后，按实际显示的格值分别比较已探索范围和当前可见范围。前者变化时更新 R/B，后者变化时更新 G/A。两个范围都没变时复用纹理，有变化时只提交一次 RGBA 纹理。相机参数仍逐帧同步。
+- [冷霭雾纱](render/cold-mist.ts)只依赖平滑探索场更新高度和索引。战术视角隐藏雾面时推迟几何更新，重新显示或更换地形网格时按最新探索场同步。
 - 渲染迷雾由 `applyFtdFog` 在原生 `RenderPipeline` 线性空间执行，并按 Dolly-Zoom 补偿距离雾效。
 - 全知阵营 `visible` 恒真；事件可见性仍为 `all`，隐藏格特效仅客户端过滤。
 
