@@ -97,6 +97,7 @@ export interface PerfProbeSummary {
   readonly tHubDetachedMs: number | null;
   readonly tDeployMs: number | null;
   readonly tBattleFrameMs: number | null;
+  readonly hudAttachFrameMs: number | null;
   readonly hubSteady: SteadyFrameWindowStats | null;
   readonly battleSteady: SteadyFrameWindowStats | null;
   readonly phases: Record<ProbePhase, PhaseFrameStats>;
@@ -236,6 +237,7 @@ export function summarizeProbeRun(raw: RawProbeRun): PerfProbeSummary {
       tHubDetachedMs: null,
       tDeployMs: null,
       tBattleFrameMs: null,
+      hudAttachFrameMs: null,
       hubSteady: null,
       battleSteady: null,
       phases: {
@@ -307,6 +309,14 @@ export function summarizeProbeRun(raw: RawProbeRun): PerfProbeSummary {
   // may observe them much later, especially during a cold deployment.
   const { titleVisibleMs, bootDoneMs, hubDetachedMs, deployClickMs, simAttachedMs, battleFrameMs } =
     raw.marks;
+  // HUD layout can stall the first post-deploy callback even when that
+  // interval is below the long-frame cutoff. Keep the phase totals intact.
+  const hudFrame =
+    simAttachedMs === null
+      ? undefined
+      : raw.frames.find(
+          (frame) => frame.atMs >= simAttachedMs && frame.atMs - frame.dtMs < simAttachedMs,
+        );
   const sinceDeploy = (end: number | null | undefined) =>
     end == null || deployClickMs === null ? null : Math.round(end - deployClickMs);
 
@@ -322,6 +332,7 @@ export function summarizeProbeRun(raw: RawProbeRun): PerfProbeSummary {
     tHubDetachedMs: sinceDeploy(hubDetachedMs),
     tDeployMs: sinceDeploy(simAttachedMs),
     tBattleFrameMs: sinceDeploy(battleFrameMs),
+    hudAttachFrameMs: hudFrame?.dtMs ?? null,
     hubSteady: computeSteadyWindowStats(raw.hubSteadyDtsMs),
     battleSteady: computeSteadyWindowStats(raw.battleSteadyDtsMs),
     phases,
@@ -460,8 +471,9 @@ export function formatProbeReport(summaries: readonly PerfProbeSummary[]): strin
         `  ${fmtSteadyDetail('hub', s.hubSteady)} | ${fmtSteadyDetail('battle', s.battleSteady)}`,
       );
     }
+    const mountFrame = s.hudAttachFrameMs === null ? '-' : `${s.hudAttachFrameMs.toFixed(2)}ms`;
     lines.push(
-      `[${s.backend}] Deploy to first battle draw: ${fmtMs(s.tBattleFrameMs)} | HUD: ${fmtMs(s.tDeployMs)}`,
+      `[${s.backend}] Deploy to first battle draw: ${fmtMs(s.tBattleFrameMs)} | HUD: ${fmtMs(s.tDeployMs)} | HUD mount frame: ${mountFrame}`,
     );
     for (const phase of PHASES) {
       const p = s.phases[phase];

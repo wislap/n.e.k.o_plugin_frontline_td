@@ -128,6 +128,7 @@ describe('perf-probe CLI and aggregation helpers', () => {
       tHubDetachedMs: 5,
       tBattleFrameMs: 957,
       tDeployMs: 1431,
+      hudAttachFrameMs: null,
     });
     expect(summary.phases.deploy.syncPipelines).toBe(0);
     expect(summary.phases['post-deploy'].syncPipelines).toBe(1);
@@ -224,6 +225,32 @@ describe('perf-probe CLI and aggregation helpers', () => {
     expect(summary.topFrames[0]).toMatchObject({ startPhase: 'deploy', phase: 'post-deploy' });
     expect(formatProbeReport([summary])).toContain('deploy -> post-deploy');
     expect(formatProbeReport([summary])).not.toContain('2550.399999');
+  });
+
+  it('reports the frame spanning HUD mount even below the long-frame cutoff', () => {
+    const probe = {
+      backend: 'chromium',
+      marks: { bootDoneMs: 100, deployClickMs: 200, simAttachedMs: 600 },
+      frames: [
+        { atMs: 592, dtMs: 10, links: 0 },
+        { atMs: 625.5, dtMs: 33.5, links: 0 },
+        { atMs: 664, dtMs: 38.5, links: 0 },
+      ],
+      warnings: [],
+    } as const;
+    const summary = summarizeProbeRun(probe);
+    expect(summary.topFrames).toEqual([]);
+    expect(summary.phases.deploy.maxFrameMs).toBe(10);
+    expect(summary.phases['post-deploy'].maxFrameMs).toBe(38.5);
+    expect(summary.hudAttachFrameMs).toBe(33.5);
+    expect(formatProbeReport([summary])).toContain('HUD mount frame: 33.50ms');
+    expect(
+      summarizeProbeRun({ ...probe, frames: probe.frames.slice(2) }).hudAttachFrameMs,
+    ).toBeNull();
+    expect(
+      summarizeProbeRun({ ...probe, marks: { ...probe.marks, simAttachedMs: 592 } })
+        .hudAttachFrameMs,
+    ).toBe(10);
   });
 
   it('aggregates WebGPU pipeline/shader counts, ranks top sync labels, and evaluates budgets', () => {
