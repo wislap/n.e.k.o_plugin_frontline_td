@@ -15,7 +15,6 @@ import {
   createCommandRouteCache,
   type CommandOverlayOutput,
 } from './command-order-geometry';
-import { selectionKey } from './command-order-route';
 import { ENGAGE_COLOR, MOVE_COLOR, PREVIEW_COLOR } from './command-order-types';
 
 const db = loadContent();
@@ -1188,12 +1187,6 @@ describe('committed trajectory invariance', () => {
     const fileLanes = shiftOut.ribbons.filter((r) => r.dashMode === 4);
     expect(fileLanes.some((r) => r.color === MOVE_COLOR)).toBe(true);
     expect(fileLanes.some((r) => r.color === PREVIEW_COLOR)).toBe(true);
-  });
-
-  it('distinguishes equal-cardinality selection sets in selectionKey while staying order-invariant', () => {
-    expect(selectionKey(new Set())).toBe('0');
-    expect(selectionKey(new Set([10, 11]))).not.toBe(selectionKey(new Set([20, 21])));
-    expect(selectionKey(new Set([10, 11]))).toBe(selectionKey(new Set([11, 10])));
   });
 
   it('claims distinct group keys when a shared-goalId loose group splits into multiple spatial clusters (#19 A1)', () => {

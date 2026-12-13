@@ -2,7 +2,6 @@
 // hover ghost emitter shared by squads and loose-unit clusters (ADR 0073).
 import { TICKS_PER_SECOND } from '../../../core/index';
 import {
-  collectKnownSpiralSlots,
   projectKnownFormationSlots,
   type CorridorSample,
   type KnownFormationMember,
@@ -28,7 +27,12 @@ import {
   pushStrandedUnitMarkers,
   pushSupplyAndBatteryWarnings,
 } from './command-order-individuals';
-import { formatSeconds, isStrictUnreachable, predictCached } from './command-order-route';
+import {
+  formatSeconds,
+  isStrictUnreachable,
+  predictCached,
+  previewLooseSlots,
+} from './command-order-route';
 import {
   computeHullBackoffFromSlots,
   emitBakedCorridorRails,
@@ -718,12 +722,13 @@ export function emitLiveHoverGhostPreview(
     isLiveHover: true,
     resolveDestinationSlots: (terminalX, terminalY, heading) =>
       destinationKind === 'loose'
-        ? collectKnownSpiralSlots(
+        ? previewLooseSlots(
+            ctx.cache,
             grid,
             terminalX,
             terminalY,
             summary.cls,
-            summary.orderedMembers.map((m) => m.handle),
+            summary.orderedMembers,
           )
         : projectKnownFormationSlots(
             grid,

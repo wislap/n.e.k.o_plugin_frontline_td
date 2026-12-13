@@ -9,7 +9,7 @@
   `SquadsChannel`（己方全量含路径点与阵型，敌方公开视图：集结点、launchTick、目标与存储路径）。
 - `sim/index.ts`：`createSquadsModule(deps)`。
 - `rules/`：`gatheringThreats` / `routedThreats` / `arrowSpots` / `bannerThreat`、纯阵型布局 `computeFormationLayout`、
-  以及迷雾安全全息轨迹/走廊/凹包阵地/电量预警编译器（`collectCommandOverlay` / `createCommandRouteCache` / `selectionKey`）。
+  以及迷雾安全全息轨迹/走廊/凹包阵地/电量预警编译器（`collectCommandOverlay` / `createCommandRouteCache`）。
 - `render/`：`squadsSceneLayers`（ThreatsLayer 敌方预警与 CommandOrderLayer 己方全息轨迹缓冲与着色器渲染，卸载释放
   GPU 资源）；
 - `ui/`：`squadsHudPanels`、`squadsCanvasIntents`、`usePauseCommandStore`（含单调 `revision`）、`squadsMinimapMarks`。导出全表见
@@ -21,6 +21,7 @@
 
 ## 不变量
 - 散兵按输入顺序做广度优先分组，已发现成员不再参加邻居搜索。临时路径预测按阻挡物、观察者与已探索范围失效。插值帧复用同一份视野，记忆格和可见格互换时保留路径。已下达命令的路线与阵型仍由各自的提交规则管理。
+- [指令帧](render/command-order-frame.ts)按选中集合身份、最新快照、高度和交互参数刷新；仅在己方位置发生插值时随帧更新。散兵悬停预览只缓存最近一次目标格、移动类和有序成员相同的站位，已知阻挡网格重建时丢弃。已提交目标及暂停草稿的站位规则独立。
 - 指令点的变换矩阵、颜色、样式分别更新。行进路线和阵型填充按顶点属性及索引各自提交，隐藏时清空绘制范围。动画时钟独立于缓冲上传，暂停规划和恢复行进沿用原有时间规则。
 - `SquadsCreate`/`SquadsAssign` 先完整校验所有句柄；assign 前先退出原小队；玩家直接 `MoveCommand` 把成员移出小队（读 `MoveOrdered`）。
 - 空小队下次更新删除；集结中小队保留到 `launchTick`，非空则发射并发 `SquadsLaunched`。`SquadsGather` 先对受阻目标格吸附再寻路生成 `squad.route`（优先地面移动类），保证敌方预警线完整（ADR 0081）。

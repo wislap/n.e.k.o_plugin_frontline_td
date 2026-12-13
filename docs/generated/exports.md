@@ -587,7 +587,6 @@
 | `FORMATION_PAD` | const | Shared pure squad formation layout math (ADR 0054 / ADR 0073). |
 | `gatheringThreats` | function | Hostile squads currently gathering (visible marker + countdown). |
 | `routedThreats` | function | Hostile squads with a stored route — gathering waves plus launched waves still en route (order advance until they arrive). |
-| `selectionKey` | function |  |
 | `sortFormationMembers` | function |  |
 
 ## src/features/squads/sim/index.ts

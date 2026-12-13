@@ -3,7 +3,13 @@ import { loadContent } from '../../../content/index';
 import { toFactionId, toTick, type Snapshot } from '../../../core/index';
 import { VISION_STATE_LAYER_ID } from '../../vision/protocol';
 import { clusterHandlesSpatially } from './command-order-loose';
-import { createCommandRouteCache, getOrBuildKnownGrid, predictCached } from './command-order-route';
+import { collectKnownSpiralSlots } from '../../pathing/rules/index';
+import {
+  createCommandRouteCache,
+  getOrBuildKnownGrid,
+  predictCached,
+  previewLooseSlots,
+} from './command-order-route';
 
 describe('loose order grouping', () => {
   it('keeps breadth-first discovery order, including chains and the 11-cell boundary', () => {
@@ -56,4 +62,37 @@ describe('temporary command predictions', () => {
     expect(cache.routes.size).toBe(0);
     expect(cache.blockerVersion).toBe(2);
   });
+});
+
+it('reuses only the same ordered loose hover slots on the current observer blocker grid', () => {
+  const db = loadContent();
+  const map = db.maps.list[0];
+  if (!map) throw new Error('missing map');
+  const cache = createCommandRouteCache();
+  const grid = getOrBuildKnownGrid(db, map, null, 1, [], cache);
+  const members = [{ handle: 10 }, { handle: 364 }];
+  const first = previewLooseSlots(cache, grid, 12.4, 14.2, 0, members);
+  expect(first).toEqual(collectKnownSpiralSlots(grid, 12.4, 14.2, 0, [10, 364]));
+  const visible = { ...grid, fogLayer: new Uint8Array(grid.width * grid.height).fill(2) };
+  expect(previewLooseSlots(cache, visible, 12.7, 14.9, 0, [...members])).toBe(first);
+  const reversed = previewLooseSlots(cache, grid, 12.4, 14.2, 0, [...members].reverse());
+  expect(reversed.map((s) => s.handle)).toEqual([364, 10]);
+  const changed = previewLooseSlots(cache, grid, 12.4, 14.2, 0, [{ handle: 14 }, { handle: 360 }]);
+  expect(changed.map((s) => s.handle)).toEqual([14, 360]);
+  const moved = previewLooseSlots(cache, grid, 13.4, 14.2, 0, members);
+  expect(previewLooseSlots(cache, grid, 13.4, 14.2, 1, members)).not.toBe(moved);
+  const current = previewLooseSlots(cache, grid, 13.4, 14.2, 0, members);
+  const blocked = getOrBuildKnownGrid(
+    db,
+    map,
+    null,
+    1,
+    [{ id: 1, x: 13, y: 14, w: 2, h: 2, flushed: false, blueprint: false }],
+    cache,
+  );
+  const next = previewLooseSlots(cache, blocked, 13.4, 14.2, 0, members);
+  expect(next).not.toBe(current);
+  expect(next).toEqual(collectKnownSpiralSlots(blocked, 13.4, 14.2, 0, [10, 364]));
+  const other = getOrBuildKnownGrid(db, map, null, 2, [], cache);
+  expect(previewLooseSlots(cache, other, 13.4, 14.2, 0, members)).not.toBe(next);
 });

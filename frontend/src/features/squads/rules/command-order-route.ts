@@ -4,6 +4,7 @@ import { readChannel, readLayer, TICKS_PER_SECOND, type Snapshot } from '../../.
 import { STATE_BLUEPRINT, STATE_WAITING, StructuresChannel } from '../../construction/protocol';
 import {
   buildKnownBlockerGrid,
+  collectKnownSpiralSlots,
   knownPassable,
   predictCorridorRoute,
   type CorridorSample,
@@ -30,6 +31,7 @@ export function createCommandRouteCache(): CommandRouteCache {
     routes: new Map(),
     committed: new Map(),
     looseGroups: new Map(),
+    loosePreview: null,
     frameSeq: 0,
   };
 }
@@ -271,17 +273,39 @@ export function selectRepresentativePreviewClass(
   return { cls };
 }
 
-export function selectionKey(selected: ReadonlySet<number>): string {
-  if (selected.size === 0) {
-    return '0';
+// Live loose-unit slots depend on target, movement class, passability and
+// member order. The blocker grid is replaced on map, observer, or obstacle
+// changes. Tint and interpolation never alter passability on their own.
+// Keep one preview, never the full history of cursor positions.
+export function previewLooseSlots(
+  cache: CommandRouteCache,
+  grid: KnownGrid,
+  targetX: number,
+  targetY: number,
+  cls: number,
+  members: readonly { readonly handle: number }[],
+) {
+  const x = clearanceAnchorCell(targetX, grid.width);
+  const y = clearanceAnchorCell(targetY, grid.height);
+  const previous = cache.loosePreview;
+  if (
+    previous !== null &&
+    previous.blocked === grid.blocked &&
+    previous.x === x &&
+    previous.y === y &&
+    previous.cls === cls &&
+    previous.slots.length === members.length &&
+    previous.slots.every((slot, i) => slot.handle === members[i]?.handle)
+  ) {
+    return previous.slots;
   }
-  let xor = 0;
-  let sum = 0;
-  let mix = 0;
-  for (const h of selected) {
-    xor ^= h;
-    sum = (sum + h) | 0;
-    mix ^= Math.imul((h + 1) | 0, 2654435761);
-  }
-  return `${selected.size}:${xor}:${sum}:${mix}`;
+  const slots = collectKnownSpiralSlots(
+    grid,
+    targetX,
+    targetY,
+    cls,
+    members.map((m) => m.handle),
+  );
+  cache.loosePreview = { blocked: grid.blocked, x, y, cls, slots };
+  return slots;
 }

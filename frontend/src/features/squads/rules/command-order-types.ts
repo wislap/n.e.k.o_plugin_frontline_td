@@ -172,6 +172,13 @@ export interface CommandRouteCache {
   routes: Map<string, PredictedCorridorRoute>;
   committed: Map<string, CommittedRouteEntry>;
   looseGroups: Map<string, CommittedLooseGroup>;
+  loosePreview: {
+    readonly blocked: KnownGrid['blocked'];
+    readonly x: number;
+    readonly y: number;
+    readonly cls: number;
+    readonly slots: readonly { readonly handle: number; readonly x: number; readonly y: number }[];
+  } | null;
   frameSeq: number;
 }
 
