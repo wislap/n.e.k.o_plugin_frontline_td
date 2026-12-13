@@ -18,21 +18,15 @@ import { isCaptureMode } from '../client/capture-mode';
 import type { CanvasIntentHandlerDef } from '../client/canvas-input';
 import { useHubStageStore } from '../client/hub-stage-store';
 import { useOverlayStore } from '../client/overlay-store';
-import { reportBootFrameRendered, usePreloadStore } from '../client/preload-store';
+import { usePreloadStore } from '../client/preload-store';
 import type { SimClient } from '../client/sim-client';
 import { useUiStore } from '../client/ui-store';
 import type { ContentDb, ResolvedMap } from '../content/index';
 import type { Snapshot } from '../core/index';
 import type { Intent } from '../input/intents';
 import { isTextEntryTarget, type PanTracker } from '../input/pan';
-import { activateCameraTransitionRenderer, writeCameraTransitionState } from './camera-transition';
-import {
-  FRAME_PRIORITY,
-  activateStageRenderer,
-  activeSceneCameraRef,
-  hasActivePostPipeline,
-  setRenderPipeline,
-} from './composer-ref';
+import { activateCameraTransitionRenderer } from './camera-transition';
+import { FRAME_PRIORITY, hasActivePostPipeline } from './composer-ref';
 import { BattleSceneContent, CaptureProbe, ContextLossBridge, PerfProbe } from './GameCanvas';
 import styles from './GameCanvas.module.css';
 import { buildHubBridgeEnvRt } from './hub/hub-bridge-env';
@@ -137,8 +131,6 @@ async function createStageRenderer(
   if (summary !== undefined) {
     registerWebGPUAdapterInfo(renderer, summary);
   }
-  activateStageRenderer(renderer);
-  activateCameraTransitionRenderer(renderer);
   return renderer;
 }
 
@@ -149,74 +141,11 @@ async function createStageRenderer(
 function StageRendererResourcesSync() {
   const gl = useThree((s) => s.gl);
   useLayoutEffect(() => {
-    activateStageRenderer(gl);
     activateCameraTransitionRenderer(gl);
     return () => {
       disposeBattleSkyEnvTexture(gl);
     };
   }, [gl]);
-  return null;
-}
-
-function StageToneMappingSync({
-  hubActive,
-  hasActiveMatch,
-}: {
-  readonly hubActive: boolean;
-  readonly hasActiveMatch: boolean;
-}) {
-  const gl = useThree((s) => s.gl);
-  const hubActiveRef = useRef(hubActive);
-  const hasMatchRef = useRef(hasActiveMatch);
-  useLayoutEffect(() => {
-    hubActiveRef.current = hubActive;
-    hasMatchRef.current = hasActiveMatch;
-    if (!hasActivePostPipeline(gl)) {
-      applyStageToneMapping(gl, hubActive);
-    }
-  }, [gl, hasActiveMatch, hubActive]);
-  // Only apply default stage tone mapping when PostEffects is inactive (e.g.
-  // software rasterizer direct rendering) so we never fight PostEffects' own
-  // TSL tone-mapping tail or invalidate WebGPU NodeMaterial program cache keys.
-  useFrame(() => {
-    if (!hasActivePostPipeline(gl)) {
-      const liveHub = hasMatchRef.current
-        ? stageCameraOwnerState.owner !== 'battle'
-        : hubActiveRef.current;
-      applyStageToneMapping(gl, liveHub);
-    }
-  });
-  return null;
-}
-
-/**
- * Direct-render fallback for software renderers (e.g. CI SwiftShader) when
- * PostEffects is inactive, rendering whichever isolated world scene owns the
- * current frame synchronously via `stageCameraOwnerState.owner`.
- */
-function SoftwareDirectRender({ battleScene }: { readonly battleScene: THREE.Scene | null }) {
-  const battleSceneRef = useRef(battleScene);
-  const sparseDrawing = Reflect.get(globalThis, '__ftdE2eInteractive') === true;
-  const frames = useRef(0);
-  useLayoutEffect(() => {
-    battleSceneRef.current = battleScene;
-  }, [battleScene]);
-  useFrame((state) => {
-    if (!hasActivePostPipeline(state.gl)) {
-      // Throttle only software draws in opt-in UI tests. The debug panel
-      // samples actual per-frame draw calls and must always render.
-      if (sparseDrawing && !useUiStore.getState().debugPanelOpen && frames.current++ % 6 !== 0) {
-        return;
-      }
-      const mountedBattle = battleSceneRef.current;
-      const targetScene =
-        mountedBattle !== null && stageCameraOwnerState.owner === 'battle'
-          ? mountedBattle
-          : state.scene;
-      state.gl.render(targetScene, activeSceneCameraRef.current ?? state.camera);
-      reportBootFrameRendered();
-    }
-  }, FRAME_PRIORITY.POST_RENDER);
   return null;
 }
 
@@ -234,7 +163,6 @@ function applyHubRendererState(
   const prevBackground = scene.background;
   scene.fog = hubFog;
   scene.background = new THREE.Color(HUB_SPACE_BG_HEX);
-  writeCameraTransitionState(0, 0, 46, gl);
   return () => {
     restoreShadowMap();
     scene.fog = prevFog;
@@ -256,7 +184,7 @@ function applyHubEnvironment(scene: THREE.Scene, envTexture: THREE.Texture | nul
   };
 }
 
-function HubSceneSetup({ active }: { readonly active: boolean }) {
+function HubSceneSetup() {
   const gl = useThree((s) => s.gl);
   const scene = useThree((s) => s.scene);
   const software = useMemo(() => !isCaptureMode() && isSoftwareRenderer(gl), [gl]);
@@ -279,12 +207,6 @@ function HubSceneSetup({ active }: { readonly active: boolean }) {
       restoreRenderer();
     };
   }, [envRt, gl, hubFog, scene, software]);
-
-  useFrame(() => {
-    if (active && stageCameraOwnerState.owner === 'hub') {
-      writeCameraTransitionState(0, 0, 46, gl);
-    }
-  });
 
   return null;
 }
@@ -313,14 +235,12 @@ export function dispatchStageContextLost({
 
 function HubVisibilitySync({
   hubGroupRef,
-  fallbackVisible,
 }: {
   readonly hubGroupRef: { current: THREE.Group | null };
-  readonly fallbackVisible: boolean;
 }) {
   useFrame(() => {
     if (hubGroupRef.current !== null) {
-      hubGroupRef.current.visible = stageCameraOwnerState.owner === 'hub' && fallbackVisible;
+      hubGroupRef.current.visible = stageCameraOwnerState.owner === 'hub';
     }
   }, FRAME_PRIORITY.HUB_CAMERA);
   return null;
@@ -329,8 +249,6 @@ function HubVisibilitySync({
 function BattleWorldPortal({
   activeMatch,
   battleVisible,
-  hubVisible,
-  softwareGl,
   client,
   db,
   layers,
@@ -343,8 +261,6 @@ function BattleWorldPortal({
 }: {
   readonly activeMatch: PersistentStageMatchProps | null;
   readonly battleVisible: boolean;
-  readonly hubVisible: boolean;
-  readonly softwareGl: boolean;
   readonly client: SimClient;
   readonly db: ContentDb;
   readonly layers: readonly SceneLayerDef[];
@@ -375,7 +291,6 @@ function BattleWorldPortal({
 
   return (
     <>
-      {softwareGl && !isCaptureMode() && <SoftwareDirectRender battleScene={mountedBattleScene} />}
       {activeMatch !== null &&
         createPortal(
           <BattleSceneContent
@@ -400,11 +315,7 @@ function BattleWorldPortal({
             events: { enabled: battleVisible },
           },
         )}
-      <PostEffects
-        hubActive={hubVisible}
-        activeScene={battleVisible ? battleScene : undefined}
-        battleScene={mountedBattleScene}
-      />
+      <PostEffects battleScene={mountedBattleScene} />
     </>
   );
 }
@@ -537,10 +448,7 @@ export function PersistentStage({
       if (recoveryReady.current !== ready) return;
       recoveryReady.current = null;
       contextLostRef.current = false;
-      // Clear stale camera/pipeline/compile refs from the lost renderer before
-      // remounting <Canvas> (WeakMap slots auto-isolate on the new renderer).
-      activeSceneCameraRef.current = null;
-      setRenderPipeline(null);
+      // The new Canvas gets its own renderer-keyed cameras and passes.
       invalidateBattlePrewarm();
       resetStagePortalState();
       setStageDiveMatchTarget(null);
@@ -615,12 +523,12 @@ export function PersistentStage({
         {...(effectiveDpr !== undefined ? { dpr: effectiveDpr } : {})}
       >
         <StageRendererResourcesSync />
-        <StageToneMappingSync hubActive={hubVisible} hasActiveMatch={activeMatch !== null} />
         <ContextLossBridge onLost={handleContextLost} onRestored={handleContextRestored} />
         {!isCaptureMode() && <RenderWatchdogBridge contextLostRef={contextLostRef} />}
-        {!captureBattleOnly && <HubSceneSetup active={hubVisible} />}
+        {!captureBattleOnly && <HubSceneSetup />}
         {!captureBattleOnly && <StagePreloadCoordinator contextLost={contextLost} />}
         <StageTransitionDirector
+          softwareGl={softwareGl}
           activeMatchKey={activeMatch?.matchKey ?? -1}
           activeMapGrid={activeMatch?.map.grid ?? null}
           battleVisible={battleVisible}
@@ -633,8 +541,8 @@ export function PersistentStage({
         {perfProbe && <PerfProbe />}
         {!captureBattleOnly && (
           <>
-            <HubVisibilitySync hubGroupRef={hubGroupRef} fallbackVisible={!captureBattleOnly} />
-            <group ref={hubGroupRef} visible={hubVisible}>
+            <HubVisibilitySync hubGroupRef={hubGroupRef} />
+            <group ref={hubGroupRef}>
               <HubCommandRoom
                 active={hubVisible}
                 terrainData={terrainData}
@@ -651,8 +559,6 @@ export function PersistentStage({
         <BattleWorldPortal
           activeMatch={activeMatch}
           battleVisible={battleVisible}
-          hubVisible={hubVisible}
-          softwareGl={softwareGl}
           client={client}
           db={db}
           layers={layers}

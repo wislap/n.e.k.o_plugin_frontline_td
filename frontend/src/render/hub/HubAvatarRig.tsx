@@ -15,10 +15,11 @@ import { useOverlayStore } from '../../client/overlay-store';
 import { usePreloadStore } from '../../client/preload-store';
 import { loadCustomVrm } from '../../host/vrm-storage';
 import { createPanTracker, installPanTracking } from '../../input/pan';
+import { writeCameraTransitionState } from '../camera-transition';
 import {
   FRAME_PRIORITY,
   getSceneCameras,
-  renderPipelineRef,
+  getRenderPipeline,
   syncActiveSceneCamera,
 } from '../composer-ref';
 import {
@@ -230,7 +231,7 @@ export function HubAvatarRig() {
             loaded.vrm.scene,
             getSceneCameras(gl).persp,
             scene,
-            renderPipelineRef.current?.scenePass ?? null,
+            getRenderPipeline(gl)?.scenePass ?? null,
             { signal: abort.signal, canStart: isHubIdle },
           ).catch(() => undefined);
           if (isAborted()) {
@@ -438,6 +439,7 @@ export function HubAvatarRig() {
       return;
     }
 
+    writeCameraTransitionState(0, 0, 46, gl);
     const bundle = vrmBundleRef.current;
     if (screen === 'hub' && teleportTarget !== null) {
       ctrlRef.current = teleportCharacterToStation(ctrlRef.current, teleportTarget);

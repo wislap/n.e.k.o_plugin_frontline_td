@@ -5,7 +5,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { isBootPrewarmRenderGated, usePreloadStore } from '../client/preload-store';
 import { useHubStageStore } from '../client/hub-stage-store';
 import { contentId } from '../core/index';
-import { isDeployingMatch, startBattlePrewarm } from './deploy-prewarm';
+import {
+  hasDirectBattle,
+  mountDirectBattle,
+  isDeployingMatch,
+  startBattlePrewarm,
+} from './deploy-prewarm';
 import {
   resetStageDiveState,
   stageCameraOwnerState,
@@ -77,7 +82,6 @@ function makeContractRenderer(onCompile?: (scene: THREE.Object3D) => Promise<voi
 
 describe('stage prewarm cross-module invariants', () => {
   afterEach(() => {
-    setRenderPipeline(null);
     usePreloadStore.getState().reset();
   });
 
@@ -162,12 +166,15 @@ describe('stage prewarm cross-module invariants', () => {
       getMRT: () => null,
       setSize: vi.fn(),
     } as unknown as PassNode;
-    setRenderPipeline({
-      pipeline: {} as unknown as RenderPipeline,
-      scenePass,
-      passCount: 2,
-      setCamera: vi.fn(),
-    });
+    setRenderPipeline(
+      {
+        pipeline: {} as unknown as RenderPipeline,
+        scenePass,
+        passCount: 2,
+        setCamera: vi.fn(),
+      },
+      mock.gl,
+    );
 
     const battleScene = new THREE.Scene();
     battleScene.fog = new THREE.Fog('#112233', 10, 100);
@@ -211,13 +218,16 @@ describe('stage prewarm cross-module invariants', () => {
       return Promise.resolve();
     });
 
-    setRenderPipeline({
-      pipeline: {} as unknown as RenderPipeline,
-      scenePass,
-      passCount: 3,
-      setCamera: vi.fn(),
-      getPrewarmTargets: () => [scenePass, normalPre],
-    });
+    setRenderPipeline(
+      {
+        pipeline: {} as unknown as RenderPipeline,
+        scenePass,
+        passCount: 3,
+        setCamera: vi.fn(),
+        getPrewarmTargets: () => [scenePass, normalPre],
+      },
+      mock.gl,
+    );
 
     await prewarmBattleGroupAsync(mock.gl, new THREE.Scene(), new THREE.PerspectiveCamera(), {
       software: false,
@@ -401,13 +411,13 @@ describe('stage prewarm cross-module invariants', () => {
       getMRT: () => null,
       setSize: vi.fn(),
     } as unknown as PassNode;
-    setRenderPipeline({
+    const pipeline = {
       pipeline: {} as unknown as RenderPipeline,
       scenePass,
       passCount: 2,
       setCamera: vi.fn(),
       getPrewarmTargets: () => [scenePass, normalPre],
-    });
+    };
 
     const snapshotsPerPass: Array<{
       visibleMeshCulled: boolean;
@@ -456,6 +466,8 @@ describe('stage prewarm cross-module invariants', () => {
       };
       return Promise.resolve();
     });
+    setRenderPipeline(pipeline, mock.gl);
+    setRenderPipeline(pipeline, arrivalMock.gl);
     await prewarmBattleGroupAsync(arrivalMock.gl, battleScene, new THREE.PerspectiveCamera(), {
       software: false,
       includeHiddenLayers: false,
@@ -716,6 +728,20 @@ describe('deploy prewarm ownership', () => {
     expect(isDeployingMatch(useHubStageStore.getState(), 3)).toBe(false);
   });
 
+  it('isolates direct layer mounts from stale cleanup, renderer recovery and director reset', () => {
+    const renderer = {};
+    const old = mountDirectBattle(renderer, 1);
+    resetStageDiveState(1);
+    expect(hasDirectBattle(renderer, 1)).toBe(true);
+    expect(hasDirectBattle({}, 1)).toBe(false);
+    expect(hasDirectBattle(renderer, 2)).toBe(false);
+    const current = mountDirectBattle(renderer, 2);
+    old();
+    expect(hasDirectBattle(renderer, 2)).toBe(true);
+    current();
+    expect(hasDirectBattle(renderer, 2)).toBe(false);
+  });
+
   it.each(['late', 'rejected', 'cancelled'] as const)(
     'handles %s compilation after both instance seed frames',
     async (mode) => {
@@ -732,7 +758,6 @@ describe('deploy prewarm ownership', () => {
         gl,
         scene: new THREE.Scene(),
         matchKey: 3,
-        software: false,
         width: 64,
         height: 64,
       });

@@ -11,7 +11,7 @@ import { useCameraStore } from '../../client/camera-store';
 import { isCaptureMode } from '../../client/capture-mode';
 import { useUiStore } from '../../client/ui-store';
 import { cameraTransitionState } from '../camera-transition';
-import { activeSceneCameraRef } from '../composer-ref';
+import { getActiveSceneCamera } from '../composer-ref';
 import {
   requestShadowRefresh,
   setLightsShadowRefresh,
@@ -422,7 +422,7 @@ export function SceneLighting({ ctx }: SceneLayerProps) {
     }
     updateSceneBackground(scene, theme.background.bottom, theme.background.horizon);
     syncSunShadowState(sunLight, effectiveShadows);
-    syncCsmCamera(csmNode, activeSceneCameraRef.current ?? camera, csmCache);
+    syncCsmCamera(csmNode, getActiveSceneCamera(gl) ?? camera, csmCache);
     syncShadowTransition(gl, sunLight, csmNode, effectiveShadows, cameraTransitionState.blend);
   });
 

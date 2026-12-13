@@ -23,7 +23,6 @@ export const HUB_SURFACE_ORE = 5;
 
 const DIVE_MIDPOINT_HOLD_EPSILON = 0.001;
 export const STAGE_COMPILE_SAFETY_CAP_MS = 2500;
-const FAST_TRANSITION_THRESHOLD_MS = 250;
 const MAX_DIVE_STEP_SEC = 0.05;
 
 export type StageCameraOwner = 'hub' | 'battle';
@@ -42,10 +41,12 @@ export const stageMaterializeState = { value: 1 };
 
 export const stageDiveState: {
   progress: number;
+  holdDirectFrame: boolean;
   matchKey: number;
   prewarm: Exclude<BattlePrewarmResult, 'cancelled'> | null;
 } = {
   progress: 0,
+  holdDirectFrame: false,
   matchKey: -1,
   prewarm: null,
 };
@@ -123,6 +124,7 @@ function clamp01(v: number): number {
 
 export function resetStageDiveState(matchKey: number): void {
   stageDiveState.progress = 0;
+  stageDiveState.holdDirectFrame = false;
   stageDiveState.matchKey = matchKey;
   stageDiveState.prewarm = null;
 }
@@ -134,6 +136,7 @@ export function settleBattlePrewarm(matchKey: number, result: BattlePrewarmResul
 }
 
 export function invalidateBattlePrewarm(): void {
+  stageDiveState.holdDirectFrame = false;
   stageDiveState.matchKey = -1;
   stageDiveState.prewarm = null;
 }
@@ -149,6 +152,7 @@ export function getDiveReadiness(
 
 export interface DeployDiveStepResult {
   readonly progress: number;
+  readonly holdDirectFrame: boolean;
   readonly reachedMidpoint: boolean;
   readonly completed: boolean;
 }
@@ -197,9 +201,13 @@ export function stepDeployDiveProgress(
   elapsedWallMs: number,
   fastMode: boolean,
 ): DeployDiveStepResult {
-  if (fastMode || durationMs <= FAST_TRANSITION_THRESHOLD_MS) {
-    const p = clamp01(elapsedWallMs / Math.max(1, durationMs));
+  if (fastMode) {
+    const wall = clamp01(elapsedWallMs / Math.max(1, durationMs));
+    const holdDirectFrame =
+      currentProgress < DIVE_MIDPOINT_RATIO && wall >= DIVE_MIDPOINT_RATIO && !readyToCross;
+    const p = holdDirectFrame ? DIVE_MIDPOINT_RATIO - DIVE_MIDPOINT_HOLD_EPSILON : wall;
     return {
+      holdDirectFrame,
       progress: p,
       reachedMidpoint: p >= DIVE_MIDPOINT_RATIO,
       completed: p >= 1,
@@ -239,6 +247,7 @@ export function stepDeployDiveProgress(
 
   next = clamp01(next);
   return {
+    holdDirectFrame: false,
     progress: next,
     reachedMidpoint: next >= DIVE_MIDPOINT_RATIO,
     completed: next >= 1,

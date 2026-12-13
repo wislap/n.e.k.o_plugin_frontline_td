@@ -424,7 +424,7 @@ export async function prewarmBattleGroupAsync(
   //    `LogisticsOverlay`, `SelectionHighlightLayer`, `CaptureLayer` arc, `MemoryLayer`,
   //    `RoadLayer`, `RoadWorksLayer`, and roof glyphs).
   const includeHidden = options.includeHiddenLayers !== false;
-  const targets = getPrewarmPassNodes();
+  const targets = getPrewarmPassNodes(gl);
   const passes = targets.length > 0 ? targets : [null];
   for (const hidden of includeHidden ? [false, true] : [false]) {
     for (const passNode of passes) {

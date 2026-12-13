@@ -5,7 +5,7 @@
 // shaders never hitch on the first revealed frame.
 import * as THREE from 'three';
 import { useHubStageStore, type HubStageState } from '../../client/hub-stage-store';
-import { getPrewarmPassNodes, renderPipelineRef } from '../composer-ref';
+import { getPrewarmPassNodes, getRenderPipeline } from '../composer-ref';
 import {
   compileWithPassNodeAsync,
   getRendererBackendKind,
@@ -73,10 +73,10 @@ export async function prewarmHubSceneAsync(
     if (!isRendererInitialized(gl) || getRendererBackendKind(gl) === 'webgl-fallback') {
       return false;
     }
-    const passNodes = getPrewarmPassNodes();
+    const passNodes = getPrewarmPassNodes(gl);
     const targetPass =
       passNodes.find((passNode) => passNode.scene === scene) ??
-      renderPipelineRef.current?.scenePass ??
+      getRenderPipeline(gl)?.scenePass ??
       null;
     // The queue restores visibility synchronously, before compileAsync yields.
     let restore: (() => void) | undefined;
@@ -104,7 +104,7 @@ export async function prewarmHubSceneAsync(
   }
 
   const prevRt = gl.getRenderTarget();
-  const rawTarget = renderPipelineRef.current?.scenePass.renderTarget ?? null;
+  const rawTarget = getRenderPipeline(gl)?.scenePass.renderTarget ?? null;
   const activeTarget = rawTarget instanceof THREE.WebGLRenderTarget ? rawTarget : null;
   let restoreHidden: (() => void) | null = null;
   let compilePromise: Promise<unknown> | null = null;

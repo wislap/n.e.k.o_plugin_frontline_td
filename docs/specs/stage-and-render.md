@@ -8,9 +8,10 @@
 ### 画布与相机
 
 - **唯一常驻画布（`PersistentStage`）**：应用顶层仅挂载一个 `WebGPURenderer` `<Canvas>`，承载 **Level-1 Title**、**Level-2 Hub（3D 低轨指挥舰桥）** 与 **Level-3 Match（战场 `BattleSceneContent`）**。Foundry 展示台几何由 `PersistentStage` 经 `useGpuResource` 托管，`app/useHubStageData` 仅传递纯数据描述符。
-- **统一帧序、单相机归属与零脑裂世界门控**：
+- **帧序、相机归属与场景切换**：
   - `useHubStageStore` 为全局唯一屏幕与转场真源；`composer-ref.ts` 集中定义 `FRAME_PRIORITY`（`PERF_BEGIN` → `TRANSITION_DIRECTOR` → `BATTLE_CAMERA` → `HUB_CAMERA` → `CURSOR_PICK` → `DEFAULT` → `POST_RENDER` → `PERF_END`）。
-  - `StageTransitionDirector` 每帧同步产出唯一 `stageCameraOwnerState.owner`（`'hub' | 'battle'`）与退场进度，直接同步驱动 `PostEffects` 场景/色调分支、`HubVisibilitySync` 舰桥显隐及 `BattleWorldPortal` 门控订阅器（`owner !== 'battle'` 时零战场 `useFrame` 开销，消除转场中点单帧相机/场景脑裂）。
+  - `StageTransitionDirector` 每帧确定 `stageCameraOwnerState.owner`（`'hub' | 'battle'`）。舰桥外层组统一控制房间和角色显隐，当前场景的相机控制器同步写入相机与视角混合值。后处理和软件直出在绘制时按同一规则选择场景与色调。React 负责挂载、输入门控和资源策略，转场中点不等待 React 提交。
+  - 相机和管线按渲染器隔离。相机或管线更换时由场景通道绑定颜色与法线相机，每帧继续同步投影和视图参数。异步预热只读取发起任务的渲染器所持有的通道。
   - 战场 `?capture=` 直拍模式跳过舰桥 GLB/VRM/PMREM 挂载；标题屏和阻断弹窗期间关闭舰桥平面反射。舰桥地面反射独立保存，高画质预设开启，均衡和流畅预设关闭，调整其他画质项不改变反射开关。室内定向阴影按画质分档并在静态帧冻结重绘；软件光栅交互模式由独立 `SoftwareDirectRender` 按当前世界直渲，与 `PerfProbe` 纯遥测解耦。
 ### 部署、撤离与断连
 
@@ -23,7 +24,8 @@
 
 - [StagePreloadCoordinator](../../frontend/src/render/StagePreloadCoordinator.tsx) 协调首屏与后台预热。[加载状态](../../frontend/src/client/preload-store.ts)按会话跟踪任务。首屏只预热可见的标题、舰桥与 VRM，主画布的后处理或软件直渲实际绘制后才完成首帧任务。遮罩退出会清空 `mode`，后台准入依据保留的任务结果。初始空闲、超时放行、取消及着色器编译失败均不启动后台预热。
 - 原生 WebGPU 在标题或舰桥无转场时可异步预热隐藏的 WarTable 子树。标题空闲期禁止同步编译管线。战场天空 PMREM 由 `SceneLighting` 在离屏战场挂载时按需生成，沿用渲染器缓存。[舰桥预热](../../frontend/src/render/hub/hub-prewarm.ts)、换装编译与战场共用[渲染器编译队列](../../frontend/src/render/stage-renderer-lifecycle.ts)。出击时取消后台计时，排队任务在真正开始前复查舞台状态，已经开始的编译正常排空。
-- [出击预热](../../frontend/src/render/deploy-prewarm.ts)仅在 `deploy-dive` 中为当前 `matchKey` 的离屏战场启动。图层挂齐后保留两帧实例初始化。撤离、取消、设备丢失及旧局迟到的回调不得放行新局。记录编译完成、WebGL 或软件渲染跳过、失败后交给首次绘制编译这几类结果。
+- [出击预热](../../frontend/src/render/deploy-prewarm.ts)仅在 `deploy-dive` 中为当前 `matchKey` 的离屏战场启动。硬件路径分批挂载图层，隐藏期每个订阅者最多执行两次实例初始化，随后跳过战场更新。可选编译受超时保护，WebGL 回退跳过离屏编译。撤离、取消、设备丢失及旧局迟到的回调不得放行新局。
+- 软件交互收到首份含地形的快照后一次挂齐图层。在当前渲染器和对局完成挂载前，转场停在交接点前并保留上一帧，画布尺寸改变时补绘舰桥，模拟保持暂停。编译超时不替代首份快照。Worker 启动出错时允许进入 HUD 显示错误。直拍不等待软件挂载信号。
 - [转场中点](../../frontend/src/render/StageTransitionDirector.tsx)在目标对局准备完毕后，仅当当前管线提供传送门时等待快照。诊断视图不等待已裁掉的节点，快速转场和超时保护独立生效。
 - 冷启和出击分别验证。覆盖首屏刚解锁就出击的路径，结合[性能探针](../../README.md#视觉与性能验证)检查后台工作是否推迟战场着陆。
 - `RenderWatchdog` 监测渲染报错与帧健康；Active Pause 保持 `frameloop="always"`，仅在 `document.hidden` 或 `'context-lost'` 时停帧。

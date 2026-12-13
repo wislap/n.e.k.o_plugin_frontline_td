@@ -8,7 +8,7 @@ import type { SceneLayerProps } from '../../../render/scene';
 import { createMemoryHoloMaterial } from '../../../render/holo-material';
 import { getAovMode } from '../../../render/lookdev/aov-debug';
 import { terrainY } from '../../../client/world';
-import { activeSceneCameraRef } from '../../../render/composer-ref';
+import { getActiveSceneCamera } from '../../../render/composer-ref';
 import { commitInstancedMesh } from '../../../render/instanced-mesh';
 import { InstanceWriter } from '../../../render/instance-writer';
 import { markBuilt, useGpuResource } from '../../../render/use-gpu-resource';
@@ -44,7 +44,7 @@ export function MemoryLayer({ ctx }: SceneLayerProps) {
   useGpuResource(markers);
   const builtForVision = useRef<ArrayLike<number> | null>(null);
 
-  useFrame(({ camera, size }) => {
+  useFrame(({ gl, camera, size }) => {
     syncHoloTime(holoMat.uniforms.uTime, renderNowMs() / 1000);
     const mesh = meshRef.current;
     if (mesh === null) {
@@ -97,7 +97,7 @@ export function MemoryLayer({ ctx }: SceneLayerProps) {
       }
       commitInstancedMesh(mesh, count);
     }
-    markers.layout(activeSceneCameraRef.current ?? camera, size.width, size.height);
+    markers.layout(getActiveSceneCamera(gl) ?? camera, size.width, size.height);
   });
 
   if (getAovMode() !== 'beauty') {

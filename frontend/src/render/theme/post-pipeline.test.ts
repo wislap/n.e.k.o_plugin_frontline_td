@@ -89,6 +89,29 @@ describe('post-processing pipeline lifecycle', () => {
     expect(hasActivePostPipeline(renderer)).toBe(false);
   });
 
+  it('binds an existing camera on first mount and across GTAO replacement without leaking on recovery', () => {
+    const { renderer, cameras, configure, pipeline } = fixture();
+    const recovered = fixture();
+    try {
+      syncActiveSceneCamera(cameras.ortho, renderer);
+      const first = configure();
+      expect(first.scenePass.camera).toBe(cameras.ortho);
+      expect(normalPass(first).camera).toBe(cameras.ortho);
+      expect(configure(low).scenePass.camera).toBe(cameras.ortho);
+      const rebuilt = configure();
+      expect(normalPass(rebuilt).camera).toBe(cameras.ortho);
+      const current = recovered.configure();
+      syncActiveSceneCamera(cameras.persp, renderer);
+      expect(rebuilt.scenePass.camera).toBe(cameras.persp);
+      expect(normalPass(rebuilt).camera).toBe(cameras.persp);
+      expect(current.scenePass.camera).toBe(recovered.cameras.persp);
+      expect(normalPass(current).camera).toBe(recovered.cameras.persp);
+    } finally {
+      pipeline.dispose();
+      recovered.pipeline.dispose();
+    }
+  });
+
   it('retires scene targets on GTAO changes, keeping the MRT layout local to each renderer', () => {
     const { configure, pipeline } = fixture();
     const first = configure();

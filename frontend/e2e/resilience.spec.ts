@@ -311,3 +311,40 @@ test('host display SDK stub enables fullscreen button and toggles state cleanly'
 
   expect(failures).toEqual([]);
 });
+
+test('deploy keeps the Hub visible through a resize while waiting for the first snapshot', async ({
+  page,
+}) => {
+  const failures = collectFailures(page);
+  const worker = '**/sim-worker-*.js';
+  let releaseWorker!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    releaseWorker = resolve;
+  });
+  await page.route(worker, async (route) => {
+    await pending;
+    await route.continue();
+  });
+  await page.goto('/');
+  const requested = page.waitForRequest(worker);
+  const deploying = deployFromHub(page);
+  try {
+    await requested;
+    // Keep frames running past the fast handoff, without supplying any terrain.
+    await page.evaluate(async () => {
+      const start = performance.now();
+      while (performance.now() - start < 500) {
+        await new Promise(requestAnimationFrame);
+      }
+    });
+    await page.setViewportSize({ width: 960, height: 600 });
+    await expect(page.locator('[data-sim-tick]')).toHaveCount(0);
+    await expectBattlefieldRendered(page);
+  } finally {
+    releaseWorker();
+    await deploying;
+  }
+  await expect.poll(() => readSimTick(page), { timeout: 15_000 }).toBeGreaterThan(0);
+  await expectBattlefieldRendered(page);
+  expect(failures).toEqual([]);
+});

@@ -2,7 +2,7 @@
 // exports the battle scene group (SceneLighting, ThemeBackground, feature
 // layers, MoveMarker, InputBridge, CameraRig) and shared Canvas probes/bridges
 // (CaptureProbe, PerfProbe, ContextLossBridge) consumed by PersistentStage.
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { useBoxStore } from '../client/box-store';
@@ -21,9 +21,9 @@ import type { Snapshot } from '../core/index';
 import type { Intent } from '../input/intents';
 import type { PanTracker } from '../input/pan';
 import { installPointer } from '../input/pointer';
-import { isDeployingMatch, startBattlePrewarm } from './deploy-prewarm';
+import { isDeployingMatch, mountDirectBattle, startBattlePrewarm } from './deploy-prewarm';
 import { CameraRig } from './camera/CameraRig';
-import { FRAME_PRIORITY, activeSceneCameraRef } from './composer-ref';
+import { FRAME_PRIORITY, getActiveSceneCamera } from './composer-ref';
 import { installGpuInstrumentation, type GpuInstrumentation } from './gpu-instrument';
 import { createCoverUniforms } from './cover-uniforms';
 import { OVERLAY_Y } from './overlay-elevation';
@@ -215,7 +215,7 @@ function InputBridge({
         map: ctx.map,
         heights,
         isHostile: ctx.isHostile,
-        camera: () => activeSceneCameraRef.current ?? getScene().camera,
+        camera: () => getActiveSceneCamera(gl) ?? getScene().camera,
         size: () => getScene().size,
         rect: () => el.getBoundingClientRect(),
       },
@@ -456,11 +456,10 @@ export function BattleSceneContent({
     [ctxClient, db, map, heights, isHostile, fogUniforms, coverUniforms],
   );
 
-  const [mountedLayerCount, setMountedLayerCount] = useState(() =>
-    visible || isCaptureMode() ? layers.length : 0,
-  );
-  const activeLayerCount =
-    visible || isCaptureMode() ? layers.length : Math.min(layers.length, mountedLayerCount);
+  const deploying = useHubStageStore((stage) => isDeployingMatch(stage, matchKey));
+  const stagger = deploying && !visible && !software && !isCaptureMode();
+  const [mountedLayerCount, setMountedLayerCount] = useState(0);
+  const activeLayerCount = stagger ? Math.min(layers.length, mountedLayerCount) : layers.length;
   const visibleLayers = useMemo(
     () => layers.slice(0, activeLayerCount),
     [layers, activeLayerCount],
@@ -469,7 +468,7 @@ export function BattleSceneContent({
   // Stagger hidden Battle layer mounts across frames during Deploy Dive so
   // initial React/geometry construction stays well under a 16ms frame budget.
   useEffect(() => {
-    if (!ready || visible || isCaptureMode() || mountedLayerCount >= layers.length) {
+    if (!ready || !stagger || mountedLayerCount >= layers.length) {
       return;
     }
     const rafId = requestAnimationFrame(() => {
@@ -482,27 +481,23 @@ export function BattleSceneContent({
     return () => {
       cancelAnimationFrame(rafId);
     };
-  }, [ready, visible, mountedLayerCount, layers.length]);
+  }, [ready, stagger, mountedLayerCount, layers.length]);
 
-  const deploying = useHubStageStore((stage) => isDeployingMatch(stage, matchKey));
-  const prepare =
-    deploying &&
-    ready &&
-    activeLayerCount === layers.length &&
-    !visible &&
-    !contextLost &&
-    !isCaptureMode();
+  useLayoutEffect(() => {
+    if (software && ready && !contextLost) return mountDirectBattle(gl, matchKey);
+  }, [gl, matchKey, software, ready, contextLost]);
+
+  const prepare = stagger && ready && activeLayerCount === layers.length && !contextLost;
   useEffect(() => {
     if (!prepare) return;
     return startBattlePrewarm({
       gl,
       scene: mountedScene,
       matchKey,
-      software,
       width: grid.width,
       height: grid.height,
     });
-  }, [prepare, gl, mountedScene, matchKey, software, grid.width, grid.height]);
+  }, [prepare, gl, mountedScene, matchKey, grid.width, grid.height]);
 
   return (
     <>

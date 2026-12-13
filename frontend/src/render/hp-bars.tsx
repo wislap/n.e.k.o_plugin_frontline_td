@@ -6,7 +6,7 @@ import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import type { Snapshot } from '../core/index';
 import type { SnapshotPair, SimClient } from '../client/sim-client';
-import { activeSceneCameraRef } from './composer-ref';
+import { getActiveSceneCamera } from './composer-ref';
 import { commitInstancedMesh, ensureInstanceColor } from './instanced-mesh';
 import { InstanceWriter } from './instance-writer';
 import { interpAlpha } from '../client/interpolate';
@@ -302,7 +302,7 @@ export function HpBars({
     }
     const pair = client.snapshots();
     const alpha = interpAlpha(renderNowMs(), pair.receivedAt, pair.intervalMs);
-    const activeCamera = activeSceneCameraRef.current ?? state.camera;
+    const activeCamera = getActiveSceneCamera(state.gl) ?? state.camera;
     stepHpBarsFrame(
       bg,
       fg,

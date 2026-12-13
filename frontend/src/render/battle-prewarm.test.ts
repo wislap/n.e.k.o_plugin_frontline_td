@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { context, mrt, output, velocity } from 'three/tsl';
 import type { MRTNode, PassNode, RenderPipeline, WebGPURenderer } from 'three/webgpu';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { prewarmBattleGroupAsync } from './battle-prewarm';
 import { setRenderPipeline } from './composer-ref';
 
@@ -49,10 +49,6 @@ function makeMockWebGPURenderer(
 }
 
 describe('battle-prewarm', () => {
-  afterEach(() => {
-    setRenderPipeline(null);
-  });
-
   it('returns immediately on software renderers, aborted signals, uninitialized or webgl-fallback WebGPURenderer', async () => {
     const { gl, compileAsync } = makeMockWebGPURenderer(true);
     await prewarmBattleGroupAsync(gl, new THREE.Scene(), new THREE.PerspectiveCamera(), {
@@ -98,15 +94,18 @@ describe('battle-prewarm', () => {
       getMRT: () => passMrt,
       setSize,
     } as unknown as PassNode;
-    setRenderPipeline({
-      pipeline: {} as unknown as RenderPipeline,
-      scenePass,
-      passCount: 4,
-      setCamera: vi.fn(),
-    });
-
     const { gl, initialContext, compileAsync, getActiveRt, getActiveMrt } =
       makeMockWebGPURenderer(true);
+    setRenderPipeline(
+      {
+        pipeline: {} as unknown as RenderPipeline,
+        scenePass,
+        passCount: 4,
+        setCamera: vi.fn(),
+      },
+      gl,
+    );
+
     let observedRt: THREE.RenderTarget | null = null;
     let observedMrt: MRTNode | null = null;
     let observedCtxValue: unknown = null;
@@ -189,19 +188,22 @@ describe('battle-prewarm', () => {
     gl.getDrawingBufferSize = (target: THREE.Vector2) => target.set(0, 0);
     const setSize = vi.fn();
     const zeroRt = new THREE.RenderTarget(16, 16);
-    setRenderPipeline({
-      pipeline: {} as unknown as RenderPipeline,
-      scenePass: {
-        camera: cam,
-        renderTarget: zeroRt,
-        options: {},
-        contextNode: null,
-        getMRT: () => null,
-        setSize,
-      } as unknown as PassNode,
-      passCount: 1,
-      setCamera: vi.fn(),
-    });
+    setRenderPipeline(
+      {
+        pipeline: {} as unknown as RenderPipeline,
+        scenePass: {
+          camera: cam,
+          renderTarget: zeroRt,
+          options: {},
+          contextNode: null,
+          getMRT: () => null,
+          setSize,
+        } as unknown as PassNode,
+        passCount: 1,
+        setCamera: vi.fn(),
+      },
+      gl,
+    );
     expect(await prewarmBattleGroupAsync(gl, s2, cam, { software: false })).toBe('degraded');
     expect(compileAsync).toHaveBeenCalledTimes(1);
     expect(setSize).not.toHaveBeenCalled();

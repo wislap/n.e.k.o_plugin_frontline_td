@@ -7,8 +7,10 @@ import { effectiveSpectatePitchDeg } from '../client/camera-math';
 import { spectateDistance, useCameraStore } from '../client/camera-store';
 import { isCaptureMode } from '../client/capture-mode';
 import { useHubStageStore } from '../client/hub-stage-store';
+import { useRuntimeStore } from '../client/runtime-store';
 import type { ResolvedMap } from '../content/index';
-import { FRAME_PRIORITY, renderPipelineRef } from './composer-ref';
+import { hasDirectBattle } from './deploy-prewarm';
+import { FRAME_PRIORITY, getRenderPipeline } from './composer-ref';
 import {
   DIVE_MIDPOINT_RATIO,
   EXIT_RISE_MIDPOINT,
@@ -51,6 +53,7 @@ export function setFlashElementOpacity(el: HTMLDivElement | null, opacity: numbe
 }
 
 export interface StageTransitionDirectorProps {
+  readonly softwareGl: boolean;
   readonly activeMatchKey: number;
   readonly activeMapGrid: ResolvedMap['grid'] | null;
   readonly battleVisible: boolean;
@@ -62,6 +65,7 @@ export interface StageTransitionDirectorProps {
 }
 
 export function StageTransitionDirector({
+  softwareGl,
   activeMatchKey,
   activeMapGrid,
   battleVisible,
@@ -82,8 +86,9 @@ export function StageTransitionDirector({
   // Priority -510 runs strictly BEFORE CameraRig (-500), HubAvatarRig (-490),
   // and PostEffects (+1) so camera arrival offsets and portal uniforms never lag
   // by a frame during deploy-dive.
-  useFrame((_, delta) => {
+  useFrame(({ gl }, delta) => {
     const { transition } = useHubStageStore.getState();
+    stageDiveState.holdDirectFrame = false;
     const key =
       transition.kind === 'idle' ? 'idle' : `${transition.kind}:${transition.startedAtMs}`;
     const expectedMatchKey = transition.kind === 'deploy-dive' ? transition.matchKey : undefined;
@@ -138,17 +143,25 @@ export function StageTransitionDirector({
         diveStartMsRef.current = now;
       }
       const elapsedWallMs = now - diveStartMsRef.current;
-      const fastMode = isCaptureMode() || transition.durationMs <= 250;
+      const capture = isCaptureMode();
+      const fastMode = capture || softwareGl;
       const targetReady = targetReadyKeyRef.current === key;
-      const portalEligible = !fastMode && renderPipelineRef.current?.supportsDeployPortal === true;
-      const readiness = targetReady
-        ? getDiveReadiness(activeMatchKey, portalEligible)
-        : 'battle-pending';
+      const portalEligible = !fastMode && getRenderPipeline(gl)?.supportsDeployPortal === true;
+      const readiness =
+        targetReady && !fastMode
+          ? getDiveReadiness(activeMatchKey, portalEligible)
+          : 'battle-pending';
+      // Direct rendering needs actual layers, not shader compilation. On launch
+      // failure let the match HUD surface the worker error instead of waiting forever.
+      const directReady =
+        softwareGl &&
+        targetReady &&
+        (hasDirectBattle(gl, activeMatchKey) || useRuntimeStore.getState().error !== null);
       const step = stepDeployDiveProgress(
         progressRef.current,
         delta,
         transition.durationMs,
-        readiness === 'ready',
+        capture || directReady || readiness === 'ready',
         elapsedWallMs,
         fastMode,
       );
@@ -157,6 +170,7 @@ export function StageTransitionDirector({
       }
       progressRef.current = step.progress;
       stageDiveState.progress = step.progress;
+      stageDiveState.holdDirectFrame = step.holdDirectFrame;
       const rawP = step.progress;
       stageCameraOwnerState.owner = rawP >= DIVE_MIDPOINT_RATIO ? 'battle' : 'hub';
       // Zero dark curtain during deploy dive: true scale-matched single-take shot.

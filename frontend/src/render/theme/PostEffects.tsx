@@ -12,7 +12,7 @@
 // Software rasterizers (SwiftShader/llvmpipe) in interactive sessions skip the
 // post pipeline so R3F renders directly without starving 4-vCPU CI runners;
 // capture mode (?capture=) runs the full pipeline for baseline parity.
-import { useEffect, useLayoutEffect, useMemo } from 'react';
+import { useLayoutEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import type * as THREE from 'three';
 import type { WebGPURenderer } from 'three/webgpu';
@@ -27,37 +27,67 @@ import { cameraTransitionState } from '../camera-transition';
 import {
   FRAME_PRIORITY,
   getSceneCameras,
-  setRenderPipeline,
+  getActiveSceneCamera,
   type SceneCameras,
 } from '../composer-ref';
 import { isWebGPURenderer, type StageRenderer } from '../stage-renderer';
-import { stageCameraOwnerState } from '../stage-transition-state';
+import { stageCameraOwnerState, stageDiveState } from '../stage-transition-state';
 import { getAovMode } from '../lookdev/aov-debug';
 import { resolvePostConfig } from './post-config';
 import { createPostPipeline } from './post-pipeline';
+import { applyStageToneMapping } from './stage-tone';
 import { isSoftwareRenderer } from './software-gl';
+
+// Resolve at draw time, including the frame before React commits the midpoint.
+function frameScene(hub: THREE.Scene, battle: THREE.Scene | null): THREE.Scene {
+  return battle !== null && stageCameraOwnerState.owner === 'battle' ? battle : hub;
+}
+
+function SoftwareDirectRender({ battleScene }: { readonly battleScene: THREE.Scene | null }) {
+  const sparseDrawing = Reflect.get(globalThis, '__ftdE2eInteractive') === true;
+  const frames = useRef(0);
+  const presented = useRef({ width: 0, height: 0 });
+  useFrame(({ gl, scene, camera }) => {
+    // Resizing clears the backing buffer. Redraw the Hub once at the new
+    // size even if the detached battle layers are still mounting.
+    const { width, height } = gl.domElement;
+    const sameSize = presented.current.width === width && presented.current.height === height;
+    if (sameSize && stageDiveState.holdDirectFrame) return;
+    // Throttle only opt-in UI tests, never the debug panel's draw telemetry.
+    if (
+      sameSize &&
+      sparseDrawing &&
+      !useUiStore.getState().debugPanelOpen &&
+      frames.current++ % 6 !== 0
+    )
+      return;
+    const world = frameScene(scene, battleScene);
+    applyStageToneMapping(gl, world === scene);
+    gl.render(world, getActiveSceneCamera(gl) ?? camera);
+    presented.current.width = width;
+    presented.current.height = height;
+    reportBootFrameRendered();
+  }, FRAME_PRIORITY.POST_RENDER);
+  return null;
+}
 
 function PostEffectsPipeline({
   renderer,
   cameras,
   config,
-  hubActive,
-  activeScene,
   hubScene,
   battleScene,
 }: {
   readonly renderer: WebGPURenderer;
   readonly cameras: SceneCameras;
   readonly config: ReturnType<typeof resolvePostConfig>;
-  readonly hubActive: boolean;
-  readonly activeScene: THREE.Scene;
   readonly hubScene: THREE.Scene;
-  readonly battleScene: THREE.Scene | null | undefined;
+  readonly battleScene: THREE.Scene | null;
 }) {
   const pipeline = useMemo(() => createPostPipeline(renderer, cameras), [renderer, cameras]);
   useLayoutEffect(() => {
-    pipeline.configure(activeScene, config.layout);
-  }, [pipeline, activeScene, config.layout]);
+    pipeline.configure(frameScene(hubScene, battleScene), config.layout);
+  }, [pipeline, hubScene, battleScene, config.layout]);
   useLayoutEffect(
     () => () => {
       pipeline.dispose();
@@ -65,18 +95,13 @@ function PostEffectsPipeline({
     [pipeline],
   );
 
-  // The transition director owns the midpoint frame. React's visible scene
-  // may still refer to the previous world until its next commit.
   useFrame(() => {
     if (isBootPrewarmRenderGated(usePreloadStore.getState())) return;
-    const battleOwnsFrame = battleScene != null && stageCameraOwnerState.owner === 'battle';
-    const frameScene =
-      battleScene === undefined ? activeScene : battleOwnsFrame ? battleScene : hubScene;
-    const frameHubActive = battleScene === undefined ? hubActive : !battleOwnsFrame;
+    const world = frameScene(hubScene, battleScene);
     const rendered = pipeline.render(
-      frameScene,
+      world,
       cameraTransitionState.blend,
-      frameHubActive,
+      world === hubScene,
       config.lighting,
     );
     if (rendered) reportBootFrameRendered();
@@ -84,15 +109,7 @@ function PostEffectsPipeline({
   return null;
 }
 
-export function PostEffects({
-  hubActive = false,
-  activeScene,
-  battleScene,
-}: {
-  readonly hubActive?: boolean;
-  readonly activeScene?: THREE.Scene | undefined;
-  readonly battleScene?: THREE.Scene | null | undefined;
-}) {
+export function PostEffects({ battleScene }: { readonly battleScene: THREE.Scene | null }) {
   const gl = useThree((s) => s.gl);
   const rootScene = useThree((s) => s.scene);
   const cameras = useMemo(() => getSceneCameras(gl), [gl]);
@@ -108,23 +125,14 @@ export function PostEffects({
   );
   const cost = useUiStore((s) => s.renderCost);
 
-  useEffect(() => {
-    if (software || !webgpu) {
-      setRenderPipeline(null, stageRenderer);
-    }
-  }, [software, stageRenderer, webgpu]);
-
-  if (software || !webgpu) {
-    return null;
-  }
+  if (software) return <SoftwareDirectRender battleScene={battleScene} />;
+  if (!webgpu) return null;
 
   return (
     <PostEffectsPipeline
       renderer={stageRenderer}
       cameras={cameras}
       config={resolvePostConfig(cost, getAovMode())}
-      hubActive={hubActive}
-      activeScene={activeScene ?? rootScene}
       hubScene={rootScene}
       battleScene={battleScene}
     />

@@ -1,45 +1,12 @@
 import * as THREE from 'three';
-import {
-  MeshBasicNodeMaterial,
-  WebGPURenderer,
-  WGSLNodeBuilder,
-  type Node,
-  type PassNode,
-  type RenderPipeline,
-} from 'three/webgpu';
+import { MeshBasicNodeMaterial, WebGPURenderer, WGSLNodeBuilder, type Node } from 'three/webgpu';
 import { output, vec4 } from 'three/tsl';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { SPECTATE_PITCH_DEG } from '../client/camera-math';
 import { cameraTransitionState, writeCameraTransitionState } from './camera-transition';
 import { createCoverUniforms, ftdCoverApply } from './cover-uniforms';
 import { applyFtdFog, createFogUniforms, FtdStandardNodeMaterial } from './shaders';
-import {
-  activeSceneCameraRef,
-  getSceneCameras,
-  renderPipelineRef,
-  setRenderPipeline,
-  syncActiveSceneCamera,
-  type StagePipelineHandle,
-} from './composer-ref';
-
-function makePipelineMock(): {
-  handle: StagePipelineHandle;
-  scenePass: PassNode;
-  setCamera: ReturnType<typeof vi.fn<(camera: THREE.Camera) => void>>;
-} {
-  const setCamera = vi.fn<(camera: THREE.Camera) => void>();
-  const scenePass = {
-    camera: new THREE.PerspectiveCamera(),
-    renderTarget: new THREE.RenderTarget(8, 8),
-  } as unknown as PassNode;
-  const handle: StagePipelineHandle = {
-    pipeline: {} as unknown as RenderPipeline,
-    scenePass,
-    passCount: 3,
-    setCamera,
-  };
-  return { handle, scenePass, setCamera };
-}
+import { getSceneCameras } from './composer-ref';
 
 describe('getSceneCameras', () => {
   it('returns a stable { persp, ortho } pair per renderer key with YXZ rotation order', () => {
@@ -60,78 +27,6 @@ describe('getSceneCameras', () => {
     expect(firstB.ortho).not.toBe(firstA.ortho);
     expect(firstB.persp.rotation.order).toBe('YXZ');
     expect(firstB.ortho.rotation.order).toBe('YXZ');
-  });
-});
-
-describe('syncActiveSceneCamera and setRenderPipeline', () => {
-  beforeEach(() => {
-    setRenderPipeline(null);
-    activeSceneCameraRef.current = null;
-  });
-
-  afterEach(() => {
-    setRenderPipeline(null);
-    activeSceneCameraRef.current = null;
-  });
-
-  it('stores activeSceneCameraRef before pipeline mounts and syncs once on setRenderPipeline', () => {
-    const camA = new THREE.PerspectiveCamera();
-    const { handle, scenePass, setCamera } = makePipelineMock();
-
-    syncActiveSceneCamera(camA);
-    expect(activeSceneCameraRef.current).toBe(camA);
-    expect(renderPipelineRef.current).toBeNull();
-    expect(setCamera).not.toHaveBeenCalled();
-
-    setRenderPipeline(handle);
-    expect(renderPipelineRef.current).toBe(handle);
-    expect(scenePass.camera).toBe(camA);
-    expect(setCamera).toHaveBeenCalledTimes(1);
-    expect(setCamera).toHaveBeenCalledWith(camA);
-    scenePass.renderTarget.dispose();
-  });
-
-  it('skips redundant sync for the same camera and immediately syncs a new camera', () => {
-    const camA = new THREE.PerspectiveCamera();
-    const camB = new THREE.OrthographicCamera();
-    const { handle, scenePass, setCamera } = makePipelineMock();
-
-    syncActiveSceneCamera(camA);
-    setRenderPipeline(undefined);
-    expect(renderPipelineRef.current).toBeNull();
-
-    setRenderPipeline(handle);
-    expect(setCamera).toHaveBeenCalledTimes(1);
-
-    syncActiveSceneCamera(camA);
-    expect(setCamera).toHaveBeenCalledTimes(1);
-
-    syncActiveSceneCamera(camB);
-    expect(activeSceneCameraRef.current).toBe(camB);
-    expect(scenePass.camera).toBe(camB);
-    expect(setCamera).toHaveBeenCalledTimes(2);
-    expect(setCamera).toHaveBeenLastCalledWith(camB);
-    scenePass.renderTarget.dispose();
-  });
-
-  it('clears sync cache when setRenderPipeline(null) is called so re-attaching syncs again', () => {
-    const camA = new THREE.PerspectiveCamera();
-    const { handle, scenePass, setCamera } = makePipelineMock();
-
-    syncActiveSceneCamera(camA);
-    setRenderPipeline(undefined);
-    expect(renderPipelineRef.current).toBeNull();
-
-    setRenderPipeline(handle);
-    expect(setCamera).toHaveBeenCalledTimes(1);
-
-    setRenderPipeline(null);
-    expect(renderPipelineRef.current).toBeNull();
-
-    setRenderPipeline(handle);
-    expect(setCamera).toHaveBeenCalledTimes(2);
-    expect(setCamera).toHaveBeenLastCalledWith(camA);
-    scenePass.renderTarget.dispose();
   });
 });
 

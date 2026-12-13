@@ -436,7 +436,7 @@ export function HubCommandRoom({
   }, [active, avatarStatus, dynamicHubShadow, gl, hubShadowsEnabled, warTableGlb]);
 
   useFrame((state) => {
-    if (!active || stageCameraOwnerState.owner !== 'hub') {
+    if (stageCameraOwnerState.owner !== 'hub') {
       return;
     }
     cameraRef.current = state.camera;
@@ -474,7 +474,7 @@ export function HubCommandRoom({
   const hasUnread = unreadMailCount > 0;
 
   return (
-    <group visible={active}>
+    <group>
       {/* Exterior deep-space terminator planet & escort frigates */}
       <primitive object={vista.group} />
 

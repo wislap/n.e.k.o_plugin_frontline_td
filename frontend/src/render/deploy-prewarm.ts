@@ -24,6 +24,21 @@ export function isDeployingMatch({ transition }: HubStageState, matchKey: number
   );
 }
 
+// A commit can precede the director's first frame, so mount readiness is
+// independent of resetStageDiveState and belongs to this renderer and match.
+const directBattleByRenderer = new WeakMap<object, number>();
+
+export function mountDirectBattle(renderer: object, matchKey: number): () => void {
+  directBattleByRenderer.set(renderer, matchKey);
+  return () => {
+    if (hasDirectBattle(renderer, matchKey)) directBattleByRenderer.delete(renderer);
+  };
+}
+
+export function hasDirectBattle(renderer: object, matchKey: number): boolean {
+  return directBattleByRenderer.get(renderer) === matchKey;
+}
+
 function createPrewarmCamera(
   gl: StageRenderer,
   width: number,
@@ -57,14 +72,12 @@ export function startBattlePrewarm({
   gl,
   scene,
   matchKey,
-  software,
   width,
   height,
 }: {
   readonly gl: StageRenderer;
   readonly scene: THREE.Scene;
   readonly matchKey: number;
-  readonly software: boolean;
   readonly width: number;
   readonly height: number;
 }): () => void {
@@ -78,13 +91,16 @@ export function startBattlePrewarm({
   const run = async (): Promise<void> => {
     if (!canStart()) return;
     try {
-      const result = software
-        ? 'skipped-software'
-        : await prewarmBattleGroupAsync(gl, scene, createPrewarmCamera(gl, width, height), {
-            software,
-            signal: abort.signal,
-            canStart,
-          });
+      const result = await prewarmBattleGroupAsync(
+        gl,
+        scene,
+        createPrewarmCamera(gl, width, height),
+        {
+          software: false,
+          signal: abort.signal,
+          canStart,
+        },
+      );
       if (canStart()) settleBattlePrewarm(matchKey, result);
     } catch (error) {
       if (!canStart()) return;

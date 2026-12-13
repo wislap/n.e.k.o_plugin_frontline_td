@@ -110,11 +110,24 @@ describe('stage-transition-state', () => {
     expect(fullCatchUp.completed).toBe(true);
   });
 
-  it('uses direct wall-clock ratio in fast mode without holding', () => {
-    const step = stepDeployDiveProgress(0, 0.016, 160, false, 96, true);
+  it('uses direct wall-clock ratio when fast deployment is ready', () => {
+    const step = stepDeployDiveProgress(0, 0.016, 160, true, 96, true);
     expect(step.progress).toBeCloseTo(0.6, 5);
     expect(step.reachedMidpoint).toBe(true);
     expect(step.completed).toBe(false);
+  });
+
+  it('holds the direct frame until the current battle mounts, even across a long frame', () => {
+    const before = stepDeployDiveProgress(0, 0.016, 160, false, 48, true);
+    expect(before.holdDirectFrame).toBe(false);
+    const held = stepDeployDiveProgress(before.progress, 3.4, 160, false, 3448, true);
+    expect(held.holdDirectFrame).toBe(true);
+    expect(held.reachedMidpoint).toBe(false);
+    expect(held.completed).toBe(false);
+    const ready = stepDeployDiveProgress(held.progress, 0.016, 160, true, 3464, true);
+    expect(ready.holdDirectFrame).toBe(false);
+    expect(ready.reachedMidpoint).toBe(true);
+    expect(ready.completed).toBe(true);
   });
 
   it('computes HQ-elevation-aware War Table handoff pose and portal reset cleanly', () => {
