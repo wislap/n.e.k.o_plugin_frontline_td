@@ -25,7 +25,7 @@
 - [StagePreloadCoordinator](../../frontend/src/render/StagePreloadCoordinator.tsx) 协调首屏与后台预热。[加载状态](../../frontend/src/client/preload-store.ts)按会话跟踪任务。首屏只预热可见的标题、舰桥与 VRM，主画布的后处理或软件直渲实际绘制后才完成首帧任务。遮罩退出会清空 `mode`，后台准入依据保留的任务结果。初始空闲、超时放行、取消及着色器编译失败均不启动后台预热。
 - 原生 WebGPU 在标题或舰桥无转场时可异步预热隐藏的 WarTable 子树。标题空闲期禁止同步编译管线。战场天空 PMREM 由 `SceneLighting` 在离屏战场挂载时按需生成，沿用渲染器缓存。[舰桥预热](../../frontend/src/render/hub/hub-prewarm.ts)、换装编译与战场共用[渲染器编译队列](../../frontend/src/render/stage-renderer-lifecycle.ts)。出击时取消后台计时，排队任务在真正开始前复查舞台状态，已经开始的编译正常排空。
 - [出击预热](../../frontend/src/render/deploy-prewarm.ts)仅在 `deploy-dive` 中为当前 `matchKey` 的离屏战场启动。硬件路径分批挂载图层，隐藏期每个订阅者最多执行两次实例初始化，随后跳过战场更新。可选编译受超时保护，WebGL 回退跳过离屏编译。撤离、取消、设备丢失及旧局迟到的回调不得放行新局。
-- [转场中点](../../frontend/src/render/StageTransitionDirector.tsx)按渲染器和对局确认战场可绘制。硬件路径须完成图层挂载和两次隐藏初始化，软件交互收到首份含地形快照后一次挂齐图层。编译和传送门快照可以超时降级，不能跳过战场数据与挂载。等待过久时保留舰桥并允许取消出击，模拟保持暂停。软件交互可复用上一帧，画布尺寸改变时补绘舰桥。Worker 启动出错时允许进入 HUD 显示错误。直拍沿用独立的就绪流程。
+- [转场中点](../../frontend/src/render/StageTransitionDirector.tsx)按渲染器和对局确认战场可绘制。硬件路径须完成图层挂载和两次隐藏初始化，软件交互在图层准备完成后一次挂齐图层。编译和传送门快照可以超时降级，不能跳过战场数据与挂载。等待过久时保留舰桥并允许取消出击，模拟保持暂停。软件交互可复用上一帧，画布尺寸改变时补绘舰桥。Worker 启动出错时允许进入 HUD 显示错误。直拍沿用独立的就绪流程。
 - 原生 WebGPU 在进入对局后的空闲期仅预热正交相机可见颜色通道。任务与部署共享串行编译队列，不阻塞 Tab 输入。切换视角、结束对局、通道退役或设备丢失时放弃未开始的任务。直拍、软件交互及 WebGL 回退跳过。
 - 冷启和出击分别验证。覆盖首屏刚解锁就出击的路径，结合[性能探针](../../README.md#视觉与性能验证)检查后台工作是否推迟战场着陆。
 - `RenderWatchdog` 监测渲染报错与帧健康；Active Pause 保持 `frameloop="always"`，仅在 `document.hidden` 或 `'context-lost'` 时停帧。
@@ -58,7 +58,7 @@
 
 - **共享材质工厂**：`FtdStandardNodeMaterial` / `ScatterStandardNodeMaterial` 必须显式声明 `static get type()` 与 `customProgramCacheKey()`；建筑与单位共用 4 槽位工业 PBR（`slot-pbr-material.ts` 单次三平面采样跨法线前后阶段复用）、基座 `pad-material.ts` 与碎石接地裙边 `ground-skirt-material.ts`；建造幽灵与迷雾记忆共用 `holo-material.ts`。
 - 场内与界外水面共用 `micro-detail-atlas.ts` 与单一 GGX + PMREM 光照模型实现跨边界连续水体；草叶与灌木带朝上混合法线与背光透射。
-- **[静态地形数据](../../frontend/src/features/terrain/render/terrain-data.ts)**：地形准备独立于 Three.js。场内、界外与水面的派生数组按实际地形内容和烘焙参数跨局复用，缓存按字节限制保留量。每次挂载独立创建和释放渲染资源，渲染器恢复时只复用 CPU 数组。交互软件路径不创建界外区。
+- **[静态地形数据](../../frontend/src/features/terrain/render/terrain-data.ts)**：地形准备独立于 Three.js。战场收到首份地形快照后启动[图层准备](../../frontend/src/render/scene.ts)，静态地形未命中缓存时由专用 Worker 生成并转移结果。准备期间可加载光照，完成后按注册顺序挂载图层，直拍从挂载后开始计帧。取消或设备丢失时中止在途任务，旧结果不得发布。场内、界外与水面的派生数组按实际地形内容和烘焙参数跨局复用，缓存按字节限制保留量。每次挂载独立创建和释放渲染资源，渲染器恢复时只复用 CPU 数组。交互软件路径不创建界外区。
 - **[地表散布实例](../../frontend/src/features/terrain/render/scatter-instances.ts)**：按地图与高度数据持有占地掩码和各批次的可见实例顺序。建筑类型及位置、道路、施工格和回收物位置决定占地，快照通道换引用不触发重建。矿晶按探索状态筛选，草花按实际镜头中心裁剪，草密度只影响草。战术视角隐藏的草花在首个可见帧按最新输入刷新。批次在实例顺序或数量变化、地形替换或网格重新挂载时提交，风动画与迷雾着色独立更新。
 - [战争迷雾](../../frontend/src/features/vision/render/fog-of-war.tsx)采用 RGBA 双模 `DataTexture`，同核帐篷滤波后的平滑通道供 3D 半影与地物轴心沉降，二值通道对齐 2D 战术格。硬件渲染的地图外框采用零外边界调和延拓，软件渲染无外框，地图边缘按实际视野写入。当前观察者的探索范围和可见范围分别决定对应通道是否更新，内容不变时复用纹理，相机混合与时间参数逐帧更新。
 - [贴地冷霭雾纱](../../frontend/src/features/vision/render/cold-mist.ts)使用预烘焙周期法线图集与 `maskNode` 前置 `discard`，动态剔除已探索区域的三角面。雾面仅在显示时同步最新探索场与当前网格。

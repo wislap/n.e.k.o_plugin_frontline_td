@@ -1,9 +1,9 @@
 // Bind cached terrain data to this mount's Three.js resources. Materialization,
 // deposit highlights, fog, tactical blend and water animation remain live.
 import { useMemo, useRef } from 'react';
-import { useFrame, useThree } from '@react-three/fiber';
+import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
-import { isCaptureMode, renderNowMs } from '../../../client/capture-mode';
+import { renderNowMs } from '../../../client/capture-mode';
 import { useCameraStore } from '../../../client/camera-store';
 import { cursorState } from '../../../client/cursor';
 import { useInteractionStore } from '../../../client/interaction-store';
@@ -11,12 +11,13 @@ import { HEIGHT_STEP } from '../../../client/world';
 import type { ContentDb } from '../../../content/index';
 import { cameraTransitionState } from '../../../render/camera-transition';
 import { stageMaterializeState } from '../../../render/stage-transition-state';
-import { isSoftwareRenderer, VISUAL } from '../../../render/theme/index';
+import { VISUAL } from '../../../render/theme/index';
 import { TERRAIN_SURFACE_LAYER_ID } from '../protocol';
 import { readLayer } from '../../../core/index';
-import type { SceneLayerProps } from '../../../render/scene';
+import type { SceneContext, SceneLayerProps } from '../../../render/scene';
 import { useGpuResource } from '../../../render/use-gpu-resource';
-import { createTerrainCache } from './terrain-data';
+import type { TerrainData } from './terrain-data';
+import { terrainCache } from './terrain-loader';
 import { buildSurfaceRgba } from './surface-fields';
 import { createOutskirtsTerrainMaterial, type OutskirtsTerrainUniforms } from './outskirts-shading';
 import {
@@ -98,10 +99,6 @@ function updateDepositHighlightUniform(
 }
 
 const NO_RAYCAST: THREE.Object3D['raycast'] = () => {};
-// All four built-in maps total about 18 MiB of static CPU buffers. Keep
-// room for the largest sector while bounding retention across deployments.
-const terrainCache = createTerrainCache(24 * 1024 * 1024);
-
 function createGeometry(data: { positions: Float32Array; indices: Uint16Array | Uint32Array }) {
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(data.positions, 3));
@@ -121,36 +118,48 @@ function syncWaterUniforms(
   }
 }
 
-export function TerrainMesh({ ctx }: SceneLayerProps) {
-  const { db, map, heights, fog, cover } = ctx;
+export async function prepareTerrainMesh(
+  { client, db, map, heights }: SceneContext,
+  software: boolean,
+  signal: AbortSignal,
+) {
+  const { width, height, ramps } = map.grid;
+  const surfaces =
+    readLayer(client.snapshots().latest, TERRAIN_SURFACE_LAYER_ID) ?? map.grid.surfaces;
+  const terrain = await terrainCache.prepare(
+    {
+      width,
+      height,
+      heights,
+      ramps,
+      skirtCells: software ? 0 : VISUAL.terrain.skirtCells,
+      sunDir: VISUAL.lighting.sunDir,
+      surfaceRgba: buildSurfaceRgba(surfaces, width, height, db),
+    },
+    signal,
+  );
+
+  return function PreparedTerrain({ ctx }: SceneLayerProps) {
+    return <TerrainMesh ctx={ctx} terrain={terrain} surfaces={surfaces} />;
+  };
+}
+
+function TerrainMesh({
+  ctx,
+  terrain,
+  surfaces,
+}: SceneLayerProps & {
+  terrain: TerrainData;
+  surfaces: ArrayLike<number>;
+}) {
+  const { db, map, fog, cover } = ctx;
   const { width, height, ramps } = map.grid;
   const theme = VISUAL;
-  const gl = useThree((s) => s.gl);
-  const software = useMemo(() => !isCaptureMode() && isSoftwareRenderer(gl), [gl]);
   const materializeOriginLockedRef = useRef(false);
   const depositCacheRef = useRef<{ cargo: number | null; tex: THREE.DataTexture | null }>({
     cargo: null,
     tex: null,
   });
-  // GameCanvas mounts this layer only after the first height snapshot.
-  const surfaces =
-    readLayer(ctx.client.snapshots().latest, TERRAIN_SURFACE_LAYER_ID) ?? map.grid.surfaces;
-  const skirtCells = software ? 0 : theme.terrain.skirtCells;
-  const sunDir = theme.lighting.sunDir;
-  const terrain = useMemo(
-    () =>
-      terrainCache.prepare({
-        width,
-        height,
-        heights,
-        ramps,
-        skirtCells,
-        sunDir,
-        surfaceRgba: buildSurfaceRgba(surfaces, width, height, db),
-      }),
-    [width, height, heights, ramps, skirtCells, sunDir, surfaces, db],
-  );
-
   const surfaceTextures = useMemo(() => createSurfaceTextures(terrain.fields), [terrain]);
   useGpuResource(surfaceTextures);
   const geometry = useMemo(() => createGeometry(terrain.ground), [terrain]);

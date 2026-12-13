@@ -27,7 +27,7 @@ import type { Intent } from '../input/intents';
 import { isTextEntryTarget, type PanTracker } from '../input/pan';
 import { activateCameraTransitionRenderer } from './camera-transition';
 import { FRAME_PRIORITY, hasActivePostPipeline } from './composer-ref';
-import { BattleSceneContent, CaptureProbe, ContextLossBridge, PerfProbe } from './GameCanvas';
+import { BattleSceneContent, ContextLossBridge, PerfProbe } from './GameCanvas';
 import styles from './GameCanvas.module.css';
 import { buildHubBridgeEnvRt } from './hub/hub-bridge-env';
 import { StagePreloadCoordinator } from './StagePreloadCoordinator';
@@ -569,7 +569,6 @@ export function PersistentStage({
           onPointerCancelReady={onPointerCancelReady}
           contextLost={contextLost}
         />
-        {isCaptureMode() && <CaptureProbe />}
       </Canvas>
       <div ref={curtainRef} className={styles['stageCurtain']} aria-hidden="true" />
     </div>

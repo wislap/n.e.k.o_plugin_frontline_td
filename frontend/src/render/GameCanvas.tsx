@@ -1,7 +1,7 @@
 // Battle scene content & shared canvas bridges (M2 C2 + M3 D):
 // exports the battle scene group (SceneLighting, ThemeBackground, feature
 // layers, MoveMarker, InputBridge, CameraRig) and shared Canvas probes/bridges
-// (CaptureProbe, PerfProbe, ContextLossBridge) consumed by PersistentStage.
+// (PerfProbe, ContextLossBridge) consumed by PersistentStage.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
@@ -28,7 +28,12 @@ import { FRAME_PRIORITY, getActiveSceneCamera } from './composer-ref';
 import { installGpuInstrumentation, type GpuInstrumentation } from './gpu-instrument';
 import { createCoverUniforms } from './cover-uniforms';
 import { OVERLAY_Y } from './overlay-elevation';
-import type { SceneContext, SceneLayerDef } from './scene';
+import {
+  prepareSceneLayers,
+  type PreparedSceneLayer,
+  type SceneContext,
+  type SceneLayerDef,
+} from './scene';
 import { createFogUniforms } from './shaders';
 import {
   getRendererDeviceLabel,
@@ -91,7 +96,7 @@ export interface BattleSceneProps {
 // waits on a fixed frame count — SwiftShader renders only a few fps, so
 // a wall-clock wait catches partially-settled GPU state instead of the
 // converged scene.
-export function CaptureProbe() {
+function CaptureProbe() {
   const frames = useRef(0);
   useFrame(() => {
     frames.current += 1;
@@ -397,12 +402,12 @@ export function BattleSceneContent({
 
   // Wait for the first snapshot (terrain layers + observer) before
   // mounting the scene content.
-  const [ready, setReady] = useState(() => {
+  const [snapshotReady, setSnapshotReady] = useState(() => {
     const latest = client.snapshots().latest;
     return latest !== null && readHeights(latest) !== null;
   });
   useEffect(() => {
-    if (ready) {
+    if (snapshotReady) {
       return;
     }
     let cancelled = false;
@@ -415,7 +420,7 @@ export function BattleSceneContent({
       if (latest !== null && readHeights(latest) !== null) {
         unsub?.();
         unsub = null;
-        setReady(true);
+        setSnapshotReady(true);
       }
     };
     unsub = client.subscribe(check);
@@ -425,7 +430,7 @@ export function BattleSceneContent({
       unsub?.();
       unsub = null;
     };
-  }, [client, ready, readHeights]);
+  }, [client, snapshotReady, readHeights]);
 
   const grid = map.grid;
   useEffect(() => {
@@ -439,7 +444,7 @@ export function BattleSceneContent({
     return client.subscribe(captureLive);
   }, [client]);
   const ctxClient = useMemo(() => wrapExitFrozenClient(client), [client]);
-  const snapshot = ready ? ctxClient.snapshots().latest : null;
+  const snapshot = snapshotReady ? ctxClient.snapshots().latest : null;
   const heights = readHeights(snapshot) ?? grid.heights;
   const fogUniforms = useMemo(() => createFogUniforms(), []);
   const coverUniforms = useMemo(() => createCoverUniforms(), []);
@@ -457,6 +462,30 @@ export function BattleSceneContent({
     [ctxClient, db, map, heights, isHostile, fogUniforms, coverUniforms],
   );
 
+  // BattleSceneContent is keyed by match. Never publish an old worker's
+  // result after cancellation or renderer replacement.
+  const [preparedLayers, setPreparedLayers] = useState<readonly PreparedSceneLayer[] | null>(null);
+  useEffect(() => {
+    if (!snapshotReady || contextLost || preparedLayers !== null) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    void prepareSceneLayers(layers, ctx, software, signal).then(
+      (resolved) => {
+        if (!signal.aborted) setPreparedLayers(resolved);
+      },
+      (error: unknown) => {
+        if (signal.aborted) return;
+        setPreparedLayers(() => {
+          throw error;
+        });
+      },
+    );
+    return () => {
+      controller.abort();
+    };
+  }, [snapshotReady, contextLost, preparedLayers, layers, ctx, software]);
+  const ready = preparedLayers !== null;
+
   const deploying = useHubStageStore((stage) => isDeployingMatch(stage, matchKey));
   const inMatch = useHubStageStore(
     (stage) => stage.screen === 'match' && stage.transition.kind === 'idle',
@@ -465,12 +494,11 @@ export function BattleSceneContent({
   const [mountedLayerCount, setMountedLayerCount] = useState(0);
   const activeLayerCount = stagger ? Math.min(layers.length, mountedLayerCount) : layers.length;
   const visibleLayers = useMemo(
-    () => layers.slice(0, activeLayerCount),
-    [layers, activeLayerCount],
+    () => preparedLayers?.slice(0, activeLayerCount) ?? [],
+    [preparedLayers, activeLayerCount],
   );
 
-  // Stagger hidden Battle layer mounts across frames during Deploy Dive so
-  // initial React/geometry construction stays well under a 16ms frame budget.
+  // Keep the ground's GPU setup and the remaining layer mounts on separate frames.
   useEffect(() => {
     if (!ready || !stagger || mountedLayerCount >= layers.length) {
       return;
@@ -511,9 +539,9 @@ export function BattleSceneContent({
 
   return (
     <>
-      {ready && <SceneLighting ctx={ctx} />}
+      {snapshotReady && <SceneLighting ctx={ctx} />}
       <group>
-        {ready && <ThemeBackground ctx={ctx} />}
+        {snapshotReady && <ThemeBackground ctx={ctx} />}
         {ready && (
           <>
             {visibleLayers.map((layer) => (
@@ -539,6 +567,7 @@ export function BattleSceneContent({
           </>
         )}
       </group>
+      {isCaptureMode() && ready && <CaptureProbe />}
       {(!isCaptureMode() || ready) && <CameraRig ctx={ctx} panTracker={panTracker} />}
     </>
   );

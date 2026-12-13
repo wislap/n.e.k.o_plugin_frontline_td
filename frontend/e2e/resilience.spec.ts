@@ -313,12 +313,17 @@ test('host display SDK stub enables fullscreen button and toggles state cleanly'
   expect(failures).toEqual([]);
 });
 
-for (const action of ['resume', 'cancel'] as const) {
-  test(`delayed worker keeps the Hub visible through resize and supports ${action}`, async ({
+for (const [kind, action] of [
+  ['sim', 'resume'],
+  ['sim', 'cancel'],
+  ['terrain', 'resume'],
+  ['terrain', 'cancel'],
+] as const) {
+  test(`delayed ${kind} worker keeps the Hub visible through resize and supports ${action}`, async ({
     page,
   }) => {
     const failures = collectFailures(page);
-    const worker = '**/sim-worker-*.js';
+    const worker = `**/${kind}-worker-*.js`;
     let releaseWorker!: () => void;
     const pending = new Promise<void>((resolve) => {
       releaseWorker = resolve;
@@ -356,3 +361,20 @@ for (const action of ['resume', 'cancel'] as const) {
     expect(failures).toEqual([]);
   });
 }
+
+test('a failed terrain worker still lets the player enter the battle', async ({ page }) => {
+  const failures = collectFailures(page);
+  await page.route('**/terrain-worker-*.js', async (route) => {
+    await route.fulfill({
+      contentType: 'application/javascript',
+      body: "throw new Error('Simulated terrain worker failure');",
+    });
+  });
+  const fallback = page.waitForEvent('console', (message) =>
+    message.text().includes('Terrain worker failed'),
+  );
+  await openBattle(page, 'full');
+  await fallback;
+  await expectBattlefieldRendered(page);
+  expect(failures).toEqual([]);
+});

@@ -6,7 +6,7 @@ import { createOutskirtsField } from './outskirts-field';
 import { buildSurfaceFields, type SurfaceInputs } from './surface-fields';
 import { sculptTerrainFeatures } from './terrain-sculpt';
 
-interface TerrainInputs extends SurfaceInputs {
+export interface TerrainInputs extends SurfaceInputs {
   readonly skirtCells: number;
   readonly sunDir: readonly [number, number, number];
 }
@@ -70,7 +70,7 @@ function prepareOutskirts({
   };
 }
 
-function prepareTerrainData(inputs: TerrainInputs) {
+export function prepareTerrainData(inputs: TerrainInputs) {
   const { width, height, heights, ramps, surfaceRgba } = inputs;
   const waterMask = new Float32Array(width * height);
   for (let i = 0; i < waterMask.length; i++) {
@@ -97,27 +97,28 @@ function prepareTerrainData(inputs: TerrainInputs) {
   };
 }
 
-type TerrainData = ReturnType<typeof prepareTerrainData>;
+export type TerrainData = ReturnType<typeof prepareTerrainData>;
 
-function meshBytes(mesh: TerrainData['ground'] | TerrainData['water']): number {
-  return mesh === null ? 0 : mesh.positions.buffer.byteLength + mesh.indices.buffer.byteLength;
-}
-
-function dataBytes({ fields, ground, water, outskirts }: TerrainData): number {
-  const outside =
-    outskirts === null
-      ? 0
-      : meshBytes(outskirts.geometry) +
-        outskirts.fields.geoBytes.byteLength +
-        outskirts.fields.biomeBytes.byteLength;
-  return (
-    outside +
-    meshBytes(ground) +
-    meshBytes(water) +
-    fields.biome.data.byteLength +
-    fields.geo.data.byteLength +
-    fields.macro.data.byteLength
-  );
+// Transfer exactly the buffers charged to the cache. The baker allocates
+// independent arrays, including the two optional meshes.
+export function terrainBuffers({ fields, ground, water, outskirts }: TerrainData) {
+  const buffers = [
+    fields.biome.data.buffer,
+    fields.geo.data.buffer,
+    fields.macro.data.buffer,
+    ground.positions.buffer,
+    ground.indices.buffer,
+  ];
+  if (water) buffers.push(water.positions.buffer, water.indices.buffer);
+  if (outskirts) {
+    buffers.push(
+      outskirts.geometry.positions.buffer,
+      outskirts.geometry.indices.buffer,
+      outskirts.fields.geoBytes.buffer,
+      outskirts.fields.biomeBytes.buffer,
+    );
+  }
+  return buffers;
 }
 
 // Compare the resolved visual masks, not content IDs or a sampled perimeter.
@@ -147,11 +148,15 @@ interface TerrainEntry {
 
 // Most recently used first. Eviction only drops the cache's reference;
 // a mounted mesh may still use these arrays until it is disposed.
-export function createTerrainCache(maxBytes: number) {
+export function createTerrainCache(
+  maxBytes: number,
+  build: (inputs: TerrainInputs, signal: AbortSignal) => Promise<TerrainData>,
+) {
   const entries: TerrainEntry[] = [];
   let retainedBytes = 0;
 
-  function prepare(inputs: TerrainInputs): TerrainData {
+  async function prepare(inputs: TerrainInputs, signal: AbortSignal): Promise<TerrainData> {
+    signal.throwIfAborted();
     const index = entries.findIndex((entry) => matches(entry.key, inputs));
     const hit = entries[index];
     if (hit !== undefined) {
@@ -162,15 +167,7 @@ export function createTerrainCache(maxBytes: number) {
       return hit.data;
     }
 
-    const data = prepareTerrainData(inputs);
     const { width, height, heights, ramps, surfaceRgba, skirtCells, sunDir } = inputs;
-    const bytes = dataBytes(data) + heights.length + ramps.length + surfaceRgba.byteLength;
-    if (bytes > maxBytes) return data;
-    while (retainedBytes + bytes > maxBytes) {
-      const oldest = entries.pop();
-      if (oldest === undefined) break;
-      retainedBytes -= oldest.bytes;
-    }
     const key: TerrainKey = {
       width,
       height,
@@ -180,6 +177,18 @@ export function createTerrainCache(maxBytes: number) {
       ramps: Uint8Array.from(ramps),
       surfaceRgba: surfaceRgba.slice(),
     };
+    const data = await build(key, signal);
+    signal.throwIfAborted();
+    const bytes = terrainBuffers(data).reduce(
+      (total, buffer) => total + buffer.byteLength,
+      key.heights.byteLength + key.ramps.byteLength + key.surfaceRgba.byteLength,
+    );
+    if (bytes > maxBytes) return data;
+    while (retainedBytes + bytes > maxBytes) {
+      const oldest = entries.pop();
+      if (oldest === undefined) break;
+      retainedBytes -= oldest.bytes;
+    }
     entries.unshift({ key, data, bytes });
     retainedBytes += bytes;
     return data;

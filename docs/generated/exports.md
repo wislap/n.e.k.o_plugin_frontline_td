@@ -962,9 +962,11 @@
 
 | 名称 | 种类 | 说明 |
 |---|---|---|
+| `PreparedSceneLayer` | interface |  |
+| `prepareSceneLayers` | function |  |
 | `SCENE_ORDER` | const | Named order segments (ADR 0062 §4). |
 | `SceneContext` | interface | Shared read-only dependencies every scene layer may need. |
-| `SceneLayerDef` | interface |  |
+| `SceneLayerDef` | type | A layer may bind static match data before it mounts. |
 | `SceneLayerProps` | interface |  |
 
 ## src/render/theme/index.ts
