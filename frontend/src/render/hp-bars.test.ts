@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import { describe, expect, it, vi } from 'vitest';
 import type { Snapshot } from '../core/index';
 import type { SnapshotPair } from '../client/sim-client';
+import { airHoverOffset } from '../client/world';
+import { cameraTransitionState } from './camera-transition';
 import { ensureInstanceColor } from './instanced-mesh';
 import { InstanceWriter } from './instance-writer';
 import { makeHpBarsCache, PooledHpBarSink, stepHpBarsFrame, type HpBarCollector } from './hp-bars';
@@ -125,8 +127,58 @@ describe('HpBars dirty-gating', () => {
     expect(bg.instanceMatrix.version).toBe(bgVer1 + 1);
     expect(fg.instanceMatrix.version).toBe(fgVer1 + 1);
 
+    expect(fg.instanceColor?.version).toBe(colVer1);
     bgGeo.dispose();
     fgGeo.dispose();
     mat.dispose();
+  });
+
+  it('moves only airborne bars when the same paused snapshot changes view and reverses', () => {
+    const bg = new THREE.InstancedMesh(new THREE.PlaneGeometry(), new THREE.MeshBasicMaterial(), 2);
+    const fg = new THREE.InstancedMesh(bg.geometry, bg.material, 2);
+    ensureInstanceColor(fg);
+    const pair = { latest: makeSnap(4), previous: null, receivedAt: 0, intervalMs: 50 };
+    const sink = new PooledHpBarSink();
+    const cache = makeHpBarsCache();
+    const collect = vi.fn<HpBarCollector>((_, _alpha, bars) => {
+      bars.push(1, 1, 0.8, 0.9, 6200, true);
+      bars.push(2, 2, 0.8, 0.9, 6200);
+    });
+    const heights = new Uint8Array(16);
+    const original = cameraTransitionState.blend;
+    try {
+      for (const blend of [0, 0.4, 1, 0.7, 0]) {
+        cameraTransitionState.blend = blend;
+        stepHpBarsFrame(
+          bg,
+          fg,
+          pair,
+          1,
+          collect,
+          heights,
+          undefined,
+          4,
+          4,
+          2,
+          vi.fn(),
+          new THREE.Quaternion(),
+          sink,
+          new InstanceWriter(),
+          new THREE.Color(),
+          new THREE.Vector3(),
+          cache,
+        );
+        for (const mesh of [bg, fg]) {
+          expect(mesh.instanceMatrix.array[13]).toBeCloseTo(1.05 + airHoverOffset(blend));
+          expect(mesh.instanceMatrix.array[29]).toBeCloseTo(1.05);
+        }
+      }
+      expect(collect).toHaveBeenCalledTimes(1);
+      expect(fg.instanceColor?.version).toBe(1);
+    } finally {
+      cameraTransitionState.blend = original;
+      bg.geometry.dispose();
+      bg.material.dispose();
+    }
   });
 });

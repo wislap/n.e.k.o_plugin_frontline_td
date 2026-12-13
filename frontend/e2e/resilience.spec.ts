@@ -3,6 +3,7 @@
 // the recovery overlay, and cleanly remounts a non-flat canvas on restore.
 import { expect, test } from '@playwright/test';
 import {
+  beginDeployment,
   collectFailures,
   deployFromHub,
   expectBattlefieldRendered,
@@ -312,39 +313,46 @@ test('host display SDK stub enables fullscreen button and toggles state cleanly'
   expect(failures).toEqual([]);
 });
 
-test('deploy keeps the Hub visible through a resize while waiting for the first snapshot', async ({
-  page,
-}) => {
-  const failures = collectFailures(page);
-  const worker = '**/sim-worker-*.js';
-  let releaseWorker!: () => void;
-  const pending = new Promise<void>((resolve) => {
-    releaseWorker = resolve;
-  });
-  await page.route(worker, async (route) => {
-    await pending;
-    await route.continue();
-  });
-  await page.goto('/');
-  const requested = page.waitForRequest(worker);
-  const deploying = deployFromHub(page);
-  try {
-    await requested;
-    // Keep frames running past the fast handoff, without supplying any terrain.
-    await page.evaluate(async () => {
-      const start = performance.now();
-      while (performance.now() - start < 500) {
-        await new Promise(requestAnimationFrame);
-      }
+for (const action of ['resume', 'cancel'] as const) {
+  test(`delayed worker keeps the Hub visible through resize and supports ${action}`, async ({
+    page,
+  }) => {
+    const failures = collectFailures(page);
+    const worker = '**/sim-worker-*.js';
+    let releaseWorker!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      releaseWorker = resolve;
     });
-    await page.setViewportSize({ width: 960, height: 600 });
-    await expect(page.locator('[data-sim-tick]')).toHaveCount(0);
+    await page.route(
+      worker,
+      async (route) => {
+        await pending;
+        await route.continue();
+      },
+      { times: 1 },
+    );
+    await page.goto('/');
+    const requested = page.waitForRequest(worker);
+    try {
+      await beginDeployment(page);
+      await requested;
+      const cancel = page.getByTestId('deployment-wait').getByRole('button');
+      // No terrain yet, even after the compiler deadline and animation cap.
+      await expect(cancel).toBeVisible({ timeout: 12_000 });
+      await page.setViewportSize({ width: 960, height: 600 });
+      await expectBattlefieldRendered(page);
+      await expect(page.locator('[data-sim-tick]')).toHaveCount(0);
+      if (action === 'cancel') {
+        await cancel.click();
+        await expect(page.getByTestId('hub-screen')).toBeVisible();
+      }
+    } finally {
+      releaseWorker();
+    }
+    if (action === 'cancel') await deployFromHub(page);
+    await expect.poll(() => readSimTick(page), { timeout: 15_000 }).toBeGreaterThan(0);
+    await expect(page.getByTestId('deployment-wait').getByRole('button')).toHaveCount(0);
     await expectBattlefieldRendered(page);
-  } finally {
-    releaseWorker();
-    await deploying;
-  }
-  await expect.poll(() => readSimTick(page), { timeout: 15_000 }).toBeGreaterThan(0);
-  await expectBattlefieldRendered(page);
-  expect(failures).toEqual([]);
-});
+    expect(failures).toEqual([]);
+  });
+}

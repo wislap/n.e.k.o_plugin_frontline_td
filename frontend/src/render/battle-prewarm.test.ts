@@ -2,8 +2,10 @@ import * as THREE from 'three';
 import { context, mrt, output, velocity } from 'three/tsl';
 import type { MRTNode, PassNode, RenderPipeline, WebGPURenderer } from 'three/webgpu';
 import { describe, expect, it, vi } from 'vitest';
-import { prewarmBattleGroupAsync } from './battle-prewarm';
-import { setRenderPipeline } from './composer-ref';
+import { useCameraStore } from '../client/camera-store';
+import { useHubStageStore } from '../client/hub-stage-store';
+import { prewarmBattleGroupAsync, scheduleTacticalPrewarm } from './battle-prewarm';
+import { getSceneCameras, setRenderPipeline } from './composer-ref';
 
 function makeMockWebGPURenderer(
   initialized: boolean,
@@ -49,6 +51,73 @@ function makeMockWebGPURenderer(
 }
 
 describe('battle-prewarm', () => {
+  it.each(['idle', 'cancel', 'switch', 'exit', 'replace', 'fallback'] as const)(
+    'prepares only the visible orthographic color pass when still eligible (%s)',
+    async (mode) => {
+      const { gl, compileAsync } = makeMockWebGPURenderer(
+        true,
+        mode === 'fallback' ? 'webgl-fallback' : 'webgpu',
+      );
+      const scene = new THREE.Scene();
+      const visible = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial());
+      const hidden = visible.clone();
+      hidden.visible = false;
+      scene.add(visible, hidden);
+      const target = new THREE.RenderTarget(16, 16);
+      const createPass = () =>
+        ({
+          scene,
+          renderTarget: target,
+          options: {},
+          contextNode: null,
+          getMRT: () => null,
+          setSize: vi.fn(),
+        }) as unknown as PassNode;
+      const pass = createPass();
+      const handle = {
+        scenePass: pass,
+        pipeline: {} as RenderPipeline,
+        passCount: 2,
+        setCamera: vi.fn(),
+        getPrewarmTargets: () => [pass, pass],
+      };
+      setRenderPipeline(handle, gl);
+      const stage = useHubStageStore.getState();
+      stage.finishDeployDive();
+      const prev = useCameraStore.getState().mode;
+      useCameraStore.setState({ mode: 'spectate' });
+      const jobs: Array<() => void> = [];
+      vi.stubGlobal('requestIdleCallback', (job: () => void) => jobs.push(job));
+      vi.stubGlobal('cancelIdleCallback', vi.fn());
+      try {
+        const cancel = scheduleTacticalPrewarm(gl, scene);
+        expect(compileAsync).not.toHaveBeenCalled();
+        expect(jobs.length).toBe(mode === 'fallback' ? 0 : 1);
+        jobs[0]?.();
+        if (mode === 'cancel') cancel?.();
+        if (mode === 'switch') useCameraStore.setState({ mode: 'tactical' });
+        if (mode === 'exit') stage.beginExitRise();
+        if (mode === 'replace') setRenderPipeline({ ...handle, scenePass: createPass() }, gl);
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(compileAsync).toHaveBeenCalledTimes(mode === 'idle' ? 1 : 0);
+        if (mode === 'idle')
+          expect(compileAsync).toHaveBeenCalledWith(scene, getSceneCameras(gl).ortho, null);
+        expect(hidden.visible).toBe(false);
+        expect(visible.frustumCulled).toBe(true);
+        cancel?.();
+      } finally {
+        vi.unstubAllGlobals();
+        useHubStageStore.getState().reset();
+        useCameraStore.setState({ mode: prev });
+        visible.geometry.dispose();
+        visible.material.dispose();
+        target.dispose();
+      }
+    },
+  );
+
   it('returns immediately on software renderers, aborted signals, uninitialized or webgl-fallback WebGPURenderer', async () => {
     const { gl, compileAsync } = makeMockWebGPURenderer(true);
     await prewarmBattleGroupAsync(gl, new THREE.Scene(), new THREE.PerspectiveCamera(), {

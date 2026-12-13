@@ -43,6 +43,16 @@ function frameScene(hub: THREE.Scene, battle: THREE.Scene | null): THREE.Scene {
   return battle !== null && stageCameraOwnerState.owner === 'battle' ? battle : hub;
 }
 
+// Arm once per deployment in perf:probe. This marks submission, independently
+// of the HUD commit and any subsequent portal animation.
+function reportStageFrame(gl: StageRenderer, battle: boolean): void {
+  if (battle && gl.domElement.hasAttribute('data-await-battle-frame')) {
+    gl.domElement.removeAttribute('data-await-battle-frame');
+    performance.mark('ftd-battle-frame');
+  }
+  reportBootFrameRendered();
+}
+
 function SoftwareDirectRender({ battleScene }: { readonly battleScene: THREE.Scene | null }) {
   const sparseDrawing = Reflect.get(globalThis, '__ftdE2eInteractive') === true;
   const frames = useRef(0);
@@ -66,7 +76,7 @@ function SoftwareDirectRender({ battleScene }: { readonly battleScene: THREE.Sce
     gl.render(world, getActiveSceneCamera(gl) ?? camera);
     presented.current.width = width;
     presented.current.height = height;
-    reportBootFrameRendered();
+    reportStageFrame(gl, world === battleScene);
   }, FRAME_PRIORITY.POST_RENDER);
   return null;
 }
@@ -104,7 +114,7 @@ function PostEffectsPipeline({
       world === hubScene,
       config.lighting,
     );
-    if (rendered) reportBootFrameRendered();
+    if (rendered) reportStageFrame(renderer, world === battleScene);
   }, FRAME_PRIORITY.POST_RENDER);
   return null;
 }

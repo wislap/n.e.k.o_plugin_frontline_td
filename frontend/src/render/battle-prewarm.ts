@@ -2,8 +2,8 @@
 // compiles the real mounted `battleScene` (with its live SceneLighting lights,
 // shadow caster, Fog, and cached PMREM environment) against the active
 // RenderPipeline PassNodes (`scenePass` + half-res opaque `normalPre`) while
-// still detached during Deploy Dive — never running `compileAsync` concurrently
-// against an actively-rendered live `battleScene`.
+// still detached during Deploy Dive. The optional in-match tactical warmup
+// only submits visible objects against the color pass.
 //
 // Temporarily reveals at most ONE representative mesh per unique unseen shader
 // pipeline signature across 0-count and mode-hidden layers (`GhostPreview`,
@@ -13,7 +13,9 @@
 // opaque variants on `normalPre` so prewarm finishes well inside
 // `STAGE_COMPILE_SAFETY_CAP_MS` without first-use gameplay shader hitches.
 import type * as THREE from 'three';
-import { getPrewarmPassNodes } from './composer-ref';
+import { useCameraStore } from '../client/camera-store';
+import { useHubStageStore } from '../client/hub-stage-store';
+import { getPrewarmPassNodes, getRenderPipeline, getSceneCameras } from './composer-ref';
 import {
   compileWithPassNodeAsync,
   getRendererBackendKind,
@@ -447,4 +449,49 @@ export async function prewarmBattleGroupAsync(
     }
   }
   return 'compiled';
+}
+
+// Tactical view skips the normal pre-pass. Compile its visible color variants
+// off the input path, without ever revealing hidden overlays in the live scene.
+export function scheduleTacticalPrewarm(
+  gl: StageRenderer,
+  scene: THREE.Scene,
+): (() => void) | undefined {
+  if (
+    !isWebGPURenderer(gl) ||
+    getRendererBackendKind(gl) !== 'webgpu' ||
+    typeof requestIdleCallback !== 'function'
+  )
+    return;
+
+  const abort = new AbortController();
+  const canStart = (): boolean => {
+    const stage = useHubStageStore.getState();
+    return (
+      !abort.signal.aborted &&
+      stage.screen === 'match' &&
+      stage.transition.kind === 'idle' &&
+      useCameraStore.getState().mode === 'spectate'
+    );
+  };
+  const idle = requestIdleCallback(() => {
+    const pass = getRenderPipeline(gl)?.scenePass;
+    if (!canStart() || !pass || pass.scene !== scene) return;
+    let restore: (() => void) | undefined;
+    void compileWithPassNodeAsync(gl, scene, getSceneCameras(gl).ortho, null, pass, {
+      signal: abort.signal,
+      canStart: () =>
+        canStart() && getRenderPipeline(gl)?.scenePass === pass && pass.scene === scene,
+      beforeSyncCompile: () => {
+        restore = disableVisibleFrustumCulling(scene);
+      },
+      afterSyncCompile: () => restore?.(),
+    }).catch(() => {
+      // Optional variants can still compile on their first draw.
+    });
+  });
+  return () => {
+    abort.abort();
+    cancelIdleCallback(idle);
+  };
 }

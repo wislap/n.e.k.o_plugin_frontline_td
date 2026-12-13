@@ -93,7 +93,7 @@ describe('perf-probe CLI and aggregation helpers', () => {
       tBootMs: 4000,
       tHubDetachedMs: 45,
       tDeployMs: 3400,
-      marks: { bootDoneMs: 4000, deployClickMs: 7500, simAttachedMs: 10900 },
+      marks: { bootDoneMs: 4000, deployClickMs: 7500, simAttachedMs: 10900, battleFrameMs: 8300 },
       frames: [
         { atMs: 1100, dtMs: 350, links: 4 },
         { atMs: 3300, dtMs: 2200, links: 48 },
@@ -102,6 +102,7 @@ describe('perf-probe CLI and aggregation helpers', () => {
         { atMs: 8800, dtMs: 1050, links: 9 },
         { atMs: 9900, dtMs: 960, links: 17 },
         { atMs: 10400, dtMs: 430, links: 10 },
+        { atMs: 11000, dtMs: 16.8, links: 0 },
       ],
       warnings: ['THREE.WebGPURenderer: WebGPU is not available, running under WebGL2 backend.'],
     };
@@ -123,6 +124,15 @@ describe('perf-probe CLI and aggregation helpers', () => {
       stallTotalMs: 2440,
       linkPrograms: 36,
     });
+    expect(summary.tBattleFrameMs).toBe(800);
+    expect(summary.phases['post-deploy']).toMatchObject({
+      frames: 1,
+      p95FrameMs: 16.8,
+      p99FrameMs: 16.8,
+      maxFrameMs: 16.8,
+      stallTotalMs: 0,
+    });
+    expect(summary.phases['title-idle'].maxFrameMs).toBeNull();
     expect(summary.topFrames.map((f) => f.dtMs)).toEqual([2200, 1900, 1050, 960, 430]);
     expect(evaluateProbeBudgets(summary)).toEqual([]);
 

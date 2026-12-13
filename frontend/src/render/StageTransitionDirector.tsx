@@ -9,13 +9,14 @@ import { isCaptureMode } from '../client/capture-mode';
 import { useHubStageStore } from '../client/hub-stage-store';
 import { useRuntimeStore } from '../client/runtime-store';
 import type { ResolvedMap } from '../content/index';
-import { hasDirectBattle } from './deploy-prewarm';
+import { hasBattleLayers } from './deploy-prewarm';
 import { FRAME_PRIORITY, getRenderPipeline } from './composer-ref';
 import {
   DIVE_MIDPOINT_RATIO,
   EXIT_RISE_MIDPOINT,
   HANDOFF_DIST_SCALE,
   getDiveReadiness,
+  type DiveReadiness,
   computeDeployArrivalOffsets,
   resetStageDiveState,
   resetStagePortalState,
@@ -147,21 +148,21 @@ export function StageTransitionDirector({
       const fastMode = capture || softwareGl;
       const targetReady = targetReadyKeyRef.current === key;
       const portalEligible = !fastMode && getRenderPipeline(gl)?.supportsDeployPortal === true;
-      const readiness =
-        targetReady && !fastMode
-          ? getDiveReadiness(activeMatchKey, portalEligible)
-          : 'battle-pending';
-      // Direct rendering needs actual layers, not shader compilation. On launch
-      // failure let the match HUD surface the worker error instead of waiting forever.
-      const directReady =
-        softwareGl &&
-        targetReady &&
-        (hasDirectBattle(gl, activeMatchKey) || useRuntimeStore.getState().error !== null);
+      // Capture has its own readiness probe. Failed launches must still reach
+      // the HUD so it can report the worker error and offer recovery.
+      const failed = useRuntimeStore.getState().error !== null;
+      const mounted = targetReady && hasBattleLayers(gl, activeMatchKey);
+      let readiness: DiveReadiness = 'layers-pending';
+      if (capture || (targetReady && failed)) {
+        readiness = 'ready';
+      } else if (mounted) {
+        readiness = softwareGl ? 'ready' : getDiveReadiness(activeMatchKey, portalEligible);
+      }
       const step = stepDeployDiveProgress(
         progressRef.current,
         delta,
         transition.durationMs,
-        capture || directReady || readiness === 'ready',
+        readiness,
         elapsedWallMs,
         fastMode,
       );

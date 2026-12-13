@@ -15,6 +15,8 @@ import type { PanTracker } from '../input/pan';
 import { PersistentStage, type ShowcaseGeometryBundle } from '../render/PersistentStage';
 import { ErrorBoundary } from '../ui/ErrorBoundary';
 import { HubOverlay, TitleOverlay } from '../ui/hub/index';
+import { STAGE_COMPILE_SAFETY_CAP_MS } from '../render/stage-transition-state';
+import { DeploymentWait } from '../ui/loading/index';
 import { ContextLossOverlay } from '../ui/ContextLossOverlay';
 import { SystemMenu } from '../ui/system-menu/SystemMenu';
 import { App } from './App';
@@ -146,6 +148,13 @@ export function AppRoot({
           onDeployDiveComplete={match.handleDeployDiveComplete}
           onExitRiseComplete={match.handleExitRiseComplete}
         />
+        {stageTransition.kind === 'deploy-dive' && (
+          <DeploymentWait
+            key={stageTransition.startedAtMs}
+            delayMs={STAGE_COMPILE_SAFETY_CAP_MS + stageTransition.durationMs}
+            onCancel={match.cancelDeployment}
+          />
+        )}
         {effectiveScreen === 'title' && (
           <TitleOverlay
             {...hubData.sharedSaveOverlayProps}

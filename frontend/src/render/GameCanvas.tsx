@@ -21,7 +21,8 @@ import type { Snapshot } from '../core/index';
 import type { Intent } from '../input/intents';
 import type { PanTracker } from '../input/pan';
 import { installPointer } from '../input/pointer';
-import { isDeployingMatch, mountDirectBattle, startBattlePrewarm } from './deploy-prewarm';
+import { isDeployingMatch, mountBattleLayers, startBattlePrewarm } from './deploy-prewarm';
+import { scheduleTacticalPrewarm } from './battle-prewarm';
 import { CameraRig } from './camera/CameraRig';
 import { FRAME_PRIORITY, getActiveSceneCamera } from './composer-ref';
 import { installGpuInstrumentation, type GpuInstrumentation } from './gpu-instrument';
@@ -457,6 +458,9 @@ export function BattleSceneContent({
   );
 
   const deploying = useHubStageStore((stage) => isDeployingMatch(stage, matchKey));
+  const inMatch = useHubStageStore(
+    (stage) => stage.screen === 'match' && stage.transition.kind === 'idle',
+  );
   const stagger = deploying && !visible && !software && !isCaptureMode();
   const [mountedLayerCount, setMountedLayerCount] = useState(0);
   const activeLayerCount = stagger ? Math.min(layers.length, mountedLayerCount) : layers.length;
@@ -484,7 +488,7 @@ export function BattleSceneContent({
   }, [ready, stagger, mountedLayerCount, layers.length]);
 
   useLayoutEffect(() => {
-    if (software && ready && !contextLost) return mountDirectBattle(gl, matchKey);
+    if (software && ready && !contextLost) return mountBattleLayers(gl, matchKey);
   }, [gl, matchKey, software, ready, contextLost]);
 
   const prepare = stagger && ready && activeLayerCount === layers.length && !contextLost;
@@ -498,6 +502,12 @@ export function BattleSceneContent({
       height: grid.height,
     });
   }, [prepare, gl, mountedScene, matchKey, grid.width, grid.height]);
+
+  // The first live battle frame and its inputs take priority over warming Tab.
+  useEffect(() => {
+    if (!inMatch || !ready || !visible || contextLost || software || isCaptureMode()) return;
+    return scheduleTacticalPrewarm(gl, mountedScene);
+  }, [inMatch, ready, visible, contextLost, software, gl, mountedScene]);
 
   return (
     <>

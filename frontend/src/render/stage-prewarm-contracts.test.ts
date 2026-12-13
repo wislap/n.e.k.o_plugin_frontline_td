@@ -6,8 +6,8 @@ import { isBootPrewarmRenderGated, usePreloadStore } from '../client/preload-sto
 import { useHubStageStore } from '../client/hub-stage-store';
 import { contentId } from '../core/index';
 import {
-  hasDirectBattle,
-  mountDirectBattle,
+  hasBattleLayers,
+  mountBattleLayers,
   isDeployingMatch,
   startBattlePrewarm,
 } from './deploy-prewarm';
@@ -728,18 +728,18 @@ describe('deploy prewarm ownership', () => {
     expect(isDeployingMatch(useHubStageStore.getState(), 3)).toBe(false);
   });
 
-  it('isolates direct layer mounts from stale cleanup, renderer recovery and director reset', () => {
+  it('isolates battle layer mounts from stale cleanup, renderer recovery and director reset', () => {
     const renderer = {};
-    const old = mountDirectBattle(renderer, 1);
+    const old = mountBattleLayers(renderer, 1);
     resetStageDiveState(1);
-    expect(hasDirectBattle(renderer, 1)).toBe(true);
-    expect(hasDirectBattle({}, 1)).toBe(false);
-    expect(hasDirectBattle(renderer, 2)).toBe(false);
-    const current = mountDirectBattle(renderer, 2);
+    expect(hasBattleLayers(renderer, 1)).toBe(true);
+    expect(hasBattleLayers({}, 1)).toBe(false);
+    expect(hasBattleLayers(renderer, 2)).toBe(false);
+    const current = mountBattleLayers(renderer, 2);
     old();
-    expect(hasDirectBattle(renderer, 2)).toBe(true);
+    expect(hasBattleLayers(renderer, 2)).toBe(true);
     current();
-    expect(hasDirectBattle(renderer, 2)).toBe(false);
+    expect(hasBattleLayers(renderer, 2)).toBe(false);
   });
 
   it.each(['late', 'rejected', 'cancelled'] as const)(
@@ -764,8 +764,10 @@ describe('deploy prewarm ownership', () => {
       frames.shift()?.(16);
       await flushMicrotasks();
       expect(compileAsync).not.toHaveBeenCalled();
+      expect(hasBattleLayers(gl, 3)).toBe(false);
       frames.shift()?.(32);
       await flushMicrotasks();
+      expect(hasBattleLayers(gl, 3)).toBe(true);
       expect(compileAsync).toHaveBeenCalledTimes(1);
       if (mode === 'cancelled') cancel();
       if (mode === 'late') {
@@ -777,6 +779,7 @@ describe('deploy prewarm ownership', () => {
       expect(stageDiveState.prewarm).toBe(mode === 'rejected' ? 'degraded' : null);
       expect(warning).toHaveBeenCalledTimes(mode === 'rejected' ? 1 : 0);
       cancel();
+      expect(hasBattleLayers(gl, 3)).toBe(false);
     },
   );
 });

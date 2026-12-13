@@ -163,6 +163,15 @@ export async function deployFromHub(
   page: Page,
   sectorLocalName: string = 'proto_01',
 ): Promise<void> {
+  await beginDeployment(page, sectorLocalName);
+  // Allow cold WebGPURenderer/WebGLBackend TSL->GLSL compile margin under 4-worker ANGLE D3D11 runs.
+  await expect(page.locator('[data-sim-tick]')).toBeAttached({ timeout: SIM_READY_TIMEOUT_MS });
+  await expect(page.locator(MAIN_STAGE_CANVAS_SELECTOR).first()).toBeVisible({
+    timeout: DEFAULT_READY_TIMEOUT_MS,
+  });
+}
+
+export async function beginDeployment(page: Page, sectorLocalName = 'proto_01'): Promise<void> {
   await test.step('Enter Hub', () => enterHubFromTitle(page));
   await test.step('Select sector and deploy', () => deploySector(page, sectorLocalName));
 }
@@ -188,11 +197,6 @@ async function deploySector(page: Page, sectorLocalName: string): Promise<void> 
   await page.mouse.move(cx, cy);
 
   await expect(page.getByTestId('hub-screen')).toHaveCount(0, {
-    timeout: DEFAULT_READY_TIMEOUT_MS,
-  });
-  // Allow cold WebGPURenderer/WebGLBackend TSL->GLSL compile margin under 4-worker ANGLE D3D11 runs.
-  await expect(page.locator('[data-sim-tick]')).toBeAttached({ timeout: SIM_READY_TIMEOUT_MS });
-  await expect(page.locator(MAIN_STAGE_CANVAS_SELECTOR).first()).toBeVisible({
     timeout: DEFAULT_READY_TIMEOUT_MS,
   });
 }

@@ -141,12 +141,11 @@ export function invalidateBattlePrewarm(): void {
   stageDiveState.prewarm = null;
 }
 
-export function getDiveReadiness(
-  matchKey: number,
-  needsSnapshot: boolean,
-): 'battle-pending' | 'snapshot-pending' | 'ready' {
+export type DiveReadiness = 'layers-pending' | 'prewarm-pending' | 'snapshot-pending' | 'ready';
+
+export function getDiveReadiness(matchKey: number, needsSnapshot: boolean): DiveReadiness {
   if (stageDiveState.matchKey !== matchKey || stageDiveState.prewarm === null)
-    return 'battle-pending';
+    return 'prewarm-pending';
   return needsSnapshot && !stagePortalState.captured ? 'snapshot-pending' : 'ready';
 }
 
@@ -197,10 +196,11 @@ export function stepDeployDiveProgress(
   currentProgress: number,
   dtSec: number,
   durationMs: number,
-  readyToCross: boolean,
+  readiness: DiveReadiness,
   elapsedWallMs: number,
   fastMode: boolean,
 ): DeployDiveStepResult {
+  const readyToCross = readiness === 'ready';
   if (fastMode) {
     const wall = clamp01(elapsedWallMs / Math.max(1, durationMs));
     const holdDirectFrame =
@@ -225,6 +225,17 @@ export function stepDeployDiveProgress(
   if (currentProgress >= DIVE_MIDPOINT_RATIO && dtSec > MAX_DIVE_STEP_SEC) {
     const wallProgress = clamp01(elapsedWallMs / Math.max(1, durationMs));
     next = Math.max(next, wallProgress);
+  }
+
+  // A missing world cannot be made drawable by a shader deadline. Once
+  // ownership has switched, cleanup of the detached scene must not rewind it.
+  if (currentProgress < DIVE_MIDPOINT_RATIO && readiness === 'layers-pending') {
+    return {
+      holdDirectFrame: false,
+      progress: Math.min(next, DIVE_MIDPOINT_RATIO - DIVE_MIDPOINT_HOLD_EPSILON),
+      reachedMidpoint: false,
+      completed: false,
+    };
   }
 
   // Hold softly just before midpoint so the War Table diorama bridges

@@ -29,13 +29,12 @@ interface RenderStats {
   textures: number;
 }
 
-// GPU timer readout (EXT_disjoint_timer_query_webgl2) plus static
+// Renderer timestamp query readout plus static
 // context info, published by the dev GPU instrumentation.
 interface GpuPassTiming {
   label: string;
   ms: number;
-  // Rolling-average segments per frame: one per rendered object for
-  // per-object labels, i.e. a draw-call count.
+  // Rolling-average timestamp samples per frame.
   calls: number;
 }
 interface GpuStats {
@@ -60,9 +59,6 @@ export interface UiState {
   renderCost: RenderCostToggles;
   renderStats: RenderStats | null;
   gpuStats: GpuStats | null;
-  // Debug panel per-object GPU breakdown toggle (opt-in: avoids
-  // per-frame scene traversal + hundreds of timer queries by default).
-  gpuPerObject: boolean;
   // Debug panel scene-layer visibility toggles (empty = all visible).
   hiddenSceneLayers: ReadonlySet<string>;
   toggleDebugPanel(): void;
@@ -73,7 +69,6 @@ export interface UiState {
   setRenderCost: (patch: Partial<RenderCostToggles>) => void;
   setRenderStats: (stats: RenderStats | null) => void;
   setGpuStats: (stats: GpuStats | null) => void;
-  setGpuPerObject: (on: boolean) => void;
   setSceneLayerHidden: (id: string, hidden: boolean) => void;
   reset(): void;
 }
@@ -91,7 +86,6 @@ function initialMatchTransientState() {
     minimapOpen: true,
     renderStats: null as RenderStats | null,
     gpuStats: null as GpuStats | null,
-    gpuPerObject: false,
     hiddenSceneLayers: new Set<string>() as ReadonlySet<string>,
   };
 }
@@ -131,9 +125,6 @@ export const useUiStore = create<UiState>((set) => ({
   },
   setGpuStats: (gpuStats) => {
     set({ gpuStats });
-  },
-  setGpuPerObject: (gpuPerObject) => {
-    set({ gpuPerObject });
   },
   setSceneLayerHidden: (id, hidden) => {
     set((state) => {

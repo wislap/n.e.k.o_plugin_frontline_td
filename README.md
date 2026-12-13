@@ -81,6 +81,8 @@ HUD 与系统菜单的交互测试在软件渲染下减少重复绘制，调试�
 
 Linux 本地可在命令前加 `FTD_GPU=webgpu` 使用 Vulkan，CI 与 `FTD_GL=software` 保持软件渲染。截图默认在 4299 端口启动独立预览，端口占用时可设 `FTD_SHOTS_PORT`。不同预设集合或 AOV 通道请用独立标签。快速模式适合初筛，正式比图沿用默认等待。空目录、未完成采集、文件清单或校验值不符会导致比图失败。相同 PNG 通过校验后跳过浏览器解码，旧截图仍走像素比对。
 
+`perf:probe` 记录各阶段完整 RAF 间隔的样本数、P95、P99 和最大值。无样本时报告空值，长帧另行筛选。出击分别记录首个战场绘制提交与 HUD 挂载。稳态采样结束后追加两次进入战术视角的检查，记录最长 RAF 间隔、同步管线创建及 WebGL 链接次数，不混入启动与出击统计。调试面板仅展示后端实际提供的 GPU 汇总计时。
+
 `npm run perf:probe -- --strict --check-budgets` 要求实际运行原生 WebGPU 并通过管线预算检查。只测 WebGL2 时用 `--backends=webgl --strict`。
 
 `npm run build` 会更新 `static/`，`npm run gen:index` 会更新 `docs/generated/`——这两处是入库的生成物，不要手改；日常按轮次小步本地 commit 可仅同步 `docs/generated/`，并在阶段收口或推送前重建 `static/` 单独提交，推送远端前需通知负责人确认。

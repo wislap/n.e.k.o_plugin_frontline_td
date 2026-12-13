@@ -3,8 +3,6 @@
 import { useCallback, useMemo, useRef } from 'react';
 import { ChannelPositionInterpolator } from '../../../client/interpolate';
 import type { SnapshotPair } from '../../../client/sim-client';
-import { airHoverOffset } from '../../../client/world';
-import { cameraTransitionState } from '../../../render/camera-transition';
 import { HpBars, type HpBarSink } from '../../../render/hp-bars';
 import type { SceneLayerProps } from '../../../render/scene';
 import { DenseUnitsChannel } from '../protocol';
@@ -22,7 +20,6 @@ export function UnitHpBars({ ctx }: SceneLayerProps) {
       if (units === null) {
         return;
       }
-      const airHoverY = airHoverOffset(cameraTransitionState.blend);
       for (let i = 0; i < units.handles.length; i++) {
         const bp = units.hpBp[i] ?? 10000;
         if (bp >= 10000) {
@@ -30,8 +27,7 @@ export function UnitHpBars({ ctx }: SceneLayerProps) {
         }
         const pos = interp.interpolated(units, i, alpha);
         const kind = units.kind[i] ?? 0;
-        const hoverY = isAirByKind[kind] === true ? airHoverY : 0;
-        sink.push(pos.x, pos.y, UNIT_BAR_TOP + hoverY, 0.9, bp);
+        sink.push(pos.x, pos.y, UNIT_BAR_TOP, 0.9, bp, isAirByKind[kind]);
       }
     },
     [isAirByKind],

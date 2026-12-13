@@ -7,6 +7,7 @@ export interface ProbePhaseMarks {
   readonly titleIdleDoneMs?: number | null | undefined;
   readonly deployClickMs: number | null;
   readonly simAttachedMs: number | null;
+  readonly battleFrameMs?: number | null;
 }
 
 export interface ProbeFrameSample {
@@ -33,7 +34,14 @@ export interface SteadyFrameWindowStats {
   readonly frames: number;
 }
 
+export interface CameraSwitchSample {
+  readonly maxFrameMs: number;
+  readonly syncPipelines: number;
+  readonly links: number;
+}
+
 export interface RawProbeRun {
+  readonly tacticalSwitches?: readonly CameraSwitchSample[];
   readonly backend: ProbeBackendId;
   readonly skippedReason?: string | undefined;
   readonly runtime?: Exclude<ProbeRuntimeKind, 'skipped'> | undefined;
@@ -58,7 +66,10 @@ interface SyncLabelCount {
 }
 
 interface PhaseFrameStats {
-  readonly maxFrameMs: number;
+  readonly frames: number;
+  readonly p95FrameMs: number | null;
+  readonly p99FrameMs: number | null;
+  readonly maxFrameMs: number | null;
   readonly stallTotalMs: number;
   readonly linkPrograms: number;
   readonly shaderModules: number;
@@ -73,6 +84,7 @@ interface TaggedProbeFrame extends ProbeFrameSample {
 }
 
 export interface PerfProbeSummary {
+  readonly tacticalSwitches: readonly CameraSwitchSample[];
   readonly backend: ProbeBackendId;
   readonly runtime: ProbeRuntimeKind;
   readonly skippedReason: string | null;
@@ -82,6 +94,7 @@ export interface PerfProbeSummary {
   readonly tBootMs: number | null;
   readonly tHubDetachedMs: number | null;
   readonly tDeployMs: number | null;
+  readonly tBattleFrameMs: number | null;
   readonly hubSteady: SteadyFrameWindowStats | null;
   readonly battleSteady: SteadyFrameWindowStats | null;
   readonly phases: Record<ProbePhase, PhaseFrameStats>;
@@ -127,7 +140,7 @@ export function classifyProbePhase(atMs: number, marks: ProbePhaseMarks): ProbeP
 }
 
 interface MutablePhaseBucket {
-  maxFrameMs: number;
+  readonly durations: number[];
   stallTotalMs: number;
   linkPrograms: number;
   shaderModules: number;
@@ -138,7 +151,7 @@ interface MutablePhaseBucket {
 
 function emptyBucket(): MutablePhaseBucket {
   return {
-    maxFrameMs: 0,
+    durations: [],
     stallTotalMs: 0,
     linkPrograms: 0,
     shaderModules: 0,
@@ -155,24 +168,20 @@ function normalizePipelineLabel(label: string): string {
 }
 
 function emptyPhaseStats(): PhaseFrameStats {
-  return {
-    maxFrameMs: 0,
-    stallTotalMs: 0,
-    linkPrograms: 0,
-    shaderModules: 0,
-    syncPipelines: 0,
-    asyncPipelines: 0,
-    syncLabels: [],
-    topSyncLabels: [],
-  };
+  return freezeBucket(emptyBucket());
 }
 
 function freezeBucket(bucket: MutablePhaseBucket): PhaseFrameStats {
   const syncLabels = [...bucket.syncLabelCounts.entries()]
     .map(([label, count]) => ({ label, count }))
     .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
+  const samples = bucket.durations.sort((a, b) => a - b);
+  const percentile = (p: number) => samples[Math.floor(samples.length * p)] ?? null;
   return {
-    maxFrameMs: bucket.maxFrameMs,
+    frames: samples.length,
+    p95FrameMs: percentile(0.95),
+    p99FrameMs: percentile(0.99),
+    maxFrameMs: samples.at(-1) ?? null,
     stallTotalMs: bucket.stallTotalMs,
     linkPrograms: bucket.linkPrograms,
     shaderModules: bucket.shaderModules,
@@ -214,6 +223,7 @@ export function summarizeProbeRun(raw: RawProbeRun): PerfProbeSummary {
     return {
       backend: raw.backend,
       runtime: 'skipped',
+      tacticalSwitches: [],
       skippedReason: raw.skippedReason,
       deviceLabel: null,
       bufferSize: null,
@@ -221,6 +231,7 @@ export function summarizeProbeRun(raw: RawProbeRun): PerfProbeSummary {
       tBootMs: null,
       tHubDetachedMs: null,
       tDeployMs: null,
+      tBattleFrameMs: null,
       hubSteady: null,
       battleSteady: null,
       phases: {
@@ -247,9 +258,7 @@ export function summarizeProbeRun(raw: RawProbeRun): PerfProbeSummary {
   for (const frame of raw.frames) {
     const phase = classifyProbePhase(frame.atMs, raw.marks);
     const bucket = buckets[phase];
-    if (frame.dtMs > bucket.maxFrameMs) {
-      bucket.maxFrameMs = frame.dtMs;
-    }
+    bucket.durations.push(frame.dtMs);
     if (frame.dtMs >= 80) {
       bucket.stallTotalMs += frame.dtMs;
     }
@@ -290,6 +299,7 @@ export function summarizeProbeRun(raw: RawProbeRun): PerfProbeSummary {
   return {
     backend: raw.backend,
     runtime: raw.runtime ?? 'unknown',
+    tacticalSwitches: raw.tacticalSwitches ?? [],
     skippedReason: null,
     deviceLabel: raw.deviceLabel ?? null,
     bufferSize: raw.bufferSize ?? null,
@@ -297,6 +307,10 @@ export function summarizeProbeRun(raw: RawProbeRun): PerfProbeSummary {
     tBootMs: raw.tBootMs,
     tHubDetachedMs: raw.tHubDetachedMs,
     tDeployMs: raw.tDeployMs,
+    tBattleFrameMs:
+      raw.marks.battleFrameMs != null && raw.marks.deployClickMs !== null
+        ? Math.round(raw.marks.battleFrameMs - raw.marks.deployClickMs)
+        : null,
     hubSteady: computeSteadyWindowStats(raw.hubSteadyDtsMs),
     battleSteady: computeSteadyWindowStats(raw.battleSteadyDtsMs),
     phases,
@@ -433,6 +447,20 @@ export function formatProbeReport(summaries: readonly PerfProbeSummary[]): strin
       lines.push(`[${s.backend}] Steady-state frame pacing${ctxSuffix}:`);
       lines.push(
         `  ${fmtSteadyDetail('hub', s.hubSteady)} | ${fmtSteadyDetail('battle', s.battleSteady)}`,
+      );
+    }
+    lines.push(
+      `[${s.backend}] Deploy to first battle draw: ${fmtMs(s.tBattleFrameMs)} | HUD: ${fmtMs(s.tDeployMs)}`,
+    );
+    for (const phase of PHASES) {
+      const p = s.phases[phase];
+      lines.push(
+        `  ${phase}: n=${p.frames}, p95=${fmtMs(p.p95FrameMs)}, p99=${fmtMs(p.p99FrameMs)}, max=${fmtMs(p.maxFrameMs)}`,
+      );
+    }
+    for (const [index, sample] of s.tacticalSwitches.entries()) {
+      lines.push(
+        `  Tactical entry ${index + 1}: max RAF gap=${fmtMs(sample.maxFrameMs)}, sync pipelines=${sample.syncPipelines}, links=${sample.links}`,
       );
     }
     lines.push(`[${s.backend}] Top long frames (${s.runtime}):`);

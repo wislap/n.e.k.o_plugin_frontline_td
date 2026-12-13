@@ -26,7 +26,6 @@ describe('useUiStore', () => {
     store.toggleLogisticsOverlay();
     store.toggleKeymapHelp();
     store.toggleMinimap();
-    store.setGpuPerObject(true);
     store.setSceneLayerHidden('units', true);
     store.setRenderStats({
       fps: 120,
@@ -60,7 +59,6 @@ describe('useUiStore', () => {
     expect(after.logisticsOverlay).toBe(false);
     expect(after.keymapHelpOpen).toBe(false);
     expect(after.minimapOpen).toBe(true);
-    expect(after.gpuPerObject).toBe(false);
     expect(after.hiddenSceneLayers.size).toBe(0);
     expect(after.renderStats).toBeNull();
     expect(after.gpuStats).toBeNull();

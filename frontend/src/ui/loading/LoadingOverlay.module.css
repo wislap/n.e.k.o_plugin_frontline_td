@@ -249,3 +249,22 @@
     animation: none;
   }
 }
+
+.deploymentWait {
+  position: fixed;
+  left: 50%;
+  bottom: var(--space-4);
+  transform: translateX(-50%);
+  z-index: var(--z-hud);
+  pointer-events: auto;
+  width: max-content;
+  max-width: 94vw;
+}
+
+.deploymentBody {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-3);
+}

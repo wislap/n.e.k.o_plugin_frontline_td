@@ -1054,6 +1054,7 @@
 
 | 名称 | 种类 | 说明 |
 |---|---|---|
+| `DeploymentWait` | function | Only shown if the deployment is still waiting after its normal deadline. |
 | `LoadingOverlay` | function |  |
 
 ## src/ui/minimap/index.tsx

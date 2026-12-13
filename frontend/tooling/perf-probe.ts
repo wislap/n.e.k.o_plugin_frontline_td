@@ -20,7 +20,13 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { chromium, type Browser, type BrowserContext, type LaunchOptions } from '@playwright/test';
+import {
+  chromium,
+  type Browser,
+  type BrowserContext,
+  type Page,
+  type LaunchOptions,
+} from '@playwright/test';
 import { chromiumLaunchOptions, resolveChromiumGpuConfig } from './browser-gl.ts';
 import { killProcessTree, preparePreviewBundle } from './preview-bundle.ts';
 import {
@@ -29,6 +35,7 @@ import {
   evaluateProbeBudgets,
   formatProbeReport,
   summarizeProbeRun,
+  type CameraSwitchSample,
   type PerfProbeSummary,
   type ProbeBackendId,
   type ProbeFrameSample,
@@ -222,9 +229,7 @@ const PROBE_INIT_SCRIPT = `(() => {
   function tick() {
     const now = performance.now();
     const dt = now - last;
-    if (dt >= 80 || links > 0) {
-      frames.push({ atMs: Math.round(now), dtMs: Math.round(dt), links });
-    }
+    frames.push({ atMs: Math.round(now), dtMs: Math.round(dt * 100) / 100, links });
     links = 0;
     last = now;
     requestAnimationFrame(tick);
@@ -352,6 +357,32 @@ function resolveRuntimeKind(
   return 'unknown';
 }
 
+// Sample after the normal run so interactive input cannot skew boot budgets.
+// Include the first presented frames after reaching the target camera.
+async function measureCameraSwitch(
+  page: Page,
+  target: 'tactical:1' | 'spectate:0',
+): Promise<CameraSwitchSample> {
+  const start = await page.evaluate<number>(`(() => {
+    document.querySelector('canvas:not([role="img"])').setAttribute('data-camera-transition','');
+    return performance.now();
+  })()`);
+  await page.keyboard.press('Tab');
+  await page
+    .locator(`canvas[data-camera-transition="${target}"]`)
+    .waitFor({ timeout: STEP_TIMEOUT_MS });
+  await page.waitForTimeout(350);
+  return page.evaluate<CameraSwitchSample>(`(() => {
+    const probe = globalThis.__ftdPerfProbe;
+    const frames = probe.frames.filter(f => f.atMs >= ${start});
+    return {
+      maxFrameMs: Math.max(...frames.map(f => f.dtMs)),
+      syncPipelines: probe.pipelines.filter(p => p.atMs >= ${start} && p.kind === 'sync').length,
+      links: frames.reduce((total, f) => total + f.links, 0)
+    };
+  })()`);
+}
+
 async function runSingleBackend(
   backend: ProbeBackendId,
   baseUrl: string,
@@ -448,7 +479,8 @@ async function runSingleBackend(
     await deployBtn.waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
     const tDeploy0 = Date.now();
     await page.evaluate(
-      'globalThis.__ftdPerfProbe.marks.deployClickMs = Math.round(performance.now());',
+      `document.querySelector('canvas:not([role="img"])').setAttribute('data-await-battle-frame', '');
+      globalThis.__ftdPerfProbe.marks.deployClickMs = Math.round(performance.now());`,
     );
     await deployBtn.click();
     await page.getByTestId('hub-screen').waitFor({ state: 'detached', timeout: STEP_TIMEOUT_MS });
@@ -491,7 +523,7 @@ async function runSingleBackend(
           frames: probe.frames,
           pipelines: probe.pipelines,
           shaderModules: probe.shaderModules,
-          marks: probe.marks,
+          marks: { ...probe.marks, battleFrameMs: performance.getEntriesByName('ftd-battle-frame')[0]?.startTime ?? null },
           hasWebGl: Boolean(gl),
           hasWebGpu: hasWebGpu && !!info,
           adapterFallback,
@@ -502,9 +534,13 @@ async function runSingleBackend(
     );
 
     const runtime = resolveRuntimeKind(backend, warnings, diag);
+    const first = await measureCameraSwitch(page, 'tactical:1');
+    await measureCameraSwitch(page, 'spectate:0');
+    const repeat = await measureCameraSwitch(page, 'tactical:1');
     return {
       backend,
       runtime,
+      tacticalSwitches: [first, repeat],
       deviceLabel: diag.deviceLabel,
       bufferSize: diag.bufferSize,
       tTitleMs,

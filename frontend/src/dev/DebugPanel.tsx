@@ -34,8 +34,6 @@ export function DebugPanel({
   const renderCost = useUiStore((state) => state.renderCost);
   const renderStats = useUiStore((state) => state.renderStats);
   const gpuStats = useUiStore((state) => state.gpuStats);
-  const gpuPerObject = useUiStore((state) => state.gpuPerObject);
-  const setGpuPerObject = useUiStore((state) => state.setGpuPerObject);
   const hiddenSceneLayers = useUiStore((state) => state.hiddenSceneLayers);
   const setSceneLayerHidden = useUiStore((state) => state.setSceneLayerHidden);
 
@@ -138,7 +136,7 @@ export function DebugPanel({
         ) : (
           <>
             {gpuStats.labels
-              .filter((l) => !l.label.includes('/'))
+              .slice()
               .sort((a, b) => b.ms - a.ms)
               .map((l) => (
                 <div
@@ -159,45 +157,6 @@ export function DebugPanel({
               <span className={styles['label']}>{t('dev.gpu_total')}</span>
               <span className={styles['value']}>{gpuStats.totalMs.toFixed(2)}</span>
             </div>
-          </>
-        )}
-      </div>
-
-      <div className={styles['section']}>
-        <div className={styles['sectionHeader']}>
-          <span className={styles['sectionTitle']}>{t('dev.scene_breakdown')}</span>
-          <label className={styles['toggleLabel']}>
-            <span>{t('dev.scene_breakdown_toggle')}</span>
-            <input
-              type="checkbox"
-              data-gpu-per-object
-              checked={gpuPerObject}
-              onChange={(e) => {
-                setGpuPerObject(e.target.checked);
-              }}
-            />
-          </label>
-        </div>
-        {gpuPerObject && gpuStats !== null && gpuStats.available && (
-          <>
-            {gpuStats.labels
-              .filter((l) => l.label.includes('/'))
-              .sort((a, b) => b.ms - a.ms)
-              .slice(0, 15)
-              .map((l) => (
-                <div
-                  key={l.label}
-                  className={styles['row']}
-                  data-scene-label={l.label}
-                  data-scene-ms={l.ms.toFixed(2)}
-                  data-scene-calls={l.calls.toFixed(1)}
-                >
-                  <span className={styles['label']}>{l.label}</span>
-                  <span className={styles['value']}>
-                    {l.ms.toFixed(2)} ×{l.calls.toFixed(0)}
-                  </span>
-                </div>
-              ))}
           </>
         )}
       </div>

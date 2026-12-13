@@ -381,21 +381,33 @@ export function useMatchLifecycle({
     };
   }, [bridge, restartMatch]);
 
-  const exitToHub = useCallback((): void => {
-    if (useHubStageStore.getState().transition.kind !== 'idle') return;
+  const stopMatch = useCallback((): void => {
     client.stop();
     resetMatchTransientState();
     useWarTableStore.getState().reset({ preserveBindings: true });
     activeScenarioIdRef.current = null;
     setActiveScenarioId(null);
     setSettlementSummary(null);
+  }, [client, resetMatchTransientState]);
+
+  const exitToHub = useCallback((): void => {
+    if (useHubStageStore.getState().transition.kind !== 'idle') return;
+    stopMatch();
     useHubStageStore.getState().beginExitRise(fastTransition);
-  }, [client, fastTransition, resetMatchTransientState]);
+  }, [fastTransition, stopMatch]);
 
   const handleExitRiseComplete = useCallback((): void => {
     setActiveMatch(null);
     useHubStageStore.getState().finishExitRise();
   }, []);
+
+  const cancelDeployment = useCallback((): void => {
+    const { transition } = useHubStageStore.getState();
+    if (transition.kind !== 'deploy-dive' || transition.matchKey !== matchKey) return;
+    // The bridge is still on screen. There is no battle view to animate out.
+    stopMatch();
+    handleExitRiseComplete();
+  }, [matchKey, stopMatch, handleExitRiseComplete]);
 
   useEffect(() => {
     const checkMatchEnd = (): void => {
@@ -501,6 +513,7 @@ export function useMatchLifecycle({
     handleContextLost,
     handleContextRestored,
     deploySector,
+    cancelDeployment,
     handleDeployDiveComplete,
     restartMatch,
     exitToHub,
