@@ -14,7 +14,10 @@
 
 ## 2. 双视觉域、8 槽位 HUD 与模式流
 
-- **双域隔离与 FUI 原语**：局外指挥中心使用深空 FUI 主题（`TitleOverlay` / `HubOverlay` / `WarTableFocusHud` / `HubModalShell`），共享翼板/状态点/徽章/危险栏/焦点环原语通过 CSS Modules `composes` 收口于 `ui/hub/HubShared.module.css` 并为 War Table 全部交互控件补齐 `:focus-visible`；局内使用晴野固定信号黄无框胶囊 HUD（`HudShell` 8 槽位 + `RightRail` + 默认收起的 `KeyGuideRail`，浮空标签 `RightRail` / `SegmentedTabs` 默认 `surface="scrim"` / `StockPanel` 启用 `--surface-hud-scrim` 暗色磨砂衬底与单层 `1px` 贴身字影 `--text-shadow-scrim` 保障强云光下可读性，面板内嵌倍速切页使用 `surface="inline"` 免除嵌套毛玻璃，自带底色的 `Kbd` / `RateBadge` 强制 `text-shadow: none` 阻断父级字影穿透），原语与 Token 收口于 `src/ui/kit/` 与 `src/ui/styles/`。
+- **局外**：深空 FUI 主题（`TitleOverlay` / `HubOverlay` / `WarTableFocusHud` / `HubModalShell`）。翼板、状态点、徽章、危险栏与焦点环通过 CSS Modules `composes` 复用 `ui/hub/HubShared.module.css`，War Table 交互控件保留 `:focus-visible`。
+- **局内**：晴野固定信号黄无框胶囊 HUD，由 `HudShell` 8 槽位、`RightRail` 和默认收起的 `KeyGuideRail` 组成。
+- **浮空文字**：`RightRail`、`StockPanel` 与默认 `surface="scrim"` 的 `SegmentedTabs` 复用 [tokens.css](../../frontend/src/ui/styles/tokens.css) 中的 `--surface-hud-scrim` 和 `--text-shadow-scrim`，保证强光下可读。面板内嵌倍速切页用 `surface="inline"` 避免嵌套毛玻璃。
+- **继承边界**：自带底色的组件在自身样式中重置 `text-shadow: none`，避免继承父级字影，见 [Kbd](../../frontend/src/ui/kit/Kbd.module.css) 和 [RateBadge](../../frontend/src/ui/kit/RateBadge.module.css)。
 - **模式快捷交互**：
   - `F1` 指挥：`1–9` 选队、`Ctrl+1–9` 编队；右键推进、`Ctrl+右键` 驻守、`Shift+右键` / `Ctrl+Shift+右键` 追加路径点（上限 8 步）；`CommandOrderLayer` 通过统一 `CommandGroupSubject` 管线（`command-order-emit.ts` / `command-order-geometry.ts`）渲染小队、散兵与悬停预览（单调前向游标防折返吞段、同 `goalId` 分簇防撞键、格心归一化与部分选中准确预览）。
   - `F2` 建造：`1–9` 直选当前分类内建筑槽位，`bottomLeft` 的 `BuildPreviewPanel` 展示经当前阵营修饰求值后的造价与规格（悬停优先于已选工具）；默认自动切换去噪 3D 正交俯视（可锁定），激活建造/道路/拆除工具时在地形光标处显现 `r = 13.5` 径向勘测网格。

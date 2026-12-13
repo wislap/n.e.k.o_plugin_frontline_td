@@ -2,7 +2,7 @@
 
 > 本文记录项目的阶段与路线图、约束、诉求、架构与设计原则。
 >
-> - 现行玩法机制与架构决策以 `docs/adr/` 与各功能 `README.md` 为准；[`game_design.md`](./game_design.md) 已冻结为早期概念讨论归档（无直接约束力，见 [ADR 0064](../adr/0064-downgrade-game-design-doc-to-historical-draft.md)）。
+> - 现行规则见 [Living Spec](../specs/) 与各功能 README。架构取舍查 [ADR 索引](../generated/adr-index.md) 的有效条目；[`game_design.md`](./game_design.md) 已冻结为早期概念讨论归档（无直接约束力，见 [ADR 0064](../adr/0064-downgrade-game-design-doc-to-historical-draft.md)）。
 > - 第 1 节「阶段与路线图」随项目推进更新：里程碑表是历史记录，§1.3、§1.4 反映当前状态。
 > - 第 2 节起是长期内容，其中的决策已拆分为 `docs/adr/` 下的 ADR，细节以 ADR 为准。
 
@@ -382,7 +382,7 @@ Rogue 奖励、前哨加成、相邻加成、补给不足减益、驻防加成�
 - **代码测试只管正确性**：确定性与状态哈希、场景行为、内容 schema 与引用完整性、运行时不变量（无 NaN、无悬空句柄）、阵营对称性。性能与平衡不写成代码测试，由评估框架负责（ADR 0024）。
 - **无头运行器** `runScenario(地图, 种子, 命令序列, tick 数, 探针) → 统计` 由测试与评估框架共用，不为评估另写模拟逻辑。
 - 测试直接调用 sim，不经 Worker。
-- 浏览器端到端检查由 Playwright 覆盖（[ADR 0041](../adr/0041-governance-and-indexes-v2.md)、[client-hud-input.md](../specs/client-hud-input.md)），共 7 个套件（`smoke`、`hub`、`hud-and-modes`、`camera-transition`、`command-waypoints`、`system-menu`、`resilience`）；视觉核对通过 `npm run shots -- <label>` + `npm run shots:diff -- <label> base` 生成差异统计与 `.diff.png` 供人眼/多模态读图确认**外观高度相似且无 UI/渲染 Bug**（`shots:diff` 默认退出码为 `0`，不作 `0%` 像素死锁门槛；仅纯非视觉管线搬家按需传 `--strict` 或 `--max-mismatch`）；启动/出击耗时、同步管线编译归因及 Hub / Battle 稳态帧率通过 `npm run perf:probe` 实机采样汇报。
+- 浏览器端到端检查用 Playwright 验证生产包的真实交互。渲染与加载改动还需读图和实机性能验证，见[前端开发](../../README.md#前端开发)。
 
 ---
 
@@ -392,7 +392,9 @@ Rogue 奖励、前哨加成、相邻加成、补给不足减益、驻防加成�
 TS strict、ESLint、Prettier、Vitest、dependency-cruiser、knip、Playwright（浏览器冒烟与交互，仅 Chromium）、样式检查脚本（`check:styles`）、截图对比脚本（`shots` / `shots:diff`）、棘轮脚本（自写）、gen-index 脚本（自写）、文档检查脚本（自写）、`RenderWatchdog` 运行期渲染健康看护。引入新依赖前说明理由；版本优先选择发布满 7 天的版本，不用浮动范围。
 
 ### 11.2 CI
-`frontend.yml` 四个 job（[ADR 0042](../adr/0042-verification-segmentation-parallel-ci.md)），各自 checkout → setup-node（npm 缓存）→ `npm ci` 后只调 npm 脚本，与本地门禁同一份：**static** = `verify:static`（类型检查、lint（含纯度、i18n 字面量）、格式、依赖规则、knip、索引新鲜度、文档检查、`check:styles` 样式检查、棘轮）；**test** = `test`（vitest `unit` + `scenario` 两个 project，全对局/慢测试命名 `*.scenario.test.ts`）；**build** = `verify:build`（`npm run build && npm run check:size`，校验包体积 ≤ 32MiB / 16MiB 预警，见 [ADR 0082](../adr/0082-webgpu-tsl-render-pipeline-and-tooling-guardrails.md)）→ `static/` 生成物一致性检查（`git status --porcelain -- static`）并上传 `frontend-static` 产物；**e2e**（`needs: build`）以 4 分片矩阵并行下载 `frontend-static` 并运行 `npx playwright test --shard=${{ matrix.shard }}/4`，覆盖全部 7 个 `e2e/*.spec.ts` 套件、失败时上传各分片报告。本地 `npm run verify` 通过 `run-parallel.ts` 三路并发执行 `verify:static`、`test`、`verify:build`；lint/format/typecheck 有本地缓存（CI 冷跑）。评估运行器（`eval:perf`/`eval:balance`/`eval:locomotion`）与截图对比（`shots` / `shots:diff`）不进 CI 门槛；`eval/` 下的 `*.test.ts` 与 `*.scenario.test.ts` 是普通测试，随 `npm run test` 进 CI。插件市场托管的 `verify.yml`（含全仓 `.py` Ruff 与 `neko-plugin check`）/ `release.yml` 保持模板原样。
+[前端工作流](../../.github/workflows/frontend.yml) 分别检查静态规则、单元与场景测试、生产构建和浏览器交互。E2E 使用同一提交的入库产物，与构建并行；构建独立校验体积与源码、产物一致性。命令和复现方法见[前端开发](../../README.md#前端开发)。
+
+本地 `verify` 覆盖静态检查、测试和构建；E2E、截图与评估运行器单独执行。`eval/` 下的单元和场景测试仍属于常规测试。插件市场托管的 `verify.yml`、`release.yml` 保持模板原样。
 
 ### 11.3 防腐化机制
 腐化的根源是 AI 追求完成眼前任务，单次合理的改动不断累积。防线设在"累积"这一层：

@@ -1,20 +1,30 @@
 # 常驻舞台、3D 轨道舰桥与 WebGPU/TSL 渲染现行规约（Living Spec）
 
-> 本文为 **现行规约（Living Spec）**：随代码与规则变化就地覆盖更新，不保留历史补丁堆叠。本文只规定**舞台状态机、职责归属、频域建模、硬件限值与资源生命周期不变量**；具体视觉调参量（色值、光强比例、级联距离、贴图分辨率、阈值等）以 `render/theme/visual.ts` 及各材质模块顶部常量为单一真源，不在本文重复抄录。
+> 本文为 **现行规约（Living Spec）**：随代码与规则变化就地覆盖更新，不保留历史补丁堆叠。本文只规定**舞台状态机、职责归属、频域建模、硬件限值与资源生命周期不变量**；具体视觉调参量（色值、光强比例、级联距离、贴图分辨率、阈值等）见[主题参数](../../frontend/src/render/theme/visual.ts)、[场景光照](../../frontend/src/render/theme/SceneLighting.tsx)及对应材质源码。
 > 吸收归档 ADR：[0050](../adr/0050-tactical-sandbox-rendering-and-gpu-lifecycle.md)、[0051](../adr/0051-scene-culling-depth-precision-and-decal-stack.md)、[0079](../adr/0079-persistent-stage-deploy-portal-and-render-watchdog.md)、[0080](../adr/0080-orbital-bridge-vrm-glb-and-war-table-hologram.md)、[0082](../adr/0082-webgpu-tsl-render-pipeline-and-tooling-guardrails.md)、[0084](../adr/0084-unified-hdr-industrial-battle-rendering-and-denoised-topdown.md)。
 
 ## 1. 三层常驻单 Canvas 舞台与生命周期
+
+### 画布与相机
 
 - **唯一常驻画布（`PersistentStage`）**：应用顶层仅挂载一个 `WebGPURenderer` `<Canvas>`，承载 **Level-1 Title**、**Level-2 Hub（3D 低轨指挥舰桥）** 与 **Level-3 Match（战场 `BattleSceneContent`）**。Foundry 展示台几何由 `PersistentStage` 经 `useGpuResource` 托管，`app/useHubStageData` 仅传递纯数据描述符。
 - **统一帧序、单相机归属与零脑裂世界门控**：
   - `useHubStageStore` 为全局唯一屏幕与转场真源；`composer-ref.ts` 集中定义 `FRAME_PRIORITY`（`PERF_BEGIN` → `TRANSITION_DIRECTOR` → `BATTLE_CAMERA` → `HUB_CAMERA` → `DEFAULT` → `POST_RENDER` → `PERF_END`）。
   - `StageTransitionDirector` 每帧同步产出唯一 `stageCameraOwnerState.owner`（`'hub' | 'battle'`）与退场进度，直接同步驱动 `PostEffects` 场景/色调分支、`HubVisibilitySync` 舰桥显隐及 `BattleWorldPortal` 门控订阅器（`owner !== 'battle'` 时零战场 `useFrame` 开销，消除转场中点单帧相机/场景脑裂）。
   - 战场 `?capture=` 直拍模式跳过舰桥 GLB/VRM/PMREM 挂载；标题屏、阻断弹窗与中低画质档自动关闭舰桥平面反射，室内定向阴影按画质分档并在静态帧冻结重绘；软件光栅交互模式由独立 `SoftwareDirectRender` 按当前世界直渲，与 `PerfProbe` 纯遥测解耦。
-- **部署、撤离与单一断连真源**：
+### 部署、撤离与断连
+
+- **转场约束**：
   - `deploy-dive` 以暂停态启动 Worker（`speedIndex = 0`），同时中止后台未完成的舰桥隐藏子树预热；着陆时仅在页面未隐藏、无暂停锁叠加层且 `'context-lost'` 未激活时恢复 `1×`；对局终局监听覆盖 `deploy-dive` 全程且不清除 `'context-lost'`。
   - `useOverlayStore` 的不可关闭顶层 `'context-lost'` 条目为全局唯一 GPU 断连真源（`PersistentStage`、`useMatchLifecycle`、`main.tsx` 共用），断连时先触发 `onContextLost` 冻结模拟再结算进行中的转场。
   - 发起 `exit-rise` 时立即停止 Worker，退场完成后卸载 `BattleSceneContent` 释放战场 GPU 资源；部署/重开必须先 `pauseBridge.onRestart()` 后 `resetClientState()`。
-- **两阶段非阻塞冷启与看门狗**：`preload-store.ts` 门控冷启任务链；`LoadingOverlay` 遮罩期仅编译首屏可见的标题/舰桥与 VRM 着色器（`includeHiddenWarTable: false`）以快速解锁首屏，进入 `idle` 后再于后台静默构建战场天空 PMREM 并异步预热隐藏 WarTable 全息子树（换装台热切 VRM 同样在 `idle` 异步编译）。`RenderWatchdog` 监测渲染报错与帧健康；Active Pause 保持 `frameloop="always"`，仅在 `document.hidden` 或 `'context-lost'` 时停帧。
+
+### 冷启与后台预热
+
+- [PersistentStage.tsx](../../frontend/src/render/PersistentStage.tsx) 的 `StagePreloadCoordinator` 协调首屏和空闲阶段。`preload-store.ts` 门控冷启任务链。`LoadingOverlay` 遮罩期仅编译首屏可见的标题/舰桥与 VRM 着色器（`includeHiddenWarTable: false`）以快速解锁首屏，进入 `idle` 后再于后台静默构建战场天空 PMREM 并异步预热隐藏 WarTable 全息子树（换装台热切 VRM 同样在 `idle` 异步编译）。
+- [舰桥预热](../../frontend/src/render/hub/hub-prewarm.ts)与战场共享[渲染器编译队列](../../frontend/src/render/stage-renderer-lifecycle.ts)。出击或进入对局时清除后台定时器并取消排队的预热，避免阻塞战场。已开始的编译不会被强制打断。
+- 冷启和出击分别验证。覆盖首屏刚解锁就出击的路径，结合[性能探针](../../README.md#视觉与性能验证)检查后台工作是否推迟战场着陆。
+- `RenderWatchdog` 监测渲染报错与帧健康；Active Pause 保持 `frameloop="always"`，仅在 `document.hidden` 或 `'context-lost'` 时停帧。
 
 ## 2. 3D 轨道舰桥、VRM 指挥官与 WarTable 全息沙盘
 
@@ -24,17 +34,33 @@
 
 ## 3. WebGPU/TSL 渲染管线、频域建模与验证约定
 
+### 光照与管线
+
+- [SceneLighting](../../frontend/src/render/theme/SceneLighting.tsx) 管理战场级联阴影。透视与正交相机分别设置覆盖上限，分割随视锥范围变化。切换相机或更改投影时同步级联视锥，见[相机同步测试](../../frontend/src/render/theme/SceneLighting.test.ts)。
 - **单一 `WebGPURenderer` 与原生 `RenderPipeline`**：渲染基础设施仅面向 `WebGPURenderer`（覆盖原生 `WebGPUBackend` 与 `?renderer=webgl` 触发的 `WebGLBackend` 回退），per-renderer 状态（pipeline、activeCamera、transition、loss 监听）全部按 `WeakMap` 隔离。后处理零第三方库，管线顺序固定为：
   `半分辨率不透明 normalPre（normalView MRT + ftdNormalPre: true，跳过颜色/雾/微细节贴图）→ 真法线 GTAONode + 标量门控深度双边滤波（经 builtinAOContext 仅作用于间接光/IBL，舰桥与 2D 战术早退）→ ScenePass → 阴影开关门控屏幕空间接触阴影与二阶深度拉普拉斯折痕/凸边（按探索掩码与距离短路深度读取）→ HDR Bloom → 统一标量 If/Else 世界分支色调映射（Hub AgX+CDL vs Battle Zero-Toe PBR Neutral，互不双算且零切屏重编译）→ 后置 SMAA → AMD CAS 锐化 + IGN 抖动（低画质全关档走内联抖动省去额外 convertToTexture RTT）→ DeployPortalNode（按需捕获快照，常态零额外拷贝）→ renderOutput(NoToneMapping + sRGB)`。
   `?aov=*` 与 `?lookdev=1` 诊断模式在非 `'beauty'` 通道自动剪除未引用的后处理 Pass，常态 `'beauty'` 零开销；软件光栅交互模式跳过整条后处理管线及界外光线步进烘焙、天空云层与冷霭薄雾网格。
-- **纯代码 TSL 频域分层与硬件限值契约**：
-  - **静态场预烘焙、逐帧受控采样**：`render/noise.ts` 集中维护同构 GPU/CPU 确定性噪声与周期图集算子。凡视角无关的静态/周期场（5 层可平铺地形 PBR 数组纹理、超采样生物群系与冠缘/坡麓 SDF、宏观草甸色调与起伏法线梯度图、界外高度场法线/太阳自阴影/山谷 AO 图、周期冷霭薄雾高度/法线图集）一律在加载或初始化期预烘焙为紧凑纹理；逐帧片元着色器仅在一致控制流（显式导数 `textureSampleGrad` / 预提 `.toVar()`）下按激活权重采样必要图层，禁止逐像素无条件遍历全数组层或执行多倍频有限差分哈希噪声。
-  - **硬件槽位与变体守卫**：场内地形（`createThemedTerrainMaterial`）与周界自适应地质界外区（`createOutskirtsTerrainMaterial`）保持独立材质图（界外零 `texture_2d_array` 绑定），各自严格控制在 WebGPU 单阶段 **16 张采样纹理**上限内；全仓自定义插值器严格受 **WGSL `@location(< 16)`** 约束，`new *NodeMaterial(` 构造总数受 `ratchet.json` `customNodeMaterials` 棘轮守门。
-  - **共享材质工厂与双模迷雾**：`FtdStandardNodeMaterial` / `ScatterStandardNodeMaterial` 必须显式声明 `static get type()` 与 `customProgramCacheKey()`；建筑与单位共用 4 槽位工业 PBR（`slot-pbr-material.ts` 单次三平面采样跨法线前后阶段复用）、基座 `pad-material.ts` 与碎石接地裙边 `ground-skirt-material.ts`；建造幽灵与迷雾记忆共用 `holo-material.ts`；场内与界外水面共用 `micro-detail-atlas.ts` 与单一 GGX + PMREM 光照模型实现跨边界连续水体；草叶与灌木带朝上混合法线与背光透射。战争迷雾采用四周带零外边界调和延拓的 RGBA 双模 `DataTexture`（平滑通道供 3D 半影与地物轴心沉降，二值通道供 2D 战术坐标网对齐）及同核帐篷滤波，叠加贴地冷霭雾纱（`FogOfWar`：预烘焙周期法线图集 + `maskNode` 前置 `discard` + 视野更新时动态剔除已探索三角面，彻底规避已探索区透明过绘）；3D 战术 FUI（`dash-ring.ts`、`LogisticsOverlay`、`command-route-shader.ts`）采用暗色外框衬底，HUD 浮空文字使用 `--surface-hud-scrim` 磨砂衬底并隔离浅底徽章字影。
-  - **串行异步预编译**：`compileWithPassNodeAsync` 按 renderer 串行化队列执行，支持 `AbortSignal` 并在 `await` 前同步归位 RT/MRT 与显隐状态；`prewarmBattleGroupAsync` 按序预编译 `[scenePass, normalPre]` 的可见层与去重隐藏重变体（`webgl-fallback` 跳过离屏战场预热以避免主线程同步编译冻结）。
-- **原生 WebGPU 探针与临时构建隔离**：本地 Playwright E2E、`tooling/shots.ts` 与 `tooling/perf-probe.ts` 统一经 `tooling/browser-gl.ts` 选择后端。Windows 本地默认使用完整 Chromium，Linux 本地通过 `FTD_GPU=webgpu` 选择 Vulkan，CI 默认使用软件渲染。仅显式选择交互测试模式的 HUD 和系统菜单用例允许软件渲染降频，保持输入与帧循环更新，渲染遥测开启时恢复逐帧绘制。原生 WebGPU 验证使用实际设备和管线记录，截图脚本另检查 WGSL 位置限制。`shots` 与 `perf:probe` 默认通过 `tooling/preview-bundle.ts` 自动构建并预览至 gitignore 的 `node_modules/.cache/preview-dist`（不污染入库 `static/`，`--use-static` 可按需切回正式包）；`shots:diff` 默认退出码为 `0` 供读图核验外观与渲染 Bug（`--strict` / `--max-mismatch` 按需启用）；`perf-probe` 汇报冷启/出击耗时、同步/异步管线归因及 GPU 设备/分辨率下的 Hub 与 Battle 稳态帧率（`--check-budgets` 仅校验确定性同步管线编译回归）。
+
+### TSL 频域分层与硬件限值
+
+- **静态场预烘焙、逐帧受控采样**：`render/noise.ts` 集中维护同构 GPU/CPU 确定性噪声与周期图集算子。凡视角无关的静态/周期场（5 层可平铺地形 PBR 数组纹理、超采样生物群系与冠缘/坡麓 SDF、宏观草甸色调与起伏法线梯度图、界外高度场法线/太阳自阴影/山谷 AO 图、周期冷霭薄雾高度/法线图集）一律在加载或初始化期预烘焙为紧凑纹理；逐帧片元着色器仅在一致控制流（显式导数 `textureSampleGrad` / 预提 `.toVar()`）下按激活权重采样必要图层，禁止逐像素无条件遍历全数组层或执行多倍频有限差分哈希噪声。
+- **硬件槽位与变体守卫**：场内地形（`createThemedTerrainMaterial`）与周界自适应地质界外区（`createOutskirtsTerrainMaterial`）保持独立材质图（界外零 `texture_2d_array` 绑定），各自严格控制在 WebGPU 单阶段 **16 张采样纹理**上限内；全仓自定义插值器严格受 **WGSL `@location(< 16)`** 约束，`new *NodeMaterial(` 构造总数受 `ratchet.json` `customNodeMaterials` 棘轮守门。
+
+### 材质与战争迷雾
+
+- **共享材质工厂**：`FtdStandardNodeMaterial` / `ScatterStandardNodeMaterial` 必须显式声明 `static get type()` 与 `customProgramCacheKey()`；建筑与单位共用 4 槽位工业 PBR（`slot-pbr-material.ts` 单次三平面采样跨法线前后阶段复用）、基座 `pad-material.ts` 与碎石接地裙边 `ground-skirt-material.ts`；建造幽灵与迷雾记忆共用 `holo-material.ts`。
+- 场内与界外水面共用 `micro-detail-atlas.ts` 与单一 GGX + PMREM 光照模型实现跨边界连续水体；草叶与灌木带朝上混合法线与背光透射。
+- 战争迷雾采用四周带零外边界调和延拓的 RGBA 双模 `DataTexture`（平滑通道供 3D 半影与地物轴心沉降，二值通道供 2D 战术坐标网对齐）及同核帐篷滤波，叠加贴地冷霭雾纱（`FogOfWar`：预烘焙周期法线图集 + `maskNode` 前置 `discard` + 视野更新时动态剔除已探索三角面，彻底规避已探索区透明过绘）。
+- 3D 战术 FUI（`dash-ring.ts`、`LogisticsOverlay`、`command-route-shader.ts`）采用暗色外框衬底，HUD 浮空文字使用 `--surface-hud-scrim` 磨砂衬底并隔离浅底徽章字影。
+
+### 编译与后端验证
+
+- **串行异步预编译**：`compileWithPassNodeAsync` 按 renderer 串行化队列执行，支持 `AbortSignal` 并在 `await` 前同步归位 RT/MRT 与显隐状态；`prewarmBattleGroupAsync` 按序预编译 `[scenePass, normalPre]` 的可见层与去重隐藏重变体（`webgl-fallback` 跳过离屏战场预热以避免主线程同步编译冻结）。
+- Playwright、截图与性能探针统一经 [browser-gl.ts](../../frontend/tooling/browser-gl.ts) 选择后端。原生 WebGPU 验证以实际设备和管线记录为准，截图另检查 WGSL 位置限制。操作见[视觉与性能验证](../../README.md#视觉与性能验证)。
+- 仅显式选择交互模式的 HUD 和系统菜单测试可在软件渲染下减少绘制，保持输入与帧循环更新，渲染遥测开启时恢复逐帧绘制。
 
 ## 4. GPU 生命周期、上传规范与已知特例
 
+- [PersistentStage.tsx](../../frontend/src/render/PersistentStage.tsx) 的 `StageRendererResourcesSync` 在画布挂载时激活渲染器和相机转场状态，卸载或更换渲染器时调用 [disposeBattleSkyEnvTexture](../../frontend/src/render/theme/battle-env.ts) 清理对应天空环境纹理。
 - **缓冲区与裁剪**：脏门控缓冲在 WebGPU r187 下统一使用 `THREE.StaticDrawUsage`（全仓 ESLint 禁用 `DynamicDrawUsage` 与 `new THREE.WebGLRenderer`）；实例化图层经 `render/instanced-mesh.ts` 按实际计数 `addUpdateRange` 上传，扩容仅释放单属性缓冲而不销毁共享静态几何 VBO；血条（`hp-bars.tsx`）按快照与相机姿态做脏门控；全图动态 `<instancedMesh>` / `<lineSegments>` 必须显式 `frustumCulled={false}`（ESLint 强制）；地表贴花集中引用 `render/overlay-elevation.ts`（`OVERLAY_Y` 保持防 Z-fighting 最小层距），斜坡实体一律传 `ramps`。
 - **统一释放、r187 内部边界与纯 2D 缩略图**：命令式几何、材质、纹理、`LineBuffer`、`RTTNode`、PMREM 与 `ImageBitmap` 卸载或替换时必须 `.dispose()` / `.close()`；Three.js r187 非公开字段访问集中收口于 `render/three-r187-internals.ts`；`GpuProfiler` 仅在调试面板打开时按需开启 `TimestampQuery`；建筑缩略图（`features/construction/render/thumbnails.ts`）采用纯 TypeScript 软光栅写入 2D `<canvas>`（由 `app/` 注入以保持 `ui ↛ render`），零离屏 WebGL/WebGPU 上下文竞争。

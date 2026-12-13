@@ -21,6 +21,8 @@
 
 ## 3. 集群运动、孔径走廊与阻尼转向
 
+- **共享几何**：[走廊规则](../../frontend/src/features/terrain/rules/corridor.ts) 提供横向净空探测与前瞻孔径计算。生成门宽时只扣一次 `GATE_CLEAR_INSET`，后续以已扣边距的半宽计算孔径，见[回归测试](../../frontend/src/features/movement/sim/route-chain.test.ts)。
+- **数据边界**：模拟侧由 [route-store](../../frontend/src/features/movement/sim/route-store.ts) 构造门宽，[route-chain](../../frontend/src/features/movement/sim/route-chain.ts) 传播宽度并平滑。客户端 [client-route](../../frontend/src/features/pathing/rules/client-route.ts) 只使用已知视图，未知区保留名义宽度，禁止读取模拟真值来对齐预览。
 - **统一流域与混编协同**：`MoveIntent` 与小队按移动类别求取主干 `GoalField` 与共享走廊链，所有同层成员共享统一 `1×1` 通行判据与孔径漏斗，避免规则分叉。
 - **空间 C¹ 孔径缩列脊柱**：按 `1.5` 格弧长采样 `RouteGate` 与逆向宽度漏斗，前瞻 `[arc, arc + 4.5]` 计算目标孔径并平滑；`steerApertureSpine` 按车道与横向误差引导 V 型缩列行军，不叠加额外人工降速，并在 `dist ∈ [3.8, 8.0]` 平滑渐隐至直连槽位。
 - **阻尼非对称避让与传染停驻**：
