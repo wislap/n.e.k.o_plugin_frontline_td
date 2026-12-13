@@ -13,6 +13,7 @@
 // opaque variants on `normalPre` so prewarm finishes well inside
 // `STAGE_COMPILE_SAFETY_CAP_MS` without first-use gameplay shader hitches.
 import * as THREE from 'three';
+import type { WebGPURenderer } from 'three/webgpu';
 import { stageCameraOwnerState, type BattlePrewarmResult } from './stage-transition-state';
 import { useCameraStore } from '../client/camera-store';
 import { useHubStageStore } from '../client/hub-stage-store';
@@ -22,7 +23,7 @@ import {
   getRendererBackendKind,
   isRendererInitialized,
   isRendererContextLost,
-  isWebGPURenderer,
+  usesSynchronousWebGLLinks,
   type StageRenderer,
 } from './stage-renderer';
 
@@ -399,6 +400,11 @@ function revealUniqueHiddenBattlePrewarmTargets(
   };
 }
 
+function canWarmBattle(gl: StageRenderer): gl is WebGPURenderer {
+  const kind = getRendererBackendKind(gl);
+  return kind === 'webgpu' || (kind === 'webgl-fallback' && usesSynchronousWebGLLinks(gl));
+}
+
 export async function prewarmBattleGroupAsync(
   gl: StageRenderer,
   battleScene: THREE.Scene,
@@ -409,9 +415,7 @@ export async function prewarmBattleGroupAsync(
     options.signal?.aborted === true || options.canStart?.() === false || isRendererContextLost(gl);
   if (cancelled()) return 'cancelled';
   if (options.software) return 'skipped-software';
-  // The WebGL backend synchronously compiles GLSL against a detached scene.
-  if (!isWebGPURenderer(gl) || getRendererBackendKind(gl) === 'webgl-fallback')
-    return 'skipped-webgl';
+  if (!canWarmBattle(gl)) return 'skipped-webgl';
   if (!isRendererInitialized(gl)) return 'degraded';
 
   // The bridge camera can hide every landmark while the battle is detached.
@@ -428,12 +432,15 @@ export async function prewarmBattleGroupAsync(
   // 1. Always compile all tick-0 arrival-critical visible meshes across BOTH
   //    `[scenePass, normalPre]` FIRST so `normalPre` (`ScatterStandard` / `FtdStandard`)
   //    never gets starved behind hidden overlays or cut off by `STAGE_COMPILE_SAFETY_CAP_MS`.
-  // 2. When `includeHiddenLayers !== false` (default), compile one deduplicated
+  // 2. On native WebGPU, unless disabled, compile one deduplicated
   //    representative per unseen heavy hidden variant (custom TSL `NodeMaterial`s and
   //    textured glyph materials across `GhostPreview`, `CommandOrderLayer`,
   //    `LogisticsOverlay`, `SelectionHighlightLayer`, `CaptureLayer` arc, `MemoryLayer`,
   //    `RoadLayer`, `RoadWorksLayer`, and roof glyphs).
-  const includeHidden = options.includeHiddenLayers !== false;
+  // The r187 scheduler yields between programs, even on hardware WebGL2
+  // with synchronous links. Limit that path to visible arrival materials.
+  const includeHidden =
+    getRendererBackendKind(gl) === 'webgpu' && options.includeHiddenLayers !== false;
   const targets = getPrewarmPassNodes(gl);
   const passes = targets.length > 0 ? targets : [null];
   for (const hidden of includeHidden ? [false, true] : [false]) {
@@ -465,12 +472,7 @@ export function scheduleTacticalPrewarm(
   gl: StageRenderer,
   scene: THREE.Scene,
 ): (() => void) | undefined {
-  if (
-    !isWebGPURenderer(gl) ||
-    getRendererBackendKind(gl) !== 'webgpu' ||
-    typeof requestIdleCallback !== 'function'
-  )
-    return;
+  if (!canWarmBattle(gl) || typeof requestIdleCallback !== 'function') return;
 
   const abort = new AbortController();
   const canStart = (): boolean => {

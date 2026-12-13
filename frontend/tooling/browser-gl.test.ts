@@ -66,3 +66,15 @@ it('opts Linux into Vulkan explicitly and keeps software overrides', () => {
   }
   expect(resolveChromiumGpuConfig({ ...opts, forceMode: 'webgl' }).mode).toBe('software');
 });
+
+it('allows an explicit Linux hardware WebGL2 probe without changing software and CI runs', () => {
+  const opts = { platform: 'linux', env: { FTD_GPU: 'webgl' }, forceMode: 'webgl' } as const;
+  expect(resolveChromiumGpuConfig(opts).mode).toBe('webgl');
+  expect(resolveChromiumGpuConfig(opts).args).toContain('--use-angle=vulkan');
+  expect(resolveChromiumGpuConfig({ ...opts, env: { ...opts.env, CI: 'true' } }).mode).toBe(
+    'software',
+  );
+  expect(resolveChromiumGpuConfig({ ...opts, env: { ...opts.env, FTD_GL: 'software' } }).mode).toBe(
+    'software',
+  );
+});

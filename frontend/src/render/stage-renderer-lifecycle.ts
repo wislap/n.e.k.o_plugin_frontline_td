@@ -17,7 +17,7 @@ interface WebGLContextLike {
   readonly RENDERER?: number;
 }
 
-interface RendererDeviceLostEvent {
+export interface RendererDeviceLostEvent {
   readonly api: 'WebGPU' | 'WebGL';
   readonly message: string;
   readonly reason: string | null;
@@ -95,6 +95,14 @@ function safeGetContext(renderer: StageRenderer): unknown {
   } catch {
     return null;
   }
+}
+
+// In r187 only synchronous WebGL links report progress inline, after
+// _finishPreCompile. KHR parallel links poll from separate frame callbacks,
+// which cannot safely be interrupted by the compilation owner.
+export function usesSynchronousWebGLLinks(renderer: StageRenderer): boolean {
+  const gl = safeGetContext(renderer);
+  return isWebGLContextLike(gl) && gl.getExtension('KHR_parallel_shader_compile') === null;
 }
 
 function isEventTargetLike(value: object): value is EventTargetLike {
@@ -196,6 +204,15 @@ async function runCompileWithPassNodeOnce(
     }
     try {
       options?.beforeSyncCompile?.();
+      if (usesSynchronousWebGLLinks(renderer)) {
+        // Break the r187 work loop only between completed programs. Otherwise
+        // it can keep old handles alive beyond webglcontextrestored.
+        return renderer.compileAsync(scene, camera, targetScene, () => {
+          if (isRendererContextLost(renderer)) {
+            throw new DOMException('WebGL context lost during compilation', 'AbortError');
+          }
+        });
+      }
       return renderer.compileAsync(scene, camera, targetScene);
     } finally {
       try {

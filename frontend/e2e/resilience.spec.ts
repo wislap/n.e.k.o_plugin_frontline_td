@@ -25,76 +25,89 @@ interface WindowWithResilienceHooks {
   __ftdTriggerRendererLoss?: () => void;
 }
 
-test('renderer device/context loss pauses sim, shows recovery overlay, and restores cleanly', async ({
-  page,
-}) => {
-  let expectingDeviceLoss = false;
-  const failures = collectFailures(page, {
-    ignoreConsoleError: (text) => expectingDeviceLoss && EXPECTED_DEVICE_LOSS_RE.test(text),
-  });
-
-  await page.goto('/');
-  await deployFromHub(page);
-
-  await expect.poll(() => readSimTick(page), { timeout: 15_000 }).toBeGreaterThan(0);
-
-  const lossMode = await page.evaluate((canvasSelector): 'webgl-ext' | 'renderer-hook' | 'none' => {
-    const el = document.querySelector<HTMLCanvasElement>(canvasSelector);
-    if (el === null) {
-      return 'none';
-    }
-    const gl = el.getContext('webgl2') ?? el.getContext('webgl');
-    if (gl !== null) {
-      const ext = gl.getExtension('WEBGL_lose_context');
-      if (ext !== null) {
-        (window as unknown as WindowWithResilienceHooks).__ftdLoseExt = ext;
-        return 'webgl-ext';
-      }
-    }
-    if (
-      typeof (window as unknown as WindowWithResilienceHooks).__ftdTriggerRendererLoss ===
-      'function'
-    ) {
-      return 'renderer-hook';
-    }
-    return 'none';
-  }, MAIN_STAGE_CANVAS_SELECTOR);
-  expect(
-    lossMode,
-    'Neither WEBGL_lose_context nor __ftdTriggerRendererLoss hook is available on main stage canvas',
-  ).not.toBe('none');
-
-  expectingDeviceLoss = true;
-  await page.evaluate((mode) => {
-    const win = window as unknown as WindowWithResilienceHooks;
-    if (mode === 'webgl-ext') {
-      win.__ftdLoseExt?.loseContext();
-    } else {
-      win.__ftdTriggerRendererLoss?.();
-    }
-  }, lossMode);
-
-  const recoveryAlert = page.locator('[role="alert"]', { hasText: RECOVERY_ALERT_TEXT_RE });
-  await expect(recoveryAlert).toBeVisible();
-
-  // Device/context loss must auto-pause a running sim.
-  await expectSimulationPaused(page);
-
-  // Restore context (WebGL extension) or click Rebuild (WebGPU device loss) ->
-  // overlay disappears and remounted canvas renders non-flat pixels.
-  if (lossMode === 'webgl-ext') {
-    await page.evaluate(() => {
-      (window as unknown as WindowWithResilienceHooks).__ftdLoseExt?.restoreContext();
+for (const backend of ['default', 'webgl'] as const) {
+  test(`${backend} renderer loss pauses sim, shows recovery overlay, and restores cleanly`, async ({
+    page,
+  }) => {
+    let expectingDeviceLoss = false;
+    const failures = collectFailures(page, {
+      ignoreConsoleError: (text) => expectingDeviceLoss && EXPECTED_DEVICE_LOSS_RE.test(text),
     });
-  } else {
-    await recoveryAlert.getByRole('button').click();
-  }
-  await expect(recoveryAlert).toBeHidden({ timeout: 10_000 });
-  expectingDeviceLoss = false;
 
-  await expectBattlefieldRendered(page);
-  expect(failures).toEqual([]);
-});
+    page.on('console', (message) => {
+      if (/INVALID_OPERATION:.*does not belong to this context/i.test(message.text())) {
+        failures.push(message.text());
+      }
+    });
+    await page.goto(backend === 'webgl' ? '/?renderer=webgl' : '/');
+    await deployFromHub(page);
+
+    await expect.poll(() => readSimTick(page), { timeout: 15_000 }).toBeGreaterThan(0);
+
+    const lossMode = await page.evaluate(
+      (canvasSelector): 'webgl-ext' | 'renderer-hook' | 'none' => {
+        const el = document.querySelector<HTMLCanvasElement>(canvasSelector);
+        if (el === null) {
+          return 'none';
+        }
+        const gl = el.getContext('webgl2') ?? el.getContext('webgl');
+        if (gl !== null) {
+          const ext = gl.getExtension('WEBGL_lose_context');
+          if (ext !== null) {
+            (window as unknown as WindowWithResilienceHooks).__ftdLoseExt = ext;
+            return 'webgl-ext';
+          }
+        }
+        if (
+          typeof (window as unknown as WindowWithResilienceHooks).__ftdTriggerRendererLoss ===
+          'function'
+        ) {
+          return 'renderer-hook';
+        }
+        return 'none';
+      },
+      MAIN_STAGE_CANVAS_SELECTOR,
+    );
+    expect(
+      lossMode,
+      'Neither WEBGL_lose_context nor __ftdTriggerRendererLoss hook is available on main stage canvas',
+    ).not.toBe('none');
+
+    const oldCanvas = await page.locator(MAIN_STAGE_CANVAS_SELECTOR).first().elementHandle();
+    expectingDeviceLoss = true;
+    await page.evaluate((mode) => {
+      const win = window as unknown as WindowWithResilienceHooks;
+      if (mode === 'webgl-ext') {
+        win.__ftdLoseExt?.loseContext();
+      } else {
+        win.__ftdTriggerRendererLoss?.();
+      }
+    }, lossMode);
+
+    const recoveryAlert = page.locator('[role="alert"]', { hasText: RECOVERY_ALERT_TEXT_RE });
+    await expect(recoveryAlert).toBeVisible();
+
+    // Device/context loss must auto-pause a running sim.
+    await expectSimulationPaused(page);
+
+    // Restore context (WebGL extension) or click Rebuild (WebGPU device loss) ->
+    // overlay disappears and remounted canvas renders non-flat pixels.
+    if (lossMode === 'webgl-ext') {
+      // Retire old WebGL handles before the browser restores this context.
+      await expect.poll(() => oldCanvas.evaluate((el) => el.isConnected)).toBe(false);
+      await page.evaluate(() => {
+        (window as unknown as WindowWithResilienceHooks).__ftdLoseExt?.restoreContext();
+      });
+    } else {
+      await recoveryAlert.getByRole('button').click();
+    }
+    await expect(recoveryAlert).toBeHidden({ timeout: 10_000 });
+    expectingDeviceLoss = false;
+
+    await expectBattlefieldRendered(page);
+    expect(failures).toEqual([]);
+  });
+}
 
 for (const preset of ['low', 'high'] as const) {
   test(`${preset} preset keeps the battlefield visible after re-enabling real-time shadows`, async ({

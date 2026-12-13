@@ -34,6 +34,7 @@ import {
   isWebGPURenderer,
   readRendererPerfSnapshot,
   subscribeRendererLoss,
+  type RendererDeviceLostEvent,
   type StageRenderer,
 } from './stage-renderer';
 import { createCanvasInput } from './input-dispatch';
@@ -303,24 +304,25 @@ function MoveMarker({ ctx }: { ctx: SceneContext }) {
   );
 }
 
-// Forward renderer events. Match lifecycle owns the forced pause.
+// The subscription lives outside the R3F root. WebGL can restore the
+// detached canvas after all resources from the lost context are gone.
 export function ContextLossBridge({
+  renderer,
   onLost,
   onRestored,
 }: {
-  onLost: (renderer: StageRenderer) => void;
+  renderer: StageRenderer;
+  onLost: (renderer: StageRenderer, event: RendererDeviceLostEvent) => void;
   onRestored: () => void;
 }) {
-  const gl = useThree((s) => s.gl);
   useEffect(() => {
-    const unsubLoss = subscribeRendererLoss(gl, {
-      onLost: () => {
-        onLost(gl);
+    const unsubLoss = subscribeRendererLoss(renderer, {
+      onLost: (event) => {
+        onLost(renderer, event);
       },
       onRestored,
     });
     const triggerLoss = (): void => {
-      const renderer: StageRenderer = gl;
       if (isWebGPURenderer(renderer)) {
         renderer.onDeviceLost({
           api: 'WebGPU',
@@ -338,7 +340,7 @@ export function ContextLossBridge({
       }
       unsubLoss();
     };
-  }, [gl, onLost, onRestored]);
+  }, [renderer, onLost, onRestored]);
   return null;
 }
 

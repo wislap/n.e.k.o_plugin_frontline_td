@@ -10,7 +10,8 @@
  * On local Windows without `CI`, we default to bundled native WebGPU
  * (`channel: 'chromium'` + `--enable-unsafe-webgpu`). `FTD_GPU=webgl` selects
  * hardware ANGLE/D3D11 WebGL2 fallback testing, while `FTD_GL=software`, `CI`,
- * and non-Windows hosts keep software defaults unless Linux opts into Vulkan.
+ * and non-Windows hosts keep software defaults unless Linux opts into Vulkan
+ * with FTD_GPU=webgpu or FTD_GPU=webgl.
  */
 type ChromiumGpuMode = 'webgpu' | 'webgl' | 'software';
 
@@ -34,15 +35,20 @@ export function resolveChromiumGpuConfig(
   if (env['FTD_GL'] === 'software' || env['CI'] !== undefined) {
     return { mode: 'software', args: [] };
   }
-  if (platform === 'linux' && env['FTD_GPU'] === 'webgpu' && options.forceMode !== 'webgl') {
+  const linuxMode = env['FTD_GPU'];
+  if (
+    platform === 'linux' &&
+    (linuxMode === 'webgpu' || linuxMode === 'webgl') &&
+    (options.forceMode === undefined || options.forceMode === linuxMode)
+  ) {
     return {
-      mode: 'webgpu',
+      mode: linuxMode,
       args: [
         '--enable-gpu',
         '--use-angle=vulkan',
         '--enable-features=Vulkan',
         '--ignore-gpu-blocklist',
-        '--enable-unsafe-webgpu',
+        linuxMode === 'webgpu' ? '--enable-unsafe-webgpu' : '--disable-webgpu',
       ],
     };
   }

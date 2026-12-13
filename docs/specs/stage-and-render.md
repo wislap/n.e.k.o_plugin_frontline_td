@@ -17,16 +17,16 @@
 
 - **转场约束**：
   - `deploy-dive` 以暂停态启动 Worker（`speedIndex = 0`），同时中止后台未完成的舰桥隐藏子树预热；着陆时仅在页面未隐藏、无暂停锁叠加层且 `'context-lost'` 未激活时恢复 `1×`；对局终局监听覆盖 `deploy-dive` 全程且不清除 `'context-lost'`。
-  - `useOverlayStore` 的不可关闭顶层 `'context-lost'` 条目为全局唯一 GPU 断连真源（`PersistentStage`、`useMatchLifecycle`、`main.tsx` 共用），断连时先触发 `onContextLost` 冻结模拟再结算进行中的转场。由 `useMatchLifecycle` 统一强制暂停并撤销自动恢复，菜单暂停桥不重复发送指令。恢复提示与系统菜单共用浮层栈和焦点管理，置于画布层叠上下文之外。设备丢失时立即冻结模拟，重建画布前等待旧渲染器的编译队列结束，以免提前释放深度纹理。等待受舞台编译超时上限约束，自动恢复和手动重建只执行一次。
+  - `useOverlayStore` 的不可关闭顶层 `'context-lost'` 条目为全局唯一 GPU 断连真源（`PersistentStage`、`useMatchLifecycle`、`main.tsx` 共用），断连时先触发 `onContextLost` 冻结模拟再结算进行中的转场。由 `useMatchLifecycle` 统一强制暂停并撤销自动恢复，菜单暂停桥不重复发送指令。恢复提示与系统菜单共用浮层栈和焦点管理，置于画布层叠上下文之外。设备丢失时立即冻结模拟，重建画布前等待旧渲染器的编译队列结束，以免提前释放深度纹理。等待受舞台编译超时上限约束。WebGL 上下文丢失后由框架在恢复前卸载旧画布，外层舞台保留恢复监听。自动恢复和手动重建只执行一次。
   - 发起 `exit-rise` 时立即停止 Worker，退场完成后卸载 `BattleSceneContent` 释放战场 GPU 资源；部署/重开必须先 `pauseBridge.onRestart()` 后 `resetClientState()`。
 
 ### 冷启与后台预热
 
 - [StagePreloadCoordinator](../../frontend/src/render/StagePreloadCoordinator.tsx) 协调首屏与后台预热。[加载状态](../../frontend/src/client/preload-store.ts)按会话跟踪任务。首屏只预热可见的标题、舰桥与 VRM，主画布的后处理或软件直渲实际绘制后才完成首帧任务。遮罩退出会清空 `mode`，后台准入依据保留的任务结果。初始空闲、超时放行、取消及着色器编译失败均不启动后台预热。
 - 原生 WebGPU 在标题或舰桥无转场时可异步预热隐藏的 WarTable 子树。标题空闲期禁止同步编译管线。战场天空 PMREM 由 `SceneLighting` 在离屏战场挂载时按需生成，沿用渲染器缓存。[舰桥预热](../../frontend/src/render/hub/hub-prewarm.ts)、换装编译与战场共用[渲染器编译队列](../../frontend/src/render/stage-renderer-lifecycle.ts)。出击时取消后台计时，排队任务在真正开始前复查舞台状态，已经开始的编译正常排空。
-- [出击预热](../../frontend/src/render/deploy-prewarm.ts)仅在 `deploy-dive` 中为当前 `matchKey` 的离屏战场启动。[战场图层](../../frontend/src/render/use-battle-layers.ts)在硬件路径按注册顺序分批挂载地形和实体、覆盖层、迷雾及其后续图层，隐藏期每个订阅者最多执行两次实例初始化，随后跳过战场更新。可选编译受超时保护，WebGL 回退跳过离屏编译。撤离、取消、设备丢失及旧局迟到的回调不得放行新局。
+- [出击预热](../../frontend/src/render/deploy-prewarm.ts)仅在 `deploy-dive` 中为当前 `matchKey` 的离屏战场启动。[战场图层](../../frontend/src/render/use-battle-layers.ts)在硬件路径按注册顺序分批挂载地形和实体、覆盖层、迷雾及其后续图层，隐藏期每个订阅者最多执行两次实例初始化，随后跳过战场更新。可选编译受超时保护，使用同步链接的硬件 WebGL2 通过 Three.js 分帧编译首帧可见材质，隐藏变体仅由原生 WebGPU 预热。软件交互跳过离屏编译。r187 的 KHR 并行链接在独立帧回调中轮询，无法在同一个编译队列中安全中止，保留首次绘制时编译的路径。撤离、取消、设备丢失及旧局迟到的回调不得放行新局。
 - [转场中点](../../frontend/src/render/StageTransitionDirector.tsx)按渲染器和对局确认战场可绘制。硬件路径须完成图层挂载和两次隐藏初始化，中点放行后的镜头按剩余时间均匀追赶，并限制最大追赶速度，软件交互在图层准备完成后一次挂齐图层。编译和传送门快照可以超时降级，不能跳过战场数据与挂载。等待过久时保留舰桥并允许取消出击，模拟保持暂停。软件交互可复用上一帧，画布尺寸改变时补绘舰桥。Worker 启动出错时允许进入 HUD 显示错误。直拍沿用独立的就绪流程。
-- 原生 WebGPU 从战场首次绘制后的空闲期开始预热正交相机可见颜色通道，任务跨着陆保留。任务与部署共享串行编译队列，不阻塞着陆或 Tab 输入。切换视角、结束对局、通道退役或设备丢失时放弃未开始的任务。直拍、软件交互及 WebGL 回退跳过。
+- 符合上述预热条件的硬件渲染路径从战场首次绘制后的空闲期开始预热正交相机可见颜色通道，任务跨着陆保留。任务与部署共享串行编译队列，不阻塞着陆或 Tab 输入。切换视角、结束对局、通道退役或设备丢失时放弃未开始的任务。直拍和软件交互跳过。
 - 冷启和出击分别验证。覆盖首屏刚解锁就出击的路径，结合[性能探针](../../README.md#视觉与性能验证)检查后台工作是否推迟战场着陆。
 - `RenderWatchdog` 监测渲染报错与帧健康；Active Pause 保持 `frameloop="always"`，仅在 `document.hidden` 或 `'context-lost'` 时停帧。
 
@@ -67,7 +67,7 @@
 
 ### 编译与后端验证
 
-- **串行异步预编译**：`compileWithPassNodeAsync` 按 renderer 串行化队列执行，支持 `AbortSignal` 并在 `await` 前同步归位 RT/MRT 与显隐状态；`prewarmBattleGroupAsync` 按序预编译 `[scenePass, normalPre]` 的可见层与去重隐藏重变体（`webgl-fallback` 跳过离屏战场预热以避免主线程同步编译冻结）。
+- **串行异步预编译**：`compileWithPassNodeAsync` 按 renderer 串行化队列执行，支持 `AbortSignal` 并在 `await` 前同步归位 RT/MRT 与显隐状态；`prewarmBattleGroupAsync` 按序预编译 `[scenePass, normalPre]` 的可见层与去重隐藏重变体（同步链接的硬件 WebGL2 仅预热可见部分，在程序链接完成处响应上下文丢失）。
 - Playwright、截图与性能探针统一经 [browser-gl.ts](../../frontend/tooling/browser-gl.ts) 选择后端。原生 WebGPU 验证以实际设备和管线记录为准，截图另检查 WGSL 位置限制。操作见[视觉与性能验证](../../README.md#视觉与性能验证)。
 - 仅显式选择交互模式的 HUD 和系统菜单测试可在软件渲染下减少绘制，保持输入与帧循环更新，渲染遥测开启时恢复逐帧绘制。
 

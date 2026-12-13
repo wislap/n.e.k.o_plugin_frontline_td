@@ -23,14 +23,25 @@ function makeMockWebGPURenderer(
     activeMrt = node;
   });
   const compileAsync = vi.fn<
-    (obj: THREE.Object3D, cam?: THREE.Camera, target?: THREE.Scene | null) => Promise<void>
+    (
+      obj: THREE.Object3D,
+      cam?: THREE.Camera,
+      target?: THREE.Scene | null,
+      onProgress?: (event: ProgressEvent) => void,
+    ) => Promise<void>
   >(() => Promise.resolve());
+  const webgl = {
+    getExtension: vi.fn<(name: string) => object | null>().mockReturnValue(null),
+    getParameter: () => 'Test hardware',
+    isContextLost: vi.fn(() => false),
+  };
   const gl = {
     isWebGPURenderer: true,
     backend: backendKind === 'webgpu' ? { isWebGPUBackend: true } : { isWebGLBackend: true },
     samples: 4,
     contextNode: initialContext,
     hasInitialized: () => initialized,
+    getContext: () => (backendKind === 'webgl-fallback' ? webgl : null),
     getDrawingBufferSize: (target: THREE.Vector2) => target.set(1280, 720),
     getOutputBufferType: () => THREE.HalfFloatType,
     getRenderTarget: () => activeRt,
@@ -43,6 +54,7 @@ function makeMockWebGPURenderer(
   } as unknown as WebGPURenderer;
   return {
     gl,
+    webgl,
     initialContext,
     setRenderTarget,
     setMRT,
@@ -109,7 +121,7 @@ describe('battle-prewarm', () => {
       try {
         const cancel = scheduleTacticalPrewarm(gl, scene);
         expect(compileAsync).not.toHaveBeenCalled();
-        expect(jobs.length).toBe(mode === 'fallback' ? 0 : 1);
+        expect(jobs).toHaveLength(1);
         jobs[0]?.();
         if (mode === 'cancel') cancel?.();
         if (mode === 'switch') useCameraStore.setState({ mode: 'tactical' });
@@ -118,10 +130,15 @@ describe('battle-prewarm', () => {
         await Promise.resolve();
         await Promise.resolve();
         await Promise.resolve();
-        const eligible = mode === 'idle' || mode === 'landing';
+        const eligible = mode === 'idle' || mode === 'landing' || mode === 'fallback';
         expect(compileAsync).toHaveBeenCalledTimes(eligible ? 1 : 0);
-        if (eligible)
-          expect(compileAsync).toHaveBeenCalledWith(scene, getSceneCameras(gl).ortho, null);
+        if (eligible) {
+          expect(compileAsync.mock.calls[0]?.slice(0, 3)).toEqual([
+            scene,
+            getSceneCameras(gl).ortho,
+            null,
+          ]);
+        }
         expect(hidden.visible).toBe(false);
         expect(visible.frustumCulled).toBe(true);
         cancel?.();
@@ -161,7 +178,7 @@ describe('battle-prewarm', () => {
     }
   });
 
-  it('returns immediately on software renderers, aborted signals, uninitialized or webgl-fallback WebGPURenderer', async () => {
+  it('skips software renderers, aborted signals and uninitialized WebGPURenderers', async () => {
     const { gl, compileAsync } = makeMockWebGPURenderer(true);
     await prewarmBattleGroupAsync(gl, new THREE.Scene(), new THREE.PerspectiveCamera(), {
       software: true,
@@ -181,16 +198,62 @@ describe('battle-prewarm', () => {
       software: false,
     });
     expect(uninitGpu.compileAsync).not.toHaveBeenCalled();
+  });
 
-    const fallbackGpu = makeMockWebGPURenderer(true, 'webgl-fallback');
-    const result = await prewarmBattleGroupAsync(
-      fallbackGpu.gl,
-      new THREE.Scene(),
-      new THREE.PerspectiveCamera(),
-      { software: false },
+  it('prepares visible hardware WebGL2 materials without exposing hidden variants', async () => {
+    const { gl, compileAsync } = makeMockWebGPURenderer(true, 'webgl-fallback');
+    const scene = new THREE.Scene();
+    const hidden = new THREE.Mesh(
+      new THREE.BoxGeometry(),
+      new THREE.MeshBasicMaterial({ map: new THREE.Texture() }),
     );
-    expect(result).toBe('skipped-webgl');
-    expect(fallbackGpu.compileAsync).not.toHaveBeenCalled();
+    hidden.visible = false;
+    scene.add(hidden);
+    const camera = new THREE.PerspectiveCamera();
+    const result = await prewarmBattleGroupAsync(gl, scene, camera, { software: false });
+    expect(result).toBe('compiled');
+    expect(compileAsync).toHaveBeenCalledTimes(1);
+    expect(hidden.visible).toBe(false);
+    await prewarmBattleGroupAsync(gl, scene, camera, { software: true });
+    expect(compileAsync).toHaveBeenCalledTimes(1);
+    hidden.geometry.dispose();
+    hidden.material.map?.dispose();
+    hidden.material.dispose();
+  });
+
+  it('stops a synchronous WebGL2 batch at a completed program after context loss', async () => {
+    const { gl, webgl, compileAsync } = makeMockWebGPURenderer(true, 'webgl-fallback');
+    compileAsync.mockImplementation((_scene, _camera, _target, onProgress) => {
+      onProgress?.({} as ProgressEvent);
+      webgl.isContextLost.mockReturnValue(true);
+      onProgress?.({} as ProgressEvent);
+      return Promise.resolve();
+    });
+    await expect(
+      prewarmBattleGroupAsync(gl, new THREE.Scene(), new THREE.PerspectiveCamera(), {
+        software: false,
+      }),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+  });
+
+  it('leaves KHR parallel links on their existing first-use path', async () => {
+    const { gl, webgl, compileAsync } = makeMockWebGPURenderer(true, 'webgl-fallback');
+    webgl.getExtension.mockImplementation((name) =>
+      name === 'KHR_parallel_shader_compile' ? {} : null,
+    );
+    const scene = new THREE.Scene();
+    expect(
+      await prewarmBattleGroupAsync(gl, scene, new THREE.PerspectiveCamera(), { software: false }),
+    ).toBe('skipped-webgl');
+    expect(compileAsync).not.toHaveBeenCalled();
+    const idle = vi.fn();
+    vi.stubGlobal('requestIdleCallback', idle);
+    try {
+      scheduleTacticalPrewarm(gl, scene);
+      expect(idle).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('compiles the isolated battleScene directly with matching PassNode RT/MRT/contextNode', async () => {

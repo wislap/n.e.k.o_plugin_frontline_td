@@ -47,6 +47,7 @@ import {
   readWebGPUDevice,
   registerWebGPUAdapterInfo,
   waitForLostRendererCompiles,
+  type RendererDeviceLostEvent,
   type StageRenderer,
 } from './stage-renderer';
 import {
@@ -363,6 +364,8 @@ export function PersistentStage({
   // Guard repeated renderer notifications synchronously, before React commits.
   const contextLostRef = useRef(contextLost);
   const [canvasKey, setCanvasKey] = useState(0);
+  const [renderer, setRenderer] = useState<StageRenderer | null>(null);
+  const [canvasRetired, setCanvasRetired] = useState(false);
   const [avatars] = useState(createAvatarLoader);
   useEffect(
     () => () => {
@@ -432,12 +435,20 @@ export function PersistentStage({
     [],
   );
   const handleContextLost = useCallback(
-    (renderer: StageRenderer): void => {
+    (lostRenderer: StageRenderer, { api }: RendererDeviceLostEvent): void => {
       if (contextLostRef.current) {
         return;
       }
       contextLostRef.current = true;
-      recoveryReady.current = waitForLostRendererCompiles(renderer, STAGE_COMPILE_SAFETY_CAP_MS);
+      const ready = waitForLostRendererCompiles(lostRenderer, STAGE_COMPILE_SAFETY_CAP_MS);
+      recoveryReady.current = ready;
+      if (api === 'WebGL') {
+        // A restored WebGL context rejects deletion of handles created before
+        // loss. Let R3F unmount and dispose the old root while it is still lost.
+        void ready.then(() => {
+          if (recoveryReady.current === ready) setCanvasRetired(true);
+        });
+      }
       usePreloadStore.getState().dismiss();
       // Settle any in-flight deploy-dive / exit-rise immediately so remounting
       // <Canvas> never resumes mid-transition with HubAvatarRig & CameraRig
@@ -471,6 +482,8 @@ export function PersistentStage({
       invalidateBattlePrewarm();
       resetStagePortalState();
       setStageDiveMatchTarget(null);
+      setRenderer(null);
+      setCanvasRetired(false);
       setCanvasKey((k) => k + 1);
       onContextRestored();
     });
@@ -528,6 +541,7 @@ export function PersistentStage({
         frameloop={frameloop}
         style={{ background: HUB_SPACE_BG_HEX }}
         onCreated={({ gl }) => {
+          setRenderer(gl);
           // R3F v9 root.configure() resets gl.toneMapping = ACESFilmicToneMapping
           // after an async `gl` factory resolves; restore stage tone mapping here
           // unless PostEffects has already locked NoToneMapping.
@@ -542,7 +556,6 @@ export function PersistentStage({
         {...(effectiveDpr !== undefined ? { dpr: effectiveDpr } : {})}
       >
         <StageRendererResourcesSync />
-        <ContextLossBridge onLost={handleContextLost} onRestored={handleContextRestored} />
         {!isCaptureMode() && <RenderWatchdogBridge contextLostRef={contextLostRef} />}
         {!captureBattleOnly && <HubSceneSetup />}
         {!captureBattleOnly && <StagePreloadCoordinator contextLost={contextLost} />}
@@ -596,7 +609,14 @@ export function PersistentStage({
   // A fixed stage creates its own stacking context below the system menu.
   return (
     <>
-      {stage}
+      {!canvasRetired && stage}
+      {renderer !== null && (
+        <ContextLossBridge
+          renderer={renderer}
+          onLost={handleContextLost}
+          onRestored={handleContextRestored}
+        />
+      )}
       {contextLost && <RecoveryOverlay onRebuild={handleContextRestored} />}
     </>
   );
