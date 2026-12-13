@@ -43,9 +43,12 @@ function layerStats(albedoData: Uint8Array, nrhData: Uint8Array, layerIndex: num
 }
 
 describe('terrain-pbr-atlas', () => {
-  it('memoizes 256x256x5 albedo and NRH DataArrayTextures with expected GPU formats', () => {
-    const first = getTerrainPbrArrays();
-    const second = getTerrainPbrArrays();
+  it('shares one in-flight bake between boot and battle and memoizes the 256x256x5 textures', async () => {
+    const pending = getTerrainPbrArrays();
+    expect(pending).toBeInstanceOf(Promise);
+    expect(getTerrainPbrArrays()).toBe(pending);
+    const first = await pending;
+    const second = await getTerrainPbrArrays();
     expect(second).toBe(first);
 
     for (const tex of [first.albedoArray, first.nrhArray]) {
@@ -65,8 +68,8 @@ describe('terrain-pbr-atlas', () => {
     expect(first.nrhArray.colorSpace).toBe(THREE.NoColorSpace);
   });
 
-  it('authoring produces opaque albedo, centered normals, height relief, and wet cobble roughness separation', () => {
-    const { albedoArray, nrhArray } = getTerrainPbrArrays();
+  it('authoring produces opaque albedo, centered normals, height relief, and wet cobble roughness separation', async () => {
+    const { albedoArray, nrhArray } = await getTerrainPbrArrays();
     const albedoData = albedoArray.image.data as Uint8Array;
     const nrhData = nrhArray.image.data as Uint8Array;
     expect(albedoData.length).toBe(256 * 256 * 5 * 4);

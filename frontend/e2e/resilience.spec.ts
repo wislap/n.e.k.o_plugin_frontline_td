@@ -318,6 +318,8 @@ for (const [kind, action] of [
   ['sim', 'cancel'],
   ['terrain', 'resume'],
   ['terrain', 'cancel'],
+  ['terrain-atlas', 'resume'],
+  ['terrain-atlas', 'cancel'],
 ] as const) {
   test(`delayed ${kind} worker keeps the Hub visible through resize and supports ${action}`, async ({
     page,
@@ -328,19 +330,16 @@ for (const [kind, action] of [
     const pending = new Promise<void>((resolve) => {
       releaseWorker = resolve;
     });
-    await page.route(
-      worker,
-      async (route) => {
-        await pending;
-        await route.continue();
-      },
-      { times: 1 },
-    );
-    await page.goto('/');
-    const requested = page.waitForRequest(worker);
+    let requests = 0;
+    await page.route(worker, async (route) => {
+      requests++;
+      await pending;
+      await route.continue();
+    });
     try {
+      await page.goto('/');
       await beginDeployment(page);
-      await requested;
+      await expect.poll(() => requests).toBe(1);
       const cancel = page.getByTestId('deployment-wait').getByRole('button');
       // No terrain yet, even after the compiler deadline and animation cap.
       await expect(cancel).toBeVisible({ timeout: 12_000 });
@@ -356,25 +355,29 @@ for (const [kind, action] of [
     }
     if (action === 'cancel') await deployFromHub(page);
     await expect.poll(() => readSimTick(page), { timeout: 15_000 }).toBeGreaterThan(0);
+    // The page-wide atlas must survive cancellation and be shared by the next match.
+    if (kind === 'terrain-atlas') expect(requests).toBe(1);
     await expect(page.getByTestId('deployment-wait').getByRole('button')).toHaveCount(0);
     await expectBattlefieldRendered(page);
     expect(failures).toEqual([]);
   });
 }
 
-test('a failed terrain worker still lets the player enter the battle', async ({ page }) => {
-  const failures = collectFailures(page);
-  await page.route('**/terrain-worker-*.js', async (route) => {
-    await route.fulfill({
-      contentType: 'application/javascript',
-      body: "throw new Error('Simulated terrain worker failure');",
+for (const kind of ['terrain', 'terrain-atlas'] as const) {
+  test(`a failed ${kind} worker still lets the player enter the battle`, async ({ page }) => {
+    const failures = collectFailures(page);
+    await page.route(`**/${kind}-worker-*.js`, async (route) => {
+      await route.fulfill({
+        contentType: 'application/javascript',
+        body: "throw new Error('Simulated terrain worker failure');",
+      });
     });
+    const fallback = page.waitForEvent('console', (message) =>
+      message.text().includes('Terrain worker failed'),
+    );
+    await openBattle(page, 'full');
+    await fallback;
+    await expectBattlefieldRendered(page);
+    expect(failures).toEqual([]);
   });
-  const fallback = page.waitForEvent('console', (message) =>
-    message.text().includes('Terrain worker failed'),
-  );
-  await openBattle(page, 'full');
-  await fallback;
-  await expectBattlefieldRendered(page);
-  expect(failures).toEqual([]);
-});
+}

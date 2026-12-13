@@ -34,9 +34,10 @@ import {
   sampleFogExpBlended,
   type FogUniforms,
 } from '../../../render/shaders';
-import { getTerrainPbrArrays, TERRAIN_LAYER } from './terrain-pbr-atlas';
+import { type TerrainPbrArrays, TERRAIN_LAYER } from './terrain-pbr-atlas';
 
 export interface WaterMaterialParams {
+  readonly atlas: TerrainPbrArrays;
   readonly mapWidth: number;
   readonly mapHeight: number;
   readonly biomeMap: THREE.DataTexture;
@@ -56,7 +57,7 @@ export function createWaterMaterial(params: WaterMaterialParams): WaterMaterialB
 
   const biomeTexNode = texture(params.biomeMap);
   const waveTexNode = texture(getWaterWaveAtlasTexture());
-  const { albedoArray } = getTerrainPbrArrays();
+  const { albedoArray } = params.atlas;
   const albedoArrNode = texture(albedoArray);
 
   const terP = positionWorld.xz;

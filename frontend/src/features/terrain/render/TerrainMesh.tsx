@@ -17,6 +17,7 @@ import { readLayer } from '../../../core/index';
 import type { SceneContext, SceneLayerProps } from '../../../render/scene';
 import { useGpuResource } from '../../../render/use-gpu-resource';
 import type { TerrainData } from './terrain-data';
+import { getTerrainPbrArrays, type TerrainPbrArrays } from './terrain-pbr-atlas';
 import { terrainCache } from './terrain-loader';
 import { buildSurfaceRgba } from './surface-fields';
 import { createOutskirtsTerrainMaterial, type OutskirtsTerrainUniforms } from './outskirts-shading';
@@ -126,29 +127,34 @@ export async function prepareTerrainMesh(
   const { width, height, ramps } = map.grid;
   const surfaces =
     readLayer(client.snapshots().latest, TERRAIN_SURFACE_LAYER_ID) ?? map.grid.surfaces;
-  const terrain = await terrainCache.prepare(
-    {
-      width,
-      height,
-      heights,
-      ramps,
-      skirtCells: software ? 0 : VISUAL.terrain.skirtCells,
-      sunDir: VISUAL.lighting.sunDir,
-      surfaceRgba: buildSurfaceRgba(surfaces, width, height, db),
-    },
-    signal,
-  );
+  const [atlas, terrain] = await Promise.all([
+    getTerrainPbrArrays(),
+    terrainCache.prepare(
+      {
+        width,
+        height,
+        heights,
+        ramps,
+        skirtCells: software ? 0 : VISUAL.terrain.skirtCells,
+        sunDir: VISUAL.lighting.sunDir,
+        surfaceRgba: buildSurfaceRgba(surfaces, width, height, db),
+      },
+      signal,
+    ),
+  ]);
 
   return function PreparedTerrain({ ctx }: SceneLayerProps) {
-    return <TerrainMesh ctx={ctx} terrain={terrain} surfaces={surfaces} />;
+    return <TerrainMesh atlas={atlas} ctx={ctx} terrain={terrain} surfaces={surfaces} />;
   };
 }
 
 function TerrainMesh({
+  atlas,
   ctx,
   terrain,
   surfaces,
 }: SceneLayerProps & {
+  atlas: TerrainPbrArrays;
   terrain: TerrainData;
   surfaces: ArrayLike<number>;
 }) {
@@ -190,6 +196,7 @@ function TerrainMesh({
   const themed = useMemo(
     () =>
       createThemedTerrainMaterial(theme, {
+        atlas,
         heightMin: 0,
         heightMax: HEIGHT_RAMP_LEVELS * HEIGHT_STEP,
         mapWidth: width,
@@ -202,7 +209,7 @@ function TerrainMesh({
         rampMap: rampTex,
         depositMap: depositTex,
       }),
-    [surfaceTextures, theme, width, height, fog, cover, rampTex, depositTex],
+    [atlas, surfaceTextures, theme, width, height, fog, cover, rampTex, depositTex],
   );
 
   const outskirtsThemed = useMemo(() => {
@@ -227,12 +234,13 @@ function TerrainMesh({
       return null;
     }
     return createWaterMaterial({
+      atlas,
       mapWidth: width,
       mapHeight: height,
       biomeMap: surfaceTextures.biomeTex,
       fog,
     });
-  }, [surfaceTextures, waterGeometry, width, height, fog]);
+  }, [atlas, surfaceTextures, waterGeometry, width, height, fog]);
   useGpuResource(waterBundle?.material);
 
   useFrame(() => {

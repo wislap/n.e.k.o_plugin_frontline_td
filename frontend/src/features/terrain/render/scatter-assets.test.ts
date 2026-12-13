@@ -16,6 +16,7 @@ import {
   type PropKind,
 } from './scatter-assets';
 import { createScatterInstances, SCATTER_MESH_PREFIX } from './scatter-instances';
+import { getTerrainPbrArrays } from './terrain-pbr-atlas';
 import { createThemedTerrainMaterial } from './themed-material';
 import { VISUAL } from '../../../render/theme/index';
 import {
@@ -390,8 +391,9 @@ describe('createGrassMaterial & TSL terrain/prop materials', () => {
     }
   });
 
-  it('builds themed terrain TSL material with normalNode, roughnessNode, preFogOutput, and post-fog outputNode', () => {
+  it('builds themed terrain TSL material with normalNode, roughnessNode, preFogOutput, and post-fog outputNode', async () => {
     const { material, uniforms } = createThemedTerrainMaterial(VISUAL, {
+      atlas: await getTerrainPbrArrays(),
       heightMin: 0,
       heightMax: 3,
       mapWidth: 16,
@@ -412,10 +414,11 @@ describe('createGrassMaterial & TSL terrain/prop materials', () => {
     material.dispose();
   });
 
-  it('builds themed terrain TSL material with surfaceMap and depositMap', () => {
+  it('builds themed terrain TSL material with surfaceMap and depositMap', async () => {
     const surfaceMap = new THREE.DataTexture(new Uint8Array(4 * 4), 2, 2);
     const depositMap = new THREE.DataTexture(new Uint8Array(4), 2, 2, THREE.RedFormat);
     const { material } = createThemedTerrainMaterial(VISUAL, {
+      atlas: await getTerrainPbrArrays(),
       heightMin: 0,
       heightMax: 3,
       mapWidth: 2,

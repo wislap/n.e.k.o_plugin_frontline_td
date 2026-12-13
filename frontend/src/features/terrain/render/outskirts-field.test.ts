@@ -8,6 +8,7 @@ import { createOutskirtsField, OUTSKIRTS_TEX_SIZE, OUTSKIRTS_WATER_LEVEL } from 
 import { createOutskirtsTerrainMaterial } from './outskirts-shading';
 import { createOutskirtsTextures, createSurfaceTextures } from './surface-texture';
 import { buildSurfaceFields } from './surface-fields';
+import { getTerrainPbrArrays } from './terrain-pbr-atlas';
 import { createThemedTerrainMaterial } from './themed-material';
 
 function makeFlatMap(width: number, height: number) {
@@ -166,7 +167,7 @@ describe('createOutskirtsField', () => {
     }
   });
 
-  it('compiles playfield and outskirts materials within WebGPU 16-location and 16-texture caps', () => {
+  it('compiles playfield and outskirts materials within WebGPU 16-location and 16-texture caps', async () => {
     const w = 16;
     const h = 16;
     const { heights, ramps } = makeFlatMap(w, h);
@@ -205,6 +206,7 @@ describe('createOutskirtsField', () => {
     const fog = createFogUniforms();
     const cover = createCoverUniforms();
     const playfieldMat = createThemedTerrainMaterial(VISUAL, {
+      atlas: await getTerrainPbrArrays(),
       heightMin: 0,
       heightMax: 1.5,
       mapWidth: w,

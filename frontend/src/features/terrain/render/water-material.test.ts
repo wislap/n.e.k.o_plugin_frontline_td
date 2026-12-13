@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { WebGPURenderer, WGSLNodeBuilder } from 'three/webgpu';
 import { describe, expect, it } from 'vitest';
 import { createFogUniforms, FtdStandardNodeMaterial } from '../../../render/shaders';
+import { getTerrainPbrArrays } from './terrain-pbr-atlas';
 import { createWaterMaterial } from './water-material';
 
 interface BuiltWgslNodeBuilder {
@@ -13,7 +14,7 @@ interface BuiltWgslNodeBuilder {
 }
 
 describe('createWaterMaterial', () => {
-  it('builds a physical transparent water NodeMaterial and compiles cleanly within 16-location cap', () => {
+  it('builds a physical transparent water NodeMaterial and compiles cleanly within 16-location cap', async () => {
     const biomeMap = new THREE.DataTexture(
       new Uint8Array(4 * 4 * 4).fill(180),
       4,
@@ -27,6 +28,7 @@ describe('createWaterMaterial', () => {
 
     const fog = createFogUniforms();
     const { material, uTime, uTacticalBlend } = createWaterMaterial({
+      atlas: await getTerrainPbrArrays(),
       mapWidth: 16,
       mapHeight: 16,
       biomeMap,
