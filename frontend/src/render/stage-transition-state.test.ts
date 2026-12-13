@@ -6,7 +6,9 @@ import {
   computeDeployArrivalOffsets,
   computeHubDiveHandoffPose,
   createBattlePortalGatedInternal,
-  markStageBattleCompiled,
+  settleBattlePrewarm,
+  getDiveReadiness,
+  invalidateBattlePrewarm,
   resetStageDiveState,
   resetStagePortalState,
   stageCameraOwnerState,
@@ -19,11 +21,35 @@ describe('stage-transition-state', () => {
   beforeEach(() => {
     resetStageDiveState(1);
     resetStagePortalState();
-    stageDiveState.compiledMatchKey = -1;
   });
 
+  it('rejects late results for an old match and discards pending work on device loss', () => {
+    settleBattlePrewarm(1, 'compiled');
+    resetStageDiveState(2);
+    settleBattlePrewarm(1, 'compiled');
+    settleBattlePrewarm(2, 'cancelled');
+    expect(stageDiveState.prewarm).toBeNull();
+    invalidateBattlePrewarm();
+    settleBattlePrewarm(2, 'compiled');
+    expect(stageDiveState.prewarm).toBeNull();
+  });
+
+  it.each(['compiled', 'skipped-webgl', 'skipped-software', 'degraded'] as const)(
+    'allows %s, waiting only for a supported portal',
+    (outcome) => {
+      expect(getDiveReadiness(1, false)).toBe('battle-pending');
+      settleBattlePrewarm(1, outcome);
+      expect(stageDiveState.prewarm).toBe(outcome);
+      expect(getDiveReadiness(2, false)).toBe('battle-pending');
+      expect(getDiveReadiness(1, false)).toBe('ready');
+      expect(getDiveReadiness(1, true)).toBe('snapshot-pending');
+      stagePortalState.captured = true;
+      expect(getDiveReadiness(1, true)).toBe('ready');
+    },
+  );
+
   it('advances smoothly past midpoint when battle shaders are compiled', () => {
-    markStageBattleCompiled(1);
+    settleBattlePrewarm(1, 'compiled');
     const s1 = stepDeployDiveProgress(0.45, 0.016, 1000, true, 466, false);
     expect(s1.progress).toBeCloseTo(0.466, 5);
     expect(s1.reachedMidpoint).toBe(false);

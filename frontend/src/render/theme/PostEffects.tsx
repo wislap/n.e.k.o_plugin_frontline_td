@@ -34,7 +34,11 @@ import { ao } from 'three/addons/tsl/display/GTAONode.js';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import { smaa } from 'three/addons/tsl/display/SMAANode.js';
 import { isCaptureMode } from '../../client/capture-mode';
-import { isBootPrewarmRenderGated, usePreloadStore } from '../../client/preload-store';
+import {
+  isBootPrewarmRenderGated,
+  reportBootFrameRendered,
+  usePreloadStore,
+} from '../../client/preload-store';
 import { useUiStore } from '../../client/ui-store';
 import { cameraTransitionState } from '../camera-transition';
 import {
@@ -343,6 +347,7 @@ export function createStagePipelineBundle(
   };
 
   const handle: StagePipelineHandle = {
+    supportsDeployPortal: portalNode !== null,
     pipeline,
     scenePass,
     passCount,
@@ -544,6 +549,7 @@ function PostEffectsPipeline({
     bundle.syncFrameState(cameraTransitionState.blend, frameHubActive);
     bundle.portalNode?.syncBeforeRender();
     renderIsolatedPipeline(renderer, bundle.handle.pipeline);
+    reportBootFrameRendered();
   }, FRAME_PRIORITY.POST_RENDER);
 
   return null;

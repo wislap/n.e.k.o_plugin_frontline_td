@@ -6,12 +6,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { useBoxStore } from '../client/box-store';
-import {
-  SPECTATE_FOV_DEG,
-  SPECTATE_PITCH_DEG,
-  orbitalCameraPose,
-  perspectiveClipPlanes,
-} from '../client/camera-math';
 import { isCaptureMode, renderNowMs } from '../client/capture-mode';
 import type { CanvasIntentHandlerDef } from '../client/canvas-input';
 import { useInteractionStore } from '../client/interaction-store';
@@ -27,9 +21,9 @@ import type { Snapshot } from '../core/index';
 import type { Intent } from '../input/intents';
 import type { PanTracker } from '../input/pan';
 import { installPointer } from '../input/pointer';
-import { prewarmBattleGroupAsync } from './battle-prewarm';
+import { isDeployingMatch, startBattlePrewarm } from './deploy-prewarm';
 import { CameraRig } from './camera/CameraRig';
-import { FRAME_PRIORITY, activeSceneCameraRef, getSceneCameras } from './composer-ref';
+import { FRAME_PRIORITY, activeSceneCameraRef } from './composer-ref';
 import { installGpuInstrumentation, type GpuInstrumentation } from './gpu-instrument';
 import { createCoverUniforms } from './cover-uniforms';
 import { OVERLAY_Y } from './overlay-elevation';
@@ -44,7 +38,7 @@ import {
 } from './stage-renderer';
 import { createCanvasInput } from './input-dispatch';
 import { LookDevCalibrationRig } from './lookdev/LookDevCalibrationRig';
-import { markStageBattleCompiled, stageCameraOwnerState } from './stage-transition-state';
+import { stageCameraOwnerState } from './stage-transition-state';
 import { isSoftwareRenderer, SceneLighting, ThemeBackground, VISUAL } from './theme/index';
 
 const MARKER_COLOR = VISUAL.markers.move;
@@ -314,12 +308,17 @@ export function ContextLossBridge({
   onLost,
   onRestored,
 }: {
-  onLost: () => void;
+  onLost: (renderer: StageRenderer) => void;
   onRestored: () => void;
 }) {
   const gl = useThree((s) => s.gl);
   useEffect(() => {
-    const unsubLoss = subscribeRendererLoss(gl, { onLost, onRestored });
+    const unsubLoss = subscribeRendererLoss(gl, {
+      onLost: () => {
+        onLost(gl);
+      },
+      onRestored,
+    });
     const triggerLoss = (): void => {
       const renderer: StageRenderer = gl;
       if (isWebGPURenderer(renderer)) {
@@ -485,86 +484,25 @@ export function BattleSceneContent({
     };
   }, [ready, visible, mountedLayerCount, layers.length]);
 
-  // Run full-battle async prewarm against the isolated battleScene after
-  // SceneLighting and all Battle layers mount (already visible inside the
-  // detached portal scene), then mark this match compiled so
-  // StageTransitionDirector clears midpoint cleanly.
+  const deploying = useHubStageStore((stage) => isDeployingMatch(stage, matchKey));
+  const prepare =
+    deploying &&
+    ready &&
+    activeLayerCount === layers.length &&
+    !visible &&
+    !contextLost &&
+    !isCaptureMode();
   useEffect(() => {
-    if (!ready || activeLayerCount < layers.length || contextLost) {
-      return;
-    }
-    if (visible || isCaptureMode()) {
-      markStageBattleCompiled(matchKey);
-      return;
-    }
-    const abort = new AbortController();
-    let raf2 = 0;
-    // Wait two RAF ticks so any tick-0 `n > capacity` InstancedMesh resize on
-    // seed frame 1 has remounted and populated its buffers on seed frame 2
-    // before `prewarmBattleGroupAsync` collects visible scene variants.
-    const raf1 = requestAnimationFrame(() => {
-      if (abort.signal.aborted) return;
-      raf2 = requestAnimationFrame(() => {
-        if (abort.signal.aborted) return;
-        if (software) {
-          markStageBattleCompiled(matchKey);
-          return;
-        }
-        const { persp } = getSceneCameras(gl);
-        const mapDist = Math.max(40, Math.hypot(grid.width, grid.height) * 0.9);
-        const clip = perspectiveClipPlanes(mapDist, grid.width, grid.height);
-        const prewarmCam = new THREE.PerspectiveCamera(
-          SPECTATE_FOV_DEG,
-          persp.aspect > 0 ? persp.aspect : 16 / 9,
-          clip.near,
-          clip.far,
-        );
-        prewarmCam.rotation.order = 'YXZ';
-        const pose = orbitalCameraPose(
-          { x: grid.width * 0.5, y: grid.height * 0.5 },
-          0,
-          mapDist,
-          0,
-          SPECTATE_PITCH_DEG,
-        );
-        prewarmCam.position.set(pose.position.x, pose.position.y, pose.position.z);
-        prewarmCam.rotation.set(pose.eulerYXZ.x, pose.eulerYXZ.y, 0);
-        prewarmCam.updateProjectionMatrix();
-        prewarmCam.updateMatrixWorld();
-        void prewarmBattleGroupAsync(gl, mountedScene, prewarmCam, {
-          software,
-          signal: abort.signal,
-        })
-          .catch(() => {
-            // Prewarm failure is non-fatal; pipelines still compile lazily on first draw.
-          })
-          .finally(() => {
-            if (!abort.signal.aborted) {
-              markStageBattleCompiled(matchKey);
-            }
-          });
-      });
+    if (!prepare) return;
+    return startBattlePrewarm({
+      gl,
+      scene: mountedScene,
+      matchKey,
+      software,
+      width: grid.width,
+      height: grid.height,
     });
-    return () => {
-      abort.abort();
-      cancelAnimationFrame(raf1);
-      if (raf2 !== 0) {
-        cancelAnimationFrame(raf2);
-      }
-    };
-  }, [
-    ready,
-    activeLayerCount,
-    layers.length,
-    visible,
-    contextLost,
-    gl,
-    grid.width,
-    grid.height,
-    mountedScene,
-    software,
-    matchKey,
-  ]);
+  }, [prepare, gl, mountedScene, matchKey, software, grid.width, grid.height]);
 
   return (
     <>

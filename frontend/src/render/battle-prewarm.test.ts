@@ -75,12 +75,13 @@ describe('battle-prewarm', () => {
     expect(uninitGpu.compileAsync).not.toHaveBeenCalled();
 
     const fallbackGpu = makeMockWebGPURenderer(true, 'webgl-fallback');
-    await prewarmBattleGroupAsync(
+    const result = await prewarmBattleGroupAsync(
       fallbackGpu.gl,
       new THREE.Scene(),
       new THREE.PerspectiveCamera(),
       { software: false },
     );
+    expect(result).toBe('skipped-webgl');
     expect(fallbackGpu.compileAsync).not.toHaveBeenCalled();
   });
 
@@ -181,7 +182,7 @@ describe('battle-prewarm', () => {
     await Promise.resolve();
     abort2.abort();
     releaseFirst();
-    await Promise.all([p1, p2]);
+    expect(await Promise.all([p1, p2])).toEqual(['compiled', 'cancelled']);
     expect(compileAsync).toHaveBeenCalledTimes(1);
 
     // 0x0 drawing buffer must skip compileAsync and never pass 0x0 to passNode.setSize.
@@ -201,7 +202,7 @@ describe('battle-prewarm', () => {
       passCount: 1,
       setCamera: vi.fn(),
     });
-    await prewarmBattleGroupAsync(gl, s2, cam, { software: false });
+    expect(await prewarmBattleGroupAsync(gl, s2, cam, { software: false })).toBe('degraded');
     expect(compileAsync).toHaveBeenCalledTimes(1);
     expect(setSize).not.toHaveBeenCalled();
 

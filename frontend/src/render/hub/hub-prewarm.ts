@@ -4,6 +4,7 @@
 // so War Table GLB, Holo-Props GLB, VRM MToonNodeMaterial, and bridge PBR/TSL
 // shaders never hitch on the first revealed frame.
 import * as THREE from 'three';
+import { useHubStageStore, type HubStageState } from '../../client/hub-stage-store';
 import { getPrewarmPassNodes, renderPipelineRef } from '../composer-ref';
 import {
   compileWithPassNodeAsync,
@@ -13,6 +14,10 @@ import {
   isWebGPURenderer,
   type StageRenderer,
 } from '../stage-renderer';
+
+export function isHubIdle(stage: HubStageState = useHubStageStore.getState()): boolean {
+  return stage.screen !== 'match' && stage.transition.kind === 'idle';
+}
 
 export interface PrewarmHubOptions {
   readonly software: boolean;
@@ -59,47 +64,34 @@ export async function prewarmHubSceneAsync(
   scene: THREE.Scene,
   camera: THREE.Camera,
   options: PrewarmHubOptions,
-): Promise<void> {
+): Promise<boolean> {
   if (options.software || options.signal?.aborted === true || isRendererContextLost(gl)) {
-    return;
+    return false;
   }
 
   if (isWebGPURenderer(gl)) {
     if (!isRendererInitialized(gl) || getRendererBackendKind(gl) === 'webgl-fallback') {
-      return;
+      return false;
     }
     const passNodes = getPrewarmPassNodes();
     const targetPass =
       passNodes.find((passNode) => passNode.scene === scene) ??
       renderPipelineRef.current?.scenePass ??
       null;
-    const restoreRef: { fn: (() => void) | null } = { fn: null };
-    const restoreNow = (): void => {
-      const fn = restoreRef.fn;
-      restoreRef.fn = null;
-      fn?.();
-    };
-    try {
-      // Always route through compileWithPassNodeAsync (never PassNode.compileAsync)
-      // so the caller camera is respected, renderer RT/MRT/contextNode are restored
-      // via try/finally, concurrent prewarms serialize per renderer, and hidden
-      // War Table subtrees are revealed ONLY inside the synchronous compileAsync
-      // projection window (never across any await).
-      await compileWithPassNodeAsync(gl, scene, camera, null, targetPass, {
-        signal: options.signal,
-        ...(options.includeHiddenWarTable === true
-          ? {
-              beforeSyncCompile: () => {
-                restoreRef.fn = revealHiddenHubPrewarmTargets(scene);
-              },
-              afterSyncCompile: restoreNow,
-            }
-          : {}),
-      });
-    } finally {
-      restoreNow();
-    }
-    return;
+    // The queue restores visibility synchronously, before compileAsync yields.
+    let restore: (() => void) | undefined;
+    return compileWithPassNodeAsync(gl, scene, camera, null, targetPass, {
+      signal: options.signal,
+      ...(options.includeHiddenWarTable === true
+        ? {
+            canStart: isHubIdle,
+            beforeSyncCompile: () => {
+              restore = revealHiddenHubPrewarmTargets(scene);
+            },
+            afterSyncCompile: () => restore?.(),
+          }
+        : {}),
+    });
   }
 
   const renderer = gl;
@@ -108,7 +100,7 @@ export async function prewarmHubSceneAsync(
   const compileSyncFn =
     typeof renderer.compile === 'function' ? renderer.compile.bind(renderer) : null;
   if (compileAsyncFn === null && compileSyncFn === null) {
-    return;
+    return false;
   }
 
   const prevRt = gl.getRenderTarget();
@@ -137,6 +129,7 @@ export async function prewarmHubSceneAsync(
     if (compilePromise !== null) {
       await compilePromise;
     }
+    return true;
   } finally {
     gl.setRenderTarget(prevRt);
     restoreHidden?.();

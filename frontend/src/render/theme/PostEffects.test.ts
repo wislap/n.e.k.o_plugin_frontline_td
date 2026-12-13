@@ -43,6 +43,7 @@ describe('createStagePipelineBundle AOV pass gating and passCount', () => {
       'beauty',
     );
     expect(smaaBundle.portalNode).not.toBeNull();
+    expect(smaaBundle.handle.supportsDeployPortal).toBe(true);
     expect(smaaBundle.handle.getPrewarmTargets?.()).toHaveLength(2);
     // scenePass (1) + normalPre (1) + gtao (1) + bloom (1) + smaa (1) + final output (1) = 6
     expect(smaaBundle.handle.passCount).toBe(6);
@@ -98,6 +99,7 @@ describe('createStagePipelineBundle AOV pass gating and passCount', () => {
         false,
         aov,
       );
+      expect(bundle.handle.supportsDeployPortal).toBe(false);
       expect(bundle.portalNode, `${aov} portalNode`).toBeNull();
       expect(bundle.handle.getPrewarmTargets?.(), `${aov} prewarm targets`).toHaveLength(1);
       // scenePass (1) + final output (1) = 2

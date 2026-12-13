@@ -2,6 +2,7 @@
 // dual-buffer GPU portal state, & battle shader-compile readiness state:
 // keeps StageTransitionDirector, HubAvatarRig, CameraRig, PostEffects,
 // TerrainMesh, and ThemeBackground synchronized without import cycles.
+import type { BattlePrewarmResult } from './battle-prewarm';
 
 export const DIVE_MIDPOINT_RATIO = 0.5;
 export const EXIT_RISE_MIDPOINT = 0.45;
@@ -21,7 +22,7 @@ export const HUB_SURFACE_ROCK = 4;
 export const HUB_SURFACE_ORE = 5;
 
 const DIVE_MIDPOINT_HOLD_EPSILON = 0.001;
-const DIVE_COMPILE_SAFETY_CAP_MS = 2500;
+export const STAGE_COMPILE_SAFETY_CAP_MS = 2500;
 const FAST_TRANSITION_THRESHOLD_MS = 250;
 const MAX_DIVE_STEP_SEC = 0.05;
 
@@ -39,10 +40,14 @@ export const stageExitRiseState = { progress: 0 };
 
 export const stageMaterializeState = { value: 1 };
 
-export const stageDiveState = {
+export const stageDiveState: {
+  progress: number;
+  matchKey: number;
+  prewarm: Exclude<BattlePrewarmResult, 'cancelled'> | null;
+} = {
   progress: 0,
   matchKey: -1,
-  compiledMatchKey: -1,
+  prewarm: null,
 };
 
 export const stagePortalState = {
@@ -119,16 +124,27 @@ function clamp01(v: number): number {
 export function resetStageDiveState(matchKey: number): void {
   stageDiveState.progress = 0;
   stageDiveState.matchKey = matchKey;
+  stageDiveState.prewarm = null;
 }
 
-export function markStageBattleCompiled(matchKey: number): void {
-  if (matchKey >= 0) {
-    stageDiveState.compiledMatchKey = matchKey;
+export function settleBattlePrewarm(matchKey: number, result: BattlePrewarmResult): void {
+  if (matchKey >= 0 && matchKey === stageDiveState.matchKey && result !== 'cancelled') {
+    stageDiveState.prewarm = result;
   }
 }
 
-export function invalidateStageBattleCompiled(): void {
-  stageDiveState.compiledMatchKey = -1;
+export function invalidateBattlePrewarm(): void {
+  stageDiveState.matchKey = -1;
+  stageDiveState.prewarm = null;
+}
+
+export function getDiveReadiness(
+  matchKey: number,
+  needsSnapshot: boolean,
+): 'battle-pending' | 'snapshot-pending' | 'ready' {
+  if (stageDiveState.matchKey !== matchKey || stageDiveState.prewarm === null)
+    return 'battle-pending';
+  return needsSnapshot && !stagePortalState.captured ? 'snapshot-pending' : 'ready';
 }
 
 export interface DeployDiveStepResult {
@@ -177,7 +193,7 @@ export function stepDeployDiveProgress(
   currentProgress: number,
   dtSec: number,
   durationMs: number,
-  battleCompiled: boolean,
+  readyToCross: boolean,
   elapsedWallMs: number,
   fastMode: boolean,
 ): DeployDiveStepResult {
@@ -207,8 +223,8 @@ export function stepDeployDiveProgress(
   // any remaining background async shader pre-compilation work cleanly.
   if (
     currentProgress < DIVE_MIDPOINT_RATIO &&
-    !battleCompiled &&
-    elapsedWallMs < DIVE_COMPILE_SAFETY_CAP_MS &&
+    !readyToCross &&
+    elapsedWallMs < STAGE_COMPILE_SAFETY_CAP_MS &&
     next >= DIVE_MIDPOINT_RATIO
   ) {
     next = DIVE_MIDPOINT_RATIO - DIVE_MIDPOINT_HOLD_EPSILON;
@@ -217,7 +233,7 @@ export function stepDeployDiveProgress(
   // Wall-clock completion cap: if GPU shader compile stalled past the safety
   // window + dive duration, guarantee midpoint fires first before completing so
   // multi-second stalls never stretch post-midpoint across clamped 50ms steps.
-  if (elapsedWallMs >= DIVE_COMPILE_SAFETY_CAP_MS + Math.max(1, durationMs)) {
+  if (elapsedWallMs >= STAGE_COMPILE_SAFETY_CAP_MS + Math.max(1, durationMs)) {
     next = currentProgress < DIVE_MIDPOINT_RATIO ? Math.max(next, DIVE_MIDPOINT_RATIO) : 1;
   }
 

@@ -30,6 +30,7 @@ export interface SceneCameras {
 export type StageAntialiasMode = 'smaa' | 'none';
 
 export interface StagePipelineHandle {
+  readonly supportsDeployPortal?: boolean;
   readonly pipeline: RenderPipeline;
   readonly scenePass: PassNode;
   readonly passCount: number;

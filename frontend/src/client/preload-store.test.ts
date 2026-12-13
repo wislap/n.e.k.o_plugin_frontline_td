@@ -1,14 +1,32 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { areBootAssetsReady, isBootPrewarmRenderGated, usePreloadStore } from './preload-store';
+import {
+  canPrewarmAfterBoot,
+  reportBootFrameRendered,
+  areBootAssetsReady,
+  isBootPrewarmRenderGated,
+  usePreloadStore,
+} from './preload-store';
 
 describe('usePreloadStore', () => {
   beforeEach(() => {
     usePreloadStore.getState().reset();
   });
 
+  it('does not reuse a loading session when resetting while assets are in flight', () => {
+    const store = usePreloadStore.getState();
+    const previous = store.beginBoot();
+    store.reset();
+    const current = store.beginBoot();
+    expect(current).not.toBe(previous);
+    store.completeTask('storage', false, previous);
+    expect(usePreloadStore.getState().progress).toBe(0);
+  });
+
   it('tracks weighted monotonic progress during cold boot, advances active task, and enters exiting when all finish', () => {
     const sid = usePreloadStore.getState().beginBoot(false);
-    expect(sid).toBe(1);
+    expect(canPrewarmAfterBoot(usePreloadStore.getState())).toBe(false);
+    reportBootFrameRendered();
+    expect(usePreloadStore.getState().tasks['steady_frame']?.status).toBe('pending');
     let state = usePreloadStore.getState();
     expect(state.mode).toBe('boot');
     expect(state.phase).toBe('loading');
@@ -51,7 +69,7 @@ describe('usePreloadStore', () => {
     expect(state.activeStageKey).toBe('loading.stage.steady_frame');
     expect(isBootPrewarmRenderGated(state)).toBe(false);
 
-    usePreloadStore.getState().completeTask('steady_frame', false, sid);
+    reportBootFrameRendered();
     state = usePreloadStore.getState();
     expect(state.progress).toBe(1);
     expect(state.phase).toBe('exiting');
@@ -61,7 +79,9 @@ describe('usePreloadStore', () => {
     usePreloadStore.getState().setTaskProgress('war_table_glb', 0.1, sid);
     expect(usePreloadStore.getState().progress).toBe(1);
 
+    expect(canPrewarmAfterBoot(usePreloadStore.getState())).toBe(false);
     usePreloadStore.getState().finishExit(sid);
+    expect(canPrewarmAfterBoot(usePreloadStore.getState())).toBe(true);
     expect(usePreloadStore.getState().phase).toBe('idle');
     expect(usePreloadStore.getState().mode).toBeNull();
     expect(isBootPrewarmRenderGated(usePreloadStore.getState())).toBe(false);
@@ -88,6 +108,8 @@ describe('usePreloadStore', () => {
     expect(state.phase).toBe('exiting');
     expect(state.progress).toBe(1);
     expect(state.forcedReason).toBe('timeout');
+    state.finishExit(secondSid);
+    expect(canPrewarmAfterBoot(usePreloadStore.getState())).toBe(false);
     expect(state.tasks['storage']?.status).toBe('done');
     expect(state.tasks['bridge_scene']?.status).toBe('degraded');
     expect(state.tasks['hub_shaders']?.status).toBe('degraded');
@@ -103,5 +125,6 @@ describe('usePreloadStore', () => {
     expect(state.progress).toBe(0);
     expect(state.order).toEqual([]);
     expect(state.tasks).toEqual({});
+    expect(canPrewarmAfterBoot(state)).toBe(false);
   });
 });

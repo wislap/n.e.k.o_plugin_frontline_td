@@ -8,11 +8,12 @@ import { spectateDistance, useCameraStore } from '../client/camera-store';
 import { isCaptureMode } from '../client/capture-mode';
 import { useHubStageStore } from '../client/hub-stage-store';
 import type { ResolvedMap } from '../content/index';
-import { FRAME_PRIORITY, hasActivePostPipeline } from './composer-ref';
+import { FRAME_PRIORITY, renderPipelineRef } from './composer-ref';
 import {
   DIVE_MIDPOINT_RATIO,
   EXIT_RISE_MIDPOINT,
   HANDOFF_DIST_SCALE,
+  getDiveReadiness,
   computeDeployArrivalOffsets,
   resetStageDiveState,
   resetStagePortalState,
@@ -85,12 +86,7 @@ export function StageTransitionDirector({
     const { transition } = useHubStageStore.getState();
     const key =
       transition.kind === 'idle' ? 'idle' : `${transition.kind}:${transition.startedAtMs}`;
-    const expectedMatchKey =
-      transition.kind === 'deploy-dive' &&
-      'matchKey' in transition &&
-      typeof (transition as { readonly matchKey?: unknown }).matchKey === 'number'
-        ? (transition as { readonly matchKey: number }).matchKey
-        : undefined;
+    const expectedMatchKey = transition.kind === 'deploy-dive' ? transition.matchKey : undefined;
     if (key !== lastKeyRef.current) {
       lastKeyRef.current = key;
       targetReadyKeyRef.current = '';
@@ -144,24 +140,19 @@ export function StageTransitionDirector({
       const elapsedWallMs = now - diveStartMsRef.current;
       const fastMode = isCaptureMode() || transition.durationMs <= 250;
       const targetReady = targetReadyKeyRef.current === key;
-      const battleCompiled =
-        targetReady && activeMatchKey >= 0 && stageDiveState.compiledMatchKey === activeMatchKey;
-      const portalEligible = !fastMode && hasActivePostPipeline();
-      const readyToCross = battleCompiled && (!portalEligible || stagePortalState.captured);
+      const portalEligible = !fastMode && renderPipelineRef.current?.supportsDeployPortal === true;
+      const readiness = targetReady
+        ? getDiveReadiness(activeMatchKey, portalEligible)
+        : 'battle-pending';
       const step = stepDeployDiveProgress(
         progressRef.current,
         delta,
         transition.durationMs,
-        readyToCross,
+        readiness === 'ready',
         elapsedWallMs,
         fastMode,
       );
-      if (
-        portalEligible &&
-        battleCompiled &&
-        !stagePortalState.captured &&
-        step.progress >= DIVE_MIDPOINT_RATIO - 0.005
-      ) {
+      if (readiness === 'snapshot-pending' && step.progress >= DIVE_MIDPOINT_RATIO - 0.005) {
         stagePortalState.captureRequested = true;
       }
       progressRef.current = step.progress;

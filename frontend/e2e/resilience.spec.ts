@@ -163,6 +163,46 @@ test('recovery covers settings at 800x600 and keeps the match paused after closi
   expect(await expectSimulationPaused(page)).toBe(tick);
 });
 
+test('loss during deploy settles the transition and rebuilds at tick zero until manual resume', async ({
+  page,
+}) => {
+  const failures = collectFailures(page, {
+    ignoreConsoleError: (text) => EXPECTED_DEVICE_LOSS_RE.test(text),
+  });
+  await page.goto('/');
+  // Schedule device loss on the first deploy frame, before the two seed frames
+  // finish. Avoid timing assumptions about GPU speed or the software fast path.
+  await page.evaluate(() => {
+    document.addEventListener(
+      'click',
+      (event) => {
+        if (
+          event.target instanceof Element &&
+          event.target.closest('[data-testid="hub-deploy-btn"]')
+        ) {
+          requestAnimationFrame(() => {
+            (window as unknown as WindowWithResilienceHooks).__ftdTriggerRendererLoss?.();
+          });
+        }
+      },
+      { capture: true },
+    );
+  });
+  await deployFromHub(page);
+  const rebuild = page.locator('[role="alert"] button');
+  await expect(rebuild).toBeVisible();
+  const canvas = page.locator(MAIN_STAGE_CANVAS_SELECTOR).first();
+  const lost = await canvas.elementHandle();
+  await rebuild.click();
+  await expect(rebuild).toBeHidden();
+  await expect.poll(() => lost.evaluate((el) => el.isConnected)).toBe(false);
+  await expect(canvas).toBeVisible();
+  await expect(page.locator('[data-sim-tick]')).toHaveAttribute('data-sim-tick', '0');
+  await page.keyboard.press('Space');
+  await expect.poll(() => readSimTick(page), { timeout: 15000 }).toBeGreaterThan(0);
+  expect(failures).toEqual([]);
+});
+
 test('host display SDK stub enables fullscreen button and toggles state cleanly', async ({
   page,
 }) => {

@@ -24,6 +24,7 @@ export {
   schedulePassNodeDisposal,
   subscribeRendererError,
   subscribeRendererLoss,
+  waitForLostRendererCompiles,
   type StageRenderer,
 } from './stage-renderer-lifecycle';
 

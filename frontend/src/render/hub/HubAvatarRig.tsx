@@ -27,6 +27,7 @@ import {
   isRendererInitialized,
   isWebGPURenderer,
 } from '../stage-renderer';
+import { isHubIdle } from './hub-prewarm';
 import {
   DIVE_MIDPOINT_RATIO,
   computeHubDiveHandoffPose,
@@ -219,6 +220,7 @@ export function HubAvatarRig() {
         // MToonNodeMaterial pipelines asynchronously off-screen before attaching.
         if (
           usePreloadStore.getState().phase === 'idle' &&
+          isHubIdle() &&
           isWebGPURenderer(gl) &&
           isRendererInitialized(gl) &&
           getRendererBackendKind(gl) === 'webgpu'
@@ -229,7 +231,7 @@ export function HubAvatarRig() {
             getSceneCameras(gl).persp,
             scene,
             renderPipelineRef.current?.scenePass ?? null,
-            { signal: abort.signal },
+            { signal: abort.signal, canStart: isHubIdle },
           ).catch(() => undefined);
           if (isAborted()) {
             disposeVrmAssets(loaded.vrm, loaded.mixer);

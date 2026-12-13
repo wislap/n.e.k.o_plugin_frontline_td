@@ -11,14 +11,14 @@ import {
   useState,
   type ComponentType,
 } from 'react';
-import { addAfterEffect, Canvas, createPortal, useFrame, useThree } from '@react-three/fiber';
+import { Canvas, createPortal, useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { WebGPURenderer } from 'three/webgpu';
 import { isCaptureMode } from '../client/capture-mode';
 import type { CanvasIntentHandlerDef } from '../client/canvas-input';
 import { useHubStageStore } from '../client/hub-stage-store';
 import { useOverlayStore } from '../client/overlay-store';
-import { areBootAssetsReady, usePreloadStore } from '../client/preload-store';
+import { reportBootFrameRendered, usePreloadStore } from '../client/preload-store';
 import type { SimClient } from '../client/sim-client';
 import { useUiStore } from '../client/ui-store';
 import type { ContentDb, ResolvedMap } from '../content/index';
@@ -30,14 +30,13 @@ import {
   FRAME_PRIORITY,
   activateStageRenderer,
   activeSceneCameraRef,
-  getSceneCameras,
   hasActivePostPipeline,
   setRenderPipeline,
 } from './composer-ref';
 import { BattleSceneContent, CaptureProbe, ContextLossBridge, PerfProbe } from './GameCanvas';
 import styles from './GameCanvas.module.css';
 import { buildHubBridgeEnvRt } from './hub/hub-bridge-env';
-import { prewarmHubSceneAsync } from './hub/hub-prewarm';
+import { StagePreloadCoordinator } from './StagePreloadCoordinator';
 import { HubAvatarRig } from './hub/HubAvatarRig';
 import {
   HubCommandRoom,
@@ -52,18 +51,20 @@ import {
   extractAdapterSummary,
   readWebGPUDevice,
   registerWebGPUAdapterInfo,
+  waitForLostRendererCompiles,
   type StageRenderer,
 } from './stage-renderer';
 import {
+  STAGE_COMPILE_SAFETY_CAP_MS,
   createBattlePortalGatedInternal,
-  invalidateStageBattleCompiled,
+  invalidateBattlePrewarm,
   resetStagePortalState,
   setStageDiveMatchTarget,
   stageCameraOwnerState,
   stageMaterializeState,
 } from './stage-transition-state';
 import { setFlashElementOpacity, StageTransitionDirector } from './StageTransitionDirector';
-import { disposeBattleSkyEnvTexture, getBattleSkyEnvTexture } from './theme/battle-env';
+import { disposeBattleSkyEnvTexture } from './theme/battle-env';
 import {
   HUB_SPACE_BG_HEX,
   PostEffects,
@@ -213,6 +214,7 @@ function SoftwareDirectRender({ battleScene }: { readonly battleScene: THREE.Sce
           ? mountedBattle
           : state.scene;
       state.gl.render(targetScene, activeSceneCameraRef.current ?? state.camera);
+      reportBootFrameRendered();
     }
   }, FRAME_PRIORITY.POST_RENDER);
   return null;
@@ -283,143 +285,6 @@ function HubSceneSetup({ active }: { readonly active: boolean }) {
       writeCameraTransitionState(0, 0, 46, gl);
     }
   });
-
-  return null;
-}
-
-function StagePreloadCoordinator({ contextLost }: { readonly contextLost: boolean }) {
-  const gl = useThree((s) => s.gl);
-  const scene = useThree((s) => s.scene);
-  const software = useMemo(() => !isCaptureMode() && isSoftwareRenderer(gl), [gl]);
-  const mode = usePreloadStore((s) => s.mode);
-  const phase = usePreloadStore((s) => s.phase);
-  const sessionId = usePreloadStore((s) => s.sessionId);
-  const tasks = usePreloadStore((s) => s.tasks);
-  const prewarmSessionRef = useRef(-1);
-  const deferredWarTableSessionRef = useRef(-1);
-  const inBattleOrDeploying = useHubStageStore(
-    (s) => s.screen === 'match' || s.transition.kind === 'deploy-dive',
-  );
-
-  const bootAssetsReady = mode === 'boot' && areBootAssetsReady(tasks);
-  const hubShadersStatus = tasks['hub_shaders']?.status;
-  const hubShadersDone = hubShadersStatus === 'done' || hubShadersStatus === 'degraded';
-
-  useEffect(() => {
-    if (
-      contextLost ||
-      mode !== 'boot' ||
-      phase !== 'loading' ||
-      !bootAssetsReady ||
-      hubShadersDone ||
-      prewarmSessionRef.current === sessionId
-    ) {
-      return;
-    }
-    prewarmSessionRef.current = sessionId;
-    if (software) {
-      usePreloadStore.getState().completeTask('hub_shaders', false, sessionId);
-      return;
-    }
-    const abort = new AbortController();
-    usePreloadStore.getState().setTaskProgress('hub_shaders', 0.25, sessionId);
-    // Phase 1 (critical path): compile only visible Title/Bridge + VRM materials so
-    // LoadingOverlay dismisses promptly without waiting on ~20 hidden WarTable shaders.
-    const { persp } = getSceneCameras(gl);
-    void prewarmHubSceneAsync(gl, scene, persp, {
-      software,
-      includeHiddenWarTable: false,
-      signal: abort.signal,
-    }).then(
-      () => {
-        if (!abort.signal.aborted) {
-          usePreloadStore.getState().completeTask('hub_shaders', false, sessionId);
-        }
-      },
-      () => {
-        if (!abort.signal.aborted) {
-          usePreloadStore.getState().completeTask('hub_shaders', true, sessionId);
-        }
-      },
-    );
-    return () => {
-      abort.abort();
-    };
-  }, [bootAssetsReady, contextLost, gl, hubShadersDone, mode, phase, scene, sessionId, software]);
-
-  // Phase 2 (background idle after Title screen unlocks): warm Battle PMREM sky env
-  // and hidden WarTable holographic subtrees while idle in Title/Hub; immediately abort
-  // if the user starts `deploy-dive` so hidden WarTable shaders never queue ahead of
-  // `prewarmBattleGroupAsync` on `compileQueueByRenderer`.
-  useEffect(() => {
-    if (
-      contextLost ||
-      software ||
-      inBattleOrDeploying ||
-      mode !== 'boot' ||
-      !hubShadersDone ||
-      phase !== 'idle' ||
-      deferredWarTableSessionRef.current === sessionId
-    ) {
-      return;
-    }
-    const abort = new AbortController();
-    const timer = setTimeout(() => {
-      if (abort.signal.aborted) return;
-      getBattleSkyEnvTexture(gl, VISUAL);
-      const { persp } = getSceneCameras(gl);
-      void prewarmHubSceneAsync(gl, scene, persp, {
-        software,
-        includeHiddenWarTable: true,
-        signal: abort.signal,
-      })
-        .then(() => {
-          if (!abort.signal.aborted) {
-            deferredWarTableSessionRef.current = sessionId;
-          }
-        })
-        .catch(() => undefined);
-    }, 80);
-    return () => {
-      clearTimeout(timer);
-      abort.abort();
-    };
-  }, [
-    contextLost,
-    gl,
-    hubShadersDone,
-    inBattleOrDeploying,
-    mode,
-    phase,
-    scene,
-    sessionId,
-    software,
-  ]);
-
-  useEffect(() => {
-    if (contextLost || phase !== 'loading' || mode !== 'boot' || !hubShadersDone) {
-      return;
-    }
-    const targetFrames = 1;
-    let rendered = 0;
-    let done = false;
-    const unsub = addAfterEffect(() => {
-      if (done) return;
-      rendered += 1;
-      usePreloadStore
-        .getState()
-        .setTaskProgress('steady_frame', rendered / targetFrames, sessionId);
-      if (rendered >= targetFrames) {
-        done = true;
-        unsub();
-        usePreloadStore.getState().completeTask('steady_frame', false, sessionId);
-      }
-    });
-    return () => {
-      done = true;
-      unsub();
-    };
-  }, [contextLost, hubShadersDone, mode, phase, sessionId]);
 
   return null;
 }
@@ -629,44 +494,59 @@ export function PersistentStage({
     };
   }, []);
 
-  const handleContextLost = useCallback((): void => {
-    if (contextLostRef.current) {
-      return;
-    }
-    contextLostRef.current = true;
-    usePreloadStore.getState().dismiss();
-    // Settle any in-flight deploy-dive / exit-rise immediately so remounting
-    // <Canvas> never resumes mid-transition with HubAvatarRig & CameraRig
-    // fighting over the perspective camera or replaying a stale portal snapshot.
-    resetStagePortalState();
-    setStageDiveMatchTarget(null);
-    invalidateStageBattleCompiled();
-    stageMaterializeState.value = 1;
-    setFlashElementOpacity(curtainRef.current, 0);
-    setDiveMidpointStartedAtMs(null);
-    setExitMidpointStartedAtMs(null);
-    dispatchStageContextLost({
-      transitionKind: useHubStageStore.getState().transition.kind,
-      onContextLost,
-      onDeployDiveComplete,
-      onExitRiseComplete,
-    });
-  }, [onContextLost, onDeployDiveComplete, onExitRiseComplete]);
+  const recoveryReady = useRef<Promise<void> | null>(null);
+  useEffect(
+    () => () => {
+      recoveryReady.current = null;
+    },
+    [],
+  );
+  const handleContextLost = useCallback(
+    (renderer: StageRenderer): void => {
+      if (contextLostRef.current) {
+        return;
+      }
+      contextLostRef.current = true;
+      recoveryReady.current = waitForLostRendererCompiles(renderer, STAGE_COMPILE_SAFETY_CAP_MS);
+      usePreloadStore.getState().dismiss();
+      // Settle any in-flight deploy-dive / exit-rise immediately so remounting
+      // <Canvas> never resumes mid-transition with HubAvatarRig & CameraRig
+      // fighting over the perspective camera or replaying a stale portal snapshot.
+      resetStagePortalState();
+      setStageDiveMatchTarget(null);
+      invalidateBattlePrewarm();
+      stageMaterializeState.value = 1;
+      setFlashElementOpacity(curtainRef.current, 0);
+      setDiveMidpointStartedAtMs(null);
+      setExitMidpointStartedAtMs(null);
+      dispatchStageContextLost({
+        transitionKind: useHubStageStore.getState().transition.kind,
+        onContextLost,
+        onDeployDiveComplete,
+        onExitRiseComplete,
+      });
+    },
+    [onContextLost, onDeployDiveComplete, onExitRiseComplete],
+  );
 
   const handleContextRestored = useCallback((): void => {
-    if (!contextLostRef.current) {
-      return;
-    }
-    contextLostRef.current = false;
-    // Clear stale camera/pipeline/compile refs from the lost renderer before
-    // remounting <Canvas> (WeakMap slots auto-isolate on the new renderer).
-    activeSceneCameraRef.current = null;
-    setRenderPipeline(null);
-    invalidateStageBattleCompiled();
-    resetStagePortalState();
-    setStageDiveMatchTarget(null);
-    setCanvasKey((k) => k + 1);
-    onContextRestored();
+    const ready = recoveryReady.current;
+    if (ready === null) return;
+    void ready.then(() => {
+      // Manual rebuild and automatic restoration can target the same loss.
+      if (recoveryReady.current !== ready) return;
+      recoveryReady.current = null;
+      contextLostRef.current = false;
+      // Clear stale camera/pipeline/compile refs from the lost renderer before
+      // remounting <Canvas> (WeakMap slots auto-isolate on the new renderer).
+      activeSceneCameraRef.current = null;
+      setRenderPipeline(null);
+      invalidateBattlePrewarm();
+      resetStagePortalState();
+      setStageDiveMatchTarget(null);
+      setCanvasKey((k) => k + 1);
+      onContextRestored();
+    });
   }, [onContextRestored]);
 
   const handleDiveMidpoint = useCallback((startedAtMs: number): void => {

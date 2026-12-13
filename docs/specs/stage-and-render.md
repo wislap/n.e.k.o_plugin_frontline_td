@@ -9,20 +9,22 @@
 
 - **唯一常驻画布（`PersistentStage`）**：应用顶层仅挂载一个 `WebGPURenderer` `<Canvas>`，承载 **Level-1 Title**、**Level-2 Hub（3D 低轨指挥舰桥）** 与 **Level-3 Match（战场 `BattleSceneContent`）**。Foundry 展示台几何由 `PersistentStage` 经 `useGpuResource` 托管，`app/useHubStageData` 仅传递纯数据描述符。
 - **统一帧序、单相机归属与零脑裂世界门控**：
-  - `useHubStageStore` 为全局唯一屏幕与转场真源；`composer-ref.ts` 集中定义 `FRAME_PRIORITY`（`PERF_BEGIN` → `TRANSITION_DIRECTOR` → `BATTLE_CAMERA` → `HUB_CAMERA` → `DEFAULT` → `POST_RENDER` → `PERF_END`）。
+  - `useHubStageStore` 为全局唯一屏幕与转场真源；`composer-ref.ts` 集中定义 `FRAME_PRIORITY`（`PERF_BEGIN` → `TRANSITION_DIRECTOR` → `BATTLE_CAMERA` → `HUB_CAMERA` → `CURSOR_PICK` → `DEFAULT` → `POST_RENDER` → `PERF_END`）。
   - `StageTransitionDirector` 每帧同步产出唯一 `stageCameraOwnerState.owner`（`'hub' | 'battle'`）与退场进度，直接同步驱动 `PostEffects` 场景/色调分支、`HubVisibilitySync` 舰桥显隐及 `BattleWorldPortal` 门控订阅器（`owner !== 'battle'` 时零战场 `useFrame` 开销，消除转场中点单帧相机/场景脑裂）。
   - 战场 `?capture=` 直拍模式跳过舰桥 GLB/VRM/PMREM 挂载；标题屏和阻断弹窗期间关闭舰桥平面反射。舰桥地面反射独立保存，高画质预设开启，均衡和流畅预设关闭，调整其他画质项不改变反射开关。室内定向阴影按画质分档并在静态帧冻结重绘；软件光栅交互模式由独立 `SoftwareDirectRender` 按当前世界直渲，与 `PerfProbe` 纯遥测解耦。
 ### 部署、撤离与断连
 
 - **转场约束**：
   - `deploy-dive` 以暂停态启动 Worker（`speedIndex = 0`），同时中止后台未完成的舰桥隐藏子树预热；着陆时仅在页面未隐藏、无暂停锁叠加层且 `'context-lost'` 未激活时恢复 `1×`；对局终局监听覆盖 `deploy-dive` 全程且不清除 `'context-lost'`。
-  - `useOverlayStore` 的不可关闭顶层 `'context-lost'` 条目为全局唯一 GPU 断连真源（`PersistentStage`、`useMatchLifecycle`、`main.tsx` 共用），断连时先触发 `onContextLost` 冻结模拟再结算进行中的转场。由 `useMatchLifecycle` 统一强制暂停并撤销自动恢复，菜单暂停桥不重复发送指令。恢复提示与系统菜单共用浮层栈和焦点管理，置于画布层叠上下文之外。
+  - `useOverlayStore` 的不可关闭顶层 `'context-lost'` 条目为全局唯一 GPU 断连真源（`PersistentStage`、`useMatchLifecycle`、`main.tsx` 共用），断连时先触发 `onContextLost` 冻结模拟再结算进行中的转场。由 `useMatchLifecycle` 统一强制暂停并撤销自动恢复，菜单暂停桥不重复发送指令。恢复提示与系统菜单共用浮层栈和焦点管理，置于画布层叠上下文之外。设备丢失时立即冻结模拟，重建画布前等待旧渲染器的编译队列结束，以免提前释放深度纹理。等待受舞台编译超时上限约束，自动恢复和手动重建只执行一次。
   - 发起 `exit-rise` 时立即停止 Worker，退场完成后卸载 `BattleSceneContent` 释放战场 GPU 资源；部署/重开必须先 `pauseBridge.onRestart()` 后 `resetClientState()`。
 
 ### 冷启与后台预热
 
-- [PersistentStage.tsx](../../frontend/src/render/PersistentStage.tsx) 的 `StagePreloadCoordinator` 协调首屏和空闲阶段。`preload-store.ts` 门控冷启任务链。`LoadingOverlay` 遮罩期仅编译首屏可见的标题/舰桥与 VRM 着色器（`includeHiddenWarTable: false`）以快速解锁首屏，进入 `idle` 后再于后台静默构建战场天空 PMREM 并异步预热隐藏 WarTable 全息子树（换装台热切 VRM 同样在 `idle` 异步编译）。
-- [舰桥预热](../../frontend/src/render/hub/hub-prewarm.ts)与战场共享[渲染器编译队列](../../frontend/src/render/stage-renderer-lifecycle.ts)。出击或进入对局时清除后台定时器并取消排队的预热，避免阻塞战场。已开始的编译不会被强制打断。
+- [StagePreloadCoordinator](../../frontend/src/render/StagePreloadCoordinator.tsx) 协调首屏与后台预热。[加载状态](../../frontend/src/client/preload-store.ts)按会话跟踪任务。首屏只预热可见的标题、舰桥与 VRM，主画布的后处理或软件直渲实际绘制后才完成首帧任务。遮罩退出会清空 `mode`，后台准入依据保留的任务结果。初始空闲、超时放行、取消及着色器编译失败均不启动后台预热。
+- 原生 WebGPU 在标题或舰桥无转场时可异步预热隐藏的 WarTable 子树。标题空闲期禁止同步编译管线。战场天空 PMREM 由 `SceneLighting` 在离屏战场挂载时按需生成，沿用渲染器缓存。[舰桥预热](../../frontend/src/render/hub/hub-prewarm.ts)、换装编译与战场共用[渲染器编译队列](../../frontend/src/render/stage-renderer-lifecycle.ts)。出击时取消后台计时，排队任务在真正开始前复查舞台状态，已经开始的编译正常排空。
+- [出击预热](../../frontend/src/render/deploy-prewarm.ts)仅在 `deploy-dive` 中为当前 `matchKey` 的离屏战场启动。图层挂齐后保留两帧实例初始化。撤离、取消、设备丢失及旧局迟到的回调不得放行新局。记录编译完成、WebGL 或软件渲染跳过、失败后交给首次绘制编译这几类结果。
+- [转场中点](../../frontend/src/render/StageTransitionDirector.tsx)在目标对局准备完毕后，仅当当前管线提供传送门时等待快照。诊断视图不等待已裁掉的节点，快速转场和超时保护独立生效。
 - 冷启和出击分别验证。覆盖首屏刚解锁就出击的路径，结合[性能探针](../../README.md#视觉与性能验证)检查后台工作是否推迟战场着陆。
 - `RenderWatchdog` 监测渲染报错与帧健康；Active Pause 保持 `frameloop="always"`，仅在 `document.hidden` 或 `'context-lost'` 时停帧。
 
