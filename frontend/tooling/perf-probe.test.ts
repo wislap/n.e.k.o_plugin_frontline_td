@@ -59,6 +59,24 @@ describe('perf-probe CLI and aggregation helpers', () => {
     expect(() => parseProbeArgs(['--unknown'])).toThrow(/unknown argument/);
   });
 
+  it('configures a reproducible CSS viewport separately from the device pixel ratio', () => {
+    expect(parseProbeArgs([])).toMatchObject({
+      viewport: { width: 1600, height: 900 },
+      deviceScaleFactor: 1,
+    });
+    expect(parseProbeArgs(['--viewport=1920x1080', '--dpr=2', '--cold-cache'])).toMatchObject({
+      viewport: { width: 1920, height: 1080 },
+      deviceScaleFactor: 2,
+    });
+    expect(parseProbeArgs(['--dpr=1.6']).deviceScaleFactor).toBe(1.6);
+    for (const value of ['0x900', '1440p', '800x', '-1x1', '300x0']) {
+      expect(() => parseProbeArgs(['--viewport=' + value])).toThrow(/viewport/);
+    }
+    for (const value of ['', '-1', 'NaN', 'Infinity', '1.5x', '0']) {
+      expect(() => parseProbeArgs(['--dpr=' + value])).toThrow(/dpr/);
+    }
+  });
+
   it('classifies frame timestamps into boot, title-idle, hub, deploy, and post-deploy phases', () => {
     const marks: ProbePhaseMarks = {
       bootDoneMs: 3600,
@@ -191,6 +209,21 @@ describe('perf-probe CLI and aggregation helpers', () => {
     expect(report).toContain('55/36');
     expect(report).toContain('msedge      skipped');
     expect(report).toContain('[chromium] Top long frames');
+  });
+
+  it('exposes intervals spanning HUD attachment without charging them twice', () => {
+    const summary = summarizeProbeRun({
+      backend: 'webgl',
+      runtime: 'webgl',
+      marks: { bootDoneMs: 700, deployClickMs: 1500, simAttachedMs: 2200 },
+      frames: [{ atMs: 2550.399999, dtMs: 400.25, links: 12 }],
+      warnings: [],
+    });
+    expect(summary.phases.deploy.frames).toBe(0);
+    expect(summary.phases['post-deploy'].frames).toBe(1);
+    expect(summary.topFrames[0]).toMatchObject({ startPhase: 'deploy', phase: 'post-deploy' });
+    expect(formatProbeReport([summary])).toContain('deploy -> post-deploy');
+    expect(formatProbeReport([summary])).not.toContain('2550.399999');
   });
 
   it('aggregates WebGPU pipeline/shader counts, ranks top sync labels, and evaluates budgets', () => {

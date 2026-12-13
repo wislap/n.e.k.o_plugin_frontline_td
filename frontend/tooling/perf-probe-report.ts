@@ -81,6 +81,7 @@ interface PhaseFrameStats {
 }
 
 interface TaggedProbeFrame extends ProbeFrameSample {
+  readonly startPhase: ProbePhase;
   readonly phase: ProbePhase;
 }
 
@@ -266,7 +267,10 @@ export function summarizeProbeRun(raw: RawProbeRun): PerfProbeSummary {
       bucket.stallTotalMs += frame.dtMs;
     }
     bucket.linkPrograms += frame.links;
-    tagged.push({ ...frame, phase });
+    // Aggregate each interval once, at its end. The start distinguishes a
+    // first-draw stall that straddles HUD attachment from later battle work.
+    const startPhase = classifyProbePhase(frame.atMs - frame.dtMs, raw.marks);
+    tagged.push({ ...frame, startPhase, phase });
   }
 
   for (const shader of raw.shaderModules ?? []) {
@@ -475,8 +479,10 @@ export function formatProbeReport(summaries: readonly PerfProbeSummary[]): strin
       lines.push('  (no frames >= 80ms)');
     } else {
       for (const frame of s.topFrames) {
+        const phase =
+          frame.startPhase === frame.phase ? frame.phase : `${frame.startPhase} -> ${frame.phase}`;
         lines.push(
-          `  at ${String(frame.atMs).padStart(6)}ms | dt ${String(frame.dtMs).padStart(5)}ms | phase ${frame.phase.padEnd(11)} | links ${frame.links}`,
+          `  at ${frame.atMs.toFixed(1).padStart(8)}ms | dt ${frame.dtMs.toFixed(2).padStart(7)}ms | phase ${phase.padEnd(11)} | links ${frame.links}`,
         );
       }
     }

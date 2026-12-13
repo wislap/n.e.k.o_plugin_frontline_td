@@ -64,6 +64,8 @@ const STEP_TIMEOUT_MS = 30_000;
 
 export interface PerfProbeCliOptions {
   readonly backends: readonly ProbeBackendId[];
+  readonly viewport: { readonly width: number; readonly height: number };
+  readonly deviceScaleFactor: number;
   readonly json: boolean;
   readonly strict: boolean;
   readonly outPath: string | null;
@@ -90,7 +92,8 @@ const SAMPLE_RAF_WINDOW_SCRIPT = `(durationMs) => new Promise((resolve) => {
   const dts = [];
   const start = performance.now();
   let last = null;
-  function step(now) {
+  function step() {
+    const now = performance.now();
     if (last !== null) dts.push(Math.round((now - last) * 100) / 100);
     last = now;
     if (now - start >= durationMs && dts.length >= 6) {
@@ -119,6 +122,8 @@ export function parseProbeArgs(
   platform: NodeJS.Platform = process.platform,
 ): PerfProbeCliOptions {
   let backends: readonly ProbeBackendId[] = defaultBackendsForPlatform(platform);
+  let viewport = { width: 1600, height: 900 };
+  let deviceScaleFactor = 1;
   let json = false;
   let strict = false;
   let outPath: string | null = null;
@@ -143,6 +148,24 @@ export function parseProbeArgs(
       checkBudgets = true;
     } else if (arg === '--use-static') {
       useStatic = true;
+    } else if (arg.startsWith('--viewport=')) {
+      const match = /^--viewport=(\d+)x(\d+)$/.exec(arg);
+      const width = Number(match?.[1]);
+      const height = Number(match?.[2]);
+      if (
+        !Number.isSafeInteger(width) ||
+        !Number.isSafeInteger(height) ||
+        width <= 0 ||
+        height <= 0
+      ) {
+        throw new Error('--viewport requires positive integer CSS dimensions, e.g. 1920x1080');
+      }
+      viewport = { width, height };
+    } else if (arg.startsWith('--dpr=')) {
+      deviceScaleFactor = Number(arg.slice('--dpr='.length));
+      if (!Number.isFinite(deviceScaleFactor) || deviceScaleFactor <= 0) {
+        throw new Error('--dpr requires a positive pixel ratio');
+      }
     } else if (arg.startsWith('--backends=')) {
       const raw = arg.slice('--backends='.length);
       const parsed = raw
@@ -177,6 +200,8 @@ export function parseProbeArgs(
 
   return {
     backends,
+    viewport,
+    deviceScaleFactor,
     json,
     strict,
     outPath,
@@ -412,9 +437,11 @@ async function measureCameraSwitch(
     `document.querySelector('canvas:not([role="img"])').setAttribute('data-camera-transition','')`,
   );
   await page.keyboard.press('Tab');
-  await page
-    .locator(`canvas[data-camera-transition="${target}"]`)
-    .waitFor({ timeout: STEP_TIMEOUT_MS });
+  await page.waitForFunction(
+    `document.querySelector('canvas[data-camera-transition="${target}"]') !== null`,
+    undefined,
+    { timeout: STEP_TIMEOUT_MS },
+  );
   await page.waitForTimeout(350);
   return page.evaluate<CameraSwitchSample>(`(() => {
     const probe = globalThis.__ftdPerfProbe;
@@ -432,18 +459,22 @@ async function measureCameraSwitch(
 async function runSingleBackend(
   backend: ProbeBackendId,
   baseUrl: string,
-  opts: Pick<PerfProbeCliOptions, 'strict' | 'coldCache' | 'headed' | 'quickStart'>,
+  opts: Pick<
+    PerfProbeCliOptions,
+    'strict' | 'coldCache' | 'headed' | 'quickStart' | 'viewport' | 'deviceScaleFactor'
+  >,
 ): Promise<RawProbeRun> {
   let browser: Browser | null = null;
   let persistentContext: BrowserContext | null = null;
   let coldDir: string | null = null;
   const launchOpts = launchOptionsForBackend(backend, opts);
+  const display = { viewport: opts.viewport, deviceScaleFactor: opts.deviceScaleFactor };
   try {
     if (opts.coldCache) {
       coldDir = mkdtempSync(path.join(tmpdir(), 'ftd-perf-cold-'));
       persistentContext = await chromium.launchPersistentContext(coldDir, {
         ...launchOpts,
-        viewport: { width: 1600, height: 900 },
+        ...display,
       });
     } else {
       browser = await chromium.launch(launchOpts);
@@ -472,7 +503,7 @@ async function runSingleBackend(
     if (persistentContext !== null) {
       page = persistentContext.pages()[0] ?? (await persistentContext.newPage());
     } else if (browser !== null) {
-      page = await browser.newPage({ viewport: { width: 1600, height: 900 } });
+      page = await browser.newPage(display);
     } else {
       throw new Error('neither browser nor persistent context initialized');
     }
