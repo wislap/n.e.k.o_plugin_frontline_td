@@ -217,6 +217,7 @@
       "bloom_label": "泛光 · Bloom",
       "smaa_label": "抗锯齿 · SMAA",
       "shadows_label": "实时阴影",
+      "bridge_reflection_label": "舰桥地面反射",
       "dpr_label": "分辨率上限"
     },
     "controls": {

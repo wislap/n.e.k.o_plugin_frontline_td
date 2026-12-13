@@ -139,8 +139,9 @@ export function matchZoomForMode(
     // spectate → tactical
     return clampTacticalHeight(visibleGroundHeight('spectate', zoom, pitchOffsetDeg));
   }
-  // tactical → spectate: solve visibleGroundHeight('spectate', d, pitchOffsetDeg)
-  // = target height via bisection (monotonically increasing over [min, max]).
+  // For a newly chosen tactical extent, bisect a sign-changing interval.
+  // Several distances can match at low pitch. An unchanged round trip
+  // restores the original distance in camera-store instead of solving again.
   const target = clampTacticalHeight(zoom);
   let lo = SPECTATE_MIN_DIST;
   let hi = SPECTATE_MAX_DIST;

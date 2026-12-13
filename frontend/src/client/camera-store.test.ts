@@ -28,6 +28,57 @@ describe('camera store', () => {
     expect(visibleGroundHeight('spectate', after.zoom)).toBeCloseTo(before, 6);
   });
 
+  it.each(['manual', 'build', 'logistics'] as const)(
+    'restores the original low-angle pose after a %s tactical round trip',
+    (mode) => {
+      const camera = useCameraStore.getState();
+      for (const distance of [16, 20, 26, 45, 80]) {
+        camera.reset();
+        camera.setZoom(distance);
+        camera.orbitBy(0, -90);
+        if (mode === 'manual') camera.toggleMode();
+        else camera.syncForPrimaryMode(mode);
+        expect(useCameraStore.getState().mode).toBe('tactical');
+        camera.panBy(2, 3);
+        camera.orbitBy(0.5, 0);
+        if (mode === 'manual') camera.toggleMode();
+        else camera.syncForPrimaryMode('command');
+        const after = useCameraStore.getState();
+        expect(after.mode).toBe('spectate');
+        expect(after.zoom).toBeCloseTo(distance, 6);
+        expect(effectiveSpectatePitchDeg(after.zoom, after.pitchOffsetDeg)).toBeCloseTo(13, 6);
+        expect(after.center).toEqual({ x: 2, y: 3 });
+        expect(after.yaw).toBeCloseTo(0.5);
+      }
+    },
+  );
+
+  it('honors tactical zoom through both direct and anchored controls', () => {
+    const camera = useCameraStore.getState();
+    camera.toggleMode();
+    camera.setZoom(30);
+    camera.zoomToward(0.2, { x: 5, y: 10 });
+    camera.toggleMode();
+    const after = useCameraStore.getState();
+    expect(after.center.x).toBeCloseTo(-1);
+    expect(after.center.y).toBeCloseTo(-2);
+    expect(visibleGroundHeight('spectate', after.zoom, after.pitchOffsetDeg)).toBeCloseTo(36, 6);
+  });
+
+  it('recalculates the return distance when orientation is reset in tactical view', () => {
+    const camera = useCameraStore.getState();
+    camera.setZoom(16);
+    camera.orbitBy(0, -90);
+    camera.toggleMode();
+    camera.setZoom(30);
+    camera.zoomToward(0.2, null);
+    camera.resetOrientation();
+    camera.toggleMode();
+    const after = useCameraStore.getState();
+    expect(after.pitchOffsetDeg).toBe(0);
+    expect(visibleGroundHeight('spectate', after.zoom, after.pitchOffsetDeg)).toBeCloseTo(36, 6);
+  });
+
   it('toggleMode delegates to setMode and clears autoSwitch', () => {
     useCameraStore.getState().toggleMode();
     expect(useCameraStore.getState().mode).toBe('tactical');

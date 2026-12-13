@@ -217,6 +217,7 @@
       "bloom_label": "Bloom",
       "smaa_label": "Anti-Aliasing · SMAA",
       "shadows_label": "Real-time Shadows",
+      "bridge_reflection_label": "Bridge Floor Reflections",
       "dpr_label": "Resolution Cap"
     },
     "controls": {

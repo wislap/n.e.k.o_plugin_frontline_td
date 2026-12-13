@@ -5,7 +5,7 @@
 import { useEffect, useLayoutEffect, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
-import { useCameraStore } from '../../client/camera-store';
+import { spectateDistance, useCameraStore } from '../../client/camera-store';
 import { isCaptureMode } from '../../client/capture-mode';
 import { useHubStageStore } from '../../client/hub-stage-store';
 import type { PanTracker } from '../../input/pan';
@@ -15,13 +15,11 @@ import {
   SPECTATE_PITCH_DEG,
   TRANSITION_MS,
   clampCenter,
-  clampSpectateDist,
   clampTacticalHeight,
   dollyZoomFovDeg,
   easeInOut,
   effectiveSpectatePitchDeg,
   frameDampingAlpha,
-  matchZoomForMode,
   orbitalCameraPose,
   orthoClipPlanes,
   orthoHeightForPerspectiveDist,
@@ -241,10 +239,7 @@ export function CameraRig({ ctx, panTracker }: SceneLayerProps & { panTracker: P
     const latest = useCameraStore.getState();
     const targetCenter = clampCenter(latest.center, mapWidth, mapHeight);
     const elevField = getCameraElevationField(heights, mapWidth, mapHeight);
-    const targetDist =
-      latest.mode === 'spectate'
-        ? clampSpectateDist(latest.zoom)
-        : clampSpectateDist(matchZoomForMode('spectate', latest.zoom, latest.pitchOffsetDeg));
+    const targetDist = spectateDistance(latest);
     const targetPitchDeg = effectiveSpectatePitchDeg(targetDist, latest.pitchOffsetDeg);
     const targetOrthoH =
       latest.mode === 'tactical'

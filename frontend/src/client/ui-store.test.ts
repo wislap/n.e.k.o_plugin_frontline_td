@@ -7,7 +7,15 @@ describe('useUiStore', () => {
   beforeEach(() => {
     useUiStore.setState({
       grassDensity: 1,
-      renderCost: { n8ao: true, bloom: true, smaa: true, shadows: true, scatter: true, dprCap: 0 },
+      renderCost: {
+        n8ao: true,
+        bloom: true,
+        smaa: true,
+        shadows: true,
+        bridgeReflection: true,
+        scatter: true,
+        dprCap: 0,
+      },
     });
     useUiStore.getState().reset();
   });
@@ -64,6 +72,7 @@ describe('useUiStore', () => {
       bloom: false,
       smaa: true,
       shadows: true,
+      bridgeReflection: true,
       scatter: true,
       dprCap: 1.5,
     });

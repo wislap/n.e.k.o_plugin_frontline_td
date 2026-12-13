@@ -3,7 +3,6 @@
 // and WarTableHologram GPU lifecycle/renderOrder hygiene (zero jsdom).
 import * as THREE from 'three';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { GRAPHICS_PRESETS } from '../../client/preferences';
 import { useHubStageStore } from '../../client/hub-stage-store';
 import { useOverlayStore } from '../../client/overlay-store';
 import {
@@ -21,7 +20,6 @@ import {
 } from './orbital-bridge-materials';
 import {
   createProceduralBridgeShell,
-  allowsBridgeReflection,
   guardBridgeReflectorNode,
   type GuardedReflectorNode,
 } from './orbital-bridge-shell';
@@ -221,14 +219,6 @@ function createMockSystems(opts?: {
   };
   return { systems, syncIntel, syncData };
 }
-
-describe('bridge reflection quality', () => {
-  it('only enables the reflector on high among the built-in presets', () => {
-    expect(allowsBridgeReflection(GRAPHICS_PRESETS.low)).toBe(false);
-    expect(allowsBridgeReflection(GRAPHICS_PRESETS.medium)).toBe(false);
-    expect(allowsBridgeReflection(GRAPHICS_PRESETS.high)).toBe(true);
-  });
-});
 
 describe('war-table-interaction & hologram invariants', () => {
   afterEach(() => {

@@ -11,7 +11,7 @@
 - **统一帧序、单相机归属与零脑裂世界门控**：
   - `useHubStageStore` 为全局唯一屏幕与转场真源；`composer-ref.ts` 集中定义 `FRAME_PRIORITY`（`PERF_BEGIN` → `TRANSITION_DIRECTOR` → `BATTLE_CAMERA` → `HUB_CAMERA` → `DEFAULT` → `POST_RENDER` → `PERF_END`）。
   - `StageTransitionDirector` 每帧同步产出唯一 `stageCameraOwnerState.owner`（`'hub' | 'battle'`）与退场进度，直接同步驱动 `PostEffects` 场景/色调分支、`HubVisibilitySync` 舰桥显隐及 `BattleWorldPortal` 门控订阅器（`owner !== 'battle'` 时零战场 `useFrame` 开销，消除转场中点单帧相机/场景脑裂）。
-  - 战场 `?capture=` 直拍模式跳过舰桥 GLB/VRM/PMREM 挂载；标题屏、阻断弹窗与中低画质档自动关闭舰桥平面反射，室内定向阴影按画质分档并在静态帧冻结重绘；软件光栅交互模式由独立 `SoftwareDirectRender` 按当前世界直渲，与 `PerfProbe` 纯遥测解耦。
+  - 战场 `?capture=` 直拍模式跳过舰桥 GLB/VRM/PMREM 挂载；标题屏和阻断弹窗期间关闭舰桥平面反射。舰桥地面反射独立保存，高画质预设开启，均衡和流畅预设关闭，调整其他画质项不改变反射开关。室内定向阴影按画质分档并在静态帧冻结重绘；软件光栅交互模式由独立 `SoftwareDirectRender` 按当前世界直渲，与 `PerfProbe` 纯遥测解耦。
 ### 部署、撤离与断连
 
 - **转场约束**：

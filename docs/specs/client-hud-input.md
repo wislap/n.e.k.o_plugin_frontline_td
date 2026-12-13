@@ -35,5 +35,5 @@
 ## 4. 单一真源输入、镜头与纯 Node UI 测试
 
 - **输入与三槽位改键**：按键/鼠标 → 意图 → 命令。`input/keymap.ts` 为唯一真源（含 `WASD`/方向键/`Q`/`E` 镜头键、完整纳入冲突检测与原子 Swap 的 `build.category.1..9`，以及舰桥 `HUB_INTERACT_CHORD`）；`?` 跨键盘布局回退检查改绑后的镜头键，下游 `canvas-intents.ts` 补齐工具/模式守卫防止拖拽中途切模式误执行。
-- **镜头与三维拾取**：R2 全向 3D 轨道阻尼镜头（观战最低仰角放宽至 `SPECTATE_MIN_PITCH_DEG = 13°`），射线锚定平移/缩放与三维包围体优先拾取（`CanvasInputEnv.tacticalBlend` 注入连续 `cameraTransitionState.blend`，3D 模式下禁止空军被地面 2D 回落幽灵拾取；已移除旧 `info2d` 皮肤分支与偏好项）；`Tab` 触发 3D↔2D Dolly-Zoom 过渡，中远视距锁定基准高度水平滑翔，近距特写贴合平滑高程。
+- **镜头与三维拾取**：R2 全向 3D 轨道阻尼镜头（观战最低仰角放宽至 `SPECTATE_MIN_PITCH_DEG = 13°`），射线锚定平移/缩放与三维包围体优先拾取（`CanvasInputEnv.tacticalBlend` 注入连续 `cameraTransitionState.blend`，3D 模式下禁止空军被地面 2D 回落幽灵拾取；已移除旧 `info2d` 皮肤分支与偏好项）；`Tab` 触发 3D↔2D Dolly-Zoom 过渡。手动和建造、物流自动切换均保留进入前的观战视距，战术视角平移和转向不改变返回视距，调整缩放或重置俯角后按新视野重新匹配。中远视距锁定基准高度水平滑翔，近距特写贴合平滑高程。
 - **纯 Node UI 测试纪律**：单元测试运行于纯 Node（不引入 `jsdom`/`happy-dom`，严禁 `vi.mock('react')` 替身），状态控制器抽离为纯 `.ts` 单测，静态结构用 `renderToStaticMarkup`，真实 DOM 与双后端交互交由 `frontend/e2e/` 7 套件验证。

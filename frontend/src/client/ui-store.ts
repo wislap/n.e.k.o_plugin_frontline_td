@@ -8,6 +8,7 @@ export interface RenderCostToggles {
   bloom: boolean;
   smaa: boolean;
   shadows: boolean;
+  bridgeReflection: boolean;
   scatter: boolean;
   // Device-pixel-ratio cap: 0 = native, otherwise a hard maximum.
   dprCap: number;
@@ -98,7 +99,15 @@ function initialMatchTransientState() {
 export const useUiStore = create<UiState>((set) => ({
   ...initialMatchTransientState(),
   grassDensity: 1,
-  renderCost: { n8ao: true, bloom: true, smaa: true, shadows: true, scatter: true, dprCap: 0 },
+  renderCost: {
+    n8ao: true,
+    bloom: true,
+    smaa: true,
+    shadows: true,
+    bridgeReflection: true,
+    scatter: true,
+    dprCap: 0,
+  },
   toggleDebugPanel: () => {
     set((state) => ({ debugPanelOpen: !state.debugPanelOpen }));
   },

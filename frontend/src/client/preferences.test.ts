@@ -107,6 +107,45 @@ describe('preferences', () => {
     expect(sink.saved.length).toBe(2);
   });
 
+  it.each(['low', 'medium', 'high'] as const)(
+    'keeps %s reflection policy across unrelated edits and reloads',
+    async (preset) => {
+      const sink = memoryPrefsSink();
+      applyBootstrapPreferences(null, sink);
+      applyGraphicsPreset(preset);
+      const enabled = preset === 'high';
+      for (const patch of [
+        { grassDensity: 0.55 },
+        { renderCost: { smaa: false } },
+        { renderCost: { dprCap: 1 } },
+        { renderCost: { scatter: false } },
+        { renderCost: { shadows: false } },
+        { renderCost: { bloom: false } },
+      ]) {
+        patchGraphicsPreference(patch);
+        expect(useUiStore.getState().renderCost.bridgeReflection).toBe(enabled);
+      }
+      await flushPreferencesWrite();
+      applyBootstrapPreferences(sink.saved.at(-1), sink);
+      expect(useUiStore.getState().renderCost.bridgeReflection).toBe(enabled);
+      applyGraphicsPreset(preset);
+      patchGraphicsPreference({ renderCost: { bridgeReflection: !enabled } });
+      expect(detectGraphicsPreset(getPersistedGraphicsPreferences())).toBe('custom');
+      await flushPreferencesWrite();
+      applyBootstrapPreferences(sink.saved.at(-1), sink);
+      expect(useUiStore.getState().renderCost.bridgeReflection).toBe(!enabled);
+    },
+  );
+
+  it('preserves legacy reflection settings when loading v1 preferences without the toggle', () => {
+    for (const preset of Object.values(GRAPHICS_PRESETS)) {
+      const renderCost = { ...preset.renderCost };
+      Reflect.deleteProperty(renderCost, 'bridgeReflection');
+      const legacy = { graphics: { ...preset, renderCost } };
+      expect(sanitizePreferences(legacy).graphics).toEqual(preset);
+    }
+  });
+
   it('preserves persisted graphics preferences across useUiStore.reset() while resetting per-match UI flags', () => {
     applyBootstrapPreferences(null, memoryPrefsSink());
     patchGraphicsPreference({ grassDensity: 0.4, renderCost: { bloom: false } });

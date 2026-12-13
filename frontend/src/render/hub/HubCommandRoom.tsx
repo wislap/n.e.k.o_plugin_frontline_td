@@ -32,7 +32,7 @@ import {
   createBridgeFurnitureMaterials,
   createStationAccentMaterials,
 } from './orbital-bridge-materials';
-import { allowsBridgeReflection, createProceduralBridgeShell } from './orbital-bridge-shell';
+import { createProceduralBridgeShell } from './orbital-bridge-shell';
 import { createOrbitalSpaceVista } from './orbital-space-vista';
 import { loadHoloPropsGlb, type HoloPropsLibrary } from './holo-props-glb';
 import { WAR_TABLE_CENTER, type HubStationId } from './room-layout';
@@ -122,8 +122,6 @@ export function HubCommandRoom({
   const hasBlockingOverlay = useOverlayStore((s) => s.stack.some((e) => e.blocksInput));
   const renderCost = useUiStore((s) => s.renderCost);
   const hubShadowsEnabled = !software && renderCost.shadows;
-  const grassDensity = useUiStore((s) => s.grassDensity);
-  const hubReflectionAllowed = allowsBridgeReflection({ renderCost, grassDensity });
 
   const vista = useMemo(() => createOrbitalSpaceVista(software), [software]);
   const furnitureMats = useMemo(
@@ -393,7 +391,7 @@ export function HubCommandRoom({
     // static Title screen, behind blocking Hub modals, during transitions, and on War Table.
     bridgeShell.setReflectionActive(
       active &&
-        hubReflectionAllowed &&
+        renderCost.bridgeReflection &&
         stageScreen === 'hub' &&
         !hasBlockingOverlay &&
         activeStation !== 'war-table' &&
@@ -404,7 +402,7 @@ export function HubCommandRoom({
     activeStation,
     bridgeShell,
     hasBlockingOverlay,
-    hubReflectionAllowed,
+    renderCost.bridgeReflection,
     stageScreen,
     transitionKind,
   ]);

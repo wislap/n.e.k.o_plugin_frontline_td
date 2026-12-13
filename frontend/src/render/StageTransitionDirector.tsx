@@ -3,12 +3,8 @@
 // curtain strictly before CameraRig (-500), HubAvatarRig (-490), and PostEffects (+1).
 import { useRef, type RefObject } from 'react';
 import { useFrame } from '@react-three/fiber';
-import {
-  clampSpectateDist,
-  effectiveSpectatePitchDeg,
-  matchZoomForMode,
-} from '../client/camera-math';
-import { useCameraStore } from '../client/camera-store';
+import { effectiveSpectatePitchDeg } from '../client/camera-math';
+import { spectateDistance, useCameraStore } from '../client/camera-store';
 import { isCaptureMode } from '../client/capture-mode';
 import { useHubStageStore } from '../client/hub-stage-store';
 import type { ResolvedMap } from '../content/index';
@@ -123,10 +119,7 @@ export function StageTransitionDirector({
         const cx = Math.max(0, Math.min(activeMapGrid.width - 1, Math.round(cam.center.x)));
         const cz = Math.max(0, Math.min(activeMapGrid.height - 1, Math.round(cam.center.y)));
         const hqElevation = activeMapGrid.heights[cz * activeMapGrid.width + cx] ?? 0;
-        const battleTargetDist =
-          cam.mode === 'spectate'
-            ? clampSpectateDist(cam.zoom)
-            : clampSpectateDist(matchZoomForMode('spectate', cam.zoom, cam.pitchOffsetDeg));
+        const battleTargetDist = spectateDistance(cam);
         const battleTargetPitchDeg = effectiveSpectatePitchDeg(
           battleTargetDist,
           cam.pitchOffsetDeg,
