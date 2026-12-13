@@ -14,6 +14,7 @@
 // `STAGE_COMPILE_SAFETY_CAP_MS` without first-use gameplay shader hitches.
 import * as THREE from 'three';
 import type { WebGPURenderer } from 'three/webgpu';
+import { prewarmBattleShadows } from './battle-shadow-prewarm';
 import { stageCameraOwnerState, type BattlePrewarmResult } from './stage-transition-state';
 import { useCameraStore } from '../client/camera-store';
 import { useHubStageStore } from '../client/hub-stage-store';
@@ -439,8 +440,9 @@ export async function prewarmBattleGroupAsync(
   //    `RoadLayer`, `RoadWorksLayer`, and roof glyphs).
   // The r187 scheduler yields between programs, even on hardware WebGL2
   // with synchronous links. Limit that path to visible arrival materials.
-  const includeHidden =
-    getRendererBackendKind(gl) === 'webgpu' && options.includeHiddenLayers !== false;
+  const native = getRendererBackendKind(gl) === 'webgpu';
+  const includeHidden = native && options.includeHiddenLayers !== false;
+  const scenePass = getRenderPipeline(gl)?.scenePass;
   const targets = getPrewarmPassNodes(gl);
   const passes = targets.length > 0 ? targets : [null];
   for (const hidden of includeHidden ? [false, true] : [false]) {
@@ -461,6 +463,10 @@ export async function prewarmBattleGroupAsync(
       });
       if (cancelled()) return 'cancelled';
       if (!compiled) return 'degraded';
+    }
+    if (!hidden && native && scenePass) {
+      await prewarmBattleShadows(gl, battleScene, scenePass, cancelled, options.signal);
+      if (cancelled()) return 'cancelled';
     }
   }
   return 'compiled';

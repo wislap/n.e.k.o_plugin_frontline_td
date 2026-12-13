@@ -21,6 +21,7 @@ import { setRenderPipeline } from './composer-ref';
 import { prewarmHubSceneAsync } from './hub/hub-prewarm';
 import {
   compileWithPassNodeAsync,
+  drawWithIdlePassContext,
   schedulePassNodeDisposal,
   waitForLostRendererCompiles,
 } from './stage-renderer-lifecycle';
@@ -613,6 +614,8 @@ describe('stage prewarm cross-module invariants', () => {
     await flushMicrotasks();
     expect(busyMock.compileAsync).toHaveBeenCalledTimes(1);
 
+    const draw = vi.fn();
+    expect(drawWithIdlePassContext(busyMock.gl, nextPass, draw)).toBe(false);
     let busyDisposedCount = 0;
     schedulePassNodeDisposal(busyMock.gl, [busyPass], () => {
       busyDisposedCount += 1;
@@ -652,6 +655,9 @@ describe('stage prewarm cross-module invariants', () => {
     await flushMicrotasks();
 
     expect(busyDisposedCount).toBe(1);
+    expect(drawWithIdlePassContext(busyMock.gl, busyPass, draw)).toBe(false);
+    expect(drawWithIdlePassContext(busyMock.gl, nextPass, draw)).toBe(true);
+    expect(draw).toHaveBeenCalledOnce();
     nextRt.dispose();
   });
 });

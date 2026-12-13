@@ -5,13 +5,26 @@
 // in one documented, unit-tested boundary so future Three.js upgrades have a
 // single audit surface.
 import type { CSMShadowNode } from 'three/addons/csm/CSMShadowNode.js';
-import type { PassNode, RenderTarget, TextureNode, WebGPURenderer } from 'three/webgpu';
+import type {
+  DirectionalLightShadow,
+  ShadowNode,
+  PassNode,
+  RenderTarget,
+  TextureNode,
+  WebGPURenderer,
+} from 'three/webgpu';
+
+// CSM creates these child nodes only when the visible color pass builds.
+// Each child shares its map and shadow camera with the live cascade.
+export function readCsmShadowNodes(node: CSMShadowNode) {
+  type Cascade = ShadowNode & { readonly shadow: DirectionalLightShadow };
+  return (node as CSMShadowNode & { _shadowNodes: readonly Cascade[] })._shadowNodes;
+}
 
 // In r187 the light owns the cached AnalyticLightNode shadow reference,
 // while each cascade owns its shadow target and material. Retire both.
 export function disposeCsmShadowNode(node: CSMShadowNode): void {
-  const { _shadowNodes } = node as CSMShadowNode & { _shadowNodes: { dispose(): void }[] };
-  for (const shadow of _shadowNodes) shadow.dispose();
+  for (const shadow of readCsmShadowNodes(node)) shadow.dispose();
 
   // Disposing the CSM alone leaves the old children in the light's cached
   // shader graph. Light.dispose() invalidates it and disposes its cached CSM.

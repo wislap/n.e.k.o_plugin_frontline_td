@@ -307,6 +307,30 @@ export function getBaseRendererContextNode(
   return baseContextNodeByRenderer.get(renderer);
 }
 
+// A synchronous offscreen draw can borrow an idle pass between compile
+// jobs. Never change the renderer context underneath a suspended compile.
+export function drawWithIdlePassContext(
+  renderer: WebGPURenderer,
+  pass: PassNode,
+  draw: () => void,
+): boolean {
+  if (
+    disposedPassNodes.has(pass) ||
+    inFlightCompileCountByRenderer.has(renderer) ||
+    isRendererContextLost(renderer)
+  ) {
+    return false;
+  }
+  const previous = renderer.contextNode;
+  try {
+    renderer.contextNode = resolvePassContextNode(renderer, pass, previous);
+    draw();
+    return true;
+  } finally {
+    renderer.contextNode = previous;
+  }
+}
+
 /** False means the queue skipped the pass without ever calling compileAsync. */
 export function compileWithPassNodeAsync(
   renderer: WebGPURenderer,
