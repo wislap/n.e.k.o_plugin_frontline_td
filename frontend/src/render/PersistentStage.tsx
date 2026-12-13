@@ -2,9 +2,16 @@
 // mounts one WebGPU/WebGL2-fallback <Canvas> across Level-1 Title, Level-2
 // Orbital Command Hub, and Level-3 Battle, coordinating cold-boot & deploy
 // shader pre-compilation behind LoadingOverlay and smooth Exit Rise.
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentType,
+} from 'react';
 import { addAfterEffect, Canvas, createPortal, useFrame, useThree } from '@react-three/fiber';
-import { useTranslation } from 'react-i18next';
 import * as THREE from 'three';
 import { WebGPURenderer } from 'three/webgpu';
 import { isCaptureMode } from '../client/capture-mode';
@@ -95,8 +102,9 @@ export interface PersistentStageProps {
   readonly panTracker: PanTracker;
   readonly isInputBlocked?: (() => boolean) | undefined;
   readonly onPointerCancelReady?: ((cancel: (() => void) | null) => void) | undefined;
-  readonly onContextLost?: (() => void) | undefined;
-  readonly onContextRestored?: (() => void) | undefined;
+  readonly onContextLost: () => void;
+  readonly onContextRestored: () => void;
+  readonly RecoveryOverlay: ComponentType<{ readonly onRebuild: () => void }>;
   readonly onSoftwareRendererDetected?: ((software: boolean) => void) | undefined;
   readonly activeMatch: PersistentStageMatchProps | null;
   readonly terrainData: HubTerrainData | null;
@@ -423,14 +431,14 @@ export function dispatchStageContextLost({
   onExitRiseComplete,
 }: {
   readonly transitionKind: 'idle' | 'title-to-hub' | 'deploy-dive' | 'exit-rise';
-  readonly onContextLost?: (() => void) | undefined;
+  readonly onContextLost: () => void;
   readonly onDeployDiveComplete: () => void;
   readonly onExitRiseComplete: () => void;
 }): void {
   // Notify lifecycle context-loss BEFORE settling any in-flight transition so
   // pendingDiveAutoResume and the 'context-lost' overlay lock are armed before
   // onDeployDiveComplete() checks them.
-  onContextLost?.();
+  onContextLost();
   if (transitionKind === 'deploy-dive') {
     onDeployDiveComplete();
   } else if (transitionKind === 'exit-rise') {
@@ -547,6 +555,7 @@ export function PersistentStage({
   onPointerCancelReady,
   onContextLost,
   onContextRestored,
+  RecoveryOverlay,
   onSoftwareRendererDetected,
   activeMatch,
   terrainData,
@@ -557,17 +566,14 @@ export function PersistentStage({
   onDeployDiveComplete,
   onExitRiseComplete,
 }: PersistentStageProps) {
-  const { t } = useTranslation();
   const [docHidden, setDocHidden] = useState(() =>
     typeof document !== 'undefined' ? document.hidden : false,
   );
   // Single source of truth for GPU context-loss state: backed by useOverlayStore
   // 'context-lost' so PersistentStage, useMatchLifecycle, and input gates never diverge.
   const contextLost = useOverlayStore((s) => s.stack.some((entry) => entry.id === 'context-lost'));
+  // Guard repeated renderer notifications synchronously, before React commits.
   const contextLostRef = useRef(contextLost);
-  useLayoutEffect(() => {
-    contextLostRef.current = contextLost;
-  }, [contextLost]);
   const [canvasKey, setCanvasKey] = useState(0);
   const [softwareGl, setSoftwareGl] = useState(false);
   const [diveMidpointStartedAtMs, setDiveMidpointStartedAtMs] = useState<number | null>(null);
@@ -624,8 +630,10 @@ export function PersistentStage({
   }, []);
 
   const handleContextLost = useCallback((): void => {
+    if (contextLostRef.current) {
+      return;
+    }
     contextLostRef.current = true;
-    useOverlayStore.getState().openContextLost();
     usePreloadStore.getState().dismiss();
     // Settle any in-flight deploy-dive / exit-rise immediately so remounting
     // <Canvas> never resumes mid-transition with HubAvatarRig & CameraRig
@@ -646,8 +654,10 @@ export function PersistentStage({
   }, [onContextLost, onDeployDiveComplete, onExitRiseComplete]);
 
   const handleContextRestored = useCallback((): void => {
+    if (!contextLostRef.current) {
+      return;
+    }
     contextLostRef.current = false;
-    useOverlayStore.getState().closeContextLost();
     // Clear stale camera/pipeline/compile refs from the lost renderer before
     // remounting <Canvas> (WeakMap slots auto-isolate on the new renderer).
     activeSceneCameraRef.current = null;
@@ -656,7 +666,7 @@ export function PersistentStage({
     resetStagePortalState();
     setStageDiveMatchTarget(null);
     setCanvasKey((k) => k + 1);
-    onContextRestored?.();
+    onContextRestored();
   }, [onContextRestored]);
 
   const handleDiveMidpoint = useCallback((startedAtMs: number): void => {
@@ -699,7 +709,7 @@ export function PersistentStage({
     }
   }, [battleVisible, transitionKind]);
 
-  return (
+  const stage = (
     <div className={styles['root']}>
       {/* Why Not `demand`: Active Pause, Orbital Bridge holographic animations,
           VRM SpringBone updates, and deploy-dive transitions require continuous
@@ -726,11 +736,7 @@ export function PersistentStage({
       >
         <StageRendererResourcesSync />
         <StageToneMappingSync hubActive={hubVisible} hasActiveMatch={activeMatch !== null} />
-        <ContextLossBridge
-          client={client}
-          onLost={handleContextLost}
-          onRestored={handleContextRestored}
-        />
+        <ContextLossBridge onLost={handleContextLost} onRestored={handleContextRestored} />
         {!isCaptureMode() && <RenderWatchdogBridge contextLostRef={contextLostRef} />}
         {!captureBattleOnly && <HubSceneSetup active={hubVisible} />}
         {!captureBattleOnly && <StagePreloadCoordinator contextLost={contextLost} />}
@@ -780,16 +786,14 @@ export function PersistentStage({
         {isCaptureMode() && <CaptureProbe />}
       </Canvas>
       <div ref={curtainRef} className={styles['stageCurtain']} aria-hidden="true" />
-      {contextLost && (
-        <div className={styles['contextOverlay']} role="alert">
-          <div className={styles['contextCard']}>
-            <p className={styles['contextMessage']}>{t('hud.webgl_lost')}</p>
-            <button type="button" className={styles['rebuildBtn']} onClick={handleContextRestored}>
-              {t('hud.webgl_rebuild')}
-            </button>
-          </div>
-        </div>
-      )}
     </div>
+  );
+
+  // A fixed stage creates its own stacking context below the system menu.
+  return (
+    <>
+      {stage}
+      {contextLost && <RecoveryOverlay onRebuild={handleContextRestored} />}
+    </>
   );
 }

@@ -15,6 +15,7 @@ import type { PanTracker } from '../input/pan';
 import { PersistentStage, type ShowcaseGeometryBundle } from '../render/PersistentStage';
 import { ErrorBoundary } from '../ui/ErrorBoundary';
 import { HubOverlay, TitleOverlay } from '../ui/hub/index';
+import { ContextLossOverlay } from '../ui/ContextLossOverlay';
 import { SystemMenu } from '../ui/system-menu/SystemMenu';
 import { App } from './App';
 import { CANVAS_INTENTS } from './canvas-intents';
@@ -124,6 +125,7 @@ export function AppRoot({
     <ErrorBoundary onRestart={isMatchView ? match.restartMatch : undefined}>
       <IntentContext.Provider value={router}>
         <PersistentStage
+          RecoveryOverlay={ContextLossOverlay}
           client={client}
           db={db}
           layers={SCENE_LAYERS}

@@ -82,7 +82,13 @@ export function installPointer(
   onBox: (box: { x0: number; y0: number; x1: number; y1: number } | null) => void,
   getPos: (event: PointLike) => { x: number; y: number },
   options: PointerOptions = {},
-): { readonly detach: () => void; readonly cancel: () => void } {
+): {
+  readonly detach: () => void;
+  readonly cancel: () => void;
+  readonly position: () => Readonly<{ x: number; y: number }> | null;
+} {
+  // Captured drags update the screen point even when they suppress hover intents.
+  let position: { x: number; y: number } | null = null;
   let downButton = -1;
   let activePointerId: number | null = null;
   let downX = 0;
@@ -99,18 +105,24 @@ export function installPointer(
   const currentContext = (): PointerContext =>
     options.getContext?.() ?? { mode: 'command', tool: 'none' };
 
-  const isInsideTarget = (event: PointLike): boolean => {
-    if (target.getBoundingClientRect === undefined) {
-      return false;
+  // Capture suppresses pointerleave in browsers. Test the actual release
+  // coordinates too, so an invisible preview cannot commit outside the canvas.
+  const trackCapture = (event: PointLike, pos: { x: number; y: number }): void => {
+    const r = target.getBoundingClientRect?.();
+    if (r !== undefined) {
+      leftWhileDown =
+        event.clientX < r.left ||
+        event.clientX >= r.right ||
+        event.clientY < r.top ||
+        event.clientY >= r.bottom;
     }
-    const r = target.getBoundingClientRect();
-    return (
-      event.clientX >= r.left &&
-      event.clientX <= r.right &&
-      event.clientY >= r.top &&
-      event.clientY <= r.bottom
-    );
+    position = leftWhileDown ? null : pos;
   };
+
+  const foreignPointer = (event: PointerEventLike): boolean =>
+    activePointerId !== null &&
+    event.pointerId !== undefined &&
+    activePointerId !== event.pointerId;
 
   const blocked = (): boolean => options.isBlocked?.() === true;
 
@@ -147,19 +159,22 @@ export function installPointer(
     }
   };
 
+  const rejectBlockedInput = (): boolean => {
+    if (!blocked()) return false;
+    position = null;
+    if (downButton !== -1 || activePointerId !== null) resetDrag();
+    return true;
+  };
+
   const down = (event: PointerEventLike): void => {
-    if (blocked()) {
-      if (downButton !== -1 || activePointerId !== null) {
-        resetDrag();
-      }
-      return;
-    }
+    if (rejectBlockedInput()) return;
     if (downButton !== -1) {
       return;
     }
     leftWhileDown = false;
     downContext = currentContext();
     const pos = getPos(event);
+    position = pos;
     downButton = event.button;
     downX = pos.x;
     downY = pos.y;
@@ -188,26 +203,23 @@ export function installPointer(
     }
   };
 
-  const enter = (): void => {
+  const enter = (event: PointerEventLike): void => {
+    if (foreignPointer(event) || blocked()) return;
     leftWhileDown = false;
+    position = getPos(event);
   };
 
   const move = (event: PointerEventLike): void => {
-    if (blocked()) {
-      if (downButton !== -1 || activePointerId !== null) {
-        resetDrag();
-      }
-      return;
-    }
+    if (foreignPointer(event)) return;
+    if (rejectBlockedInput()) return;
     const pos = getPos(event);
     if (downButton === -1) {
+      position = pos;
       leftWhileDown = false;
       dispatch({ kind: 'cursor.move', x: pos.x, y: pos.y });
       return;
     }
-    if (target.getBoundingClientRect !== undefined) {
-      leftWhileDown = !isInsideTarget(event);
-    }
+    trackCapture(event, pos);
     if (orbiting) {
       dispatch({ kind: 'camera.orbit_px', dx: pos.x - lastX, dy: pos.y - lastY });
       lastX = pos.x;
@@ -259,23 +271,18 @@ export function installPointer(
   };
 
   const up = (event: PointerEventLike): void => {
-    if (blocked()) {
-      if (downButton !== -1 || activePointerId !== null) {
-        resetDrag();
-      }
-      return;
-    }
+    if (foreignPointer(event)) return;
+    if (rejectBlockedInput()) return;
     if (event.button !== downButton) {
       return;
     }
-    if (target.getBoundingClientRect !== undefined && !isInsideTarget(event)) {
-      leftWhileDown = true;
-    }
-    if (orbiting || panning) {
+    const pos = getPos(event);
+    trackCapture(event, pos);
+    const outsideToolRelease = leftWhileDown && downButton === 0 && downContext.tool !== 'none';
+    if (orbiting || panning || outsideToolRelease) {
       resetDrag();
       return;
     }
-    const pos = getPos(event);
     const additive = event.shiftKey;
     const { mode, tool } = downContext;
     const live = currentContext();
@@ -330,6 +337,7 @@ export function installPointer(
   // cancel/lost capture (touch pre-empted, capture released early),
   // window blur, and external modal/context-loss blockers all land here.
   const cancel = (): void => {
+    position = null;
     resetDrag();
   };
 
@@ -339,6 +347,7 @@ export function installPointer(
     }
     event.preventDefault();
     const pos = getPos(event);
+    position = pos;
     dispatch({ kind: 'camera.zoom', delta: event.deltaY > 0 ? 0.2 : -0.2, x: pos.x, y: pos.y });
   };
 
@@ -346,7 +355,9 @@ export function installPointer(
     event.preventDefault();
   };
 
-  const leave = (): void => {
+  const leave = (event: PointerEventLike): void => {
+    if (foreignPointer(event)) return;
+    position = null;
     if (downButton === -1) {
       dispatch({ kind: 'cursor.leave' });
     } else {
@@ -355,13 +366,17 @@ export function installPointer(
   };
 
   const downListener = down as unknown as EventListener;
-  const enterListener = enter as EventListener;
+  const enterListener = enter as unknown as EventListener;
   const moveListener = move as unknown as EventListener;
   const upListener = up as unknown as EventListener;
   const wheelListener = wheel as unknown as EventListener;
   const contextListener = context;
-  const cancelListener = cancel as EventListener;
-  const leaveListener = leave as EventListener;
+  const cancelListener = ((event: PointerEvent) => {
+    // Normal pointerup also releases capture. Keep the resting cursor there.
+    if (event.type === 'lostpointercapture' && downButton === -1) return;
+    if (!foreignPointer(event)) cancel();
+  }) as EventListener;
+  const leaveListener = leave as unknown as EventListener;
 
   const blurTarget =
     options.blurTarget !== undefined
@@ -382,6 +397,7 @@ export function installPointer(
   blurTarget?.addEventListener('blur', cancelListener);
   return {
     cancel,
+    position: () => position,
     detach() {
       cancel();
       target.removeEventListener('pointerdown', downListener);

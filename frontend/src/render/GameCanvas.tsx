@@ -42,9 +42,9 @@ import {
   subscribeRendererLoss,
   type StageRenderer,
 } from './stage-renderer';
-import { makeDispatch } from './input-dispatch';
+import { createCanvasInput } from './input-dispatch';
 import { LookDevCalibrationRig } from './lookdev/LookDevCalibrationRig';
-import { markStageBattleCompiled } from './stage-transition-state';
+import { markStageBattleCompiled, stageCameraOwnerState } from './stage-transition-state';
 import { isSoftwareRenderer, SceneLighting, ThemeBackground, VISUAL } from './theme/index';
 
 const MARKER_COLOR = VISUAL.markers.move;
@@ -198,11 +198,7 @@ function InputBridge({
   onPointerCancelReady: (cancel: (() => void) | null) => void;
 }) {
   const gl = useThree((s) => s.gl);
-  const camera = useThree((s) => s.camera);
-  const cameraRef = useRef(camera);
-  useEffect(() => {
-    cameraRef.current = camera;
-  }, [camera]);
+  const getScene = useThree((s) => s.get);
   const isBlockedRef = useRef(isBlocked);
   useEffect(() => {
     isBlockedRef.current = isBlocked;
@@ -211,28 +207,27 @@ function InputBridge({
   useEffect(() => {
     onPointerCancelReadyRef.current = onPointerCancelReady;
   }, [onPointerCancelReady]);
-  const size = useThree((s) => s.size);
-  const sizeRef = useRef(size);
-  useEffect(() => {
-    sizeRef.current = size;
-  }, [size]);
+  const syncCursorRef = useRef<(() => void) | null>(null);
+  useFrame(() => {
+    syncCursorRef.current?.();
+  }, FRAME_PRIORITY.CURSOR_PICK);
   const { client, db, heights } = ctx;
   useEffect(() => {
     const el = gl.domElement;
-    const dispatch = makeDispatch(
+    const input = createCanvasInput(
       {
         client,
         db,
         map: ctx.map,
         heights,
         isHostile: ctx.isHostile,
-        camera: () => activeSceneCameraRef.current ?? cameraRef.current,
-        size: () => sizeRef.current,
+        camera: () => activeSceneCameraRef.current ?? getScene().camera,
+        size: () => getScene().size,
         rect: () => el.getBoundingClientRect(),
       },
       canvasIntents,
     );
-    router.setCanvasHandler(dispatch);
+    router.setCanvasHandler(input.dispatch);
     const pointer = installPointer(
       el,
       router.dispatch,
@@ -248,13 +243,23 @@ function InputBridge({
         isBlocked: () => isBlockedRef.current(),
       },
     );
+    syncCursorRef.current = () => {
+      const point = pointer.position();
+      input.syncCursor(
+        point !== null && stageCameraOwnerState.owner === 'battle' && !isBlockedRef.current()
+          ? point
+          : null,
+      );
+    };
     onPointerCancelReadyRef.current(pointer.cancel);
     return () => {
       onPointerCancelReadyRef.current(null);
+      syncCursorRef.current = null;
       pointer.detach();
+      input.syncCursor(null);
       router.setCanvasHandler(null);
     };
-  }, [gl, client, db, heights, ctx.map, ctx.isHostile, canvasIntents, router]);
+  }, [gl, getScene, client, db, heights, ctx.map, ctx.isHostile, canvasIntents, router]);
 
   return null;
 }
@@ -304,39 +309,17 @@ function MoveMarker({ ctx }: { ctx: SceneContext }) {
   );
 }
 
-// Unconditionally freeze an active match worker on renderer loss without
-// gating on stale runtime stats.paused (which lags behind async postMessage).
-export function pauseSimOnRendererLoss(
-  client: Pick<SimClient, 'isRunning' | 'setSpeedIndex'>,
-): void {
-  if (client.isRunning()) {
-    client.setSpeedIndex(0);
-  }
-}
-
-// Handles WebGPU device loss and WebGL context loss/restoration on the active
-// R3F canvas: pauses a running match on loss and triggers a clean Canvas remount
-// once restored or manually rebuilt.
+// Forward renderer events. Match lifecycle owns the forced pause.
 export function ContextLossBridge({
-  client,
   onLost,
   onRestored,
 }: {
-  client: SimClient;
   onLost: () => void;
   onRestored: () => void;
 }) {
   const gl = useThree((s) => s.gl);
   useEffect(() => {
-    const unsubLoss = subscribeRendererLoss(gl, {
-      onLost: () => {
-        pauseSimOnRendererLoss(client);
-        onLost();
-      },
-      onRestored: () => {
-        onRestored();
-      },
-    });
+    const unsubLoss = subscribeRendererLoss(gl, { onLost, onRestored });
     const triggerLoss = (): void => {
       const renderer: StageRenderer = gl;
       if (isWebGPURenderer(renderer)) {
@@ -356,7 +339,7 @@ export function ContextLossBridge({
       }
       unsubLoss();
     };
-  }, [gl, client, onLost, onRestored]);
+  }, [gl, onLost, onRestored]);
   return null;
 }
 

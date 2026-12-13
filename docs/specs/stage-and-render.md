@@ -16,7 +16,7 @@
 
 - **转场约束**：
   - `deploy-dive` 以暂停态启动 Worker（`speedIndex = 0`），同时中止后台未完成的舰桥隐藏子树预热；着陆时仅在页面未隐藏、无暂停锁叠加层且 `'context-lost'` 未激活时恢复 `1×`；对局终局监听覆盖 `deploy-dive` 全程且不清除 `'context-lost'`。
-  - `useOverlayStore` 的不可关闭顶层 `'context-lost'` 条目为全局唯一 GPU 断连真源（`PersistentStage`、`useMatchLifecycle`、`main.tsx` 共用），断连时先触发 `onContextLost` 冻结模拟再结算进行中的转场。
+  - `useOverlayStore` 的不可关闭顶层 `'context-lost'` 条目为全局唯一 GPU 断连真源（`PersistentStage`、`useMatchLifecycle`、`main.tsx` 共用），断连时先触发 `onContextLost` 冻结模拟再结算进行中的转场。由 `useMatchLifecycle` 统一强制暂停并撤销自动恢复，菜单暂停桥不重复发送指令。恢复提示与系统菜单共用浮层栈和焦点管理，置于画布层叠上下文之外。
   - 发起 `exit-rise` 时立即停止 Worker，退场完成后卸载 `BattleSceneContent` 释放战场 GPU 资源；部署/重开必须先 `pauseBridge.onRestart()` 后 `resetClientState()`。
 
 ### 冷启与后台预热

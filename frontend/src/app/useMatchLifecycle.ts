@@ -100,8 +100,8 @@ export function applyMatchContextLost({
   // Single source of truth for GPU context-loss state: push non-dismissible
   // 'context-lost' top overlay (blocksInput + pausesSim) so end-screen /
   // hub-directive-offer survive recovery and Esc stays LIFO (P1-11, #16-B1).
-  useOverlayStore.getState().openContextLost();
   pauseBridge.cancelAutoResume();
+  useOverlayStore.getState().openContextLost();
   // Unconditionally freeze an active match worker regardless of stale
   // stats?.paused so async postMessage windows cannot leave the sim running.
   if (client.isRunning()) {

@@ -7,6 +7,7 @@ import {
   deployFromHub,
   expectSimulationPaused,
   MAIN_STAGE_CANVAS_SELECTOR,
+  openBattle,
   readSimTick,
 } from './helpers';
 
@@ -118,6 +119,48 @@ test('renderer device/context loss pauses sim, shows recovery overlay, and resto
     .toBeGreaterThan(4);
 
   expect(failures).toEqual([]);
+});
+
+test('recovery covers settings at 800x600 and keeps the match paused after closing menus', async ({
+  page,
+}) => {
+  await openBattle(page, 'interactive');
+  await page.setViewportSize({ width: 800, height: 600 });
+  await page.keyboard.press('Escape');
+  const pause = page.locator('[data-system-overlay="pause"]');
+  await pause.getByRole('button', { name: /系统设置|Settings/i }).click();
+  const settings = page.locator('[data-system-overlay="settings"]');
+  await expect(settings).toBeVisible();
+  const tick = await expectSimulationPaused(page);
+  await page.evaluate(() =>
+    (window as unknown as WindowWithResilienceHooks).__ftdTriggerRendererLoss?.(),
+  );
+  const rebuild = page.locator('[role="alert"] button');
+  await expect(rebuild).toBeVisible();
+  // Inert suppresses hit testing even when settings paints above recovery.
+  expect(
+    await rebuild.evaluate((button) => {
+      const menu = document.querySelector<HTMLElement>('[data-system-overlay="settings"]');
+      if (menu === null) return false;
+      const inert = menu.inert;
+      try {
+        menu.inert = false;
+        const r = button.getBoundingClientRect();
+        return button.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+      } finally {
+        menu.inert = inert;
+      }
+    }),
+  ).toBe(true);
+  await expect(rebuild).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(rebuild).toBeHidden();
+  await expect(settings).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(settings).toBeHidden();
+  await page.keyboard.press('Escape');
+  await expect(pause).toBeHidden();
+  expect(await expectSimulationPaused(page)).toBe(tick);
 });
 
 test('host display SDK stub enables fullscreen button and toggles state cleanly', async ({

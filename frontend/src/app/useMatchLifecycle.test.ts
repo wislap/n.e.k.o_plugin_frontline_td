@@ -29,7 +29,7 @@ const { loadMetaCatalog } = await import('../content/meta');
 const { contentId, toFactionId, toTick } = await import('../core/index');
 const { createPanTracker } = await import('../input/pan');
 const { MatchSummaryChannel } = await import('../protocol/index');
-const { pauseSimOnRendererLoss } = await import('../render/GameCanvas');
+const { installOverlayPauseBridge } = await import('../client/overlay-pause');
 const { dispatchStageContextLost } = await import('../render/PersistentStage');
 const { createFreshSlotProfile, isWebglContextLost } = await import('./hub-view-model');
 const {
@@ -135,7 +135,6 @@ describe('useMatchLifecycle context-lost & match-end invariants', () => {
     const callOrder: string[] = [];
 
     // Full renderer-loss chain: ContextLossBridge -> PersistentStage -> useMatchLifecycle.
-    pauseSimOnRendererLoss(client);
     dispatchStageContextLost({
       transitionKind: useHubStageStore.getState().transition.kind,
       onContextLost: () => {
@@ -174,11 +173,7 @@ describe('useMatchLifecycle context-lost & match-end invariants', () => {
     expect(useHubStageStore.getState().transition.kind).toBe('idle');
     expect(useOverlayStore.getState().topOverlay()?.id).toBe('context-lost');
 
-    // Every speed command sent must be 0 (never 1).
-    const speedArgs = setSpeedIndex.mock.calls.map(([idx]) => idx);
-    expect(speedArgs.length).toBeGreaterThanOrEqual(2);
-    expect(speedArgs.every((idx) => idx === 0)).toBe(true);
-    expect(speedArgs).not.toContain(1);
+    expect(setSpeedIndex.mock.calls).toEqual([[0]]);
   });
 
   it('blocks setSpeedIndex(1) in completeMatchDeployDive when context is lost or auto-resume was cancelled, and resumes normally otherwise', () => {
@@ -217,9 +212,38 @@ describe('useMatchLifecycle context-lost & match-end invariants', () => {
     expect(setSpeedIndex).toHaveBeenCalledWith(1);
   });
 
-  it('pauseSimOnRendererLoss skips stopped clients and dispatches onContextLost before onExitRiseComplete during exit-rise', () => {
+  it.each([false, true])(
+    'freezes once without stats and never resumes on recovery (menu open: %s)',
+    (menu) => {
+      const { client, setSpeedIndex } = makeClient();
+      const panTracker = createPanTracker();
+      const pauseBridge = installOverlayPauseBridge({ client, panTracker });
+      try {
+        const overlays = useOverlayStore.getState();
+        if (menu) {
+          overlays.openPause();
+          setSpeedIndex.mockClear();
+        }
+        applyMatchContextLost({ client, panTracker, pauseBridge, cancelDiveAutoResume: vi.fn() });
+        overlays.closeContextLost();
+        if (menu) {
+          overlays.consumeEscape();
+        }
+        expect(setSpeedIndex.mock.calls).toEqual([[0]]);
+      } finally {
+        pauseBridge.dispose();
+      }
+    },
+  );
+
+  it('skips stopped clients and dispatches onContextLost before onExitRiseComplete during exit-rise', () => {
     const { client: stoppedClient, setSpeedIndex } = makeClient({ running: false });
-    pauseSimOnRendererLoss(stoppedClient);
+    applyMatchContextLost({
+      client: stoppedClient,
+      panTracker: createPanTracker(),
+      pauseBridge: makePauseBridge().pauseBridge,
+      cancelDiveAutoResume: vi.fn(),
+    });
     expect(setSpeedIndex).not.toHaveBeenCalled();
 
     const order: string[] = [];

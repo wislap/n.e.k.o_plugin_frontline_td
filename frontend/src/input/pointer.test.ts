@@ -43,11 +43,10 @@ function fakeTarget(): FakeTarget {
   };
 }
 
-function makePointer(getContext: () => PointerContext) {
-  const target = fakeTarget();
+function makePointer(getContext: () => PointerContext, target = fakeTarget()) {
   const intents: Intent[] = [];
   const boxes: unknown[] = [];
-  installPointer(
+  const pointer = installPointer(
     target,
     (i) => intents.push(i),
     (b) => boxes.push(b),
@@ -78,10 +77,68 @@ function makePointer(getContext: () => PointerContext) {
       preventDefault() {},
     });
   };
-  return { target, intents, boxes, press };
+  return { target, intents, boxes, press, pointer };
 }
 
 describe('pointer modes and secondary tools', () => {
+  it('tracks captured tool movement without committing until release and forgets cancelled positions', () => {
+    const { target, pointer, intents } = makePointer(() => ({ mode: 'build', tool: 'place' }));
+    const down = {
+      button: 0,
+      pointerId: 7,
+      clientX: 2,
+      clientY: 3,
+      shiftKey: false,
+      preventDefault() {},
+    };
+    const moved = { ...down, clientX: 37, clientY: 45 };
+    target.fire('pointerdown', down);
+    target.fire('pointermove', moved);
+    target.fire('pointermove', { ...down, pointerId: 8 });
+    expect(pointer.position()).toEqual({ x: 37, y: 45 });
+    expect(intents).toEqual([]);
+    target.fire('pointerup', moved);
+    target.fire('lostpointercapture', { ...moved, type: 'lostpointercapture' });
+    expect(pointer.position()).toEqual({ x: 37, y: 45 });
+    expect(intents).toEqual([{ kind: 'build.place', x: 37, y: 45, blueprint: false }]);
+    target.fire('pointerleave', moved);
+    expect(pointer.position()).toBeNull();
+    target.fire('pointerdown', down);
+    target.fire('pointercancel', down);
+    expect(pointer.position()).toBeNull();
+  });
+
+  it.each(['place', 'demolish', 'road'] as const)(
+    'only commits %s on a release inside the canvas',
+    (tool) => {
+      const target = {
+        ...fakeTarget(),
+        getBoundingClientRect: () => ({ left: 0, top: 0, right: 100, bottom: 100 }),
+      };
+      const { pointer, intents } = makePointer(() => ({ mode: 'build', tool }), target);
+      const inside = {
+        button: 0,
+        pointerId: 7,
+        clientX: 30,
+        clientY: 40,
+        shiftKey: false,
+        preventDefault() {},
+      };
+      const outside = { ...inside, clientX: 105 };
+      target.fire('pointerdown', inside);
+      target.fire('pointermove', outside);
+      expect(pointer.position()).toBeNull();
+      target.fire('pointerup', outside);
+      expect(intents).toEqual([{ kind: 'cursor.leave' }]);
+      target.fire('pointerdown', inside);
+      target.fire('pointermove', outside);
+      target.fire('pointermove', inside);
+      expect(pointer.position()).toEqual({ x: 30, y: 40 });
+      target.fire('pointerup', inside);
+      expect(intents.at(-1)).toMatchObject({ x: 30, y: 40 });
+    },
+  );
+
   it('emits cursor.move on hover with no button held', () => {
     const { target, intents } = makePointer(() => ({ mode: 'command', tool: 'none' }));
     target.fire('pointermove', { clientX: 9, clientY: 7 });
