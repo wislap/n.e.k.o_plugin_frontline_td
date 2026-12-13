@@ -74,5 +74,6 @@
 
 - [PersistentStage.tsx](../../frontend/src/render/PersistentStage.tsx) 的 `StageRendererResourcesSync` 在画布挂载时激活渲染器和相机转场状态，卸载或更换渲染器时调用 [disposeBattleSkyEnvTexture](../../frontend/src/render/theme/battle-env.ts) 清理对应天空环境纹理。
 - **法线预渲染**：[场景通道](../../frontend/src/render/theme/scene-passes.ts)按渲染器复用输出布局固定的法线 MRT 节点。Three.js r187 用 MRT 身份区分渲染上下文。每次替换场景通道时创建独立的 Pass 和渲染目标，沿用编译队列的延迟释放规则。设备重建后使用新渲染器的 MRT。
+- **动态属性更新**：单位实例与指令标记使用[属性写入器](../../frontend/src/render/attribute-writer.ts)在写入时按存储精度比较实际值。每个写入器随缓冲区创建和更换，内容变化或有效数量增加时仅提交该属性的有效范围。绘制数量和显隐始终同步，位置插值和着色器动画不依赖属性上传。
 - **缓冲区与裁剪**：脏门控缓冲在 WebGPU r187 下统一使用 `THREE.StaticDrawUsage`（全仓 ESLint 禁用 `DynamicDrawUsage` 与 `new THREE.WebGLRenderer`）；实例化图层经 `render/instanced-mesh.ts` 按实际计数 `addUpdateRange` 上传，扩容仅释放单属性缓冲而不销毁共享静态几何 VBO；血条（`hp-bars.tsx`）按快照与相机姿态做脏门控；全图动态 `<instancedMesh>` / `<lineSegments>` 必须显式 `frustumCulled={false}`（ESLint 强制）；地表贴花集中引用 `render/overlay-elevation.ts`（`OVERLAY_Y` 保持防 Z-fighting 最小层距），斜坡实体一律传 `ramps`。
 - **统一释放、r187 内部边界与纯 2D 缩略图**：命令式几何、材质、纹理、`LineBuffer`、`RTTNode`、PMREM 与 `ImageBitmap` 卸载或替换时必须 `.dispose()` / `.close()`；Three.js r187 非公开字段访问集中收口于 `render/three-r187-internals.ts`；`GpuProfiler` 仅在调试面板打开时按需开启 `TimestampQuery`；建筑缩略图（`features/construction/render/thumbnails.ts`）采用纯 TypeScript 软光栅写入 2D `<canvas>`（由 `app/` 注入以保持 `ui ↛ render`），零离屏 WebGL/WebGPU 上下文竞争。

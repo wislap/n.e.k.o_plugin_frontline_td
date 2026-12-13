@@ -4,6 +4,7 @@ export { collectCommandOverlay, createCommandRouteCache } from './command-order-
 export { selectionKey } from './command-order-route';
 export type {
   CommandHoloFillMesh,
+  CommandPipMarker,
   CommandRibbonPolyline,
   CommandWorldLabel,
 } from './command-order-types';

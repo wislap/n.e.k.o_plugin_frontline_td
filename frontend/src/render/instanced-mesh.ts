@@ -4,6 +4,7 @@
 // instanced attribute management (WebGPURenderer r187), and optional
 // bounding-sphere recomputation. Must never import features/*.
 import * as THREE from 'three';
+import { AttributeWriter, commitAttribute } from './attribute-writer';
 
 export interface CommitInstancedMeshOptions {
   /** Upload instanceColor when allocated (default: true). */
@@ -21,22 +22,27 @@ export interface EnsureInstancedAttrOptions {
   usage?: THREE.Usage;
 }
 
-/**
- * Marks the active `[0, count * stride)` slice of an InstancedBufferAttribute
- * dirty for GPU upload when `count > 0`.
- */
-export function commitInstancedAttr(
-  attr: THREE.InstancedBufferAttribute,
-  count: number,
-  stride: number = attr.itemSize,
-): void {
-  const n = Math.max(0, Math.min(count, attr.count));
-  if (n <= 0) {
-    return;
-  }
-  attr.clearUpdateRanges();
-  attr.addUpdateRange(0, n * stride);
-  attr.needsUpdate = true;
+export { commitAttribute as commitInstancedAttr };
+
+function setInstanceCount(mesh: THREE.InstancedMesh, count: number): number {
+  const n = Math.max(0, Math.min(count, mesh.instanceMatrix.count));
+  mesh.count = n;
+  mesh.visible = n > 0;
+  return n;
+}
+
+// Bind once when a mesh is mounted or resized. Each stream commits independently.
+export function createInstanceBatch(mesh: THREE.InstancedMesh, ...attributes: AttributeWriter[]) {
+  const matrix = new AttributeWriter(mesh.instanceMatrix);
+  return {
+    mesh,
+    matrix,
+    commit(count: number) {
+      const n = setInstanceCount(mesh, count);
+      matrix.commit(n);
+      for (const attribute of attributes) attribute.commit(n);
+    },
+  };
 }
 
 /**
@@ -49,19 +55,11 @@ export function commitInstancedMesh(
   count: number,
   options?: CommitInstancedMeshOptions,
 ): void {
-  const n = Math.max(0, Math.min(count, mesh.instanceMatrix.count));
-  mesh.count = n;
-  mesh.visible = n > 0;
-  if (n <= 0) {
-    return;
-  }
-  mesh.instanceMatrix.clearUpdateRanges();
-  mesh.instanceMatrix.addUpdateRange(0, n * 16);
-  mesh.instanceMatrix.needsUpdate = true;
+  const n = setInstanceCount(mesh, count);
+  if (n <= 0) return;
+  commitAttribute(mesh.instanceMatrix, n);
   if ((options?.color ?? true) && mesh.instanceColor !== null) {
-    mesh.instanceColor.clearUpdateRanges();
-    mesh.instanceColor.addUpdateRange(0, n * 3);
-    mesh.instanceColor.needsUpdate = true;
+    commitAttribute(mesh.instanceColor, n);
   }
   if (options?.computeBoundingSphere === true) {
     mesh.computeBoundingSphere();

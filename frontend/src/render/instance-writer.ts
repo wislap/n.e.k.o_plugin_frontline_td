@@ -8,7 +8,9 @@ import * as THREE from 'three';
 const FLAT_ROT_X = -Math.PI / 2;
 
 // Structural: any InstancedMesh regardless of its generic parameters.
-type MatrixTarget = Pick<THREE.InstancedMesh, 'setMatrixAt'>;
+interface MatrixTarget {
+  setMatrixAt(index: number, matrix: THREE.Matrix4): void;
+}
 
 export class InstanceWriter {
   private readonly dummy = new THREE.Object3D();

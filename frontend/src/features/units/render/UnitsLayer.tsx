@@ -12,16 +12,16 @@ import { cameraTransitionState } from '../../../render/camera-transition';
 import { ChannelPositionInterpolator, interpAlpha } from '../../../client/interpolate';
 import type { SceneLayerProps } from '../../../render/scene';
 import { VISUAL } from '../../../render/theme/index';
-import { DenseUnitsChannel, type DenseUnits } from '../protocol';
+import { AttributeWriter } from '../../../render/attribute-writer';
+import { DenseUnitsChannel } from '../protocol';
 import {
-  commitInstancedAttr,
-  commitInstancedMesh,
+  createInstanceBatch,
   ensureInstanceColor,
   ensureInstancedAttr,
 } from '../../../render/instanced-mesh';
 import { InstanceWriter } from '../../../render/instance-writer';
 import { OVERLAY_Y } from '../../../render/overlay-elevation';
-import { bindGeometry, useGpuResource } from '../../../render/use-gpu-resource';
+import { useGpuResource } from '../../../render/use-gpu-resource';
 import { airHoverOffset, terrainY } from '../../../client/world';
 import { factionColorHex } from '../../../render/faction-colors';
 import { buildDroneGeometry } from './drone-geometry';
@@ -39,314 +39,156 @@ const EMPTY_ENERGY_COLOR = VISUAL.markers.danger;
 const LOW_ENERGY_COLOR = VISUAL.markers.warn;
 const LOW_ENERGY_TINT = new THREE.Color(LOW_ENERGY_COLOR);
 
-interface UnitsCache {
-  latest: Snapshot | null;
-  prev: Snapshot | null;
-  alpha: number;
-  selected: ReadonlySet<number> | null;
-  blend: number;
-  localFaction: number | null;
-  heights: ArrayLike<number> | null;
-  capacity: number;
-  geo: THREE.BufferGeometry | null;
-  droneGeo: THREE.BufferGeometry | null;
-  groundCount: number;
-  airCount: number;
-  ringCount: number;
-  shadowCount: number;
-  epipCount: number;
-}
-
-function makeUnitsCache(): UnitsCache {
-  return {
-    latest: null,
-    prev: null,
-    alpha: -1,
-    selected: null,
-    blend: -1,
-    localFaction: null,
-    heights: null,
-    capacity: 0,
-    geo: null,
-    droneGeo: null,
-    groundCount: 0,
-    airCount: 0,
-    ringCount: 0,
-    shadowCount: 0,
-    epipCount: 0,
-  };
-}
-
 function syncOpacity(mesh: THREE.InstancedMesh, opacity: number): void {
   if (mesh.material instanceof THREE.MeshBasicMaterial) {
     mesh.material.opacity = opacity;
   }
 }
 
-function updateUnitsFrame(
-  mesh: THREE.InstancedMesh,
-  droneMesh: THREE.InstancedMesh,
-  ring: THREE.InstancedMesh,
-  shadowDisc: THREE.InstancedMesh,
-  energyPip: THREE.InstancedMesh,
-  robotGeo: THREE.BufferGeometry,
-  droneGeo: THREE.BufferGeometry,
-  dimAttrRef: { current: THREE.InstancedBufferAttribute | null },
-  dimAttrDroneRef: { current: THREE.InstancedBufferAttribute | null },
-  pair: SnapshotPair,
-  interp: ChannelPositionInterpolator<DenseUnits>,
-  radii: readonly number[],
-  scales: readonly number[],
-  isAirByKind: readonly boolean[],
+interface UnitMeshes {
+  readonly robot: THREE.InstancedMesh;
+  readonly drone: THREE.InstancedMesh;
+  readonly ring: THREE.InstancedMesh;
+  readonly shadow: THREE.InstancedMesh;
+  readonly energy: THREE.InstancedMesh;
+}
+
+interface UnitVisual {
+  readonly radius: number;
+  readonly scale: number;
+  readonly air: boolean;
+}
+
+function createHull(mesh: THREE.InstancedMesh) {
+  const color = new AttributeWriter(ensureInstanceColor(mesh));
+  const dim = new AttributeWriter(
+    ensureInstancedAttr(mesh, 'aDim', mesh.instanceMatrix.count, undefined, { fill: 1 }),
+  );
+  return { ...createInstanceBatch(mesh, color, dim), color, dim };
+}
+
+// The binding lifetime matches the keyed meshes. Resizing replaces the writers
+// and invalidates the settled-frame cache before the next portal seed frame.
+export function createUnitInstances(
+  meshes: UnitMeshes,
+  kinds: readonly UnitVisual[],
   lowThresholdBp: number,
-  heights: ArrayLike<number>,
-  ramps: ArrayLike<number>,
-  mapWidth: number,
-  mapHeight: number,
-  capacity: number,
-  setCapacity: (next: number) => void,
-  writer: InstanceWriter,
-  color: THREE.Color,
-  pipColor: THREE.Color,
-  cache: UnitsCache,
-): void {
-  bindGeometry(mesh, robotGeo);
-  bindGeometry(droneMesh, droneGeo);
-  const dimAttr = ensureInstancedAttr(mesh, 'aDim', capacity, dimAttrRef, { fill: 1 });
-  const dimAttrDrone = ensureInstancedAttr(droneMesh, 'aDim', capacity, dimAttrDroneRef, {
-    fill: 1,
-  });
+  grid: { width: number; height: number; ramps: ArrayLike<number> },
+) {
+  const capacity = meshes.robot.instanceMatrix.count;
+  const robot = createHull(meshes.robot);
+  const drone = createHull(meshes.drone);
+  const ring = createInstanceBatch(meshes.ring);
+  const shadow = createInstanceBatch(meshes.shadow);
+  const energyColor = new AttributeWriter(ensureInstanceColor(meshes.energy));
+  const energy = createInstanceBatch(meshes.energy, energyColor);
+  const batches = [robot, drone, ring, shadow, energy];
+  const interp = new ChannelPositionInterpolator(DenseUnitsChannel);
+  const writer = new InstanceWriter();
+  const color = new THREE.Color();
+  const emptyTint = new THREE.Color(EMPTY_ENERGY_COLOR);
+  let settled: Snapshot | null = null;
+  let lastSelected: ReadonlySet<number> | null = null;
+  let lastHeights: ArrayLike<number> | null = null;
+  let lastBlend = -1;
 
-  const blend = cameraTransitionState.blend;
-  syncOpacity(ring, 0.5 * (1 - blend * 0.4));
-  syncOpacity(shadowDisc, 0.32 * (1 - blend * 0.65));
-  const airHoverY = airHoverOffset(blend);
+  return function update(
+    pair: SnapshotPair,
+    selected: ReadonlySet<number>,
+    heights: ArrayLike<number>,
+    blend: number,
+    nowMs: number,
+  ): number {
+    const latest = interp.update(pair);
+    const count = latest?.handles.length ?? 0;
+    if (latest === null || count === 0 || count > capacity) {
+      for (const batch of batches) batch.commit(0);
+      settled = null;
+      return count;
+    }
 
-  const latest = interp.update(pair);
-  if (latest === null) {
-    mesh.count = 0;
-    mesh.visible = false;
-    droneMesh.count = 0;
-    droneMesh.visible = false;
-    ring.count = 0;
-    ring.visible = false;
-    shadowDisc.count = 0;
-    shadowDisc.visible = false;
-    energyPip.count = 0;
-    energyPip.visible = false;
-    cache.latest = null;
-    cache.prev = null;
-    cache.alpha = -1;
-    cache.blend = -1;
-    cache.groundCount = 0;
-    cache.airCount = 0;
-    cache.ringCount = 0;
-    cache.shadowCount = 0;
-    cache.epipCount = 0;
-    return;
-  }
-
-  const n = latest.handles.length;
-  if (n > capacity) {
-    mesh.visible = false;
-    droneMesh.visible = false;
-    ring.visible = false;
-    shadowDisc.visible = false;
-    energyPip.visible = false;
-    setCapacity(Math.max(capacity * 2, n));
-    return;
-  }
-
-  const localFaction = pair.latest?.observer ?? null;
-  const selected = useSelectionStore.getState().selected;
-
-  if (n === 0) {
+    const alpha = interpAlpha(nowMs, pair.receivedAt, pair.intervalMs);
     if (
-      cache.capacity === capacity &&
-      cache.geo === mesh.geometry &&
-      cache.droneGeo === droneMesh.geometry &&
-      cache.groundCount === 0 &&
-      cache.airCount === 0 &&
-      cache.ringCount === 0 &&
-      cache.shadowCount === 0 &&
-      cache.epipCount === 0
+      alpha === 1 &&
+      settled === pair.latest &&
+      lastSelected === selected &&
+      lastBlend === blend &&
+      lastHeights === heights
     ) {
-      mesh.visible = false;
-      droneMesh.visible = false;
-      ring.visible = false;
-      shadowDisc.visible = false;
-      energyPip.visible = false;
-      cache.latest = pair.latest;
-      cache.prev = pair.previous;
-      cache.alpha = 1;
-      return;
+      for (const { mesh } of batches) mesh.visible = mesh.count > 0;
+      return count;
     }
-    commitInstancedMesh(mesh, 0);
-    commitInstancedMesh(droneMesh, 0);
-    commitInstancedMesh(ring, 0);
-    commitInstancedMesh(shadowDisc, 0);
-    commitInstancedMesh(energyPip, 0);
-    cache.latest = pair.latest;
-    cache.prev = pair.previous;
-    cache.alpha = 1;
-    cache.selected = selected;
-    cache.blend = blend;
-    cache.localFaction = localFaction;
-    cache.heights = heights;
-    cache.capacity = capacity;
-    cache.geo = mesh.geometry;
-    cache.droneGeo = droneMesh.geometry;
-    cache.groundCount = 0;
-    cache.airCount = 0;
-    cache.ringCount = 0;
-    cache.shadowCount = 0;
-    cache.epipCount = 0;
-    return;
-  }
+    syncOpacity(meshes.ring, 0.5 * (1 - blend * 0.4));
+    syncOpacity(meshes.shadow, 0.32 * (1 - blend * 0.65));
+    const airHoverY = airHoverOffset(blend);
+    const observer = pair.latest?.observer ?? null;
+    let grounds = 0;
+    let airs = 0;
+    let rings = 0;
+    let pips = 0;
 
-  const alpha = interpAlpha(renderNowMs(), pair.receivedAt, pair.intervalMs);
-  if (
-    cache.latest === pair.latest &&
-    cache.prev === pair.previous &&
-    cache.alpha === 1 &&
-    alpha === 1 &&
-    cache.selected === selected &&
-    cache.blend === blend &&
-    cache.localFaction === localFaction &&
-    cache.heights === heights &&
-    cache.capacity === capacity &&
-    cache.geo === mesh.geometry &&
-    cache.droneGeo === droneMesh.geometry
-  ) {
-    mesh.visible = cache.groundCount > 0;
-    droneMesh.visible = cache.airCount > 0;
-    ring.visible = cache.ringCount > 0;
-    shadowDisc.visible = cache.shadowCount > 0;
-    energyPip.visible = cache.epipCount > 0;
-    return;
-  }
-
-  let grounds = 0;
-  let airs = 0;
-  let rings = 0;
-  let shadows = 0;
-  let epips = 0;
-
-  for (let i = 0; i < n; i++) {
-    const handle = latest.handles[i] ?? 0;
-    const { x, y } = interp.interpolated(latest, i, alpha);
-    const groundY = terrainY(heights, mapWidth, mapHeight, x, y, ramps);
-    const kind = latest.kind[i] ?? 0;
-    const radius = radii[kind] ?? 0.35;
-    const scale = scales[kind] ?? 1;
-    const isAir = isAirByKind[kind] === true;
-    const hoverY = isAir ? airHoverY : 0;
-
-    const faction = latest.faction[i] ?? 0;
-    color.set(factionColorHex(faction, localFaction));
-    let dim = 1;
-    const energyBp = latest.energyBp[i] ?? 0xffff;
-    if (energyBp === 0) {
-      color.multiplyScalar(EMPTY_ENERGY_DIM);
-      dim = EMPTY_ENERGY_DIM;
-      if (epips < capacity) {
-        writer.set(energyPip, epips, x, groundY + hoverY + UNIT_HEIGHT * scale + 0.24, y);
-        pipColor.set(EMPTY_ENERGY_COLOR);
-        energyPip.setColorAt(epips, pipColor);
-        epips += 1;
+    for (let i = 0; i < count; i++) {
+      const { x, y } = interp.interpolated(latest, i, alpha);
+      const groundY = terrainY(heights, grid.width, grid.height, x, y, grid.ramps);
+      const kind = kinds[latest.kind[i] ?? 0];
+      const radius = kind?.radius ?? 0.35;
+      const scale = kind?.scale ?? 1;
+      const air = kind?.air === true;
+      const hullY = groundY + (air ? airHoverY : 0);
+      color.set(factionColorHex(latest.faction[i] ?? 0, observer));
+      let dim = 1;
+      const energyBp = latest.energyBp[i] ?? 0xffff;
+      if (energyBp === 0 || energyBp < lowThresholdBp) {
+        const empty = energyBp === 0;
+        const tint = empty ? emptyTint : LOW_ENERGY_TINT;
+        if (empty) color.multiplyScalar(EMPTY_ENERGY_DIM);
+        else color.lerp(tint, 0.35);
+        dim = empty ? EMPTY_ENERGY_DIM : 0.8;
+        writer.set(energy.matrix, pips, x, hullY + UNIT_HEIGHT * scale + 0.24, y);
+        energyColor.setXYZ(pips, tint.r, tint.g, tint.b);
+        pips++;
       }
-    } else if (energyBp > 0 && energyBp < lowThresholdBp) {
-      color.lerp(LOW_ENERGY_TINT, 0.35);
-      dim = 0.8;
-      if (epips < capacity) {
-        writer.set(energyPip, epips, x, groundY + hoverY + UNIT_HEIGHT * scale + 0.24, y);
-        pipColor.set(LOW_ENERGY_COLOR);
-        energyPip.setColorAt(epips, pipColor);
-        epips += 1;
+      if (selected.has(latest.handles[i] ?? 0)) {
+        color.multiplyScalar(SELECTED_BRIGHTEN);
+        dim = Math.min(SELECTED_BRIGHTEN, dim * SELECTED_BRIGHTEN);
+        const size = radius * RING_SCALE_THEMED;
+        writer.setFlat(ring.matrix, rings++, x, groundY + OVERLAY_Y.unitRing, y, size, size);
+      }
+      const hull = air ? drone : robot;
+      const slot = air ? airs++ : grounds++;
+      const diameter = radius * 2 * scale;
+      writer.set(hull.matrix, slot, x, hullY, y, diameter, scale, diameter);
+      hull.color.setXYZ(slot, color.r, color.g, color.b);
+      hull.dim.setX(slot, dim);
+      if (air) {
+        const size = radius * SHADOW_RING_SCALE;
+        writer.setFlat(shadow.matrix, slot, x, groundY + OVERLAY_Y.airShadow, y, size, size);
       }
     }
-    if (selected.has(handle)) {
-      color.multiplyScalar(SELECTED_BRIGHTEN);
-      dim = Math.min(SELECTED_BRIGHTEN, dim * SELECTED_BRIGHTEN);
-      if (rings < capacity) {
-        const ringScale = radius * RING_SCALE_THEMED;
-        writer.setFlat(ring, rings, x, groundY + OVERLAY_Y.unitRing, y, ringScale, ringScale);
-        rings += 1;
-      }
-    }
-    if (isAir) {
-      writer.set(
-        droneMesh,
-        airs,
-        x,
-        groundY + hoverY,
-        y,
-        radius * 2 * scale,
-        scale,
-        radius * 2 * scale,
-      );
-      droneMesh.setColorAt(airs, color);
-      dimAttrDrone.setX(airs, dim);
-      airs += 1;
-      if (shadows < capacity) {
-        const sScale = radius * SHADOW_RING_SCALE;
-        writer.setFlat(shadowDisc, shadows, x, groundY + OVERLAY_Y.airShadow, y, sScale, sScale);
-        shadows += 1;
-      }
-    } else {
-      writer.set(mesh, grounds, x, groundY, y, radius * 2 * scale, scale, radius * 2 * scale);
-      mesh.setColorAt(grounds, color);
-      dimAttr.setX(grounds, dim);
-      grounds += 1;
-    }
-  }
-
-  commitInstancedMesh(mesh, grounds);
-  commitInstancedAttr(dimAttr, grounds, 1);
-  commitInstancedMesh(droneMesh, airs);
-  commitInstancedAttr(dimAttrDrone, airs, 1);
-  commitInstancedMesh(ring, rings);
-  commitInstancedMesh(shadowDisc, shadows);
-  commitInstancedMesh(energyPip, epips);
-
-  cache.latest = pair.latest;
-  cache.prev = pair.previous;
-  cache.alpha = alpha;
-  cache.selected = selected;
-  cache.blend = blend;
-  cache.localFaction = localFaction;
-  cache.heights = heights;
-  cache.capacity = capacity;
-  cache.geo = mesh.geometry;
-  cache.droneGeo = droneMesh.geometry;
-  cache.groundCount = grounds;
-  cache.airCount = airs;
-  cache.ringCount = rings;
-  cache.shadowCount = shadows;
-  cache.epipCount = epips;
+    robot.commit(grounds);
+    drone.commit(airs);
+    ring.commit(rings);
+    shadow.commit(airs);
+    energy.commit(pips);
+    settled = alpha === 1 ? pair.latest : null;
+    lastSelected = selected;
+    lastBlend = blend;
+    lastHeights = heights;
+    return count;
+  };
 }
 
 export function UnitsLayer({ ctx }: SceneLayerProps) {
   const { client, db, heights, fog } = ctx;
-  const { width: mapWidth, height: mapHeight, ramps } = ctx.map.grid;
-  const radii = useMemo(() => db.units.list.map((u) => u.radius), [db]);
-  const scales = useMemo(() => db.units.list.map((u) => u.visual.scale), [db]);
-  const isAirByKind = useMemo(() => db.units.list.map((u) => u.domain === 'air'), [db]);
-  const lowThresholdBp = db.logistics.lowThresholdBp;
+  const { grid } = ctx.map;
   const [capacity, setCapacity] = useState(256);
   const theme = VISUAL;
   const meshRef = useRef<THREE.InstancedMesh>(null);
   const droneMeshRef = useRef<THREE.InstancedMesh>(null);
-  const dimAttrRef = useRef<THREE.InstancedBufferAttribute | null>(null);
-  const dimAttrDroneRef = useRef<THREE.InstancedBufferAttribute | null>(null);
   const ringRef = useRef<THREE.InstancedMesh>(null);
   const shadowDiscRef = useRef<THREE.InstancedMesh>(null);
   const energyPipRef = useRef<THREE.InstancedMesh>(null);
-  const interp = useRef(new ChannelPositionInterpolator(DenseUnitsChannel));
-  const writerRef = useRef(new InstanceWriter());
-  const colorRef = useRef(new THREE.Color());
-  const pipColorRef = useRef(new THREE.Color());
-  const cacheRef = useRef<UnitsCache>(makeUnitsCache());
+  const updateRef = useRef<ReturnType<typeof createUnitInstances> | null>(null);
 
   const robotGeo = useMemo(() => buildRobotGeometry(theme.geometry.bevel), [theme.geometry.bevel]);
   useGpuResource(robotGeo);
@@ -356,66 +198,39 @@ export function UnitsLayer({ ctx }: SceneLayerProps) {
   useGpuResource(unitMat);
 
   useLayoutEffect(() => {
-    const mesh = meshRef.current;
-    const droneMesh = droneMeshRef.current;
-    const energyPip = energyPipRef.current;
-    if (mesh !== null) {
-      bindGeometry(mesh, robotGeo);
-      ensureInstancedAttr(mesh, 'aDim', capacity, dimAttrRef, { fill: 1 });
-      ensureInstanceColor(mesh);
-    }
-    if (droneMesh !== null) {
-      bindGeometry(droneMesh, droneGeo);
-      ensureInstancedAttr(droneMesh, 'aDim', capacity, dimAttrDroneRef, { fill: 1 });
-      ensureInstanceColor(droneMesh);
-    }
-    if (energyPip !== null) {
-      ensureInstanceColor(energyPip);
-    }
-  }, [capacity, droneGeo, robotGeo]);
+    const robot = meshRef.current;
+    const drone = droneMeshRef.current;
+    const ring = ringRef.current;
+    const shadow = shadowDiscRef.current;
+    const energy = energyPipRef.current;
+    if (!robot || !drone || !ring || !shadow || !energy) return;
+    const kinds = db.units.list.map((u) => ({
+      radius: u.radius,
+      scale: u.visual.scale,
+      air: u.domain === 'air',
+    }));
+    updateRef.current = createUnitInstances(
+      { robot, drone, ring, shadow, energy },
+      kinds,
+      db.logistics.lowThresholdBp,
+      grid,
+    );
+    return () => {
+      updateRef.current = null;
+    };
+  }, [capacity, droneGeo, robotGeo, db, grid]);
 
   useFrame(() => {
-    const mesh = meshRef.current;
-    const droneMesh = droneMeshRef.current;
-    const ring = ringRef.current;
-    const shadowDisc = shadowDiscRef.current;
-    const energyPip = energyPipRef.current;
-    if (
-      mesh === null ||
-      droneMesh === null ||
-      ring === null ||
-      shadowDisc === null ||
-      energyPip === null
-    ) {
-      return;
-    }
-    updateUnitsFrame(
-      mesh,
-      droneMesh,
-      ring,
-      shadowDisc,
-      energyPip,
-      robotGeo,
-      droneGeo,
-      dimAttrRef,
-      dimAttrDroneRef,
+    const update = updateRef.current;
+    if (update === null) return;
+    const count = update(
       client.snapshots(),
-      interp.current,
-      radii,
-      scales,
-      isAirByKind,
-      lowThresholdBp,
+      useSelectionStore.getState().selected,
       heights,
-      ramps,
-      mapWidth,
-      mapHeight,
-      capacity,
-      setCapacity,
-      writerRef.current,
-      colorRef.current,
-      pipColorRef.current,
-      cacheRef.current,
+      cameraTransitionState.blend,
+      renderNowMs(),
     );
+    if (count > capacity) setCapacity(Math.max(capacity * 2, count));
   });
 
   return (

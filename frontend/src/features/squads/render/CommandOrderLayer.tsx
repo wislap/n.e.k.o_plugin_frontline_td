@@ -17,13 +17,6 @@ import { useRuntimeStore } from '../../../client/runtime-store';
 import { useSelectionStore } from '../../../client/selection-store';
 import { terrainY } from '../../../client/world';
 import { SPEED_STEPS } from '../../../protocol/index';
-import {
-  commitInstancedAttr,
-  commitInstancedMesh,
-  ensureInstanceColor,
-} from '../../../render/instanced-mesh';
-import { InstanceWriter } from '../../../render/instance-writer';
-import { OVERLAY_Y } from '../../../render/overlay-elevation';
 import type { SceneLayerProps } from '../../../render/scene';
 import { useGpuResource } from '../../../render/use-gpu-resource';
 import { DenseUnitsChannel } from '../../units/protocol';
@@ -36,6 +29,7 @@ import {
 import {
   bindHoloMeshBuffer,
   bindRibbonMeshBuffer,
+  createCommandPipBuffer,
   createHoloMeshBuffer,
   createRibbonMeshBuffer,
   writeHoloMeshBuffer,
@@ -124,15 +118,7 @@ export function CommandOrderLayer({ ctx }: SceneLayerProps) {
   const pipMat = useMemo(() => createCommandPipMaterial(), []);
   useGpuResource(pipMat);
 
-  const pipGeo = useMemo(() => {
-    const geo = new THREE.PlaneGeometry(1, 1);
-    const styleAttr = new THREE.InstancedBufferAttribute(new Float32Array(pipCap * 2), 2);
-    // StaticDrawUsage so WebGPURenderer r187 only uploads on needsUpdate (version bump),
-    // not every steady frame (Attributes.update unconditionally re-uploads DynamicDrawUsage).
-    styleAttr.setUsage(THREE.StaticDrawUsage);
-    geo.setAttribute('aStyle', styleAttr);
-    return geo;
-  }, [pipCap]);
+  const pipGeo = useMemo(() => new THREE.PlaneGeometry(1, 1), []);
   useGpuResource(pipGeo);
 
   const ribbonMatRef = useRef(ribbonMat);
@@ -146,7 +132,7 @@ export function CommandOrderLayer({ ctx }: SceneLayerProps) {
   const ribbonBufRef = useRef<RibbonMeshBuffer | null>(null);
   const labelsRef = useRef(new Map<string, LabelEntry>());
   const routeCacheRef = useRef(createCommandRouteCache());
-  const writerRef = useRef(new InstanceWriter());
+  const writePipsRef = useRef<ReturnType<typeof createCommandPipBuffer> | null>(null);
   const tempColorRef = useRef(new THREE.Color());
   const unitInterpRef = useRef(new ChannelPositionInterpolator(DenseUnitsChannel));
   const unitPosMapRef = useRef(new Map<number, { x: number; y: number }>());
@@ -169,7 +155,8 @@ export function CommandOrderLayer({ ctx }: SceneLayerProps) {
       bindRibbonMeshBuffer(ribbonMeshRef.current, ribbonBufRef.current);
     }
     if (pipsRef.current !== null) {
-      ensureInstanceColor(pipsRef.current);
+      writePipsRef.current = createCommandPipBuffer(pipsRef.current);
+      cacheKeyRef.current = '';
     }
   }, [pipCap]);
 
@@ -372,25 +359,7 @@ export function CommandOrderLayer({ ctx }: SceneLayerProps) {
     ribbonMesh.visible = ribbonIdxCount > 0;
 
     // 3. Instanced micro-echelon density constellation pips
-    const aPipStyle = pipsMesh.geometry.getAttribute('aStyle');
-    if (out.pips.length > 0 && aPipStyle instanceof THREE.InstancedBufferAttribute) {
-      const writer = writerRef.current;
-      for (let i = 0; i < out.pips.length; i++) {
-        const p = out.pips[i];
-        if (p === undefined) {
-          continue;
-        }
-        const y = terrainY(heights, mapWidth, mapHeight, p.x, p.y, ramps) + OVERLAY_Y.commandNode;
-        writer.setFlat(pipsMesh, i, p.x, y, p.y, p.radius * 2, p.radius * 2);
-        tempColor.set(p.color);
-        pipsMesh.setColorAt(i, tempColor);
-        aPipStyle.setXY(i, p.opacity, p.diamond);
-      }
-      commitInstancedMesh(pipsMesh, out.pips.length, { color: true });
-      commitInstancedAttr(aPipStyle, out.pips.length);
-    } else {
-      commitInstancedMesh(pipsMesh, 0);
-    }
+    writePipsRef.current?.(out.pips, heights, ramps, mapWidth, mapHeight);
 
     // 4. Offset waypoint number & ETA micro-badges
     const seen = seenLabelsRef.current;

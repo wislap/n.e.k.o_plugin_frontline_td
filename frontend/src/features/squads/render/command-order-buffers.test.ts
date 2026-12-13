@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import {
   bindHoloMeshBuffer,
   bindRibbonMeshBuffer,
+  createCommandPipBuffer,
   createHoloMeshBuffer,
   createRibbonMeshBuffer,
   writeHoloMeshBuffer,
@@ -53,7 +54,78 @@ const heights = new Float32Array(16 * 16);
 const ramps = new Uint8Array(16 * 16);
 const color = new THREE.Color();
 
+function versions(geometry: THREE.BufferGeometry) {
+  return Object.fromEntries(
+    Object.entries(geometry.attributes).map(([name, attr]) => [
+      name,
+      (attr as THREE.BufferAttribute).version,
+    ]),
+  );
+}
+
 describe('command-order-buffers', () => {
+  it('updates pip pose, tint and style separately, including hide, restore and resize', () => {
+    const mesh = new THREE.InstancedMesh(
+      new THREE.PlaneGeometry(),
+      new THREE.MeshBasicMaterial(),
+      2,
+    );
+    const write = createCommandPipBuffer(mesh);
+    const style = mesh.geometry.getAttribute('aStyle') as THREE.InstancedBufferAttribute;
+    const pip = { x: 2.2, y: 3.1, radius: 0.138, color: '#48c8f5', opacity: 0.86, diamond: 1 };
+    const draw = (changes: Partial<typeof pip>) => {
+      write([{ ...pip, ...changes }], heights, ramps, 16, 16);
+      return [mesh.instanceMatrix.version, mesh.instanceColor?.version, style.version];
+    };
+    expect(draw({})).toEqual([1, 1, 1]);
+    expect(draw({})).toEqual([1, 1, 1]);
+    expect(draw({ x: 3.2 })).toEqual([2, 1, 1]);
+    expect(draw({ x: 3.2, color: '#ffffff' })).toEqual([2, 2, 1]);
+    expect(draw({ x: 3.2, color: '#ffffff', diamond: 0 })).toEqual([2, 2, 2]);
+    expect(style.getY(0)).toBe(0);
+    write([], heights, ramps, 16, 16);
+    expect(mesh.visible).toBe(false);
+    expect(draw({ x: 3.2, color: '#ffffff', diamond: 0 })).toEqual([3, 3, 3]);
+    expect(mesh.visible).toBe(true);
+    const larger = new THREE.InstancedMesh(mesh.geometry, mesh.material, 4);
+    createCommandPipBuffer(larger)([pip, pip, pip], heights, ramps, 16, 16);
+    expect(larger.count).toBe(3);
+    expect(larger.geometry.getAttribute('aStyle').count).toBe(4);
+    expect(larger.instanceColor?.updateRanges).toEqual([{ start: 0, count: 9 }]);
+    mesh.geometry.dispose();
+    mesh.material.dispose();
+  });
+
+  it('keeps the ribbon topology and color clean while poses and styles change', () => {
+    const buf = createRibbonMeshBuffer();
+    const draw = (changes: Partial<CommandRibbonPolyline>) => {
+      writeRibbonMeshBuffer(buf, [{ ...makeRibbon(3), ...changes }], heights, ramps, 16, 16, color);
+      return versions(buf.geometry);
+    };
+    const base = draw({});
+    expect(draw({})).toEqual(base);
+    expect(draw({ halfWidth: 0.2 })).toEqual({ ...base, position: 2 });
+    expect(draw({ halfWidth: 0.2, opacity: 0.5 })).toEqual({ ...base, position: 2, aStyle: 2 });
+    expect(buf.geometry.index?.version).toBe(1);
+    buf.geometry.dispose();
+  });
+
+  it('detects same-length index changes independently of fill attributes', () => {
+    const buf = createHoloMeshBuffer();
+    const draw = (fill: CommandHoloFillMesh) => {
+      writeHoloMeshBuffer(buf, [fill], heights, ramps, 16, 16, color);
+      return versions(buf.geometry);
+    };
+    const fill = makeFill(4);
+    const base = draw(fill);
+    expect(draw(makeFill(4))).toEqual(base);
+    expect(draw({ ...fill, indices: [0, 1, 3, 1, 2, 3] })).toEqual(base);
+    expect(buf.geometry.index?.version).toBe(2);
+    expect(draw({ ...fill, color: '#ffffff' })).toEqual({ ...base, aColor: 2 });
+    expect(buf.geometry.index?.version).toBe(3);
+    buf.geometry.dispose();
+  });
+
   it('reuses RibbonMeshBuffer geometry in place without disposing when within capacity', () => {
     const buf = createRibbonMeshBuffer(16, 48);
     const mesh = new THREE.Mesh();

@@ -579,6 +579,7 @@
 | `bannerThreat` | function | Banner summary while any gather is visible: biggest gathering squad's member count and the soonest launch. |
 | `collectCommandOverlay` | function |  |
 | `CommandHoloFillMesh` | interface |  |
+| `CommandPipMarker` | interface |  |
 | `CommandRibbonPolyline` | interface |  |
 | `CommandWorldLabel` | interface |  |
 | `computeFormationLayout` | function | Compute role-ordered local formation offsets (fwd, right) and total formation halfWidth. |
