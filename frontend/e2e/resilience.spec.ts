@@ -333,6 +333,8 @@ for (const [kind, action] of [
   ['terrain', 'cancel'],
   ['terrain-atlas', 'resume'],
   ['terrain-atlas', 'cancel'],
+  ['battle-detail', 'resume'],
+  ['battle-detail', 'cancel'],
 ] as const) {
   test(`delayed ${kind} worker keeps the Hub visible through resize and supports ${action}`, async ({
     page,
@@ -368,25 +370,30 @@ for (const [kind, action] of [
     }
     if (action === 'cancel') await deployFromHub(page);
     await expect.poll(() => readSimTick(page), { timeout: 15_000 }).toBeGreaterThan(0);
-    // The page-wide atlas must survive cancellation and be shared by the next match.
-    if (kind === 'terrain-atlas') expect(requests).toBe(1);
+    // Both page-owned bakes survive cancellation and are shared by the next match.
+    if (kind === 'terrain-atlas' || kind === 'battle-detail') expect(requests).toBe(1);
     await expect(page.getByTestId('deployment-wait').getByRole('button')).toHaveCount(0);
     await expectBattlefieldRendered(page);
     expect(failures).toEqual([]);
   });
 }
 
-for (const kind of ['terrain', 'terrain-atlas'] as const) {
+for (const kind of ['terrain', 'terrain-atlas', 'battle-detail'] as const) {
   test(`a failed ${kind} worker still lets the player enter the battle`, async ({ page }) => {
     const failures = collectFailures(page);
+    const failure = `Simulated ${kind} worker failure`;
     await page.route(`**/${kind}-worker-*.js`, async (route) => {
       await route.fulfill({
         contentType: 'application/javascript',
-        body: "throw new Error('Simulated terrain worker failure');",
+        body: `throw new Error('${failure}');`,
       });
     });
-    const fallback = page.waitForEvent('console', (message) =>
-      message.text().includes('Terrain worker failed'),
+    const fallback = page.waitForEvent(
+      'console',
+      (message) =>
+        message.type() === 'warning' &&
+        message.text().includes('Render worker failed') &&
+        message.text().includes(failure),
     );
     await openBattle(page, 'full');
     await fallback;

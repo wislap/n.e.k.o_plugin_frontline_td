@@ -6,7 +6,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { isSoftwareRenderer, VISUAL } from '../../../render/theme/index';
-import type { SceneLayerProps } from '../../../render/scene';
+import { waitForSceneFrame, type SceneContext, type SceneLayerProps } from '../../../render/scene';
 import { useGpuResource } from '../../../render/use-gpu-resource';
 import { useCameraStore } from '../../../client/camera-store';
 import { useUiStore } from '../../../client/ui-store';
@@ -47,7 +47,25 @@ function updateScatterTransition(
   return visible;
 }
 
-export function ScatterLayer({ ctx }: SceneLayerProps) {
+// Placement only depends on static map content. Compute it while the map
+// worker is busy, outside both the initial lighting setup and overlay mount.
+export async function prepareScatterLayer(
+  ctx: SceneContext,
+  software: boolean,
+  signal: AbortSignal,
+) {
+  if (!software) await waitForSceneFrame(signal);
+  signal.throwIfAborted();
+  const props = computeProps(VISUAL.scatter.density, ctx.map.grid, ctx.db);
+  return function PreparedScatter({ ctx }: SceneLayerProps) {
+    return <ScatterLayer ctx={ctx} props={props} />;
+  };
+}
+
+function ScatterLayer({
+  ctx,
+  props,
+}: SceneLayerProps & { props: ReturnType<typeof computeProps> }) {
   const { client, db, map, heights, fog } = ctx;
   const theme = VISUAL;
   const gl = useThree((s) => s.gl);
@@ -96,11 +114,6 @@ export function ScatterLayer({ ctx }: SceneLayerProps) {
   useGpuResource(shrubGeo);
 
   const grid = map.grid;
-
-  const props = useMemo(
-    () => computeProps(theme.scatter.density, grid, db),
-    [theme.scatter.density, grid, db],
-  );
 
   const instances = useMemo(
     () => createScatterInstances({ db, grid, heights, props, meadowTint }),

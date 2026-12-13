@@ -14,6 +14,7 @@
 // `STAGE_COMPILE_SAFETY_CAP_MS` without first-use gameplay shader hitches.
 import * as THREE from 'three';
 import type { WebGPURenderer } from 'three/webgpu';
+import { waitForSceneFrame } from './scene';
 import { prewarmBattleShadows } from './battle-shadow-prewarm';
 import { stageCameraOwnerState, type BattlePrewarmResult } from './stage-transition-state';
 import { useCameraStore } from '../client/camera-store';
@@ -38,6 +39,7 @@ export interface PrewarmBattleOptions {
 interface VisibleMaterialLike {
   visible: boolean;
   readonly transparent?: boolean;
+  readonly map?: unknown;
 }
 
 function isObjectRecord(value: unknown): value is Record<string, unknown> {
@@ -203,7 +205,7 @@ function isHeavyHiddenPrewarmMaterial(mat: VisibleMaterialLike): boolean {
   return hasCustomTslNodes(mat) || mat['map'] != null;
 }
 
-function hasUnseenHeavyHiddenTargets(scene: THREE.Object3D, opaqueOnly: boolean): boolean {
+function selectHiddenVariants(scene: THREE.Object3D, opaqueOnly: boolean): THREE.Object3D[] {
   const seenVariants = new Set<string>();
   const collectVisible = (obj: THREE.Object3D): void => {
     if (!obj.visible || !hasPositionAttribute(obj)) {
@@ -220,69 +222,8 @@ function hasUnseenHeavyHiddenTargets(scene: THREE.Object3D, opaqueOnly: boolean)
   };
   collectVisible(scene);
 
-  const searchHidden = (obj: THREE.Object3D, ancestorHidden: boolean): boolean => {
-    if (obj.userData['sceneLayerId'] !== undefined && !obj.visible) {
-      return false;
-    }
-    if (!hasPositionAttribute(obj)) {
-      return false;
-    }
-    const selfHidden = ancestorHidden || !obj.visible;
-    for (const mat of readObjectMaterials(obj)) {
-      if (opaqueOnly && mat.transparent === true) {
-        continue;
-      }
-      if ((selfHidden || !mat.visible) && isHeavyHiddenPrewarmMaterial(mat)) {
-        if (!seenVariants.has(meshVariantKey(obj, mat))) {
-          return true;
-        }
-      }
-    }
-    for (const child of obj.children) {
-      if (searchHidden(child, selfHidden)) {
-        return true;
-      }
-    }
-    return false;
-  };
-  return searchHidden(scene, false);
-}
-
-function revealUniqueHiddenBattlePrewarmTargets(
-  scene: THREE.Object3D,
-  opaqueOnly = false,
-): () => void {
-  const seenVariants = new Set<string>();
-  const hiddenObjects: THREE.Object3D[] = [];
-  const hiddenObjectSet = new Set<THREE.Object3D>();
-  const suppressedSiblings: THREE.Object3D[] = [];
-  const culledObjects: THREE.Object3D[] = [];
-  const hiddenMaterials: VisibleMaterialLike[] = [];
-  const hiddenMaterialSet = new Set<VisibleMaterialLike>();
-
-  // 1. Disable frustum culling on already-visible tick-0 meshes and record their warm variants.
-  const collectVisible = (obj: THREE.Object3D): void => {
-    if (!obj.visible || !hasPositionAttribute(obj)) {
-      return;
-    }
-    if (obj.frustumCulled) {
-      culledObjects.push(obj);
-      obj.frustumCulled = false;
-    }
-    for (const mat of readObjectMaterials(obj)) {
-      if (mat.visible && (!opaqueOnly || mat.transparent !== true)) {
-        seenVariants.add(meshVariantKey(obj, mat));
-      }
-    }
-    for (const child of obj.children) {
-      collectVisible(child);
-    }
-  };
-  collectVisible(scene);
-
-  // 2. Select at most ONE representative hidden mesh per unseen heavy shader variant
-  //    (custom TSL NodeMaterial graphs and textured glyph materials), skipping trivial
-  //    flat unlit primitives, debug-hidden `sceneLayerId` layers, and empty geometries.
+  // Ignore empty geometry, debug-hidden layers and trivial unlit primitives.
+  // Only one hidden representative of each unseen program needs compiling.
   const selectedHiddenMeshes: THREE.Object3D[] = [];
   const collectCandidates = (obj: THREE.Object3D, ancestorHidden: boolean): void => {
     if (obj.userData['sceneLayerId'] !== undefined && !obj.visible) {
@@ -320,6 +261,21 @@ function revealUniqueHiddenBattlePrewarmTargets(
   };
   collectCandidates(scene, false);
 
+  return selectedHiddenMeshes;
+}
+
+function revealUniqueHiddenBattlePrewarmTargets(
+  scene: THREE.Object3D,
+  opaqueOnly: boolean,
+): () => void {
+  // Recheck visibility when this job reaches the renderer queue.
+  const selectedHiddenMeshes = selectHiddenVariants(scene, opaqueOnly);
+  const hiddenObjects: THREE.Object3D[] = [];
+  const hiddenObjectSet = new Set<THREE.Object3D>();
+  const suppressedSiblings: THREE.Object3D[] = [];
+  const hiddenMaterials: VisibleMaterialLike[] = [];
+  const hiddenMaterialSet = new Set<VisibleMaterialLike>();
+
   if (selectedHiddenMeshes.length > 0) {
     const allowedChain = new Set<THREE.Object3D>();
     for (const mesh of selectedHiddenMeshes) {
@@ -356,10 +312,6 @@ function revealUniqueHiddenBattlePrewarmTargets(
         hiddenObjects.push(mesh);
         mesh.visible = true;
       }
-      if (mesh.frustumCulled) {
-        culledObjects.push(mesh);
-        mesh.frustumCulled = false;
-      }
       for (const mat of readObjectMaterials(mesh)) {
         if (opaqueOnly && mat.transparent === true) {
           continue;
@@ -373,17 +325,13 @@ function revealUniqueHiddenBattlePrewarmTargets(
     }
   }
 
+  const restoreCulling = disableVisibleFrustumCulling(scene);
   return () => {
+    restoreCulling();
     for (let i = hiddenMaterials.length - 1; i >= 0; i -= 1) {
       const mat = hiddenMaterials[i];
       if (mat !== undefined) {
         mat.visible = false;
-      }
-    }
-    for (let i = culledObjects.length - 1; i >= 0; i -= 1) {
-      const obj = culledObjects[i];
-      if (obj !== undefined) {
-        obj.frustumCulled = true;
       }
     }
     for (let i = suppressedSiblings.length - 1; i >= 0; i -= 1) {
@@ -419,6 +367,9 @@ export async function prewarmBattleGroupAsync(
   if (!canWarmBattle(gl)) return 'skipped-webgl';
   if (!isRendererInitialized(gl)) return 'degraded';
 
+  const native = getRendererBackendKind(gl) === 'webgpu';
+  const includeHidden = native && options.includeHiddenLayers !== false;
+
   // The bridge camera can hide every landmark while the battle is detached.
   // Submit their canvas copies before the first shadow passes fill the queue.
   const maps = new Set<THREE.Texture>();
@@ -427,7 +378,18 @@ export async function prewarmBattleGroupAsync(
       maps.add(object.material.map);
     }
   });
+  if (includeHidden) {
+    for (const mesh of selectHiddenVariants(battleScene, false)) {
+      for (const material of readObjectMaterials(mesh)) {
+        if (material.map instanceof THREE.CanvasTexture) maps.add(material.map);
+      }
+    }
+  }
   for (const map of maps) gl.initTexture(map);
+  // A canvas copy can block on earlier submissions. Do not add the first
+  // synchronous shader build to the same frame as the landmark uploads.
+  if (native && maps.size > 0) await waitForSceneFrame(options.signal);
+  if (cancelled()) return 'cancelled';
 
   // Two-phase priority prewarm during Deploy Dive:
   // 1. Always compile all tick-0 arrival-critical visible meshes across BOTH
@@ -440,8 +402,6 @@ export async function prewarmBattleGroupAsync(
   //    `RoadLayer`, `RoadWorksLayer`, and roof glyphs).
   // The r187 scheduler yields between programs, even on hardware WebGL2
   // with synchronous links. Limit that path to visible arrival materials.
-  const native = getRendererBackendKind(gl) === 'webgpu';
-  const includeHidden = native && options.includeHiddenLayers !== false;
   const scenePass = getRenderPipeline(gl)?.scenePass;
   const targets = getPrewarmPassNodes(gl);
   const passes = targets.length > 0 ? targets : [null];
@@ -449,7 +409,7 @@ export async function prewarmBattleGroupAsync(
     for (const passNode of passes) {
       if (cancelled()) return 'cancelled';
       const opaqueOnly = passNode !== null && !passNode.transparent;
-      if (hidden && !hasUnseenHeavyHiddenTargets(battleScene, opaqueOnly)) continue;
+      if (hidden && selectHiddenVariants(battleScene, opaqueOnly).length === 0) continue;
       let restore: (() => void) | undefined;
       const compiled = await compileWithPassNodeAsync(gl, battleScene, camera, null, passNode, {
         signal: options.signal,

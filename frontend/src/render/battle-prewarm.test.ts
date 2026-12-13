@@ -154,29 +154,70 @@ describe('battle-prewarm', () => {
     },
   );
 
-  it('uploads each canvas sprite map once even if the bridge camera currently hides it', async () => {
-    const { gl, compileAsync } = makeMockWebGPURenderer(true);
-    const init = vi.fn();
-    gl.initTexture = init;
-    const scene = new THREE.Scene();
-    const texture = new THREE.CanvasTexture({} as HTMLCanvasElement);
-    const badge = new THREE.Sprite(new THREE.SpriteMaterial({ map: texture }));
-    badge.visible = false;
-    const other = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.Texture() }));
-    scene.add(badge, badge.clone(), other);
-    try {
-      await prewarmBattleGroupAsync(gl, scene, new THREE.PerspectiveCamera(), { software: false });
-      expect(init).toHaveBeenCalledTimes(1);
-      expect(init).toHaveBeenCalledWith(texture);
-      expect(init).toHaveBeenCalledBefore(compileAsync);
-      expect(badge.visible).toBe(false);
-    } finally {
-      texture.dispose();
-      badge.material.dispose();
-      other.material.map?.dispose();
-      other.material.dispose();
-    }
-  });
+  it.each(['compile', 'cancel'] as const)(
+    'stages sprite and representative badge maps before compiling (%s)',
+    async (mode) => {
+      const { gl, compileAsync } = makeMockWebGPURenderer(true);
+      const init = vi.fn();
+      gl.initTexture = init;
+      const scene = new THREE.Scene();
+      const marker = new THREE.CanvasTexture({} as HTMLCanvasElement);
+      const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: marker }));
+      sprite.visible = false;
+      const roof = new THREE.Mesh(
+        new THREE.PlaneGeometry(),
+        new THREE.MeshBasicMaterial({
+          map: new THREE.CanvasTexture({} as HTMLCanvasElement),
+        }),
+      );
+      roof.visible = false;
+      const duplicate = roof.clone();
+      duplicate.material = new THREE.MeshBasicMaterial({
+        map: new THREE.CanvasTexture({} as HTMLCanvasElement),
+      });
+      const other = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.Texture() }));
+      scene.add(sprite, sprite.clone(), other, roof, duplicate);
+      const frames: FrameRequestCallback[] = [];
+      vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) =>
+        frames.push(callback),
+      );
+      vi.stubGlobal('cancelAnimationFrame', vi.fn());
+      const controller = new AbortController();
+      try {
+        const work = prewarmBattleGroupAsync(gl, scene, new THREE.PerspectiveCamera(), {
+          software: false,
+          signal: controller.signal,
+        });
+        expect(init.mock.calls).toEqual([[marker], [roof.material.map]]);
+        expect(frames).toHaveLength(1);
+        expect(compileAsync).not.toHaveBeenCalled();
+        if (mode === 'cancel') {
+          controller.abort();
+          await expect(work).resolves.toBe('cancelled');
+          expect(compileAsync).not.toHaveBeenCalled();
+        } else {
+          frames[0]?.(8);
+          await expect(work).resolves.toBe('compiled');
+          expect(init).toHaveBeenCalledBefore(compileAsync);
+        }
+        expect(sprite.visible).toBe(false);
+        expect(roof.visible).toBe(false);
+        expect(duplicate.visible).toBe(false);
+      } finally {
+        controller.abort();
+        vi.unstubAllGlobals();
+        marker.dispose();
+        sprite.material.dispose();
+        other.material.map?.dispose();
+        other.material.dispose();
+        roof.geometry.dispose();
+        for (const obj of [roof, duplicate]) {
+          obj.material.map?.dispose();
+          obj.material.dispose();
+        }
+      }
+    },
+  );
 
   it('skips software renderers, aborted signals and uninitialized WebGPURenderers', async () => {
     const { gl, compileAsync } = makeMockWebGPURenderer(true);

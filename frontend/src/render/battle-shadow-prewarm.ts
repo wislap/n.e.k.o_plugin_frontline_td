@@ -4,6 +4,7 @@
 import * as THREE from 'three';
 import { CSMShadowNode } from 'three/addons/csm/CSMShadowNode.js';
 import type { PassNode, WebGPURenderer } from 'three/webgpu';
+import { waitForSceneFrame } from './scene';
 import { getRenderPipeline } from './composer-ref';
 import { drawWithIdlePassContext } from './stage-renderer-lifecycle';
 import { readCsmShadowNodes } from './three-r187-internals';
@@ -43,18 +44,6 @@ function drawCaster(
   }
 }
 
-function nextFrame(signal?: AbortSignal): Promise<void> {
-  return new Promise((resolve) => {
-    const frame = requestAnimationFrame(finish);
-    signal?.addEventListener('abort', finish, { once: true });
-    function finish() {
-      cancelAnimationFrame(frame);
-      signal?.removeEventListener('abort', finish);
-      resolve();
-    }
-  });
-}
-
 export async function prewarmBattleShadows(
   renderer: WebGPURenderer,
   scene: THREE.Scene,
@@ -76,7 +65,7 @@ export async function prewarmBattleShadows(
     const csm = sun.shadow.shadowNode;
     if (!(csm instanceof CSMShadowNode) || csm.lights.length === 0) continue;
     for (const caster of casters) {
-      await nextFrame(signal);
+      await waitForSceneFrame(signal);
       if (
         cancelled() ||
         getRenderPipeline(renderer)?.scenePass !== pass ||

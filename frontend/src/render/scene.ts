@@ -47,6 +47,21 @@ export type SceneLayerDef =
       ) => Promise<ComponentType<SceneLayerProps>>;
     });
 
+// Yield scene preparation until the next display frame or cancellation.
+// The caller owns cancellation and rechecks its match before doing work.
+export function waitForSceneFrame(signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const frame = requestAnimationFrame(finish);
+    signal?.addEventListener('abort', finish, { once: true });
+    function finish() {
+      cancelAnimationFrame(frame);
+      signal?.removeEventListener('abort', finish);
+      resolve();
+    }
+  });
+}
+
 export function prepareSceneLayers(
   layers: readonly SceneLayerDef[],
   ctx: SceneContext,

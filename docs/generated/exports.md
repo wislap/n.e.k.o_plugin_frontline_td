@@ -967,6 +967,7 @@
 | `SceneContext` | interface | Shared read-only dependencies every scene layer may need. |
 | `SceneLayerDef` | type | A layer may bind static match data before it mounts. |
 | `SceneLayerProps` | interface |  |
+| `waitForSceneFrame` | function | Yield scene preparation until the next display frame or cancellation. |
 
 ## src/render/theme/index.ts
 
