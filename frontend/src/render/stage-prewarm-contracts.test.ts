@@ -167,7 +167,6 @@ describe('stage prewarm cross-module invariants', () => {
       scenePass,
       passCount: 2,
       setCamera: vi.fn(),
-      setScene: vi.fn(),
     });
 
     const battleScene = new THREE.Scene();
@@ -217,7 +216,6 @@ describe('stage prewarm cross-module invariants', () => {
       scenePass,
       passCount: 3,
       setCamera: vi.fn(),
-      setScene: vi.fn(),
       getPrewarmTargets: () => [scenePass, normalPre],
     });
 

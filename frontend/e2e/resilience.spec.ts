@@ -133,6 +133,46 @@ for (const preset of ['low', 'high'] as const) {
   });
 }
 
+test('changing Bloom and SMAA retains the scene AO target until GTAO changes', async ({ page }) => {
+  const failures = collectFailures(page);
+  await installGpuPipelineProbe(page);
+  await openBattle(page, 'full');
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: /系统设置|Settings/i }).click();
+  await page.getByRole('tab', { name: /画面与性能|Graphics/i }).click();
+  await page.getByText(/^(高画质|High)$/).click();
+  await waitForLayoutSettle(page);
+
+  const cycle = async (name: RegExp) => {
+    const toggle = page.getByRole('switch', { name });
+    await expect(toggle).toHaveAttribute('aria-checked', 'true');
+    for (const checked of [false, true]) {
+      await toggle.click();
+      await expect(toggle).toHaveAttribute('aria-checked', String(checked));
+      await waitForLayoutSettle(page);
+    }
+  };
+
+  const before = await readGpuPipelineSummary(page);
+  await cycle(/Bloom/i);
+  await cycle(/SMAA/i);
+  const output = await readGpuPipelineSummary(page);
+  await cycle(/GTAO/i);
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
+  await expect(page.locator('[data-system-overlay="pause"]')).toBeHidden();
+  await expectBattlefieldRendered(page);
+  const scene = await readGpuPipelineSummary(page);
+  expect(failures).toEqual([]);
+  expect(scene.uncapturedErrors).toEqual([]);
+  if (before.webgpuActive) {
+    expect(before.gtaoTargets).toBeGreaterThan(0);
+    expect(output.bloomTargets).toBeGreaterThan(before.bloomTargets);
+    expect(output.gtaoTargets).toBe(before.gtaoTargets);
+    expect(scene.gtaoTargets).toBeGreaterThan(output.gtaoTargets);
+  }
+});
+
 test('recovery covers settings at 800x600 and keeps the match paused after closing menus', async ({
   page,
 }) => {

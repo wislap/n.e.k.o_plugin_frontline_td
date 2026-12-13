@@ -43,7 +43,8 @@
   `半分辨率不透明 normalPre（normalView MRT + ftdNormalPre: true，跳过颜色/雾/微细节贴图）→ 真法线 GTAONode + 标量门控深度双边滤波（经 builtinAOContext 仅作用于间接光/IBL，舰桥与 2D 战术早退）→ ScenePass → 阴影开关门控屏幕空间接触阴影与二阶深度拉普拉斯折痕/凸边（按探索掩码与距离短路深度读取）→ HDR Bloom → 统一标量 If/Else 世界分支色调映射（Hub AgX+CDL vs Battle Zero-Toe PBR Neutral，互不双算且零切屏重编译）→ 后置 SMAA → AMD CAS 锐化 + IGN 抖动（低画质全关档走内联抖动省去额外 convertToTexture RTT）→ DeployPortalNode（按需捕获快照，常态零额外拷贝）→ renderOutput(NoToneMapping + sRGB)`。
   `?aov=*` 与 `?lookdev=1` 诊断模式在非 `'beauty'` 通道自动剪除未引用的后处理 Pass，常态 `'beauty'` 零开销；软件光栅交互模式跳过整条后处理管线及界外光线步进烘焙、天空云层与冷霭薄雾网格。
 
-- **[后处理配置与重建](../../frontend/src/render/theme/post-config.ts)**：画质开关与诊断模式统一解析为管线结构和逐帧光照参数。在同一渲染器和相机组内，仅 GTAO、泛光或最终输出路径变化时重建后处理管线。阴影开关仍更新级联阴影、接触阴影和折痕。普通画面中，GTAO、泛光、SMAA 都关闭时，单独切换阴影还会在内联抖动与 CAS 锐化之间切换。舰桥、战场和视角过渡共用参数更新路径。
+- **[后处理配置与重建](../../frontend/src/render/theme/post-config.ts)**：画质开关与诊断模式统一解析为管线结构和逐帧光照参数。在同一渲染器和相机组内，[后处理管线](../../frontend/src/render/theme/post-pipeline.ts)仅在绘制结构变化时更换资源。阴影开关仍更新级联阴影、接触阴影和折痕。普通画面中，GTAO、泛光、SMAA 都关闭时，单独切换阴影还会在内联抖动与 CAS 锐化之间切换。舰桥、战场和视角过渡共用参数更新路径。
+- **场景与输出的生命周期**：[场景通道](../../frontend/src/render/theme/scene-passes.ts)持有场景颜色、深度、法线、GTAO、预热目标和相机参数。[输出合成](../../frontend/src/render/theme/output-passes.ts)读取这些输入，持有泛光、抗锯齿、锐化、传送门及最终绘制管线。切换泛光或输出路径时只替换输出，保留场景通道及其排队中的预热。GTAO 变化时替换两部分。旧输出先于其依赖的场景资源释放，仍在使用的通道不得标记为已退役。卸载时仅注销对应渲染器当前匹配的管线，释放仍须等待在途编译结束。
 - **诊断输出与预热**：未参与当前诊断输出的画质开关不触发后处理重建。预热目标和实际绘制通道分别统计。AO 诊断启用 GTAO 时仍预热场景和法线两条路径，最终输出绕过场景颜色。
 
 ### TSL 频域分层与硬件限值
@@ -68,6 +69,6 @@
 ## 4. GPU 生命周期、上传规范与已知特例
 
 - [PersistentStage.tsx](../../frontend/src/render/PersistentStage.tsx) 的 `StageRendererResourcesSync` 在画布挂载时激活渲染器和相机转场状态，卸载或更换渲染器时调用 [disposeBattleSkyEnvTexture](../../frontend/src/render/theme/battle-env.ts) 清理对应天空环境纹理。
-- **法线预渲染**：[PostEffects](../../frontend/src/render/theme/PostEffects.tsx) 按渲染器复用输出布局固定的法线 MRT 节点。Three.js r187 用 MRT 身份区分渲染上下文。画质切换时各代管线独立持有 Pass 和渲染目标，沿用编译队列的延迟释放规则。设备重建后使用新渲染器的 MRT。
+- **法线预渲染**：[场景通道](../../frontend/src/render/theme/scene-passes.ts)按渲染器复用输出布局固定的法线 MRT 节点。Three.js r187 用 MRT 身份区分渲染上下文。每次替换场景通道时创建独立的 Pass 和渲染目标，沿用编译队列的延迟释放规则。设备重建后使用新渲染器的 MRT。
 - **缓冲区与裁剪**：脏门控缓冲在 WebGPU r187 下统一使用 `THREE.StaticDrawUsage`（全仓 ESLint 禁用 `DynamicDrawUsage` 与 `new THREE.WebGLRenderer`）；实例化图层经 `render/instanced-mesh.ts` 按实际计数 `addUpdateRange` 上传，扩容仅释放单属性缓冲而不销毁共享静态几何 VBO；血条（`hp-bars.tsx`）按快照与相机姿态做脏门控；全图动态 `<instancedMesh>` / `<lineSegments>` 必须显式 `frustumCulled={false}`（ESLint 强制）；地表贴花集中引用 `render/overlay-elevation.ts`（`OVERLAY_Y` 保持防 Z-fighting 最小层距），斜坡实体一律传 `ramps`。
 - **统一释放、r187 内部边界与纯 2D 缩略图**：命令式几何、材质、纹理、`LineBuffer`、`RTTNode`、PMREM 与 `ImageBitmap` 卸载或替换时必须 `.dispose()` / `.close()`；Three.js r187 非公开字段访问集中收口于 `render/three-r187-internals.ts`；`GpuProfiler` 仅在调试面板打开时按需开启 `TimestampQuery`；建筑缩略图（`features/construction/render/thumbnails.ts`）采用纯 TypeScript 软光栅写入 2D `<canvas>`（由 `app/` 注入以保持 `ui ↛ render`），零离屏 WebGL/WebGPU 上下文竞争。

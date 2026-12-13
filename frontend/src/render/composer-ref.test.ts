@@ -8,7 +8,6 @@ import {
   getActivePassCount,
   hasActivePostPipeline,
   renderPipelineRef,
-  resyncActiveSceneCamera,
   setRenderPipeline,
   syncActiveSceneCamera,
   type StagePipelineHandle,
@@ -67,20 +66,6 @@ describe('composer-ref', () => {
     expect(setCamera).toHaveBeenCalledTimes(1);
     expect(setCamera).toHaveBeenLastCalledWith(cam);
     expect(scenePass.camera).toBe(cam);
-    renderTarget.dispose();
-  });
-
-  it('forces setCamera on resyncActiveSceneCamera even when references did not change', () => {
-    const { handle, renderTarget, setCamera } = makeMockPipelineHandle();
-    const ortho = new THREE.OrthographicCamera();
-
-    setRenderPipeline(handle);
-    syncActiveSceneCamera(ortho);
-    expect(setCamera).toHaveBeenCalledTimes(1);
-
-    resyncActiveSceneCamera();
-    expect(setCamera).toHaveBeenCalledTimes(2);
-    expect(setCamera).toHaveBeenLastCalledWith(ortho);
     renderTarget.dispose();
   });
 

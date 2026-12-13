@@ -33,9 +33,7 @@ export interface StagePipelineHandle {
   readonly scenePass: PassNode;
   readonly passCount: number;
   setCamera(camera: THREE.Camera): void;
-  setScene?(scene: THREE.Scene): void;
   getPrewarmTargets?(): readonly PassNode[];
-  dispose?(): void;
 }
 
 interface RendererStageSlot {
@@ -134,21 +132,6 @@ export function syncActiveSceneCamera(camera: THREE.Camera, rendererKey?: object
     pipeline !== null &&
     (slot.lastSyncedPipeline !== pipeline || slot.lastSyncedPipelineCamera !== camera)
   ) {
-    applyPipelineCamera(slot, pipeline, camera);
-  }
-}
-
-/**
- * Forces the attached RenderPipeline (and any newly rebuilt passes) to apply the
- * current active scene camera even when references match the previous sync.
- */
-export function resyncActiveSceneCamera(rendererKey?: object | null): void {
-  const slot = resolveStageSlot(rendererKey);
-  const camera = slot.activeCamera;
-  if (camera === null) return;
-
-  const pipeline = slot.pipeline;
-  if (pipeline !== null) {
     applyPipelineCamera(slot, pipeline, camera);
   }
 }
