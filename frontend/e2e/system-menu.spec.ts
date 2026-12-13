@@ -1,5 +1,11 @@
 import { expect, test } from '@playwright/test';
-import { collectFailures, deployFromHub, openBattle } from './helpers';
+import {
+  collectFailures,
+  deployFromHub,
+  expectSimulationPaused,
+  openBattle,
+  readSimTick,
+} from './helpers';
 
 test.use({ locale: 'zh-CN' });
 
@@ -10,9 +16,6 @@ test('Esc opens Pause Hub, steps layer-by-layer through Settings, preserves Spac
   await openBattle(page, 'interactive');
 
   const topCenter = page.locator('[data-hud-slot="topCenter"]');
-  const readTick = async () =>
-    Number((await page.locator('[data-sim-tick]').getAttribute('data-sim-tick')) ?? '0');
-
   // 1) Running sim -> Esc opens Pause Hub & auto-pauses; F2 inside menu must not switch mode.
   await page.keyboard.press('Escape');
   await expect(page.locator('[data-system-overlay="pause"]')).toBeVisible();
@@ -21,9 +24,7 @@ test('Esc opens Pause Hub, steps layer-by-layer through Settings, preserves Spac
   await page.keyboard.press('F2');
   await expect(page.locator('[data-mode="command"]')).toBeVisible();
 
-  const tickPaused = await readTick();
-  await page.waitForTimeout(250);
-  expect(await readTick()).toBe(tickPaused);
+  const tickPaused = await expectSimulationPaused(page);
 
   // 2) Open Settings -> Esc returns to Pause Hub -> Esc returns to battlefield & resumes.
   await page.getByRole('button', { name: '系统设置' }).click();
@@ -34,7 +35,7 @@ test('Esc opens Pause Hub, steps layer-by-layer through Settings, preserves Spac
 
   await page.keyboard.press('Escape');
   await expect(page.locator('[data-system-overlay="pause"]')).toHaveCount(0);
-  await expect.poll(readTick, { timeout: 5_000 }).toBeGreaterThan(tickPaused);
+  await expect.poll(() => readSimTick(page), { timeout: 5_000 }).toBeGreaterThan(tickPaused);
 
   // 3) Space tactical pause -> open Pause Hub via GaugePill trigger -> close -> stays paused!
   await page.keyboard.press('Space');
@@ -178,9 +179,6 @@ test('Behind-modal HUD is inert and Pause Hub keyboard nav works without re-clic
   const failures = collectFailures(page);
   await openBattle(page, 'interactive');
 
-  const readTick = async () =>
-    Number((await page.locator('[data-sim-tick]').getAttribute('data-sim-tick')) ?? '0');
-
   // 1) Click system-menu-trigger (≡), then ArrowDown -> Enter must open Settings (not re-click ≡).
   await page.getByTestId('system-menu-trigger').click();
   await expect(page.locator('[data-system-overlay="pause"]')).toBeVisible();
@@ -208,9 +206,7 @@ test('Behind-modal HUD is inert and Pause Hub keyboard nav works without re-clic
   await expect(pauseDialog).toHaveCount(0);
   await expect(topCenter.getByRole('button', { name: /继续/ })).toBeVisible();
 
-  const tickStillPaused = await readTick();
-  await page.waitForTimeout(200);
-  expect(await readTick()).toBe(tickStillPaused);
+  await expectSimulationPaused(page);
 
   expect(failures).toEqual([]);
 });
@@ -346,13 +342,7 @@ test('Restart confirmation resets the match while preserving toggled Bloom prefe
 
   await expect(page.locator('[data-system-overlay="pause"]')).toHaveCount(0);
   await expect(page.locator('[data-mode="command"]')).toBeVisible();
-  await expect
-    .poll(
-      async () =>
-        Number((await page.locator('[data-sim-tick]').getAttribute('data-sim-tick')) ?? '-1'),
-      { timeout: 10_000 },
-    )
-    .toBeGreaterThan(0);
+  await expect.poll(() => readSimTick(page), { timeout: 10_000 }).toBeGreaterThan(0);
 
   // Verify Bloom stayed off after Restart.
   await page.getByTestId('system-menu-trigger').click();
@@ -366,13 +356,7 @@ test('Restart confirmation resets the match while preserving toggled Bloom prefe
   // Reload and verify Bloom stayed persisted.
   await page.reload();
   await deployFromHub(page);
-  await expect
-    .poll(
-      async () =>
-        Number((await page.locator('[data-sim-tick]').getAttribute('data-sim-tick')) ?? '-1'),
-      { timeout: 15_000 },
-    )
-    .toBeGreaterThan(0);
+  await expect.poll(() => readSimTick(page), { timeout: 15_000 }).toBeGreaterThan(0);
 
   await page.getByTestId('system-menu-trigger').click();
   await page.getByRole('button', { name: '系统设置' }).click();

@@ -2,7 +2,13 @@
 // verifies WebGPU device loss / WebGL2 context loss pauses the sim, surfaces
 // the recovery overlay, and cleanly remounts a non-flat canvas on restore.
 import { expect, test } from '@playwright/test';
-import { collectFailures, deployFromHub, MAIN_STAGE_CANVAS_SELECTOR } from './helpers';
+import {
+  collectFailures,
+  deployFromHub,
+  expectSimulationPaused,
+  MAIN_STAGE_CANVAS_SELECTOR,
+  readSimTick,
+} from './helpers';
 
 const EXPECTED_DEVICE_LOSS_RE =
   /WebGPURenderer:\s*Web(?:GL|GPU)\s*Device Lost|WebGPU.*Device Lost|WebGL.*Context Lost/i;
@@ -24,12 +30,7 @@ test('renderer device/context loss pauses sim, shows recovery overlay, and resto
   await page.goto('/');
   await deployFromHub(page);
 
-  const tickEl = page.locator('[data-sim-tick]');
-
-  const readTick = async (): Promise<number> =>
-    Number((await tickEl.getAttribute('data-sim-tick')) ?? '-1');
-
-  await expect.poll(readTick, { timeout: 15_000 }).toBeGreaterThan(0);
+  await expect.poll(() => readSimTick(page), { timeout: 15_000 }).toBeGreaterThan(0);
 
   const lossMode = await page.evaluate((canvasSelector): 'webgl-ext' | 'renderer-hook' | 'none' => {
     const el = document.querySelector<HTMLCanvasElement>(canvasSelector);
@@ -71,21 +72,7 @@ test('renderer device/context loss pauses sim, shows recovery overlay, and resto
   await expect(recoveryAlert).toBeVisible();
 
   // Device/context loss must auto-pause a running sim.
-  let pausedAt = -1;
-  await expect
-    .poll(
-      async () => {
-        const a = await readTick();
-        await page.waitForTimeout(250);
-        const b = await readTick();
-        pausedAt = a === b ? a : -1;
-        return pausedAt;
-      },
-      { timeout: 10_000 },
-    )
-    .not.toBe(-1);
-  await page.waitForTimeout(600);
-  expect(await readTick()).toBe(pausedAt);
+  await expectSimulationPaused(page);
 
   // Restore context (WebGL extension) or click Rebuild (WebGPU device loss) ->
   // overlay disappears and remounted canvas renders non-flat pixels.

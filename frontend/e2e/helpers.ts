@@ -52,6 +52,32 @@ export function collectFailures(
   return failures;
 }
 
+export async function readSimTick(page: Page): Promise<number> {
+  return Number((await page.locator('[data-sim-tick]').getAttribute('data-sim-tick')) ?? '-1');
+}
+
+export async function expectSimulationPaused(page: Page): Promise<number> {
+  // The HUD shows pause optimistically. The worker can still report a final tick
+  // when it acknowledges the command. Sample across its 250ms stats interval.
+  let previous = -1;
+  await expect
+    .poll(
+      async () => {
+        const tick = await readSimTick(page);
+        const stable = tick === previous;
+        previous = tick;
+        return stable ? tick : -1;
+      },
+      { timeout: 10_000, intervals: [300] },
+    )
+    .toBeGreaterThan(0);
+
+  // Once stable, any subsequent advance must fail, even if it stops again.
+  await page.waitForTimeout(1500);
+  expect(await readSimTick(page)).toBe(previous);
+  return previous;
+}
+
 // Only non-visual UI tests opt in. Keep the production frame loop, input,
 // worker and camera updates active even when software drawing is expensive.
 export async function openBattle(page: Page, drawing: 'interactive' | 'full'): Promise<void> {
@@ -65,12 +91,7 @@ export async function openBattle(page: Page, drawing: 'interactive' | 'full'): P
   });
   await deployFromHub(page);
   await test.step('First simulation tick', async () => {
-    const tick = page.locator('[data-sim-tick]');
-    await expect
-      .poll(async () => Number(await tick.getAttribute('data-sim-tick')), {
-        timeout: 15_000,
-      })
-      .toBeGreaterThan(0);
+    await expect.poll(() => readSimTick(page), { timeout: 15_000 }).toBeGreaterThan(0);
   });
 }
 

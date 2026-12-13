@@ -4,7 +4,7 @@
 // - MailDrawer unread badge & mark read
 // - Standalone Hub Settings (Back / Esc straight to Hub without Pause underneath)
 // - DirectiveOfferModal Tab focus trap & Esc non-dismissibility
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { collectFailures, enterHubFromTitle, MAIN_STAGE_CANVAS_SELECTOR } from './helpers';
 
 test.use({ locale: 'zh-CN' });
@@ -769,17 +769,54 @@ test.describe('en-US Hub layout', () => {
   });
 });
 
-test('Level-2 Hub suppresses native contextmenu outside inputs without sticking held WASD keys', async ({
+// Allow the same travel time for a stuck key and a deliberate hold, even at low frame rates.
+const BACKWARD_TRAVEL_MS = 5_000;
+
+async function approachWarTable(page: Page) {
+  await page.goto('/');
+  await enterHubFromTitle(page);
+  const interactPrompt = page.getByTestId('hub-interact-prompt');
+  await expect(interactPrompt).toBeVisible();
+  // Wait for the 750ms camera transition, then leave room for movement during input dispatch.
+  await page.waitForTimeout(850);
+  await page.keyboard.down('KeyW');
+  await page.waitForTimeout(300);
+  await page.keyboard.up('KeyW');
+  await page.waitForTimeout(250);
+  await expect(interactPrompt).toBeVisible();
+  return interactPrompt;
+}
+
+async function expectBackwardMovement(page: Page): Promise<void> {
+  // A blocked movement handler would also leave the prompt visible.
+  await page.keyboard.down('KeyS');
+  await expect(page.getByTestId('hub-interact-prompt')).toHaveCount(0, {
+    timeout: BACKWARD_TRAVEL_MS,
+  });
+  await page.keyboard.up('KeyS');
+}
+
+test('Hub clears held movement on window blur', async ({ page }) => {
+  const failures = collectFailures(page);
+  // Start fresh so time spent holding S during a right-drag cannot affect this check.
+  const interactPrompt = await approachWarTable(page);
+  await page.keyboard.down('KeyS');
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event('blur'));
+  });
+  await page.waitForTimeout(BACKWARD_TRAVEL_MS);
+  await expect(interactPrompt).toBeVisible();
+  await page.keyboard.up('KeyS');
+
+  await expectBackwardMovement(page);
+  expect(failures).toEqual([]);
+});
+
+test('Hub suppresses context menus outside inputs and releases movement after right-drag', async ({
   page,
 }) => {
   const failures = collectFailures(page);
-  await page.goto('/');
-  await enterHubFromTitle(page);
-
-  const interactPrompt = page.getByTestId('hub-interact-prompt');
-  await expect(interactPrompt).toBeVisible();
-  // Wait for the 750ms title-to-hub camera transition so Hub free-roam WASD is live.
-  await page.waitForTimeout(850);
+  const interactPrompt = await approachWarTable(page);
 
   const ctxResult = await page.evaluate((canvasSelector) => {
     const canvas = document.querySelector(canvasSelector);
@@ -804,39 +841,20 @@ test('Level-2 Hub suppresses native contextmenu outside inputs without sticking 
   expect(ctxResult.canvasPrevented).toBe(true);
   expect(ctxResult.hudPrevented).toBe(true);
 
-  // Step up to the War Table edge (z ≈ 1.01) so backward margin inside the 2.15m
-  // interact radius is ~2.49m (~600ms of KeyS hold), preventing 4-worker IPC jitter
-  // during the right-drag combo from coasting out while keeping a stuck KeyS (4.2m/s)
-  // guaranteed to exit within 1s.
-  await page.keyboard.down('KeyW');
-  await page.waitForTimeout(300);
-  await page.keyboard.up('KeyW');
-  await page.waitForTimeout(250);
-
-  // 1) Brief KeyS + right-drag camera + clean KeyS release must not stick KeyS:
-  //    a stuck KeyS (4.8 m/s backward) would walk out of the 2.15m War Table radius within 1s.
   await page.mouse.move(400, 300);
+  // Opposing inputs cancel during the drag regardless of browser latency.
+  // Release W last so a missed S keyup still walks away from the table.
+  await page.keyboard.down('KeyW');
   await page.keyboard.down('KeyS');
   await page.mouse.down({ button: 'right' });
   await page.mouse.move(460, 310, { steps: 2 });
   await page.mouse.up({ button: 'right' });
   await page.keyboard.up('KeyS');
-  await page.waitForTimeout(1_000);
+  await page.keyboard.up('KeyW');
+  await page.waitForTimeout(BACKWARD_TRAVEL_MS);
   await expect(interactPrompt).toBeVisible();
 
-  // 2) Window blur while holding KeyS must clear held keys instead of sticking locomotion.
-  await page.keyboard.down('KeyS');
-  await page.evaluate(() => {
-    window.dispatchEvent(new Event('blur'));
-  });
-  await page.waitForTimeout(1_000);
-  await expect(interactPrompt).toBeVisible();
-  await page.keyboard.up('KeyS');
-
-  // 3) Non-vacuous check: actually holding KeyS walks the avatar out of War Table interact radius.
-  await page.keyboard.down('KeyS');
-  await expect(interactPrompt).toHaveCount(0, { timeout: 5_000 });
-  await page.keyboard.up('KeyS');
+  await expectBackwardMovement(page);
 
   // Text inputs inside SaveManagerModal must still allow native right-click context menus.
   await page.getByTestId('hub-save-btn').click();
