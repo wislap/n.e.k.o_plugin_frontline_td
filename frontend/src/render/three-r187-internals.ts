@@ -4,7 +4,16 @@
 // `backend.trackTimestamp`, `info.frame`, `isRTTNode`, `smaaPass.textureNode`)
 // in one documented, unit-tested boundary so future Three.js upgrades have a
 // single audit surface.
+import type { CSMShadowNode } from 'three/addons/csm/CSMShadowNode.js';
 import type { PassNode, RenderTarget, TextureNode, WebGPURenderer } from 'three/webgpu';
+
+// r187 detaches the cascade lights but leaves their ShadowNodes alive.
+// Each child owns its shadow render target and shadow material.
+export function disposeCsmShadowNode(node: CSMShadowNode): void {
+  const { _shadowNodes } = node as CSMShadowNode & { _shadowNodes: { dispose(): void }[] };
+  for (const shadow of _shadowNodes) shadow.dispose();
+  node.dispose();
+}
 
 export interface RttTextureNodeLike extends TextureNode {
   readonly isRTTNode: true;

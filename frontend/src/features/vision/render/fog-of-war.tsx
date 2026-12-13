@@ -231,9 +231,12 @@ export function uploadFog(
   binomialBlurPass(scratch.expA, scratch.expB, texW, texH);
   binomialBlurPass(scratch.visA, scratch.visB, texW, texH);
   binomialBlurPass(scratch.visA, scratch.visB, texW, texH);
-  for (let py = 2; py < texH - 2; py++) {
+  // Only the outskirts pad can supply the zero border. In software mode
+  // there are no outskirts and the texture edges are playable cells.
+  const border = Math.min(2, pad);
+  for (let py = border; py < texH - border; py++) {
     const row = py * texW;
-    for (let px = 2; px < texW - 2; px++) {
+    for (let px = border; px < texW - border; px++) {
       const i = row + px;
       const base = i * 4;
       data[base] = Math.round(Math.min(1, Math.max(0, scratch.expA[i] ?? 0)) * 255);

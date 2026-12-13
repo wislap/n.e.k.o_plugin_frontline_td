@@ -16,6 +16,7 @@ import {
   uniform,
 } from 'three/tsl';
 import { MeshStandardNodeMaterial } from 'three/webgpu';
+import { detectGraphicsPreset, type GraphicsPreferences } from '../../client/preferences';
 import { freezeLightsShadowAutoUpdate } from '../stage-renderer';
 import { isRendererInPrecompilation } from '../three-r187-internals';
 import { mergeStaticGroupMeshes } from './merge-static-group';
@@ -68,6 +69,11 @@ function createArchRibGeometry(
   geo.translate(0, 0, -depth / 2);
   geo.computeVertexNormals();
   return geo;
+}
+
+export function allowsBridgeReflection(graphics: GraphicsPreferences): boolean {
+  const { shadows, bloom } = graphics.renderCost;
+  return shadows && bloom && detectGraphicsPreset(graphics) !== 'medium';
 }
 
 export interface GuardedReflectorNode {

@@ -6,6 +6,7 @@ import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { CSMShadowNode } from 'three/addons/csm/CSMShadowNode.js';
 import { visibleGroundHeight } from '../../client/camera-math';
+import { disposeCsmShadowNode } from '../three-r187-internals';
 import { useCameraStore } from '../../client/camera-store';
 import { isCaptureMode } from '../../client/capture-mode';
 import { useUiStore } from '../../client/ui-store';
@@ -202,6 +203,7 @@ function syncShadowTransition(
 }
 
 export interface CsmCamCache {
+  node: object | null;
   cam: THREE.Camera | null;
   near: number;
   far: number;
@@ -214,6 +216,7 @@ export interface CsmCamCache {
 
 export function makeCsmCamCache(): CsmCamCache {
   return {
+    node: null,
     cam: null,
     near: 0,
     far: 0,
@@ -235,7 +238,10 @@ export function syncCsmCamera(
 ): void {
   // Wait until CSMShadowNode.setup() has run _init(builder) (which requires camera === null
   // on first build); mutating csmNode.camera beforehand skips _init and leaves _shadowNodes empty.
-  if (csmNode === null || csmNode.camera === null || csmNode.lights.length === 0) return;
+  if (csmNode === null || csmNode.camera === null || csmNode.lights.length === 0) {
+    cache.node = null;
+    return;
+  }
   const isOrtho = activeCam instanceof THREE.OrthographicCamera;
   const near = 'near' in activeCam && typeof activeCam.near === 'number' ? activeCam.near : 0.1;
   const far = 'far' in activeCam && typeof activeCam.far === 'number' ? activeCam.far : 500;
@@ -245,6 +251,7 @@ export function syncCsmCamera(
   const orthoHeight = isOrtho ? activeCam.top - activeCam.bottom : 0;
   const maxFar = isOrtho ? CSM_ORTHO_MAX_FAR : CSM_PERSP_MAX_FAR;
   const camChanged =
+    cache.node !== csmNode ||
     cache.cam !== activeCam ||
     cache.isOrtho !== isOrtho ||
     Math.abs(cache.near - near) > 0.25 ||
@@ -254,6 +261,7 @@ export function syncCsmCamera(
     Math.abs(cache.orthoWidth - orthoWidth) > 0.25 ||
     Math.abs(cache.orthoHeight - orthoHeight) > 0.25;
   if (!camChanged) return;
+  cache.node = csmNode;
   cache.cam = activeCam;
   cache.isOrtho = isOrtho;
   cache.near = near;
@@ -298,7 +306,7 @@ function detachCsmShadowNode(light: THREE.DirectionalLight, csmNode: CSMShadowNo
   if (light.shadow.shadowNode === csmNode) {
     Reflect.deleteProperty(light.shadow, 'shadowNode');
   }
-  csmNode?.dispose();
+  if (csmNode !== null) disposeCsmShadowNode(csmNode);
 }
 
 export function SceneLighting({ ctx }: SceneLayerProps) {

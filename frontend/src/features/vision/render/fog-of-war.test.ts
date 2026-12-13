@@ -12,6 +12,29 @@ import {
 } from './fog-of-war';
 
 describe('zero-padded FogOfWar DataTexture upload (Dirichlet 0 outskirts boundary)', () => {
+  it('writes both channel pairs up to every playable edge without an outskirts pad', () => {
+    const width = 12;
+    const height = 8;
+    const cells = width * height;
+    const data = new Uint8Array(cells * 4);
+    const tex = new THREE.DataTexture(data, width, height);
+    const scratch = {
+      expA: new Float32Array(cells),
+      expB: new Float32Array(cells),
+      visA: new Float32Array(cells),
+      visB: new Float32Array(cells),
+    };
+    for (const state of [2, 1, 0]) {
+      uploadFog(tex, new Uint8Array(cells).fill(state), width, height, scratch, 0);
+      const explored = state > 0 ? 255 : 0;
+      const visible = state === 2 ? 255 : 0;
+      for (let i = 0; i < data.length; i += 4) {
+        expect([...data.subarray(i, i + 4)]).toEqual([explored, visible, explored, visible]);
+      }
+    }
+    tex.dispose();
+  });
+
   it('keeps outer border ring strictly 0 and decays explored corner islands isotropically without 1D ray extrusion', () => {
     const width = 32;
     const height = 32;

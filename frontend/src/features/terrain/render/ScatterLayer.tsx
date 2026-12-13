@@ -50,6 +50,36 @@ const MEADOW_PROP_KINDS: readonly PropKind[] = ['grass', 'flower'];
 const FLOWER_ONLY_KINDS: readonly PropKind[] = ['flower'];
 const GRASS_ONLY_KINDS: readonly PropKind[] = ['grass'];
 
+interface MeadowCache {
+  cameraCell: number | null;
+  density: number;
+  showGrass: boolean;
+}
+
+export function selectScatterKinds(
+  meadow: MeadowCache,
+  worldDirty: boolean,
+  meadowVisible: boolean,
+  cameraCell: number,
+  density: number,
+  showGrass: boolean,
+): readonly PropKind[] | null {
+  if (!meadowVisible) {
+    // Tactical view updates landmarks only. Invalidate the meadow even if
+    // the camera stays still until we switch back to 3D.
+    if (worldDirty) meadow.cameraCell = null;
+    return worldDirty ? LANDMARK_PROP_KINDS : null;
+  }
+  const moved = meadow.cameraCell !== cameraCell;
+  const grassDirty = meadow.density !== density || meadow.showGrass !== showGrass;
+  meadow.cameraCell = cameraCell;
+  meadow.density = density;
+  meadow.showGrass = showGrass;
+  if (worldDirty) return ALL_PROP_KINDS;
+  if (moved) return showGrass ? MEADOW_PROP_KINDS : FLOWER_ONLY_KINDS;
+  return grassDirty ? GRASS_ONLY_KINDS : null;
+}
+
 function updateScatterTransition(
   uniforms: ScatterTransitionUniforms,
   meadowGroup: THREE.Group | null,
@@ -77,6 +107,7 @@ export function ScatterLayer({ ctx }: SceneLayerProps) {
   const writerRef = useRef(new InstanceWriter());
   const colorRef = useRef(new THREE.Color());
   const occupiedRef = useRef<Uint8Array | null>(null);
+  const meadowRef = useRef<MeadowCache>({ cameraCell: null, density: 0, showGrass: false });
   const watchedRef = useRef<readonly unknown[]>([]);
   const grassTimeRef = useRef<{ value: number } | null>(null);
 
@@ -131,7 +162,8 @@ export function ScatterLayer({ ctx }: SceneLayerProps) {
 
   useFrame(() => {
     const latest = client.snapshots().latest;
-    if (latest === null) {
+    const group = groupRef.current;
+    if (latest === null || group === null) {
       return;
     }
     // Fade ONLY decorative grass & flowers smoothly into the ground as
@@ -156,28 +188,22 @@ export function ScatterLayer({ ctx }: SceneLayerProps) {
       watched[2] !== roadworks ||
       watched[3] !== road;
     const worldDirty =
-      occDirty || watched[4] !== vision || watched[6] !== heights || watched[9] !== props;
-    const camDirty = watched[5] !== camQ;
-    const grassDirty = watched[7] !== grassDensity || watched[8] !== effectiveShowGrass;
-
-    if (!worldDirty && (!meadowVisible || (!camDirty && !grassDirty))) {
-      if (meadowVisible && grassTimeRef.current !== null) {
-        grassTimeRef.current.value = renderNowMs() / 1000;
-      }
-      return;
-    }
-    watchedRef.current = [
-      structures,
-      salvage,
-      roadworks,
-      road,
-      vision,
+      occDirty || watched[4] !== vision || watched[5] !== heights || watched[6] !== props;
+    const kinds = selectScatterKinds(
+      meadowRef.current,
+      worldDirty,
+      meadowVisible,
       camQ,
-      heights,
       grassDensity,
       effectiveShowGrass,
-      props,
-    ];
+    );
+    if (meadowVisible && grassTimeRef.current !== null) {
+      grassTimeRef.current.value = renderNowMs() / 1000;
+    }
+    if (kinds === null) return;
+    if (worldDirty) {
+      watchedRef.current = [structures, salvage, roadworks, road, vision, heights, props];
+    }
 
     const cells = grid.width * grid.height;
     const occupied = (occupiedRef.current ??= new Uint8Array(cells));
@@ -228,19 +254,6 @@ export function ScatterLayer({ ctx }: SceneLayerProps) {
         }
       }
     }
-    const group = groupRef.current;
-    if (group === null) {
-      return;
-    }
-    const kinds = worldDirty
-      ? meadowVisible
-        ? ALL_PROP_KINDS
-        : LANDMARK_PROP_KINDS
-      : camDirty
-        ? effectiveShowGrass
-          ? MEADOW_PROP_KINDS
-          : FLOWER_ONLY_KINDS
-        : GRASS_ONLY_KINDS;
     applyScatter(
       group,
       props,
@@ -257,9 +270,6 @@ export function ScatterLayer({ ctx }: SceneLayerProps) {
       camCenter.y,
       { ramps: grid.ramps, kinds },
     );
-    if (meadowVisible && grassTimeRef.current !== null) {
-      grassTimeRef.current.value = renderNowMs() / 1000;
-    }
   });
 
   const cap = (k: PropKind) => Math.max(1, props[k].length);

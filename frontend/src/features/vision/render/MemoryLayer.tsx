@@ -10,7 +10,7 @@ import type { SceneLayerProps } from '../../../render/scene';
 import { createMemoryHoloMaterial } from '../../../render/holo-material';
 import { getAovMode } from '../../../render/lookdev/aov-debug';
 import { terrainY } from '../../../client/world';
-import { commitInstancedMesh } from '../../../render/instanced-mesh';
+import { commitInstancedAttr, commitInstancedMesh } from '../../../render/instanced-mesh';
 import { InstanceWriter } from '../../../render/instance-writer';
 import { markBuilt, useGpuResource } from '../../../render/use-gpu-resource';
 import {
@@ -39,6 +39,13 @@ export function MemoryLayer({ ctx }: SceneLayerProps) {
 
   const holoMat = useMemo(() => createMemoryHoloMaterial(fog), [fog]);
   useGpuResource(holoMat);
+  const { geometry, landmarks } = useMemo(() => {
+    const geometry = new THREE.BoxGeometry();
+    const landmarks = new THREE.InstancedBufferAttribute(new Float32Array(CAP), 1);
+    geometry.setAttribute('aLandmark', landmarks);
+    return { geometry, landmarks };
+  }, []);
+  useGpuResource(geometry);
 
   useFrame(() => {
     syncHoloTime(holoMat.uniforms.uTime, renderNowMs() / 1000);
@@ -85,8 +92,10 @@ export function MemoryLayer({ ctx }: SceneLayerProps) {
         height,
         h * 0.9,
       );
+      landmarks.setX(count, kind.visionLandmark === true ? 1 : 0);
       count += 1;
     }
+    commitInstancedAttr(landmarks, count);
     commitInstancedMesh(mesh, count);
   });
 
@@ -100,9 +109,9 @@ export function MemoryLayer({ ctx }: SceneLayerProps) {
       args={[undefined, undefined, CAP]}
       visible={false}
       renderOrder={3}
+      geometry={geometry}
       frustumCulled={false}
     >
-      <boxGeometry args={[1, 1, 1]} />
       <primitive object={holoMat} attach={ATTACH_MATERIAL} />
     </instancedMesh>
   );

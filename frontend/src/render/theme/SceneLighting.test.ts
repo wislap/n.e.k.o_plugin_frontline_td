@@ -46,6 +46,26 @@ describe('SceneLighting syncCsmCamera', () => {
     expect(updateFrustums).toHaveBeenCalledTimes(3);
   });
 
+  it('initializes a replacement cascade on the same tactical camera after toggling shadows', () => {
+    const camera = new THREE.OrthographicCamera(-40, 40, 25, -25, 1, 500);
+    const makeCascade = () => ({
+      camera,
+      lights: [new THREE.DirectionalLight()],
+      maxFar: 165,
+      frustums: [{} as never],
+      mainFrustum: null,
+      updateFrustums: vi.fn(),
+    });
+    const cache = makeCsmCamCache();
+    syncCsmCamera(makeCascade(), camera, cache);
+    syncCsmCamera(null, camera, cache);
+    const next = makeCascade();
+    syncCsmCamera(next, camera, cache);
+    syncCsmCamera(next, camera, cache);
+    expect(next.maxFar).toBe(260);
+    expect(next.updateFrustums).toHaveBeenCalledTimes(1);
+  });
+
   it('waits until CSMShadowNode._init has populated camera and cascade lights', () => {
     const updateFrustums = vi.fn();
     const uninitializedCsm = {

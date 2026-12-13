@@ -16,6 +16,7 @@ import {
   SCATTER_MESH_PREFIX,
   type PropKind,
 } from './scatter-assets';
+import { selectScatterKinds } from './ScatterLayer';
 import { createThemedTerrainMaterial } from './themed-material';
 import { VISUAL } from '../../../render/theme/index';
 import {
@@ -33,6 +34,19 @@ function surfIdx(id: string): number {
   }
   return s.index;
 }
+
+describe('selectScatterKinds', () => {
+  it('refreshes a hidden meadow once after a world change with a stationary camera', () => {
+    const cache = { cameraCell: 42, density: 1, showGrass: true };
+    const frame = (dirty: boolean, visible: boolean) =>
+      selectScatterKinds(cache, dirty, visible, 42, 1, true);
+    expect(frame(false, true)).toBeNull();
+    expect(frame(true, false)).toEqual(['stone', 'ore', 'shrub']);
+    expect(frame(false, false)).toBeNull();
+    expect(frame(false, true)).toEqual(['grass', 'flower']);
+    expect(frame(false, true)).toBeNull();
+  });
+});
 
 describe('createScatterTransitionUniforms', () => {
   it('initializes scatter transition uniforms to visible 3D state', () => {

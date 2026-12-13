@@ -36,7 +36,7 @@
 
 ### 光照与管线
 
-- [SceneLighting](../../frontend/src/render/theme/SceneLighting.tsx) 管理战场级联阴影。透视与正交相机分别设置覆盖上限，分割随视锥范围变化。切换相机或更改投影时同步级联视锥，见[相机同步测试](../../frontend/src/render/theme/SceneLighting.test.ts)。
+- [SceneLighting](../../frontend/src/render/theme/SceneLighting.tsx) 管理战场级联阴影。透视与正交相机分别设置覆盖上限，分割随视锥范围变化。重建阴影节点、切换相机或更改投影时同步级联视锥，移除节点时释放每级阴影贴图。见[相机同步测试](../../frontend/src/render/theme/SceneLighting.test.ts)。
 - **单一 `WebGPURenderer` 与原生 `RenderPipeline`**：渲染基础设施仅面向 `WebGPURenderer`（覆盖原生 `WebGPUBackend` 与 `?renderer=webgl` 触发的 `WebGLBackend` 回退），per-renderer 状态（pipeline、activeCamera、transition、loss 监听）全部按 `WeakMap` 隔离。后处理零第三方库，管线顺序固定为：
   `半分辨率不透明 normalPre（normalView MRT + ftdNormalPre: true，跳过颜色/雾/微细节贴图）→ 真法线 GTAONode + 标量门控深度双边滤波（经 builtinAOContext 仅作用于间接光/IBL，舰桥与 2D 战术早退）→ ScenePass → 阴影开关门控屏幕空间接触阴影与二阶深度拉普拉斯折痕/凸边（按探索掩码与距离短路深度读取）→ HDR Bloom → 统一标量 If/Else 世界分支色调映射（Hub AgX+CDL vs Battle Zero-Toe PBR Neutral，互不双算且零切屏重编译）→ 后置 SMAA → AMD CAS 锐化 + IGN 抖动（低画质全关档走内联抖动省去额外 convertToTexture RTT）→ DeployPortalNode（按需捕获快照，常态零额外拷贝）→ renderOutput(NoToneMapping + sRGB)`。
   `?aov=*` 与 `?lookdev=1` 诊断模式在非 `'beauty'` 通道自动剪除未引用的后处理 Pass，常态 `'beauty'` 零开销；软件光栅交互模式跳过整条后处理管线及界外光线步进烘焙、天空云层与冷霭薄雾网格。
@@ -49,8 +49,8 @@
 ### 材质与战争迷雾
 
 - **共享材质工厂**：`FtdStandardNodeMaterial` / `ScatterStandardNodeMaterial` 必须显式声明 `static get type()` 与 `customProgramCacheKey()`；建筑与单位共用 4 槽位工业 PBR（`slot-pbr-material.ts` 单次三平面采样跨法线前后阶段复用）、基座 `pad-material.ts` 与碎石接地裙边 `ground-skirt-material.ts`；建造幽灵与迷雾记忆共用 `holo-material.ts`。
-- 场内与界外水面共用 `micro-detail-atlas.ts` 与单一 GGX + PMREM 光照模型实现跨边界连续水体；草叶与灌木带朝上混合法线与背光透射。
-- 战争迷雾采用四周带零外边界调和延拓的 RGBA 双模 `DataTexture`（平滑通道供 3D 半影与地物轴心沉降，二值通道供 2D 战术坐标网对齐）及同核帐篷滤波，叠加贴地冷霭雾纱（`FogOfWar`：预烘焙周期法线图集 + `maskNode` 前置 `discard` + 视野更新时动态剔除已探索三角面，彻底规避已探索区透明过绘）。
+- 场内与界外水面共用 `micro-detail-atlas.ts` 与单一 GGX + PMREM 光照模型实现跨边界连续水体；草叶与灌木带朝上混合法线与背光透射。战术视角隐藏草和花时，若占用或视野发生变化，切回 3D 的首个可见帧须按最新状态刷新草和花。
+- 战争迷雾采用 RGBA 双模 `DataTexture`（平滑通道供 3D 半影与地物轴心沉降，二值通道供 2D 战术坐标网对齐）及同核帐篷滤波，叠加贴地冷霭雾纱（`FogOfWar`：预烘焙周期法线图集 + `maskNode` 前置 `discard` + 视野更新时动态剔除已探索三角面，彻底规避已探索区透明过绘）。硬件渲染的地图外框采用零外边界调和延拓，软件渲染无外框，地图边缘按实际视野写入。记忆通道中的 `visionLandmark` 地标可在未探索区显示全息轮廓，周围地形仍受迷雾遮挡。
 - 3D 战术 FUI（`dash-ring.ts`、`LogisticsOverlay`、`command-route-shader.ts`）采用暗色外框衬底，HUD 浮空文字使用 `--surface-hud-scrim` 磨砂衬底并隔离浅底徽章字影。
 
 ### 编译与后端验证

@@ -11,10 +11,10 @@
   `unitVisionParts`/`structureVisionParts`（工地虽挂 `Vision` 但重算跳过 `UnderConstruction`，废墟/蓝图不挂视野）。
 - `rules/`：`isCellVisible`、`hostileExcluders`。
 - `ui/`：`visionInspectorSubjects`、`visionMinimapRasters`/`visionMinimapMarks`。
-- `render/`：`visionSceneLayers`（`FogOfWar` 将 `vision.state` 写入四周带 `FOG_PAD_CELLS = 20` 零外边界的 RGBA 双模 `DataTexture`：
+- `render/`：`visionSceneLayers`（`FogOfWar` 将 `vision.state` 写入RGBA 双模 `DataTexture`，硬件渲染四周增加 `FOG_PAD_CELLS = 20` 格外框，软件渲染无外框并写满地图边缘：
   外框经二维屏泊松调和延拓补全跨边框圆形视野弧线并严格归零，再做 `R` 4 遍/`G` 2 遍平滑供 3D，`B/A` 二值供 2D 并同步共享 `FogUniforms`，在 3D 观战绘制 `MIST_PAD = 28`
   贴合宏观地势的超薄哑光冷霭雾纱，并经 `applyFtdFog` 执行统一 9-tap 宽幅光学半影、草木轴心就地沉降与单源物理解析高度雾散射；`FogOfWar` 与
-  `MemoryLayer`（冷蓝记忆全息轮廓）仅于 `'beauty'` 通道渲染（ADR 0062）。导出全表见 [exports.md](../../../../docs/generated/exports.md) 与
+  `MemoryLayer`（冷蓝记忆全息轮廓，记忆通道中的地标在未探索区也可见，普通建筑仍按探索度淡出）仅于 `'beauty'` 通道渲染（ADR 0062）。导出全表见 [exports.md](../../../../docs/generated/exports.md) 与
   [contracts.md](../../../../docs/generated/contracts.md)。
 
 ## 拥有的组件

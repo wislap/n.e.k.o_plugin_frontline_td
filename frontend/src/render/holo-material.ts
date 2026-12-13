@@ -8,6 +8,7 @@ import * as THREE from 'three';
 import { MeshBasicNodeMaterial, type Node, type UniformNode } from 'three/webgpu';
 import {
   abs,
+  attribute,
   clamp,
   dot,
   float,
@@ -18,8 +19,10 @@ import {
   mix,
   normalViewGeometry,
   normalize,
+  output,
   positionGeometry,
   positionView,
+  select,
   sin,
   smoothstep,
   step,
@@ -116,5 +119,9 @@ export function createMemoryHoloMaterial(fog: FogUniforms): MemoryHoloMaterial {
   const mat = createUnlitHoloBase(colorNode, opacityNode);
   mat.customProgramCacheKey = () => 'ftd-holo-memory';
   applyFtdFog(mat, fog, undefined, { fadeAlphaWithExplored: true });
+  // The memory channel seeds landmarks before terrain exploration. Only
+  // those instances may use the hologram's original color and alpha.
+  const landmark = attribute('aLandmark', 'float').toVarying('vMemoryLandmark');
+  mat.outputNode = select(landmark.greaterThan(0.5), output, mat.outputNode as Node<'vec4'>);
   return Object.assign(mat, { uniforms: { uTime } });
 }

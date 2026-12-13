@@ -1,8 +1,11 @@
+import * as THREE from 'three';
+import { CSMShadowNode } from 'three/addons/csm/CSMShadowNode.js';
 import { context } from 'three/tsl';
 import type { PassNode, WebGPURenderer } from 'three/webgpu';
 import { describe, expect, it, vi } from 'vitest';
 import {
   advanceRendererInfoFrame,
+  disposeCsmShadowNode,
   disposeOwnedRttNode,
   disposeSmaaPassWithInternalRtt,
   isInternalWebGPUDeviceLost,
@@ -14,6 +17,30 @@ import {
 } from './three-r187-internals';
 
 describe('three-r187-internals adapter', () => {
+  it('releases the render targets of both r187 cascade nodes', () => {
+    const sun = new THREE.DirectionalLight();
+    const csm = new CSMShadowNode(sun, { cascades: 2 }) as CSMShadowNode & {
+      _init(builder: {
+        camera: THREE.Camera;
+        renderer: { coordinateSystem: number; reversedDepthBuffer: boolean };
+      }): void;
+      _shadowNodes: { shadowMap: THREE.RenderTarget }[];
+    };
+    csm._init({
+      camera: new THREE.PerspectiveCamera(),
+      renderer: { coordinateSystem: THREE.WebGPUCoordinateSystem, reversedDepthBuffer: false },
+    });
+    const children = csm._shadowNodes;
+    expect(children).toHaveLength(2);
+    const disposals = children.map((child) => {
+      child.shadowMap = new THREE.RenderTarget();
+      return vi.spyOn(child.shadowMap, 'dispose');
+    });
+    disposeCsmShadowNode(csm);
+    for (const dispose of disposals) expect(dispose).toHaveBeenCalledTimes(1);
+    sun.dispose();
+  });
+
   it('reads PassNode._getContextNode when available and falls back cleanly when absent', () => {
     const merged = context({ test: 1 });
     const renderer = {} as unknown as WebGPURenderer;

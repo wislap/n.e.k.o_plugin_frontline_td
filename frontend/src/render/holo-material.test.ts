@@ -19,6 +19,7 @@ function compileHoloWgsl(material: THREE.Material): { vertex: string; fragment: 
   Reflect.set(renderer, '_bindings', { getSharedBindGroup: (g: unknown) => g });
   Reflect.set(renderer, 'hasFeature', () => false);
   const geo = new THREE.BoxGeometry(1, 1, 1);
+  geo.setAttribute('aLandmark', new THREE.InstancedBufferAttribute(new Float32Array(1), 1));
   const mesh = new THREE.InstancedMesh(geo, material, 1);
   const builder = new WGSLNodeBuilder(mesh, renderer) as unknown as BuiltWgslNodeBuilder;
   builder.camera = new THREE.PerspectiveCamera();
@@ -59,6 +60,8 @@ describe('battle hologram TSL materials', () => {
     expect(wgsl.vertex).not.toContain('vHoloLocal');
     expect(wgsl.fragment).toContain('@fragment');
     expect(wgsl.fragment).toContain('fwidth');
+    expect(wgsl.fragment).toContain('vMemoryLandmark');
+    expect(wgsl.fragment).toContain('vFtdFoggedOut');
     mat.dispose();
   });
 });
