@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { builtinAOContext, context, mrt, normalView, pass, uniform } from 'three/tsl';
 import type { MRTNode, Node, WebGPURenderer } from 'three/webgpu';
 import { ao } from 'three/addons/tsl/display/GTAONode.js';
+import { getBaseRendererContextNode } from '../stage-renderer';
 import type { SceneCameras } from '../composer-ref';
 import { buildAoAndCreaseNode, buildFilteredAoNode } from './post-grade-and-crease';
 import type { PostLighting } from './post-config';
@@ -89,7 +90,16 @@ export function createScenePasses(
     const origPreUpdate = normalPre.updateBefore.bind(normalPre);
     normalPre.updateBefore = (frame) => {
       if (!state.aoActive) return undefined;
-      return origPreUpdate(frame);
+      // Live normals run inside the color pass. PassNode keys its context
+      // on the parent identity, so inheriting builtinAOContext here would
+      // discard every material graph compiled for this pass during deploy.
+      const parent = renderer.contextNode;
+      renderer.contextNode = getBaseRendererContextNode(renderer) ?? parent;
+      try {
+        return origPreUpdate(frame);
+      } finally {
+        renderer.contextNode = parent;
+      }
     };
     prePass = normalPre;
 
@@ -102,6 +112,12 @@ export function createScenePasses(
     gtao.scale.value = post.aoIntensity;
     gtao.samples.value = 12;
     gtao.useTemporalFiltering = false;
+    // r187 GTAONode.setup rebuilds its private quad material for every
+    // consumer (including tactical prewarm). Its inputs belong to this pass,
+    // independent of the mesh reading the result. Keep updateBefore live.
+    const setupAo = gtao.setup.bind(gtao);
+    let aoOutput: ReturnType<typeof setupAo>;
+    gtao.setup = (builder) => (aoOutput ??= setupAo(builder));
     const origAoUpdate = gtao.updateBefore.bind(gtao);
     gtao.updateBefore = (frame) => {
       if (!state.aoActive && state.aoWarmed) return undefined;

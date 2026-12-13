@@ -2,7 +2,7 @@
 // compiles the real mounted `battleScene` (with its live SceneLighting lights,
 // shadow caster, Fog, and cached PMREM environment) against the active
 // RenderPipeline PassNodes (`scenePass` + half-res opaque `normalPre`) while
-// still detached during Deploy Dive. The optional in-match tactical warmup
+// still detached during Deploy Dive. The optional tactical warmup after handoff
 // only submits visible objects against the color pass.
 //
 // Temporarily reveals at most ONE representative mesh per unique unseen shader
@@ -12,7 +12,8 @@
 // hidden roof glyphs) — exposing all unique variants on `scenePass` and only
 // opaque variants on `normalPre` so prewarm finishes well inside
 // `STAGE_COMPILE_SAFETY_CAP_MS` without first-use gameplay shader hitches.
-import type * as THREE from 'three';
+import * as THREE from 'three';
+import { stageCameraOwnerState, type BattlePrewarmResult } from './stage-transition-state';
 import { useCameraStore } from '../client/camera-store';
 import { useHubStageStore } from '../client/hub-stage-store';
 import { getPrewarmPassNodes, getRenderPipeline, getSceneCameras } from './composer-ref';
@@ -24,9 +25,6 @@ import {
   isWebGPURenderer,
   type StageRenderer,
 } from './stage-renderer';
-
-export type BattlePrewarmResult =
-  'compiled' | 'skipped-software' | 'skipped-webgl' | 'degraded' | 'cancelled';
 
 export interface PrewarmBattleOptions {
   readonly canStart?: (() => boolean) | undefined;
@@ -416,6 +414,16 @@ export async function prewarmBattleGroupAsync(
     return 'skipped-webgl';
   if (!isRendererInitialized(gl)) return 'degraded';
 
+  // The bridge camera can hide every landmark while the battle is detached.
+  // Submit their canvas copies before the first shadow passes fill the queue.
+  const maps = new Set<THREE.Texture>();
+  battleScene.traverse((object) => {
+    if (object instanceof THREE.Sprite && object.material.map instanceof THREE.CanvasTexture) {
+      maps.add(object.material.map);
+    }
+  });
+  for (const map of maps) gl.initTexture(map);
+
   // Two-phase priority prewarm during Deploy Dive:
   // 1. Always compile all tick-0 arrival-critical visible meshes across BOTH
   //    `[scenePass, normalPre]` FIRST so `normalPre` (`ScatterStandard` / `FtdStandard`)
@@ -467,11 +475,11 @@ export function scheduleTacticalPrewarm(
   const abort = new AbortController();
   const canStart = (): boolean => {
     const stage = useHubStageStore.getState();
+    const landed = stage.screen === 'match' && stage.transition.kind === 'idle';
+    const arriving =
+      stage.transition.kind === 'deploy-dive' && stageCameraOwnerState.owner === 'battle';
     return (
-      !abort.signal.aborted &&
-      stage.screen === 'match' &&
-      stage.transition.kind === 'idle' &&
-      useCameraStore.getState().mode === 'spectate'
+      !abort.signal.aborted && (landed || arriving) && useCameraStore.getState().mode === 'spectate'
     );
   };
   const idle = requestIdleCallback(() => {

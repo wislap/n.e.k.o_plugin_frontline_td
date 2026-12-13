@@ -531,11 +531,13 @@ export function BattleSceneContent({
     });
   }, [prepare, gl, mountedScene, matchKey, grid.width, grid.height]);
 
-  // The first live battle frame and its inputs take priority over warming Tab.
+  // Visible becomes true after the first battle draw. Keep this job alive
+  // across touchdown so Tab can use the remaining flight time without gating it.
+  const warmTactical = visible && (deploying || inMatch) && ready && !contextLost && !software;
   useEffect(() => {
-    if (!inMatch || !ready || !visible || contextLost || software || isCaptureMode()) return;
+    if (!warmTactical || isCaptureMode()) return;
     return scheduleTacticalPrewarm(gl, mountedScene);
-  }, [inMatch, ready, visible, contextLost, software, gl, mountedScene]);
+  }, [warmTactical, gl, mountedScene]);
 
   return (
     <>

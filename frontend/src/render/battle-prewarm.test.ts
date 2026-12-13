@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import { context, mrt, output, velocity } from 'three/tsl';
 import type { MRTNode, PassNode, RenderPipeline, WebGPURenderer } from 'three/webgpu';
 import { describe, expect, it, vi } from 'vitest';
+import { contentId } from '../core/index';
+import { stageCameraOwnerState } from './stage-transition-state';
 import { useCameraStore } from '../client/camera-store';
 import { useHubStageStore } from '../client/hub-stage-store';
 import { prewarmBattleGroupAsync, scheduleTacticalPrewarm } from './battle-prewarm';
@@ -51,7 +53,16 @@ function makeMockWebGPURenderer(
 }
 
 describe('battle-prewarm', () => {
-  it.each(['idle', 'cancel', 'switch', 'exit', 'replace', 'fallback'] as const)(
+  it.each([
+    'idle',
+    'landing',
+    'beforeHandoff',
+    'cancel',
+    'switch',
+    'exit',
+    'replace',
+    'fallback',
+  ] as const)(
     'prepares only the visible orthographic color pass when still eligible (%s)',
     async (mode) => {
       const { gl, compileAsync } = makeMockWebGPURenderer(
@@ -83,7 +94,13 @@ describe('battle-prewarm', () => {
       };
       setRenderPipeline(handle, gl);
       const stage = useHubStageStore.getState();
-      stage.finishDeployDive();
+      const previousOwner = stageCameraOwnerState.owner;
+      if (mode === 'landing' || mode === 'beforeHandoff') {
+        stage.beginDeployDive(contentId('frontline_td:proto_01'), false, 10);
+        stageCameraOwnerState.owner = mode === 'landing' ? 'battle' : 'hub';
+      } else {
+        stage.finishDeployDive();
+      }
       const prev = useCameraStore.getState().mode;
       useCameraStore.setState({ mode: 'spectate' });
       const jobs: Array<() => void> = [];
@@ -101,8 +118,9 @@ describe('battle-prewarm', () => {
         await Promise.resolve();
         await Promise.resolve();
         await Promise.resolve();
-        expect(compileAsync).toHaveBeenCalledTimes(mode === 'idle' ? 1 : 0);
-        if (mode === 'idle')
+        const eligible = mode === 'idle' || mode === 'landing';
+        expect(compileAsync).toHaveBeenCalledTimes(eligible ? 1 : 0);
+        if (eligible)
           expect(compileAsync).toHaveBeenCalledWith(scene, getSceneCameras(gl).ortho, null);
         expect(hidden.visible).toBe(false);
         expect(visible.frustumCulled).toBe(true);
@@ -111,12 +129,37 @@ describe('battle-prewarm', () => {
         vi.unstubAllGlobals();
         useHubStageStore.getState().reset();
         useCameraStore.setState({ mode: prev });
+        stageCameraOwnerState.owner = previousOwner;
         visible.geometry.dispose();
         visible.material.dispose();
         target.dispose();
       }
     },
   );
+
+  it('uploads each canvas sprite map once even if the bridge camera currently hides it', async () => {
+    const { gl, compileAsync } = makeMockWebGPURenderer(true);
+    const init = vi.fn();
+    gl.initTexture = init;
+    const scene = new THREE.Scene();
+    const texture = new THREE.CanvasTexture({} as HTMLCanvasElement);
+    const badge = new THREE.Sprite(new THREE.SpriteMaterial({ map: texture }));
+    badge.visible = false;
+    const other = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.Texture() }));
+    scene.add(badge, badge.clone(), other);
+    try {
+      await prewarmBattleGroupAsync(gl, scene, new THREE.PerspectiveCamera(), { software: false });
+      expect(init).toHaveBeenCalledTimes(1);
+      expect(init).toHaveBeenCalledWith(texture);
+      expect(init).toHaveBeenCalledBefore(compileAsync);
+      expect(badge.visible).toBe(false);
+    } finally {
+      texture.dispose();
+      badge.material.dispose();
+      other.material.map?.dispose();
+      other.material.dispose();
+    }
+  });
 
   it('returns immediately on software renderers, aborted signals, uninitialized or webgl-fallback WebGPURenderer', async () => {
     const { gl, compileAsync } = makeMockWebGPURenderer(true);

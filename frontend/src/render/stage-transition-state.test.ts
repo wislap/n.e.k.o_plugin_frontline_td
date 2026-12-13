@@ -131,6 +131,33 @@ describe('stage-transition-state', () => {
     expect(postMidpointCapped.completed).toBe(true);
   });
 
+  it.each([60, 144, 165])(
+    'recovers a hold without waiting for another long frame at %i Hz',
+    (hz) => {
+      const dt = 1 / hz;
+      let progress = 0;
+      let elapsed = 0;
+      while (progress < 1 && elapsed < 1900) {
+        elapsed += dt * 1000;
+        const next = stepDeployDiveProgress(
+          progress,
+          dt,
+          1400,
+          elapsed < 965 ? 'prewarm-pending' : 'ready',
+          elapsed,
+          false,
+        );
+        if (elapsed < 965) expect(next.reachedMidpoint).toBe(false);
+        expect(next.progress).toBeGreaterThanOrEqual(progress);
+        expect(next.progress - progress).toBeLessThanOrEqual((2 * dt) / 1.4 + 1e-8);
+        progress = next.progress;
+      }
+      expect(progress).toBe(1);
+      expect(elapsed).toBeGreaterThanOrEqual(1399);
+      expect(elapsed).toBeLessThanOrEqual(1400 + 1000 * dt + 1);
+    },
+  );
+
   it('catches up post-midpoint against wall-clock time when shader compile stalls dtSec', () => {
     const partialCatchUp = stepDeployDiveProgress(0.51, 0.45, 1400, 'ready', 1120, false);
     expect(partialCatchUp.progress).toBeCloseTo(0.8, 5);

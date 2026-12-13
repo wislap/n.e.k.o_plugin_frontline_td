@@ -257,6 +257,25 @@ describe('perf-probe CLI and aggregation helpers', () => {
     expect(report).toContain('deploy-wartable-recompile');
   });
 
+  it('flags synchronous GTAO rebuilds on the first battle frame and during tactical warmup', () => {
+    const summary = summarizeProbeRun({
+      backend: 'chromium',
+      runtime: 'webgpu',
+      marks: { bootDoneMs: 1800, deployClickMs: 4000, simAttachedMs: 5400 },
+      frames: [],
+      pipelines: [
+        { atMs: 1450, kind: 'sync', label: 'renderPipeline_GTAO_130' },
+        { atMs: 5200, kind: 'sync', label: 'renderPipeline_GTAO_130' },
+        { atMs: 5460, kind: 'sync', label: 'renderPipeline_GTAO_130' },
+      ],
+      warnings: [],
+    });
+    expect(evaluateProbeBudgets(summary).map((violation) => violation.code)).toEqual([
+      'deploy-postprocess-recompile',
+      'post-deploy-postprocess-recompile',
+    ]);
+  });
+
   it('normalizes trailing numeric pipeline ids and detects WarTable recompiles beyond rank 5', () => {
     const rankedLow = summarizeProbeRun({
       backend: 'msedge',

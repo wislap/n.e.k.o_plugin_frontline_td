@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { WebGPURenderer, type PassNode } from 'three/webgpu';
+import { NodeFrame, WebGPURenderer, type PassNode } from 'three/webgpu';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   getSceneCameras,
@@ -11,6 +11,7 @@ import {
 import type { AovMode } from '../lookdev/aov-debug';
 import { compileWithPassNodeAsync } from '../stage-renderer-lifecycle';
 import { resolvePostConfig } from './post-config';
+import { createScenePasses } from './scene-passes';
 import { createPostPipeline } from './post-pipeline';
 
 class MockImage {
@@ -48,6 +49,41 @@ describe('post-processing pipeline lifecycle', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
+  });
+
+  it('uses the prewarmed context for normals even when drawn inside the color pass', async () => {
+    const { renderer, cameras, scene } = fixture();
+    const passes = createScenePasses(renderer, scene, cameras, true);
+    const normal = passes.targets[1];
+    if (!normal) throw new Error('missing normal pass');
+    const base = renderer.contextNode;
+    let warmContext: typeof base | undefined;
+    const frame = new NodeFrame();
+    frame.renderer = renderer;
+    vi.spyOn(renderer, 'compileAsync').mockImplementation(() => {
+      warmContext = renderer.contextNode;
+      return Promise.resolve();
+    });
+    try {
+      await compileWithPassNodeAsync(renderer, scene, cameras.persp, null, normal);
+      expect(warmContext).toBeDefined();
+      expect(warmContext).not.toBe(base);
+      passes.syncFrameState(0, false, { crease: true, contactShadows: true });
+      const parent = passes.scenePass.contextNode;
+      if (!parent) throw new Error('missing scene AO context');
+      renderer.contextNode = parent;
+      const drawn: (typeof base)[] = [];
+      vi.spyOn(renderer, 'render').mockImplementation(() => {
+        drawn.push(renderer.contextNode);
+      });
+      normal.updateBefore(frame);
+      expect(renderer.contextNode).toBe(parent);
+      expect(drawn).toHaveLength(1);
+      expect(drawn[0]).toBe(warmContext);
+    } finally {
+      renderer.contextNode = base;
+      passes.dispose();
+    }
   });
 
   it('keeps both scene passes through output changes and applies the active camera and world', () => {

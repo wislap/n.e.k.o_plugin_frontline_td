@@ -362,7 +362,7 @@ export function evaluateProbeBudgets(summary: PerfProbeSummary): readonly ProbeB
       });
     }
     const postLabels = labels.filter((entry) =>
-      /^renderPipeline_(?:SMAANode\.|Bloom_(?:highPass|comp))/.test(entry.label),
+      /^renderPipeline_(?:GTAO$|SMAANode\.|Bloom_(?:highPass|comp))/.test(entry.label),
     );
     if (postLabels.length > 0) {
       violations.push({

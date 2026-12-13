@@ -2,7 +2,8 @@
 // dual-buffer GPU portal state, & battle shader-compile readiness state:
 // keeps StageTransitionDirector, HubAvatarRig, CameraRig, PostEffects,
 // TerrainMesh, and ThemeBackground synchronized without import cycles.
-import type { BattlePrewarmResult } from './battle-prewarm';
+export type BattlePrewarmResult =
+  'compiled' | 'skipped-software' | 'skipped-webgl' | 'degraded' | 'cancelled';
 
 export const DIVE_MIDPOINT_RATIO = 0.5;
 export const EXIT_RISE_MIDPOINT = 0.45;
@@ -24,6 +25,8 @@ export const HUB_SURFACE_ORE = 5;
 const DIVE_MIDPOINT_HOLD_EPSILON = 0.001;
 export const STAGE_COMPILE_SAFETY_CAP_MS = 2500;
 const MAX_DIVE_STEP_SEC = 0.05;
+// Limit catch-up to twice the normal pace so a late handoff keeps an arrival arc.
+const MAX_ARRIVAL_RATE = 2;
 
 export type StageCameraOwner = 'hub' | 'battle';
 
@@ -219,12 +222,12 @@ export function stepDeployDiveProgress(
   const step = clampedDt / durationSec;
   let next = currentProgress + step;
 
-  // Catch up cleanly against wall-clock time if a GPU shader compile stalled
-  // a frame after crossing midpoint, instead of stretching the remainder across
-  // clamped 50ms increments.
-  if (currentProgress >= DIVE_MIDPOINT_RATIO && dtSec > MAX_DIVE_STEP_SEC) {
+  // A hold before handoff costs time even when every frame is short. Recover
+  // it at a bounded rate on all displays, without crossing the midpoint early.
+  if (currentProgress >= DIVE_MIDPOINT_RATIO) {
     const wallProgress = clamp01(elapsedWallMs / Math.max(1, durationMs));
-    next = Math.max(next, wallProgress);
+    const limit = currentProgress + (MAX_ARRIVAL_RATE * dtSec) / durationSec;
+    next = Math.max(next, Math.min(limit, wallProgress));
   }
 
   // A missing world cannot be made drawable by a shader deadline. Once
