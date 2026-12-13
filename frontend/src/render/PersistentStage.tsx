@@ -31,6 +31,7 @@ import { BattleSceneContent, ContextLossBridge, PerfProbe } from './GameCanvas';
 import styles from './GameCanvas.module.css';
 import { buildHubBridgeEnvRt } from './hub/hub-bridge-env';
 import { StagePreloadCoordinator } from './StagePreloadCoordinator';
+import { createAvatarLoader, type AvatarLoader } from './hub/avatar-loader';
 import { HubAvatarRig } from './hub/HubAvatarRig';
 import {
   HubCommandRoom,
@@ -118,6 +119,7 @@ function shouldForceWebGL(): boolean {
 
 async function createStageRenderer(
   canvas: HTMLCanvasElement | EventTarget,
+  avatars: AvatarLoader,
 ): Promise<WebGPURenderer> {
   const htmlCanvas = canvas instanceof HTMLCanvasElement ? canvas : undefined;
   const renderer = new WebGPURenderer({
@@ -130,6 +132,16 @@ async function createStageRenderer(
   const summary = extractAdapterSummary(readWebGPUDevice(renderer)?.adapterInfo);
   if (summary !== undefined) {
     registerWebGPUAdapterInfo(renderer, summary);
+  }
+  // Renderer selection is known, but R3F has not committed the room yet.
+  // Overlap model decoding with Canvas startup without fetching on software.
+  if (
+    !isCaptureMode() &&
+    usePreloadStore.getState().phase === 'loading' &&
+    !isSoftwareRenderer(renderer)
+  ) {
+    const { avatarPref, avatarVersion } = useHubStageStore.getState();
+    avatars.preload(avatarPref, avatarVersion);
   }
   return renderer;
 }
@@ -351,6 +363,13 @@ export function PersistentStage({
   // Guard repeated renderer notifications synchronously, before React commits.
   const contextLostRef = useRef(contextLost);
   const [canvasKey, setCanvasKey] = useState(0);
+  const [avatars] = useState(createAvatarLoader);
+  useEffect(
+    () => () => {
+      avatars.dispose();
+    },
+    [avatars],
+  );
   const [softwareGl, setSoftwareGl] = useState(false);
   const [diveMidpointStartedAtMs, setDiveMidpointStartedAtMs] = useState<number | null>(null);
   const [exitMidpointStartedAtMs, setExitMidpointStartedAtMs] = useState<number | null>(null);
@@ -505,7 +524,7 @@ export function PersistentStage({
       <Canvas
         key={canvasKey}
         shadows={canvasShadows}
-        gl={({ canvas }) => createStageRenderer(canvas)}
+        gl={({ canvas }) => createStageRenderer(canvas, avatars)}
         frameloop={frameloop}
         style={{ background: HUB_SPACE_BG_HEX }}
         onCreated={({ gl }) => {
@@ -552,7 +571,7 @@ export function PersistentStage({
                 activeStation={activeStation}
                 nearbyStation={nearbyStation}
               />
-              <HubAvatarRig />
+              <HubAvatarRig avatars={avatars} />
             </group>
           </>
         )}

@@ -5,7 +5,9 @@ import { MToonNodeMaterial } from '@pixiv/three-vrm/nodes';
 import * as THREE from 'three';
 import { describe, expect, it, vi } from 'vitest';
 import { disposeTextureWithBitmap } from '../dispose-texture';
-import { disposeVrmAssets, resetVrmSpringBones } from './vrm-loader';
+import type { VrmAvatarPref } from '../../client/hub-stage-store';
+import { createAvatarLoader } from './avatar-loader';
+import { disposeVrmAssets, resetVrmSpringBones, type LoadedVrmBundle } from './vrm-loader';
 
 function makeTextureWithMockBitmap() {
   const close = vi.fn();
@@ -127,5 +129,73 @@ describe('disposeTextureWithBitmap & VRM lifecycle hygiene', () => {
     expect(callOrder).toEqual(['humanoid.update', 'constraint.update', 'springBone.reset']);
     expect(observedXAtReset).toBeCloseTo(-2.15, 5);
     expect(observedZAtReset).toBeCloseTo(4.5, 5);
+  });
+});
+
+describe('avatar loading across the Canvas mount', () => {
+  const pref = { source: 'builtin', builtinId: 'sensei' } as const;
+  function fixture() {
+    const scene = new THREE.Group();
+    const mixer = new THREE.AnimationMixer(scene);
+    const release = vi.spyOn(mixer, 'uncacheRoot');
+    const bundle: LoadedVrmBundle = {
+      vrm: { scene } as VRM,
+      mixer,
+      idleAction: null,
+      walkAction: null,
+    };
+    const load = vi.fn(() => Promise.resolve(bundle));
+    return { bundle, load, release };
+  }
+
+  it('hands a warm request to exactly one rig and leaves its assets to that rig', async () => {
+    const { bundle, load, release } = fixture();
+    const loader = createAvatarLoader(load);
+    loader.preload(pref, 0);
+    loader.preload(pref, 0);
+    const first = loader.acquire(pref, 0);
+    expect(await first.ready).toBe(bundle);
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(loader.acquire(pref, 0)).not.toBe(first);
+    expect(load).toHaveBeenCalledTimes(2);
+    loader.dispose();
+    await Promise.resolve();
+    expect(release).not.toHaveBeenCalled();
+    expect(first.abort.signal.aborted).toBe(false);
+  });
+
+  it.each(['version', 'preference', 'unmount'])(
+    'disposes a late unclaimed result on %s change',
+    async (reason) => {
+      const { bundle, release } = fixture();
+      let finish!: (bundle: LoadedVrmBundle) => void;
+      const pending = new Promise<LoadedVrmBundle>((resolve) => {
+        finish = resolve;
+      });
+      const load = vi
+        .fn<(pref: VrmAvatarPref, signal: AbortSignal) => Promise<LoadedVrmBundle>>()
+        .mockReturnValueOnce(pending)
+        .mockResolvedValue(fixture().bundle);
+      const loader = createAvatarLoader(load);
+      loader.preload(pref, 0);
+      if (reason === 'version') loader.acquire(pref, 1);
+      if (reason === 'preference') loader.acquire({ ...pref, source: 'custom' }, 0);
+      loader.dispose();
+      loader.dispose();
+      loader.preload(pref, 0);
+      expect(load.mock.calls[0]?.[1].aborted).toBe(true);
+      expect(load).toHaveBeenCalledTimes(reason === 'unmount' ? 1 : 2);
+      finish(bundle);
+      await pending;
+      expect(release).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('delivers a rejection to the ordinary fallback handler even before the rig mounts', async () => {
+    const loader = createAvatarLoader(() => Promise.reject(new Error('bad model')));
+    loader.preload(pref, 0);
+    await Promise.resolve();
+    await expect(loader.acquire(pref, 0).ready).rejects.toThrow('bad model');
+    loader.dispose();
   });
 });

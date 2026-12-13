@@ -13,7 +13,6 @@ import { useHubStageStore } from '../../client/hub-stage-store';
 import { useKeybindingStore } from '../../client/keybinding-store';
 import { useOverlayStore } from '../../client/overlay-store';
 import { usePreloadStore } from '../../client/preload-store';
-import { loadCustomVrm } from '../../host/vrm-storage';
 import { createPanTracker, installPanTracking } from '../../input/pan';
 import { writeCameraTransitionState } from '../camera-transition';
 import {
@@ -58,16 +57,15 @@ import {
   updateHubCameraVectors,
   type HubCamRigState,
 } from './hub-camera-director';
+import type { AvatarLoader } from './avatar-loader';
 import { createContactShadowDisc } from './orbital-bridge-textures';
 import { WAR_TABLE_CENTER } from './room-layout';
 import { isWarTablePointerDragging } from './war-table-interaction';
 import { advanceWarTableOrbitStore } from './war-table-orbit';
 import {
-  BUILTIN_VRM_URLS,
   animateProceduralCommanderRig,
   createProceduralCommanderRig,
   disposeVrmAssets,
-  loadVrmBundle,
   resetVrmSpringBones,
   updateVrmClamped,
   type LoadedVrmBundle,
@@ -129,7 +127,7 @@ function crossFadeVrmClips(
   }
 }
 
-export function HubAvatarRig() {
+export function HubAvatarRig({ avatars }: { readonly avatars: AvatarLoader }) {
   const gl = useThree((s) => s.gl);
   const scene = useThree((s) => s.scene);
   const set = useThree((s) => s.set);
@@ -194,7 +192,7 @@ export function HubAvatarRig() {
       return;
     }
 
-    const abort = new AbortController();
+    const { abort, ready } = avatars.acquire(avatarPref, avatarVersion);
     const isAborted = (): boolean => abort.signal.aborted;
     let mountedBundle: LoadedVrmBundle | null = null;
     store.setAvatarStatus('loading');
@@ -204,15 +202,7 @@ export function HubAvatarRig() {
 
     const run = async (): Promise<void> => {
       try {
-        let source: string | ArrayBuffer = BUILTIN_VRM_URLS[avatarPref.builtinId];
-        if (avatarPref.source === 'custom') {
-          const custom = await loadCustomVrm();
-          if (isAborted()) return;
-          if (custom !== null) {
-            source = custom.bytes;
-          }
-        }
-        const loaded = await loadVrmBundle(source, abort.signal);
+        const loaded = await ready;
         if (isAborted()) {
           disposeVrmAssets(loaded.vrm, loaded.mixer);
           return;
@@ -268,13 +258,8 @@ export function HubAvatarRig() {
       }
     };
 
-    const timer = window.setTimeout(() => {
-      if (!isAborted()) {
-        void run();
-      }
-    }, 0);
+    void run();
     return () => {
-      window.clearTimeout(timer);
       abort.abort();
       vrmBundleRef.current = null;
       avatarModelSlot.clear();
@@ -284,6 +269,7 @@ export function HubAvatarRig() {
       }
     };
   }, [
+    avatars,
     avatarModelSlot,
     avatarPref,
     avatarRoot,

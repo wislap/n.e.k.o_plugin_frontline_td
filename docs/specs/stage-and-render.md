@@ -33,7 +33,7 @@
 ## 2. 3D 轨道舰桥、VRM 指挥官与 WarTable 全息沙盘
 
 - **低轨舰桥与频域资源去重**：舰桥由程序化结构与仓内脚本构建的 GLB（`war-table.glb`、`holo-props.glb`）组成；星空等视角无关背景统一在初始化期 CPU 预烘焙为图集（替代逐像素三维哈希），舰壳与各控制台共享 Canvas2D 纹理避免重复显存峰值，全息地形与动态 props 分层构建防冷启双建，甲板平面反射 `ReflectorNode` 经 `guardBridgeReflectorNode` 保护（预编译期与非激活态跳过虚拟相机重绘）。
-- **VRM 指挥官隔离与释放**：`@pixiv/three-vrm*`（MIT）经 `dependency-cruiser` 双规则严格隔离在 `render/hub/**` 内；内置默认形象为 `sensei.vrm`，缺失资产或软件光栅回退为程序化替身。聚焦全息沙盘且无转场时自动隐藏视锥外角色与补光灯并暂停骨骼/弹簧骨解算；卸载通过 `disposeTextureWithBitmap` 关闭 `ImageBitmap`，挂载与瞬移后先更新完整父链 `matrixWorld` 再 `resetVrmSpringBones`；自定义 `.vrm` 经 `host/vrm-storage.ts` FIFO 串行持久化至 IndexedDB。
+- **VRM 指挥官隔离与释放**：`@pixiv/three-vrm*`（MIT）经 `dependency-cruiser` 双规则严格隔离在 `render/hub/**` 内；冷启选定硬件渲染器后由[形象加载器](../../frontend/src/render/hub/avatar-loader.ts)提前读取和解析当前形象。挂载时按偏好和版本交接一次；未被接收的结果由舞台取消并释放，接收后由形象挂载方管理。内置默认形象为 `sensei.vrm`，缺失资产或软件光栅回退为程序化替身。聚焦全息沙盘且无转场时自动隐藏视锥外角色与补光灯并暂停骨骼/弹簧骨解算；卸载通过 `disposeTextureWithBitmap` 关闭 `ImageBitmap`，挂载与瞬移后先更新完整父链 `matrixWorld` 再 `resetVrmSpringBones`；自定义 `.vrm` 经 `host/vrm-storage.ts` FIFO 串行持久化至 IndexedDB。
 - **WarTable 沙盘与单指针状态机**：`useWarTableStore.selectedPlanetId` 为唯一选中星区真源；全息材质统一经 `createWarTableHoloMaterial` 构造并原子绑定 uniform 注册表（零贡献透明片段前置 `Discard` 规避 ROP 过绘，地形与水面共用单例 `EMPTY_HOLO_SURFACE_TEX` 占位纹理，边缘射灯合并绘制）；曲面情报面板在稳定显示时遮住背后的舰桥亮面，保留边框和转场淡入淡出。指针交互收口于 `war-table-interaction.ts`，轨道物理写入非响应式 `warTableOrbitState` 并在旋转后立即 `updateMatrixWorld()` 保持 2D 空间锚点零帧滞后。
 
 ## 3. WebGPU/TSL 渲染管线、频域建模与验证约定
