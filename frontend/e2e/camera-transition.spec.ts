@@ -1,9 +1,9 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { collectFailures, deployFromHub, MAIN_STAGE_CANVAS_SELECTOR } from './helpers';
+import { collectFailures, openBattle, MAIN_STAGE_CANVAS_SELECTOR } from './helpers';
 
-const TRANSITION_SETTLE_MS = 550;
-const TRANSITION_SAMPLE_WINDOW_MS = 450;
-const TRANSITION_SAMPLE_COUNT = 4;
+import { TRANSITION_MS, easeInOut } from '../src/client/camera-math';
+
+const SAMPLE_PHASES = [0.25, 0.5, 0.75];
 const MAX_ALLOWED_MEAN_LUMINANCE = 205;
 const MAX_LUMINANCE_SPIKE = 60;
 
@@ -17,18 +17,8 @@ interface FrameMetrics {
 
 async function bootAndWaitForScene(page: Page): Promise<Locator> {
   await page.setViewportSize({ width: 1280, height: 720 });
-  await page.goto('/');
-  await deployFromHub(page);
-
-  const canvas = page.locator(MAIN_STAGE_CANVAS_SELECTOR).first();
-  const tickEl = page.locator('[data-sim-tick]');
-  await expect
-    .poll(async () => Number((await tickEl.getAttribute('data-sim-tick')) ?? '-1'), {
-      timeout: 15_000,
-    })
-    .toBeGreaterThan(0);
-
-  return canvas;
+  await openBattle(page, 'full');
+  return page.locator(MAIN_STAGE_CANVAS_SELECTOR).first();
 }
 
 async function analyzePngFrames(page: Page, buffers: readonly Buffer[]): Promise<FrameMetrics[]> {
@@ -95,29 +85,51 @@ async function analyzePngFrames(page: Page, buffers: readonly Buffer[]): Promise
   }, b64List);
 }
 
+// Advance time independently of PNG encoding while leaving RAF and timers live.
 async function sampleTransitionFrames(
   page: Page,
   canvas: Locator,
   targetButton: Locator,
+  mode: 'spectate' | 'tactical',
+  reverse = false,
 ): Promise<FrameMetrics[]> {
-  const transitionShots: Buffer[] = [];
-  const startedAt = Date.now();
-  await page.keyboard.press('Tab');
-  await expect(targetButton).toBeVisible();
-
-  for (let i = 0; i < TRANSITION_SAMPLE_COUNT; i++) {
-    transitionShots.push(await canvas.screenshot({ animations: 'allow' }));
-    if (i + 1 < TRANSITION_SAMPLE_COUNT) {
-      const targetElapsedMs = ((i + 1) * TRANSITION_SAMPLE_WINDOW_MS) / TRANSITION_SAMPLE_COUNT;
-      const remainingMs = targetElapsedMs - (Date.now() - startedAt);
-      if (remainingMs > 0) {
-        await page.waitForTimeout(remainingMs);
+  const shots: Buffer[] = [];
+  const start = await canvas.evaluate((el) => {
+    el.setAttribute('data-camera-transition', '');
+    const now = Math.floor(performance.now());
+    performance.now = () => now;
+    return now;
+  });
+  try {
+    await page.keyboard.press('Tab');
+    await expect(targetButton).toBeVisible();
+    const at = (phase: number) => (mode === 'tactical' ? easeInOut(phase) : 1 - easeInOut(phase));
+    await expect(canvas).toHaveAttribute('data-camera-transition', `${mode}:${at(0)}`);
+    for (const phase of reverse ? [0.5] : SAMPLE_PHASES) {
+      await page.evaluate(
+        (ms) => {
+          performance.now = () => ms;
+        },
+        start + TRANSITION_MS * phase,
+      );
+      await expect(canvas).toHaveAttribute('data-camera-transition', `${mode}:${at(phase)}`);
+      if (reverse) {
+        await page.keyboard.press('Tab');
+        await expect(canvas).toHaveAttribute('data-camera-transition', 'spectate:0.5');
+      } else {
+        shots.push(await canvas.screenshot({ animations: 'allow' }));
       }
     }
+  } finally {
+    await page.evaluate(() => {
+      Reflect.deleteProperty(performance, 'now');
+    });
   }
-
-  await page.waitForTimeout(TRANSITION_SETTLE_MS);
-  return analyzePngFrames(page, transitionShots);
+  await expect(canvas).toHaveAttribute(
+    'data-camera-transition',
+    reverse || mode === 'spectate' ? 'spectate:0' : 'tactical:1',
+  );
+  return analyzePngFrames(page, shots);
 }
 
 function assertTransitionFramesClean(
@@ -126,7 +138,7 @@ function assertTransitionFramesClean(
   maxBaselineMeanLum: number,
   maxBaselineTopBandLum: number,
 ): void {
-  expect(frames).toHaveLength(TRANSITION_SAMPLE_COUNT);
+  expect(frames).toHaveLength(SAMPLE_PHASES.length);
   for (const [idx, frame] of frames.entries()) {
     expect(frame.distinctColors, `${label} frame ${idx} should not be flat`).toBeGreaterThan(4);
     expect(
@@ -182,6 +194,7 @@ test('3D -> 2D camera transition never flashes or washes the far horizon white',
     page,
     canvas,
     middleRight.getByRole('button', { name: /战术视角/ }),
+    'tactical',
   );
   const baseline2d = await captureBaselineFrame(page, canvas, '2D');
 
@@ -201,28 +214,32 @@ test('2D -> 3D camera transition never flashes white and survives mid-transition
   await expect(middleRight.getByRole('button', { name: /观战视角/ })).toBeVisible();
   const baseline3d = await captureBaselineFrame(page, canvas, '3D');
 
+  await canvas.evaluate((el) => {
+    el.setAttribute('data-camera-transition', '');
+  });
   await page.keyboard.press('Tab');
   await expect(middleRight.getByRole('button', { name: /战术视角/ })).toBeVisible();
-  await page.waitForTimeout(TRANSITION_SETTLE_MS);
+  await expect(canvas).toHaveAttribute('data-camera-transition', 'tactical:1');
   const baseline2d = await captureBaselineFrame(page, canvas, '2D');
 
   const returnMetrics = await sampleTransitionFrames(
     page,
     canvas,
     middleRight.getByRole('button', { name: /观战视角/ }),
+    'spectate',
   );
   const maxBaselineMeanLum = Math.max(baseline3d.meanLuminance, baseline2d.meanLuminance);
   const maxBaselineTopBandLum = Math.max(baseline3d.topBandLuminance, baseline2d.topBandLuminance);
   assertTransitionFramesClean('2D->3D', returnMetrics, maxBaselineMeanLum, maxBaselineTopBandLum);
 
-  // Rapid mid-transition double-Tab reversal: 3D -> 150ms -> 3D -> settle 550ms.
-  await page.keyboard.press('Tab');
-  await expect(middleRight.getByRole('button', { name: /战术视角/ })).toBeVisible();
-  await page.waitForTimeout(150);
-  await page.keyboard.press('Tab');
+  await sampleTransitionFrames(
+    page,
+    canvas,
+    middleRight.getByRole('button', { name: /战术视角/ }),
+    'tactical',
+    true,
+  );
   await expect(middleRight.getByRole('button', { name: /观战视角/ })).toBeVisible();
-  await page.waitForTimeout(TRANSITION_SETTLE_MS);
-
   await captureBaselineFrame(page, canvas, 'reversed 3D');
   assertNoPageFailures(failures);
 });

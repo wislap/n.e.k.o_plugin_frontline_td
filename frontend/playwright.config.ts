@@ -13,6 +13,7 @@ const resolvedWorkers =
 export default defineConfig({
   testDir: './e2e',
   fullyParallel: true,
+  forbidOnly: isCI,
   // Native WebGPU locally defaults to 2 workers (matching shots.ts SHOT_CONCURRENCY = 2)
   // so 4 concurrent Dawn D3D12 browser processes + SimWorkers do not contend on
   // single-iGPU drivers for >2.5s and self-trip RenderWatchdog; WebGL2 uses 4 workers.
@@ -22,7 +23,9 @@ export default defineConfig({
   retries: isCI ? 1 : 0,
   // Software rendering on shared 4-vCPU CI VMs is ~2.5-3x slower than desktop CPUs.
   timeout: isCI ? 90_000 : 60_000,
-  reporter: isCI ? [['list'], ['html', { open: 'never' }]] : 'list',
+  reporter: isCI
+    ? [['list'], ['./tooling/e2e-shards.ts'], ['html', { open: 'never' }]]
+    : [['list'], ['./tooling/e2e-shards.ts']],
   use: {
     baseURL: 'http://127.0.0.1:4173',
     // Avoid recording CDP traces on every passing CI test (+~24% overhead);

@@ -1,9 +1,14 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { readShotSet } from './shot-set.ts';
 import { describe, expect, it } from 'vitest';
 import {
   classifyShotConsoleFailure,
   computeSettleTargetFrames,
   evaluateDiffOutcome,
   findWgslLocationViolations,
+  parseAovArg,
   parseDiffArgs,
   parsePresetFilter,
   validateLabel,
@@ -192,4 +197,24 @@ describe('parseDiffArgs & evaluateDiffOutcome', () => {
     expect(missingFail.ok).toBe(false);
     expect(missingFail.summaryLine).toContain("missing 1 preset(s) in 'base': open");
   });
+});
+
+it('rejects typos instead of capturing beauty with a misleading filename', () => {
+  expect(parseAovArg(['--aov', 'NORMAL'])).toBe('normal');
+  expect(parseAovArg(['--aov', 'beauty'])).toBe('beauty');
+  expect(() => parseAovArg(['--aov', 'normals'])).toThrow(/unknown AOV/);
+});
+it('rejects empty, interrupted and stale captures before comparing PNGs', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'ftd-shots-'));
+  try {
+    expect(() => readShotSet(dir)).toThrow(/No PNG/);
+    writeFileSync(path.join(dir, 'open.png'), 'stale');
+    const meta = path.join(dir, 'meta.json');
+    writeFileSync(meta, JSON.stringify({ incomplete: true }));
+    expect(() => readShotSet(dir)).toThrow(/Incomplete/);
+    writeFileSync(meta, JSON.stringify({ hashes: { 'open.png': 'bad' } }));
+    expect(() => readShotSet(dir)).toThrow(/meta.json/);
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
 });

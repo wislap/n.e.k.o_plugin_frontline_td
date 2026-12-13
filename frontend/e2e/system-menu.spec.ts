@@ -1,24 +1,13 @@
-import { expect, test, type Page } from '@playwright/test';
-import { collectFailures, deployFromHub } from './helpers';
+import { expect, test } from '@playwright/test';
+import { collectFailures, deployFromHub, openBattle } from './helpers';
 
 test.use({ locale: 'zh-CN' });
-
-async function bootAndWaitForTick(page: Page): Promise<void> {
-  await page.goto('/');
-  await deployFromHub(page);
-  const tickEl = page.locator('[data-sim-tick]');
-  await expect
-    .poll(async () => Number((await tickEl.getAttribute('data-sim-tick')) ?? '-1'), {
-      timeout: 15_000,
-    })
-    .toBeGreaterThan(0);
-}
 
 test('Esc opens Pause Hub, steps layer-by-layer through Settings, preserves Space tactical pause, and blocks battlefield keys', async ({
   page,
 }) => {
   const failures = collectFailures(page);
-  await bootAndWaitForTick(page);
+  await openBattle(page, 'interactive');
 
   const topCenter = page.locator('[data-hud-slot="topCenter"]');
   const readTick = async () =>
@@ -64,7 +53,7 @@ test('Controls tab swaps conflicting keys, updates HUD keycaps live, and persist
   page,
 }) => {
   const failures = collectFailures(page);
-  await bootAndWaitForTick(page);
+  await openBattle(page, 'interactive');
 
   await page.getByTestId('system-menu-trigger').click();
   await page.getByRole('button', { name: '系统设置' }).click();
@@ -95,7 +84,7 @@ test('ControlsSection cancels capture on backdrop click without closing Settings
 }) => {
   const failures = collectFailures(page);
   await page.setViewportSize({ width: 1280, height: 720 });
-  await bootAndWaitForTick(page);
+  await openBattle(page, 'interactive');
 
   await page.getByTestId('system-menu-trigger').click();
   await page.getByRole('button', { name: '系统设置' }).click();
@@ -150,7 +139,7 @@ test('800x600 Settings drawer keeps nav rail anchored with 0px shift and zero ov
 }) => {
   const failures = collectFailures(page);
   await page.setViewportSize({ width: 800, height: 600 });
-  await bootAndWaitForTick(page);
+  await openBattle(page, 'interactive');
 
   await page.getByTestId('system-menu-trigger').click();
   await page.getByRole('button', { name: '系统设置' }).click();
@@ -187,7 +176,7 @@ test('Behind-modal HUD is inert and Pause Hub keyboard nav works without re-clic
   page,
 }) => {
   const failures = collectFailures(page);
-  await bootAndWaitForTick(page);
+  await openBattle(page, 'interactive');
 
   const readTick = async () =>
     Number((await page.locator('[data-sim-tick]').getAttribute('data-sim-tick')) ?? '0');
@@ -230,7 +219,7 @@ test('Esc clears Controls search input first, then leaves Settings, and leaves S
   page,
 }) => {
   const failures = collectFailures(page);
-  await bootAndWaitForTick(page);
+  await openBattle(page, 'interactive');
 
   await page.getByTestId('system-menu-trigger').click();
   await page.getByRole('button', { name: '系统设置' }).click();
@@ -269,7 +258,7 @@ test('Pause Hub confirm drawer keeps title anchored with 0px jump and Controls t
 }) => {
   const failures = collectFailures(page);
   await page.setViewportSize({ width: 1280, height: 720 });
-  await bootAndWaitForTick(page);
+  await openBattle(page, 'interactive');
 
   await page.keyboard.press('Escape');
   const pauseDialog = page.locator('[data-system-overlay="pause"]');
@@ -333,7 +322,7 @@ test('Restart confirmation resets the match while preserving toggled Bloom prefe
   // Two full deployments plus a restart can exceed the default timeout on software GL.
   test.setTimeout(180_000);
   const failures = collectFailures(page);
-  await bootAndWaitForTick(page);
+  await openBattle(page, 'interactive');
 
   // Switch to Build mode so we can deterministically verify match reset returns to Command mode.
   await page.keyboard.press('F2');
@@ -404,7 +393,7 @@ test.describe('English (en-US) 800x600 Settings layout', () => {
   }) => {
     const failures = collectFailures(page);
     await page.setViewportSize({ width: 800, height: 600 });
-    await bootAndWaitForTick(page);
+    await openBattle(page, 'interactive');
 
     await page.getByTestId('system-menu-trigger').click();
     await page.getByRole('button', { name: 'Settings' }).click();

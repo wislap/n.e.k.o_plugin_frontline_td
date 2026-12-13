@@ -20,6 +20,7 @@
     "test:scenario": "vitest run --project scenario",
     "gen:index": "node tooling/gen-index.ts",
     "check:index": "node tooling/gen-index.ts --check",
+    "context": "node tooling/context.ts",
     "check:docs": "node tooling/check-docs.ts",
     "check:styles": "node tooling/check-styles.ts",
     "ratchet": "node tooling/ratchet.ts",

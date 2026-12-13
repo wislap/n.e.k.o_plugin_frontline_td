@@ -187,11 +187,18 @@ function StageToneMappingSync({
  */
 function SoftwareDirectRender({ battleScene }: { readonly battleScene: THREE.Scene | null }) {
   const battleSceneRef = useRef(battleScene);
+  const sparseDrawing = Reflect.get(globalThis, '__ftdE2eInteractive') === true;
+  const frames = useRef(0);
   useLayoutEffect(() => {
     battleSceneRef.current = battleScene;
   }, [battleScene]);
   useFrame((state) => {
     if (!hasActivePostPipeline(state.gl)) {
+      // Throttle only software draws in opt-in UI tests. The debug panel
+      // samples actual per-frame draw calls and must always render.
+      if (sparseDrawing && !useUiStore.getState().debugPanelOpen && frames.current++ % 6 !== 0) {
+        return;
+      }
       const mountedBattle = battleSceneRef.current;
       const targetScene =
         mountedBattle !== null && stageCameraOwnerState.owner === 'battle'

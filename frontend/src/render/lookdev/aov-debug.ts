@@ -35,10 +35,10 @@ export function parseLookDevFlag(search: string): boolean {
   return flag === '1' || flag === 'true';
 }
 
-const activeAov: AovMode = parseAovMode(typeof location === 'undefined' ? '' : location.search);
-const activeLookDev: boolean = parseLookDevFlag(
-  typeof location === 'undefined' ? '' : location.search,
-);
+// Also imported by the Node capture CLI, where there is no browser location.
+const search = (globalThis as { location?: { search: string } }).location?.search ?? '';
+const activeAov = parseAovMode(search);
+const activeLookDev = parseLookDevFlag(search);
 
 export function getAovMode(): AovMode {
   return activeAov;

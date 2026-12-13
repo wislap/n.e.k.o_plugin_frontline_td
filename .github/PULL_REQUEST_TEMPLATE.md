@@ -46,7 +46,8 @@
 - [ ] `npm run e2e` 已通过
 - [ ] 改动涉及 Python 薄壳或插件清单（`__init__.py` / `plugin.toml` / `pyproject.toml` / `tests/`）时，已运行 `uvx ruff==0.12.4 check --ignore-noqa --config ruff.toml .`、`pytest` 与 `uv run neko-plugin check frontline_td`
 - [ ] 若黄金哈希或视觉/性能基线发生变动，已在上方说明具体因果（未在不明原因时直接 `--update` 刷绿）
-- [ ] 改动涉及渲染 / 着色器 / 镜头 / 场景视觉时，已运行 `npm run shots -- <label>` + `npm run shots:diff -- <label> base` 核对像素差异
+- [ ] 改动涉及渲染 / 着色器 / 镜头 / 场景视觉时，已按 README「视觉与性能验证」选取相关预设，用相同参数采集并读图或实机核对
+- [ ] 触及渲染或加载路径时，已运行 `npm run perf:probe` 并汇报设备、后端、冷启、出击与 Hub/Battle 稳态帧率
 - [ ] `static/` 与 `docs/generated/` 的生成变更已一并提交
 - [ ] i18n 键 zh-CN 与 en 齐全，JSX 中无字面量
 - [ ] 改动涉及性能热点（模拟系统、物流、寻路）时，已运行 `npm run eval:perf` 并对比 `eval/baselines/`（集群运动 / 小队改动另跑 `npm run eval:locomotion`；渲染耗时用 `DebugPanel` 实时遥测）

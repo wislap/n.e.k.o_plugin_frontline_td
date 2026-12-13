@@ -12,14 +12,23 @@
  * `--max-mismatch=<pct>` only when explicitly asserting pixel bounds.
  *
  * Usage:
- *   node tooling/shots.ts capture <label> [--preset a,b] [--aov ch] [--use-static]
+ *   node tooling/shots.ts capture <label> [--preset a,b] [--aov ch] [--quick] [--use-static]
  *   node tooling/shots.ts diff <a> <b> [--strict | --max-mismatch=<pct>]
  */
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { digest, listShots, readShotSet, type RendererProvenance } from './shot-set.ts';
+import { parseAovMode } from '../src/render/lookdev/aov-debug.ts';
+import {
+  unlinkSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  writeFileSync,
+} from 'node:fs';
 import path from 'node:path';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
-import { chromium, type Browser, type Page } from '@playwright/test';
+import type { Browser, Page } from '@playwright/test';
 import { chromiumLaunchOptions, resolveChromiumGpuConfig } from './browser-gl.ts';
 import { killProcessTree, preparePreviewBundle } from './preview-bundle.ts';
 
@@ -144,7 +153,13 @@ const SHOT_GPU_GUARD_INIT = `(() => {
 
 export function validateLabel(label: string): string {
   const trimmed = label.trim();
-  if (trimmed === '' || trimmed.startsWith('-')) {
+  if (
+    trimmed === '' ||
+    trimmed.startsWith('-') ||
+    /[\\/]/.test(trimmed) ||
+    trimmed === '.' ||
+    trimmed === '..'
+  ) {
     throw new Error(`invalid shot label '${label}'`);
   }
   return trimmed;
@@ -173,17 +188,17 @@ function startPreview(env: NodeJS.ProcessEnv): ChildProcess {
   return proc;
 }
 
-// Reuse a preview already listening on the shots port when one is explicitly
-// running; otherwise build into the gitignored preview cache (unless
-// `--use-static` is passed) and spawn an isolated preview server.
-async function ensurePreview(useStatic: boolean): Promise<ChildProcess | null> {
+async function ensurePreview(useStatic: boolean): Promise<ChildProcess> {
   if (await isServerUp()) {
-    return null;
+    throw new Error(
+      `Port ${PREVIEW_PORT} already in use. Set FTD_SHOTS_PORT for an isolated preview.`,
+    );
   }
   const { env } = preparePreviewBundle({ useStatic });
   const proc = startPreview(env);
   const deadline = Date.now() + READY_TIMEOUT_MS;
   while (Date.now() < deadline) {
+    if (proc.exitCode !== null) throw new Error(`Preview failed to start at ${BASE_URL}`);
     if (await isServerUp()) {
       return proc;
     }
@@ -193,7 +208,7 @@ async function ensurePreview(useStatic: boolean): Promise<ChildProcess | null> {
   throw new Error(`preview server at ${BASE_URL} did not start`);
 }
 
-async function waitForCaptureReady(page: Page): Promise<number> {
+async function waitForCaptureReady(page: Page, settleFrames: number): Promise<number> {
   await page.locator('canvas').first().waitFor({ state: 'visible', timeout: READY_TIMEOUT_MS });
   await page.waitForFunction(
     () => (globalThis as unknown as { __ftdCaptureTick?: number }).__ftdCaptureTick !== undefined,
@@ -207,7 +222,7 @@ async function waitForCaptureReady(page: Page): Promise<number> {
       baseFrames: w.__ftdFrames ?? 0,
     };
   });
-  const targetFrames = computeSettleTargetFrames(baseFrames, SETTLE_FRAMES);
+  const targetFrames = computeSettleTargetFrames(baseFrames, settleFrames);
   await page.waitForFunction(
     (n) => ((globalThis as unknown as { __ftdFrames?: number }).__ftdFrames ?? 0) >= n,
     targetFrames,
@@ -228,6 +243,7 @@ async function capturePreset(
   preset: string,
   outDir: string,
   aov: string | null,
+  settleFrames: number,
 ): Promise<number> {
   const page = await browser.newPage({ viewport: { width: WIDTH, height: HEIGHT } });
   const failures: string[] = [];
@@ -248,7 +264,7 @@ async function capturePreset(
   try {
     const aovParam = aov !== null ? `&aov=${encodeURIComponent(aov)}` : '';
     await page.goto(`${BASE_URL}/?capture=${preset}${aovParam}`);
-    const tick = await waitForCaptureReady(page);
+    const tick = await waitForCaptureReady(page, settleFrames);
     if (resolveChromiumGpuConfig().mode === 'webgpu') {
       const gpuStatus = await page.evaluate(() => ({
         webgpuActive: Reflect.get(globalThis, '__ftdShotWebgpuActive') === true,
@@ -300,11 +316,6 @@ interface BrowserGpu {
 interface GlBrowserGlobal {
   document: { createElement(tag: string): { getContext(kind: string): BrowserGl | null } };
   navigator?: { gpu?: BrowserGpu };
-}
-
-interface RendererProvenance {
-  readonly webgpu: string;
-  readonly webgl2: string;
 }
 
 // Record which renderer produced the shots: GPU baselines cannot be
@@ -381,7 +392,7 @@ export function parsePresetFilter(args: string[]): string[] {
   if (value.trim() === 'all') {
     return [...ALL_PRESETS];
   }
-  const chosen = value.split(',').map((s) => s.trim());
+  const chosen = [...new Set(value.split(',').map((s) => s.trim()))];
   for (const p of chosen) {
     if (!(ALL_PRESETS as readonly string[]).includes(p)) {
       throw new Error(`unknown preset '${p}' (known: ${ALL_PRESETS.join(', ')})`);
@@ -390,7 +401,7 @@ export function parsePresetFilter(args: string[]): string[] {
   return chosen;
 }
 
-function parseAovArg(args: string[]): string | null {
+export function parseAovArg(args: string[]): string | null {
   const idx = args.indexOf('--aov');
   if (idx === -1) {
     return null;
@@ -399,25 +410,40 @@ function parseAovArg(args: string[]): string | null {
   if (value === undefined || value.trim() === '') {
     throw new Error('--aov requires a channel name');
   }
-  return value.trim().toLowerCase();
+  const channel = value.trim().toLowerCase();
+  if (parseAovMode('?aov=' + encodeURIComponent(channel)) !== channel) {
+    throw new Error(`unknown AOV channel '${channel}'`);
+  }
+  return channel;
 }
 
-const SHOT_CONCURRENCY = 2;
+async function launchBrowser(): Promise<Browser> {
+  const { chromium } = await import('@playwright/test');
+  return chromium.launch(chromiumLaunchOptions());
+}
 
 async function capture(
   label: string,
   presets: string[],
   aov: string | null,
   useStatic: boolean,
+  quick: boolean,
 ): Promise<void> {
   const safeLabel = validateLabel(label);
   const outDir = path.join(SHOTS_ROOT, safeLabel);
   mkdirSync(outDir, { recursive: true });
+  const settleFrames = quick && (aov === null || aov === 'beauty') ? 12 : SETTLE_FRAMES;
+  const files = presets.map((preset) => preset + (aov === null ? '' : '.' + aov) + '.png');
+  if (listShots(outDir).some((file) => !files.includes(file))) {
+    throw new Error('Label contains other presets or channels. Choose a fresh label.');
+  }
+  const meta = path.join(outDir, 'meta.json');
   const spawned = await ensurePreview(useStatic);
   const ticksByPreset: Record<string, number> = {};
   let renderer: RendererProvenance;
   try {
-    const browser = await chromium.launch(chromiumLaunchOptions());
+    writeFileSync(meta, JSON.stringify({ incomplete: true }));
+    const browser = await launchBrowser();
     try {
       renderer = await probeRendererInfo(browser);
       let nextIdx = 0;
@@ -426,11 +452,13 @@ async function capture(
           const preset = presets[nextIdx];
           nextIdx += 1;
           if (preset === undefined) continue;
-          const tick = await capturePreset(browser, preset, outDir, aov);
+          const tick = await capturePreset(browser, preset, outDir, aov, settleFrames);
           ticksByPreset[preset] = tick;
         }
       };
-      const workerCount = Math.min(SHOT_CONCURRENCY, presets.length);
+      const workerCount =
+        resolveChromiumGpuConfig().mode === 'software' ? 1 : Math.min(2, presets.length);
+      console.log(`shots: ${workerCount} worker(s), ${settleFrames} settle frames`);
       await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
     } finally {
       await browser.close();
@@ -438,9 +466,10 @@ async function capture(
   } finally {
     killProcessTree(spawned);
   }
+  const hashes = Object.fromEntries(files.map((file) => [file, digest(path.join(outDir, file))]));
   writeFileSync(
-    path.join(outDir, 'meta.json'),
-    JSON.stringify({ renderer, ticks: ticksByPreset }, null, 2) + '\n',
+    meta,
+    JSON.stringify({ renderer, ticks: ticksByPreset, settleFrames, hashes }, null, 2) + '\n',
   );
   console.log(`shots: wrote ${presets.length} presets to ${outDir}`);
 }
@@ -508,7 +537,7 @@ async function diffPair(page: Page, fileA: string, fileB: string): Promise<DiffR
       const ia = await decode(aB64);
       const ib = await decode(bB64);
       if (ia.width !== ib.width || ia.height !== ib.height) {
-        return { mismatchPct: 100, maxDelta: 255, p999Delta: 255, diffPng: '' };
+        throw new Error('Image dimensions differ');
       }
       const out = w.document.createElement('canvas');
       out.width = ia.width;
@@ -564,39 +593,11 @@ async function diffPair(page: Page, fileA: string, fileB: string): Promise<DiffR
         mismatchPct: (mismatch / total) * 100,
         maxDelta,
         p999Delta: p999,
-        diffPng: out.toDataURL('image/png'),
+        diffPng: mismatch === 0 ? '' : out.toDataURL('image/png'),
       };
     },
     [a, b],
   );
-}
-
-function readRendererProvenance(dir: string): RendererProvenance | null {
-  const metaPath = path.join(dir, 'meta.json');
-  if (!existsSync(metaPath)) {
-    return null;
-  }
-  try {
-    const parsed: unknown = JSON.parse(readFileSync(metaPath, 'utf8'));
-    if (typeof parsed !== 'object' || parsed === null || !('renderer' in parsed)) {
-      return null;
-    }
-    const r = (parsed as { renderer?: unknown }).renderer;
-    if (
-      typeof r === 'object' &&
-      r !== null &&
-      typeof (r as { webgpu?: unknown }).webgpu === 'string' &&
-      typeof (r as { webgl2?: unknown }).webgl2 === 'string'
-    ) {
-      return {
-        webgpu: (r as { webgpu: string }).webgpu,
-        webgl2: (r as { webgl2: string }).webgl2,
-      };
-    }
-  } catch {
-    return null;
-  }
-  return null;
 }
 
 export interface DiffCliOptions {
@@ -695,8 +696,12 @@ async function diff(opts: DiffCliOptions): Promise<void> {
   if (!existsSync(dirA) || !existsSync(dirB)) {
     throw new Error(`missing label dir under ${SHOTS_ROOT}: ${labelA} or ${labelB}`);
   }
-  const provA = readRendererProvenance(dirA);
-  const provB = readRendererProvenance(dirB);
+  const a = readShotSet(dirA);
+  const b = readShotSet(dirB);
+  const provA = a.renderer;
+  const provB = b.renderer;
+  const extras = b.files.filter((file) => !a.files.includes(file));
+  if (extras.length) throw new Error(`Missing in '${labelA}': ${extras.join(', ')}`);
   if (
     provA !== null &&
     provB !== null &&
@@ -708,14 +713,15 @@ async function diff(opts: DiffCliOptions): Promise<void> {
   }
   const outDir = path.join(SHOTS_ROOT, `diff-${labelA}-vs-${labelB}`);
   mkdirSync(outDir, { recursive: true });
-  const browser = await chromium.launch(chromiumLaunchOptions());
+  for (const file of readdirSync(outDir)) {
+    if (file.endsWith('.diff.png')) unlinkSync(path.join(outDir, file));
+  }
+  let browser: Browser | undefined;
+  let page: Page | undefined;
   let worst = 0;
   const missingPresets: string[] = [];
   try {
-    const page = await browser.newPage();
-    await page.goto('about:blank');
-    const presets = readdirSync(dirA).filter((f) => f.endsWith('.png'));
-    for (const file of presets) {
+    for (const file of a.files) {
       const preset = path.basename(file, '.png');
       const fileB = path.join(dirB, file);
       if (!existsSync(fileB)) {
@@ -724,6 +730,12 @@ async function diff(opts: DiffCliOptions): Promise<void> {
         worst = 100;
         continue;
       }
+      if (a.hashes && a.hashes[file] === b.hashes?.[file]) {
+        console.log(`${preset}: identical PNG`);
+        continue;
+      }
+      browser ??= await launchBrowser();
+      page ??= await browser.newPage();
       const r = await diffPair(page, path.join(dirA, file), fileB);
       worst = Math.max(worst, r.mismatchPct);
       if (r.diffPng !== '') {
@@ -735,7 +747,7 @@ async function diff(opts: DiffCliOptions): Promise<void> {
       );
     }
   } finally {
-    await browser.close();
+    await browser?.close();
   }
   const outcome = evaluateDiffOutcome({
     labelA,
@@ -755,17 +767,24 @@ if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.a
   const [command, ...args] = process.argv.slice(2);
   if (command === 'capture' && args.length >= 1) {
     const tail = args.slice(1);
+    for (let i = 0; i < tail.length; i++) {
+      const flag = tail[i];
+      if (flag === '--preset' || flag === '--aov') i++;
+      else if (flag !== '--quick' && flag !== '--use-static')
+        throw new Error(`unknown capture flag '${flag}'`);
+    }
     await capture(
       args[0] ?? '',
       parsePresetFilter(tail),
       parseAovArg(tail),
       tail.includes('--use-static'),
+      tail.includes('--quick'),
     );
   } else if (command === 'diff' && args.length >= 2) {
     await diff(parseDiffArgs(args));
   } else {
     console.error(
-      'usage: shots.ts capture <label> [--preset a,b] [--aov ch] [--use-static] | shots.ts diff <a> <b> [--strict | --max-mismatch=<pct>]',
+      'usage: shots.ts capture <label> [--preset a,b] [--aov ch] [--quick] [--use-static] | shots.ts diff <a> <b> [--strict | --max-mismatch=<pct>]',
     );
     process.exit(2);
   }

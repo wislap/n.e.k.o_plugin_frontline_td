@@ -78,7 +78,8 @@ test('app boots into Title, enters Hub, deploys proto_01, sim ticks, canvas rend
   expect(gpu.uncapturedErrors).toEqual([]);
   expect(gpu.wgslLocationViolations).toEqual([]);
   const expectedMode = resolveChromiumGpuConfig().mode;
-  if (expectedMode === 'webgpu') {
+  const strictBudget = process.env['FTD_STRICT_PIPELINE_BUDGET'] === '1';
+  if (expectedMode === 'webgpu' || strictBudget) {
     expect(gpu.webgpuActive).toBe(true);
     expect(gpu.webgpuFallbackToWebgl2).toBe(false);
     expect(gpu.shaderModules).toBeGreaterThan(0);
@@ -89,7 +90,7 @@ test('app boots into Title, enters Hub, deploys proto_01, sim ticks, canvas rend
   } else {
     expect(gpu.shaderModules + gpu.webglLinks).toBeGreaterThan(0);
   }
-  if (process.env['FTD_STRICT_PIPELINE_BUDGET'] === '1' && gpu.webgpuActive) {
+  if (strictBudget) {
     expect(gpu.deployHubRecompiles).toEqual([]);
   }
 

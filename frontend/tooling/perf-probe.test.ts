@@ -6,6 +6,7 @@ import {
   evaluateProbeBudgets,
   formatProbeReport,
   parseProbeArgs,
+  probeCoverageError,
   summarizeProbeRun,
   type PerfProbeCliOptions,
   type PerfProbeSummary,
@@ -301,4 +302,20 @@ describe('perf-probe CLI and aggregation helpers', () => {
     expect(report).toContain('hub: 80.0 FPS');
     expect(report).toContain('battle: 20.0 FPS');
   });
+});
+
+it('reports absent WebGPU coverage when enforcing budgets or strict backends', () => {
+  const opts = { strict: false, checkBudgets: false };
+  for (const runtime of ['webgl-fallback', 'unknown', 'skipped'] as const) {
+    const run = { backend: 'chromium', runtime } as const;
+    expect(probeCoverageError(run, opts)).toBeNull();
+    expect(probeCoverageError(run, { ...opts, strict: true })).toContain(runtime);
+    expect(probeCoverageError(run, { ...opts, checkBudgets: true })).toContain(runtime);
+  }
+  expect(
+    probeCoverageError({ backend: 'webgl', runtime: 'webgl' }, { ...opts, strict: true }),
+  ).toBeNull();
+  expect(
+    probeCoverageError({ backend: 'chromium', runtime: 'webgpu' }, { ...opts, checkBudgets: true }),
+  ).toBeNull();
 });

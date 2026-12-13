@@ -312,6 +312,10 @@ export function CameraRig({ ctx, panTracker }: SceneLayerProps & { panTracker: P
     } else {
       blend = latest.mode === 'tactical' ? 1 : 0;
     }
+    // Opt-in browser diagnostics including the first frame at t=0.
+    if (gl.domElement.hasAttribute('data-camera-transition')) {
+      gl.domElement.setAttribute('data-camera-transition', `${latest.mode}:${blend}`);
+    }
     blendRef.current = blend;
 
     const inDeployDive =

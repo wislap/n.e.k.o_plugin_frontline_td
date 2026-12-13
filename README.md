@@ -37,10 +37,51 @@ npm ci            # 安装依赖
 npm run dev         # 浏览器热更新开发
 npm run verify:fast # 日常小步 commit 快检查（并发 typecheck / lint / test:unit）
 npm run verify      # 阶段收口 / 推送前必须通过（run-parallel.ts 并行）：verify:static（类型 / lint / 格式 / 依赖规则 / knip / 索引 / 文档 / 样式 / 棘轮）、test、verify:build（构建 / 包体积，16 MiB 预警 / 32 MiB 硬限）
-npm run perf:probe  # 基于 static/ 采集原生 WebGPU（Chromium/Edge，可 --backends=webgl 测 WebGL2）启动/部署里程碑、长帧与管线/Shader 归因
+npm run shots -- base --preset all       # 14 个预设，默认等待 60 帧
+npm run shots -- candidate --preset all  # 在改动后使用相同参数采集
+npm run shots:diff -- base candidate     # 默认报告像素差异，纯搬迁可加 --strict
+npm run perf:probe  # 默认临时构建，采集原生 WebGPU（Chromium/Edge，可 --backends=webgl 测 WebGL2）启动/部署里程碑、长帧与管线/Shader 归因
 npm run e2e       # Playwright 浏览器端到端 7 套件：冒烟 / 指挥中心与存档 / 系统菜单与改键 / HUD·模式·小地图·防重叠 / 3D↔2D 镜头过渡 / 指令路径点 / WebGPU+WebGL2 恢复（首次需 npx playwright install chromium）
 npm run build     # 构建到 ../static/
 ```
+
+### 本地上下文检索
+
+在 `frontend/` 下运行，输出路径相对插件根目录。优先用已知领域、文件或符号缩小范围。只有需求描述时可用 `task` 查候选入口。
+
+```bash
+npm run --silent context -- movement --brief
+npm run --silent context -- task "画质偏好如何保存"
+npm run --silent context -- file src/render/PersistentStage.tsx
+npm run --silent context -- symbol computeApertureProfile --precise
+npm run --silent context -- diff
+```
+
+- 领域可用功能目录名、`src/` 下一级目录名或 `render`、`hud`、`saves`、`locomotion`、`tooling`。`file` 接受相对插件或前端目录的路径。
+- 每次读取工作区前端源码、测试、工具和现行文档。`task` 按连续汉字对、英文词和文档链接排序，建议核对源码行号及测试。`symbol` 默认查文本，支持 CSS 变量。生成索引可能落后于本地改动。
+- `symbol --precise` 从识别到的声明候选出发，按两个 TypeScript 工程查引用，可跟踪导出别名。同名声明合并展示，动态调用和未识别的声明仍需手查。
+- `diff` 按相对 HEAD 的工作区路径和未跟踪文件推荐检查，包含删除路径，不运行测试。默认、`--brief`、`--deep` 的正文上限分别为 4800、1600、12000 个 UTF-16 代码单元，省略数量按各组去重后计。
+
+### 浏览器测试与分片
+
+[工作流](.github/workflows/frontend.yml)定义并行度，[Playwright 配置](frontend/playwright.config.ts)注册[分片策略](frontend/tooling/e2e-shards.ts)。调整估重时对照多轮日志，检查长尾和重试。存在非并行组时保留 Playwright 内置分组语义。
+
+前端 CI 将 Playwright 用例按历史耗时估算分成 6 组，和构建并行运行。各分片加载同一提交中的 `static/`，构建任务独立检查产物一致性。本地复现分片时先构建，再运行 `npx playwright test --shard=1/6`。保留项目默认 reporter，命令行覆盖 reporter 会切回 Playwright 内置分片。查看 `[timing]` 日志可区分加载、进入 Hub、出击与首个模拟 tick 的用时。
+
+改动分片后，在相同环境下比较 `npx playwright test --list` 与逐片 `npx playwright test --list --shard=1/6`（依次更换分子）。按项目、文件、完整标题核对并集等于全集，每条只出现一次。列举后仍需实际运行并检查跳过和重试。
+
+HUD 与系统菜单的交互测试在软件渲染下减少重复绘制，调试面板打开时恢复逐帧绘制。可设置 `FTD_E2E_FULL_RENDER=1` 对照复测。相机、路径点、设备恢复、冒烟与截图保持完整绘制。
+
+### 视觉与性能验证
+
+- `shots` 与 `perf:probe` 默认将当前源码构建到 `node_modules/.cache/preview-dist`。仅复核已构建的正式包时加 `--use-static`。
+- 日常初筛可用 `npm run shots -- preview --quick`。默认预设覆盖 open、near、far、build、tactical。按改动补选如 `--preset horizon,fow3,sea`，跨场景变更可用 `--preset all`。基准与候选须用相同预设、通道和等待方式。
+- `shots:diff` 默认用于定位差异，须读图或实机确认。纯非视觉搬迁再用 `--strict` 检查像素一致，或按需设 `--max-mismatch=<pct>`。
+- 渲染或加载改动记录设备、实际后端、冷启、出击和 Hub/Battle 稳态帧率。同步管线编译预算与硬件帧率分别解读。
+
+Linux 本地可在命令前加 `FTD_GPU=webgpu` 使用 Vulkan，CI 与 `FTD_GL=software` 保持软件渲染。截图默认在 4299 端口启动独立预览，端口占用时可设 `FTD_SHOTS_PORT`。不同预设集合或 AOV 通道请用独立标签。快速模式适合初筛，正式比图沿用默认等待。空目录、未完成采集、文件清单或校验值不符会导致比图失败。相同 PNG 通过校验后跳过浏览器解码，旧截图仍走像素比对。
+
+`npm run perf:probe -- --strict --check-budgets` 要求实际运行原生 WebGPU 并通过管线预算检查。只测 WebGL2 时用 `--backends=webgl --strict`。
 
 `npm run build` 会更新 `static/`，`npm run gen:index` 会更新 `docs/generated/`——这两处是入库的生成物，不要手改；日常按轮次小步本地 commit 可仅同步 `docs/generated/`，并在阶段收口或推送前重建 `static/` 单独提交，推送远端前需通知负责人确认。
 

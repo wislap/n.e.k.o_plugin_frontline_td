@@ -70,6 +70,7 @@ interface RawBrowserDiag {
   readonly pipelines: readonly ProbePipelineSample[];
   readonly shaderModules: readonly ProbeShaderSample[];
   readonly marks: ProbePhaseMarks;
+  readonly hasWebGl: boolean;
   readonly hasWebGpu: boolean;
   readonly adapterFallback: boolean;
   readonly deviceLabel: string | null;
@@ -178,6 +179,14 @@ const PROBE_INIT_SCRIPT = `(() => {
     WebGL2RenderingContext.prototype.linkProgram = function(program) {
       links += 1;
       return origLink.call(this, program);
+    };
+  }
+  if (typeof GPUAdapter !== 'undefined') {
+    const request = GPUAdapter.prototype.requestDevice;
+    GPUAdapter.prototype.requestDevice = async function(...args) {
+      const device = await request.apply(this, args);
+      globalThis.__ftdPerfProbe.adapterInfo = device.adapterInfo ?? this.info;
+      return device;
     };
   }
   if (typeof GPUDevice !== 'undefined' && GPUDevice.prototype) {
@@ -328,13 +337,16 @@ function resolveRuntimeKind(
   warnings: readonly string[],
   diag: RawBrowserDiag,
 ): Exclude<ProbeRuntimeKind, 'skipped'> {
-  if (backend === 'webgl') {
-    return 'webgl-fallback';
+  if (diag.hasWebGl) return backend === 'webgl' ? 'webgl' : 'webgl-fallback';
+  if (backend === 'webgl' || warnings.some((w) => /running under WebGL2 backend/i.test(w))) {
+    return 'unknown';
   }
-  if (warnings.some((w) => /running under WebGL2 backend/i.test(w))) {
-    return 'webgl-fallback';
-  }
-  if (diag.hasWebGpu && !diag.adapterFallback) {
+  if (
+    diag.hasWebGpu &&
+    !diag.adapterFallback &&
+    diag.pipelines.length > 0 &&
+    diag.shaderModules.length > 0
+  ) {
     return 'webgpu';
   }
   return 'unknown';
@@ -424,7 +436,7 @@ async function runSingleBackend(
 
     await enterBtn.click();
     await page.getByTestId('hub-screen').waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
-    await page.waitForTimeout(450);
+    await page.waitForTimeout(800);
     const hubSteadyDtsMs = await page.evaluate<readonly number[]>(
       `(${SAMPLE_RAF_WINDOW_SCRIPT})(1000)`,
     );
@@ -455,33 +467,19 @@ async function runSingleBackend(
     const diag = await page.evaluate<RawBrowserDiag>(
       `(async () => {
         const probe = globalThis.__ftdPerfProbe;
-        let hasWebGpu = false;
-        let adapterFallback = false;
-        let deviceLabel = null;
-        if (navigator.gpu) {
-          try {
-            const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
-            if (adapter) {
-              hasWebGpu = true;
-              adapterFallback = Boolean(adapter.isFallbackAdapter);
-              const info = adapter.info;
-              if (info) {
-                const parts = [info.description, info.device, info.vendor, info.architecture]
-                  .filter((s) => typeof s === 'string' && s.trim() !== '');
-                if (parts.length > 0) {
-                  deviceLabel = parts.join(' ');
-                }
-              }
-            }
-          } catch {}
-        }
-        const canvas = document.querySelector('canvas');
+        const canvas = document.querySelector('canvas:not([role="img"])');
+        const gl = canvas?.getContext('webgl2');
+        const hasWebGpu = !gl && !!canvas?.getContext('webgpu');
+        const info = probe.adapterInfo;
+        const adapterFallback = Boolean(info?.isFallbackAdapter);
+        let deviceLabel = hasWebGpu && info
+          ? [info.description, info.device, info.vendor, info.architecture].filter(Boolean).join(' ')
+          : null;
         let bufferSize = null;
         if (canvas) {
           bufferSize = canvas.width + 'x' + canvas.height + ' (dpr=' + Number(window.devicePixelRatio || 1).toFixed(2).replace(/\\.00$/, '') + ')';
           if (!deviceLabel) {
             try {
-              const gl = canvas.getContext('webgl2');
               if (gl) {
                 const dbg = gl.getExtension('WEBGL_debug_renderer_info');
                 deviceLabel = String(gl.getParameter(dbg ? dbg.UNMASKED_RENDERER_WEBGL : gl.RENDERER) || '');
@@ -494,7 +492,8 @@ async function runSingleBackend(
           pipelines: probe.pipelines,
           shaderModules: probe.shaderModules,
           marks: probe.marks,
-          hasWebGpu,
+          hasWebGl: Boolean(gl),
+          hasWebGpu: hasWebGpu && !!info,
           adapterFallback,
           deviceLabel: deviceLabel || null,
           bufferSize,
@@ -533,6 +532,17 @@ async function runSingleBackend(
   }
 }
 
+export function probeCoverageError(
+  summary: Pick<PerfProbeSummary, 'backend' | 'runtime'>,
+  opts: Pick<PerfProbeCliOptions, 'strict' | 'checkBudgets'>,
+): string | null {
+  const expected = summary.backend === 'webgl' ? 'webgl' : 'webgpu';
+  if ((opts.strict || opts.checkBudgets) && summary.runtime !== expected) {
+    return `${summary.backend}: expected ${expected}, observed ${summary.runtime}`;
+  }
+  return null;
+}
+
 async function runCli(argv: readonly string[]): Promise<void> {
   const opts = parseProbeArgs(argv);
   const { env } = preparePreviewBundle({ useStatic: opts.useStatic, quiet: opts.json });
@@ -550,6 +560,17 @@ async function runCli(argv: readonly string[]): Promise<void> {
       writeFileSync(resolvedOut, `${payload}\n`, 'utf8');
     }
     console.log(opts.json ? payload : formatProbeReport(summaries));
+    for (const summary of summaries) {
+      const error = probeCoverageError(summary, opts);
+      if (error !== null) {
+        console.error(error);
+        process.exitCode = 1;
+      }
+    }
+    if (opts.checkBudgets && !summaries.some((s) => s.runtime === 'webgpu')) {
+      console.error('No native WebGPU run available for pipeline budgets');
+      process.exitCode = 1;
+    }
     if (opts.checkBudgets && summaries.some((s) => evaluateProbeBudgets(s).length > 0)) {
       process.exitCode = 1;
     }
