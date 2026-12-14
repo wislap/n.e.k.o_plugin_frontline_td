@@ -7,8 +7,10 @@ import { evaluateStat, toFactionId } from '../../../core/index';
 import type { EntityId } from '../../../core/index';
 import { Faction, InWorld, restoreSimulation } from '../../../kernel/index';
 import type { SimModule, SystemContext } from '../../../kernel/index';
+import { MoveCommand } from '../../movement/protocol';
 import { Position } from '../../movement/sim/index';
-import { WeaponRange } from '../protocol';
+import { DOMAIN_GROUND, DOMAIN_MASK_BOTH, WeaponRange } from '../protocol';
+import { createBucketGrid } from './buckets';
 import { Weapon } from './components';
 import { F1, makeWorld, ROBOT, buildWorld, robotInit, run } from './test-world';
 import type { BuiltWorld } from './test-world';
@@ -252,5 +254,118 @@ describe('combat.nearestHostile', () => {
     run(worldB, 1);
 
     expect(queriedInB).not.toBeNull();
+  });
+});
+
+describe('spatial queries across ownership changes in a cell', () => {
+  it('preserves the visit order in mixed buckets and rechecks pending removals', () => {
+    const grid = createBucketGrid();
+    const scans: number[][] = [];
+    let first = -1;
+    const nearest: (number | null)[] = [];
+    const w = makeWorld({
+      rows: ROWS,
+      factions: [1, 2, 3],
+      entities: [
+        { parts: robotInit(ROBOT, 0, 0), faction: 1 },
+        { parts: robotInit(ROBOT, 2, 0), faction: 2 },
+        { parts: robotInit(ROBOT, 3, 0), faction: 2 },
+        { parts: robotInit(ROBOT, 5, 0), faction: 3 },
+        { parts: robotInit(ROBOT, 12, 0), faction: 2 },
+      ],
+      extraModules: [
+        {
+          id: 'frontline_td:test.mixed',
+          install(builder) {
+            builder.system({
+              id: 'frontline_td:test.scan',
+              phase: 'orders',
+              run(ctx) {
+                grid.ensureFresh(ctx);
+                const scan = () => {
+                  const ids: number[] = [];
+                  grid.forEachHostileInRadius(ctx, F1, 2.5, 0.5, 18, DOMAIN_MASK_BOTH, (id) => {
+                    ids.push(id);
+                  });
+                  scans.push(ids);
+                  nearest.push(
+                    grid.findNearest(
+                      ctx,
+                      F1,
+                      2.5,
+                      0.5,
+                      1,
+                      0,
+                      DOMAIN_MASK_BOTH,
+                      DOMAIN_GROUND,
+                      false,
+                      -1,
+                    ),
+                  );
+                };
+                scan();
+                first = w.alive(1);
+                const second = w.handles[1];
+                if (second !== undefined) ctx.despawn(second);
+                scan();
+              },
+            });
+          },
+        },
+      ],
+    });
+    run(w, 1);
+    expect(first).toBeGreaterThanOrEqual(0);
+    expect(scans).toEqual([
+      [first, w.alive(2), w.alive(4)],
+      [w.alive(2), w.alive(4)],
+    ]);
+    expect(nearest).toEqual([first, w.alive(2)]);
+  });
+
+  it('finds a mover in a previously friendly-only bucket immediately after crossing the boundary', () => {
+    const grid = createBucketGrid();
+    const crossings: number[] = [];
+    let before = 0;
+    const w = makeWorld({
+      rows: ROWS,
+      factions: [1, 2],
+      entities: [
+        { parts: robotInit(ROBOT, 3, 0), faction: 2 },
+        { parts: robotInit(ROBOT, 7, 0), faction: 1 },
+      ],
+      extraModules: [
+        {
+          id: 'frontline_td:test.crossing',
+          install(builder) {
+            builder.system({
+              id: 'frontline_td:test.before',
+              phase: 'orders',
+              run(ctx) {
+                grid.ensureFresh(ctx);
+                before = ctx.read(Position).x[w.alive(0)] ?? 0;
+              },
+            });
+            builder.system({
+              id: 'frontline_td:test.after',
+              phase: 'combat_intent',
+              run(ctx) {
+                grid.ensurePostMovement(ctx);
+                const id = w.alive(0);
+                const x = ctx.read(Position).x[id] ?? 0;
+                if (before >= 4 || x < 4) return;
+                grid.forEachHostileInRadius(ctx, F1, x, 0.5, 0, DOMAIN_MASK_BOTH, (target) => {
+                  crossings.push(target);
+                });
+              },
+            });
+          },
+        },
+      ],
+    });
+    run(w, 1);
+    w.issue(MoveCommand.type, { units: [Number(w.handles[0])], x: 6, y: 0 }, F2);
+    run(w, 12);
+    expect(crossings).toEqual([w.alive(0)]);
   });
 });

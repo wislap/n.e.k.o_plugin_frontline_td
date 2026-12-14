@@ -94,7 +94,10 @@ export interface BucketGrid {
 interface BucketEntry {
   gx: number;
   gy: number;
-  list: number[];
+  // Faction is fixed for the life of an entity. A mixed cell must check
+  // individual owners in the original query order.
+  soleFaction: FactionId | null;
+  list: EntityId[];
 }
 
 interface BucketState {
@@ -107,7 +110,6 @@ interface BucketState {
   minBucketY: number;
   maxBucketY: number;
   maxTargetRadius: number;
-  bucketCount: number;
 }
 
 export function createBucketGrid(
@@ -129,7 +131,6 @@ export function createBucketGrid(
         minBucketY: 0,
         maxBucketY: -1,
         maxTargetRadius: 0,
-        bucketCount: 0,
       };
       states.set(ctx, st);
     }
@@ -140,6 +141,7 @@ export function createBucketGrid(
     const st = stateOf(ctx);
     const pos = ctx.read(Position);
     const tar = ctx.read(Targetable);
+    const faction = ctx.read(Faction);
     for (const entry of st.nonEmptyBuckets) {
       entry.list.length = 0;
     }
@@ -149,7 +151,6 @@ export function createBucketGrid(
     st.minBucketY = Infinity;
     st.maxBucketY = -Infinity;
     st.maxTargetRadius = 0;
-    st.bucketCount = 0;
     const targets = ctx.query([Health, Targetable, Position, InWorld, Faction]);
     for (const id of targets) {
       if (ctx.isPendingDespawn(id as EntityId)) {
@@ -165,32 +166,36 @@ export function createBucketGrid(
       if (gx > st.maxBucketX) st.maxBucketX = gx;
       if (gy < st.minBucketY) st.minBucketY = gy;
       if (gy > st.maxBucketY) st.maxBucketY = gy;
-      st.bucketCount += 1;
       const key = gy * 65536 + gx;
+      const owner = (faction.id[id] ?? 0) as FactionId;
       let entry = st.buckets.get(key);
       if (entry === undefined) {
-        entry = { gx, gy, list: [id] };
+        entry = { gx, gy, soleFaction: null, list: [] };
         st.buckets.set(key, entry);
-        st.nonEmptyBuckets.push(entry);
-      } else {
-        if (entry.list.length === 0) {
-          st.nonEmptyBuckets.push(entry);
-        }
-        entry.list.push(id);
       }
+      if (entry.list.length === 0) {
+        // The same cell may hold a different set of factions after movement.
+        entry.soleFaction = owner;
+        st.nonEmptyBuckets.push(entry);
+      } else if (entry.soleFaction !== owner) {
+        entry.soleFaction = null;
+      }
+      entry.list.push(id as EntityId);
     }
     st.builtTick = ctx.tick;
     st.builtAfterMovement = afterMovement;
   }
 
-  function forEachCandidate(
-    st: BucketState,
+  function forEachHostileCandidate(
+    ctx: SystemContext,
+    faction: FactionId,
     x: number,
     y: number,
     searchRadius: number,
-    visit: (id: number) => void,
+    visit: (id: EntityId) => void,
   ): void {
-    if (st.bucketCount === 0) {
+    const st = stateOf(ctx);
+    if (st.nonEmptyBuckets.length === 0) {
       return;
     }
     const maxD = Math.max(0, searchRadius) + st.maxTargetRadius;
@@ -201,27 +206,40 @@ export function createBucketGrid(
     if (gx0 > gx1 || gy0 > gy1) {
       return;
     }
+    const owners = ctx.read(Faction).id;
+    const scan = (entry: BucketEntry): void => {
+      const owner = entry.soleFaction;
+      if (owner !== null && !ctx.isHostile(faction, owner)) return;
+      for (const id of entry.list) {
+        // Keep live membership checks (ADR 0040) even for a homogeneous
+        // hostile cell: a removal can be pending after the grid was built.
+        if (
+          ctx.isPendingDespawn(id) ||
+          !ctx.has(Health, id) ||
+          !ctx.has(Targetable, id) ||
+          !ctx.has(InWorld, id) ||
+          !ctx.has(Faction, id)
+        ) {
+          continue;
+        }
+        if (owner === null && !ctx.isHostile(faction, (owners[id] ?? 0) as FactionId)) continue;
+        visit(id);
+      }
+    };
     const windowBuckets = (gx1 - gx0 + 1) * (gy1 - gy0 + 1);
     if (windowBuckets > st.nonEmptyBuckets.length) {
       for (const entry of st.nonEmptyBuckets) {
         if (entry.gx < gx0 || entry.gx > gx1 || entry.gy < gy0 || entry.gy > gy1) {
           continue;
         }
-        for (const t of entry.list) {
-          visit(t);
-        }
+        scan(entry);
       }
       return;
     }
     for (let gy = gy0; gy <= gy1; gy++) {
       for (let gx = gx0; gx <= gx1; gx++) {
         const entry = st.buckets.get(gy * 65536 + gx);
-        if (entry === undefined) {
-          continue;
-        }
-        for (const t of entry.list) {
-          visit(t);
-        }
+        if (entry && entry.list.length > 0) scan(entry);
       }
     }
   }
@@ -252,12 +270,7 @@ export function createBucketGrid(
       excludeId,
       filter,
     ) {
-      const st = stateOf(ctx);
-      if (st.bucketCount === 0) {
-        return null;
-      }
       const pos = ctx.read(Position);
-      const fac = ctx.read(Faction);
       const tar = ctx.read(Targetable);
       const useElevation =
         applyElevation &&
@@ -268,28 +281,13 @@ export function createBucketGrid(
       const maxSearchRadius = baseRange + (useElevation ? MAX_ELEVATION_RANGE_BONUS : 0);
       let best: EntityId | null = null;
       let bestD = Infinity;
-      forEachCandidate(st, x, y, maxSearchRadius, (t) => {
-        const tid = t as EntityId;
-        // Re-validate component membership before touching fields (ADR 0040):
-        // entities may be modified or despawned between phase rebuilds.
-        if (
-          t === excludeId ||
-          ctx.isPendingDespawn(tid) ||
-          !ctx.has(Health, tid) ||
-          !ctx.has(Targetable, tid) ||
-          !ctx.has(InWorld, tid) ||
-          !ctx.has(Faction, tid)
-        ) {
-          return;
-        }
-        if (!ctx.isHostile(faction, (fac.id[t] ?? 0) as FactionId)) {
-          return;
-        }
+      forEachHostileCandidate(ctx, faction, x, y, maxSearchRadius, (t) => {
+        if (t === excludeId) return;
         const targetDomain = tar.domain[t] ?? DOMAIN_GROUND;
         if ((mask & (1 << targetDomain)) === 0) {
           return;
         }
-        if (filter !== undefined && !filter(tid)) {
+        if (filter !== undefined && !filter(t)) {
           return;
         }
         const tx = pos.x[t] ?? 0;
@@ -311,33 +309,15 @@ export function createBucketGrid(
             : 0);
         if (d <= effMax && (d < bestD || (d === bestD && (best === null || t < best)))) {
           bestD = d;
-          best = tid;
+          best = t;
         }
       });
       return best;
     },
     forEachHostileInRadius(ctx, faction, cx, cy, radius, targetDomains, visit) {
-      const st = stateOf(ctx);
-      if (st.bucketCount === 0) {
-        return;
-      }
       const pos = ctx.read(Position);
-      const fac = ctx.read(Faction);
       const tar = ctx.read(Targetable);
-      forEachCandidate(st, cx, cy, radius, (t) => {
-        const tid = t as EntityId;
-        if (
-          ctx.isPendingDespawn(tid) ||
-          !ctx.has(Health, tid) ||
-          !ctx.has(Targetable, tid) ||
-          !ctx.has(InWorld, tid) ||
-          !ctx.has(Faction, tid)
-        ) {
-          return;
-        }
-        if (!ctx.isHostile(faction, (fac.id[t] ?? 0) as FactionId)) {
-          return;
-        }
+      forEachHostileCandidate(ctx, faction, cx, cy, radius, (t) => {
         const targetDomain = tar.domain[t] ?? DOMAIN_GROUND;
         if ((targetDomains & (1 << targetDomain)) === 0) {
           return;
@@ -346,7 +326,7 @@ export function createBucketGrid(
         const dy = (pos.y[t] ?? 0) - cy;
         const dist = Math.sqrt(dx * dx + dy * dy) - (tar.radius[t] ?? 0);
         if (dist <= radius) {
-          visit(tid, dist);
+          visit(t, dist);
         }
       });
     },

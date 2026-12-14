@@ -22,6 +22,7 @@
 - `Health.max` 随 `MaxHealth` 按比例缩放且不复活；`bindStat` 按组件过滤归因（ADR 0067）。
 - `combat.fire` 排除 `OPERATIONAL_EXCLUDE` 与 `ctx.isPendingDespawn` 实体，目标须通过 `targetDomains`、`minRange` 与多格 `VisibilityQuery` 视野门控（非全知阵营不可盲打迷雾，ADR
   0081）；地面攻击者获高地射程加成并叠加在 `WeaponRange` 外；分桶网格在 `movement` 前懒重建、`combat_intent` 开火前按移动后坐标重建（ADR 0040）。
+- [空间索引](sim/buckets.ts)每次重建时记录各桶是否只含一个阵营。单阵营桶先整体判断阵营关系，混合桶仍按原顺序逐个查询。所有保留的候选仍检查待移除状态和组件归属。
 - `homing`/`ballistic` 经 `ctx.schedule('frontline_td:combat.impact')` 在 `combat_intent` 到期结算；`homing` 发射者死亡后仍可命中，`ballistic` 按精确 `aoeRadius`
   对落点范围敌军溅射（ADR 0021 / ADR 0074）。
 - 伤害经 `DamageTaken` 折算后扣有效护甲并保留 10% 保底（`floorDiv`，最低 `1` 毫血）；受击状态与能耗延迟在伤害结算后应用，状态按保强覆盖且去重调度 `combat.status_expire`（ADR 0081）。
