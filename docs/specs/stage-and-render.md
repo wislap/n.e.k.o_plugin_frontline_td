@@ -23,7 +23,7 @@
 ### 冷启与后台预热
 
 - [StagePreloadCoordinator](../../frontend/src/render/StagePreloadCoordinator.tsx) 协调首屏与后台预热。[加载状态](../../frontend/src/client/preload-store.ts)按会话跟踪任务。首屏只预热可见的标题、舰桥与 VRM，主画布的后处理或软件直渲实际绘制后才完成首帧任务。遮罩退出会清空 `mode`，后台准入依据保留的任务结果。初始空闲、超时放行、取消及着色器编译失败均不启动后台预热。
-- 原生 WebGPU 在标题或舰桥无转场时可异步预热隐藏的 WarTable 子树。标题空闲期禁止同步编译管线。战场天空 PMREM 由 `SceneLighting` 在离屏战场挂载时按需生成，沿用渲染器缓存。[舰桥预热](../../frontend/src/render/hub/hub-prewarm.ts)、换装编译与战场共用[渲染器编译队列](../../frontend/src/render/stage-renderer-lifecycle.ts)。出击时取消后台计时，排队任务在真正开始前复查舞台状态，已经开始的编译正常排空。
+- 原生 WebGPU 在首屏就绪后让出一帧，复查标题或舰桥仍无转场时才异步预热隐藏的 WarTable 子树。标题空闲期禁止同步编译管线。战场天空 PMREM 由 `SceneLighting` 在离屏战场挂载时按需生成，沿用渲染器缓存。[舰桥预热](../../frontend/src/render/hub/hub-prewarm.ts)、换装编译与战场共用[渲染器编译队列](../../frontend/src/render/stage-renderer-lifecycle.ts)。出击时取消未开始的后台预热，排队任务在真正开始前复查舞台状态，已经开始的编译正常排空。
 - 首次出击时，[材质细节图集](../../frontend/src/render/micro-detail-atlas.ts)与当前地图并行准备。工业表面、云层和薄雾共用一次 Worker 烘焙，场景挂载前等待结果，贴图按需创建。图集随页面复用，取消出击只放弃本局图层与地图准备。原生 WebGPU 在材质预热前单独上传地标贴图和参与隐藏变体编译的标记贴图，下一帧重新确认本局仍在出击。
 - [出击预热](../../frontend/src/render/deploy-prewarm.ts)仅在 `deploy-dive` 中为当前 `matchKey` 的离屏战场启动。[战场图层](../../frontend/src/render/use-battle-layers.ts)在硬件路径按注册顺序分批挂载地形和实体、覆盖层、迷雾及其后续图层，隐藏期每个订阅者最多执行两次实例初始化，随后跳过战场更新。可选编译受超时保护，使用同步链接的硬件 WebGL2 通过 Three.js 分帧编译首帧可见材质，隐藏变体仅由原生 WebGPU 预热。软件交互跳过离屏编译。r187 的 KHR 并行链接在独立帧回调中轮询，无法在同一个编译队列中安全中止，保留首次绘制时编译的路径。撤离、取消、设备丢失及旧局迟到的回调不得放行新局。
 - 原生 WebGPU 在可见通道编译后，使用[战场级联阴影预热](../../frontend/src/render/battle-shadow-prewarm.ts)分帧绘制投影物。每次只借用空闲的颜色通道上下文和当前光源的离屏阴影贴图。单次绘制内恢复投影物的视锥裁剪、场景覆盖材质和渲染器状态，下一帧复查对局、管线和光源。战场首次可见时仍绘制完整的阴影。

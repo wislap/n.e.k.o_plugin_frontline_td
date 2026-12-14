@@ -5,6 +5,7 @@ import { useThree } from '@react-three/fiber';
 import { useHubStageStore } from '../client/hub-stage-store';
 import { areBootAssetsReady, canPrewarmAfterBoot, usePreloadStore } from '../client/preload-store';
 import { getSceneCameras } from './composer-ref';
+import { waitForSceneFrame } from './scene';
 import { isHubIdle, prewarmHubSceneAsync } from './hub/hub-prewarm';
 import { getRendererBackendKind, isRendererContextLost } from './stage-renderer';
 import { isSoftwareRenderer } from './theme/index';
@@ -77,12 +78,12 @@ export function StagePreloadCoordinator({ contextLost }: { readonly contextLost:
       });
       if (compiled && !cancelled()) warmedSession.current = sessionId;
     };
-    const timer = setTimeout(() => {
-      // Optional work may still compile lazily on first use.
-      void warm().catch(() => undefined);
-    }, 80);
+    // The player can enter the bridge and select a different sector before
+    // a wall-clock timer fires. Yield one frame after the boot gate opens.
+    void waitForSceneFrame(abort.signal)
+      .then(warm)
+      .catch(() => undefined);
     return () => {
-      clearTimeout(timer);
       abort.abort();
     };
   }, [contextLost, gl, idle, scene, sessionId, settled, software]);

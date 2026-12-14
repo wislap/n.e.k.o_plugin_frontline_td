@@ -16,6 +16,7 @@
 
 - **局外**：深空 FUI 主题（`TitleOverlay` / `HubOverlay` / `WarTableFocusHud` / `HubModalShell`）。翼板、状态点、徽章、危险栏与焦点环通过 CSS Modules `composes` 复用 `ui/hub/HubShared.module.css`，War Table 交互控件保留 `:focus-visible`。
 - **局内**：晴野固定信号黄无框胶囊 HUD，由 `HudShell` 8 槽位、`RightRail` 和默认收起的 `KeyGuideRail` 组成。
+- [HUD 文字预热](../../frontend/src/ui/Hud.tsx)仅在出击转场中分帧排版本地化文字样本。样本不参与交互和可访问性树，转场结束或取消后卸载。战场面板及其快照订阅仍在着陆时启用。
 - **浮空文字**：`RightRail`、`StockPanel` 与默认 `surface="scrim"` 的 `SegmentedTabs` 复用 [tokens.css](../../frontend/src/ui/styles/tokens.css) 中的 `--surface-hud-scrim` 和 `--text-shadow-scrim`，保证强光下可读。面板内嵌倍速切页用 `surface="inline"` 避免嵌套毛玻璃。
 - **继承边界**：自带底色的组件在自身样式中重置 `text-shadow: none`，避免继承父级字影，见 [Kbd](../../frontend/src/ui/kit/Kbd.module.css) 和 [RateBadge](../../frontend/src/ui/kit/RateBadge.module.css)。
 - **模式快捷交互**：
