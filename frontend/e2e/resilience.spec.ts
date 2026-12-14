@@ -401,3 +401,46 @@ for (const kind of ['terrain', 'terrain-atlas', 'battle-detail'] as const) {
     expect(failures).toEqual([]);
   });
 }
+
+test('restart retains the battlefield until the new worker snapshot arrives', async ({ page }) => {
+  const failures = collectFailures(page);
+  await openBattle(page, 'full');
+  await page.getByTestId('system-menu-trigger').click();
+  await page.getByRole('button', { name: /重新开始本局|Restart Match/i }).click();
+
+  // A restart reuses the existing worker, so delaying its script URL would have no effect.
+  const release = await page.evaluateHandle(() => {
+    let resume: (() => void) | undefined;
+    Worker.prototype.postMessage = new Proxy(Reflect.get(Worker.prototype, 'postMessage'), {
+      apply(target, worker: Worker, args: unknown[]) {
+        const message = args[0] as { kind?: string } | null;
+        const send = () => {
+          Reflect.apply(target, worker, args);
+        };
+        if (message?.kind !== 'restart') {
+          send();
+          return;
+        }
+        Worker.prototype.postMessage = target;
+        resume = send;
+      },
+    });
+    return () => {
+      if (!resume) throw new Error('Restart was not intercepted');
+      resume();
+    };
+  });
+  await page.getByRole('button', { name: /^(确认重开|Restart)$/i }).click();
+  await expect(page.locator('[data-system-overlay="pause"]')).toHaveCount(0);
+  await waitForLayoutSettle(page);
+  try {
+    await expectBattlefieldRendered(page);
+  } finally {
+    await release.evaluate((resume) => {
+      resume();
+    });
+  }
+  await expect.poll(() => readSimTick(page), { timeout: 15_000 }).toBeGreaterThan(0);
+  await expectBattlefieldRendered(page);
+  expect(failures).toEqual([]);
+});

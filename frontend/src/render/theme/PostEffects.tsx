@@ -62,7 +62,7 @@ function SoftwareDirectRender({ battleScene }: { readonly battleScene: THREE.Sce
     // size even if the detached battle layers are still mounting.
     const { width, height } = gl.domElement;
     const sameSize = presented.current.width === width && presented.current.height === height;
-    if (sameSize && stageDiveState.holdDirectFrame) return;
+    if (sameSize && stageDiveState.holdFrame) return;
     // Throttle only opt-in UI tests, never the debug panel's draw telemetry.
     if (
       sameSize &&
@@ -106,7 +106,7 @@ function PostEffectsPipeline({
   );
 
   useFrame(() => {
-    if (isBootPrewarmRenderGated(usePreloadStore.getState())) return;
+    if (stageDiveState.holdFrame || isBootPrewarmRenderGated(usePreloadStore.getState())) return;
     const world = frameScene(hubScene, battleScene);
     const rendered = pipeline.render(
       world,

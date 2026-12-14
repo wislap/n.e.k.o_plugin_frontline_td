@@ -132,8 +132,8 @@ function sanitizeGraphicsPreferences(raw: unknown): GraphicsPreferences {
     bridgeReflection: false,
   };
   const grassDensity = sanitizeGrassDensity(raw['grassDensity'], DEFAULT_GRAPHICS.grassDensity);
-  // Older v1 saves had no dedicated toggle. Preserve their previous effective
-  // setting once, then carry it independently through subsequent edits.
+  // Older v1 saves had no dedicated toggle. Apply the new medium preset policy;
+  // other legacy configurations inherit the old shadows + bloom rule.
   renderCost.bridgeReflection =
     typeof rc['bridgeReflection'] === 'boolean'
       ? rc['bridgeReflection']

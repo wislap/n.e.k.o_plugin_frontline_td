@@ -86,13 +86,11 @@ export function useBattleLayers({
     };
   }, [stagger, preparedLayers, allMounted, contextLost, limit]);
 
+  // One owner for readiness. During a hardware dive the two hidden seed frames
+  // precede publication. A direct restart is already visible at mount time.
   useLayoutEffect(() => {
-    if (software && allMounted && !contextLost) return mountBattleLayers(gl, matchKey);
-  }, [gl, matchKey, software, allMounted, contextLost]);
-
-  const prepare = stagger && allMounted && !contextLost;
-  useEffect(() => {
-    if (!prepare) return;
+    if (!allMounted || contextLost) return;
+    if (!stagger) return mountBattleLayers(gl, matchKey);
     return startBattlePrewarm({
       gl,
       scene: mountedScene,
@@ -100,7 +98,7 @@ export function useBattleLayers({
       width: grid.width,
       height: grid.height,
     });
-  }, [prepare, gl, mountedScene, matchKey, grid.width, grid.height]);
+  }, [stagger, allMounted, contextLost, gl, mountedScene, matchKey, grid.width, grid.height]);
 
   // Visible becomes true after the first battle draw. Keep this job alive
   // across touchdown so Tab can use the remaining flight time without gating it.

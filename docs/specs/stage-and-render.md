@@ -18,7 +18,7 @@
 - **转场约束**：
   - `deploy-dive` 以暂停态启动 Worker（`speedIndex = 0`），同时中止后台未完成的舰桥隐藏子树预热；着陆时仅在页面未隐藏、无暂停锁叠加层且 `'context-lost'` 未激活时恢复 `1×`；对局终局监听覆盖 `deploy-dive` 全程且不清除 `'context-lost'`。
   - `useOverlayStore` 的不可关闭顶层 `'context-lost'` 条目为全局唯一 GPU 断连真源（`PersistentStage`、`useMatchLifecycle`、`main.tsx` 共用），断连时先触发 `onContextLost` 冻结模拟再结算进行中的转场。由 `useMatchLifecycle` 统一强制暂停并撤销自动恢复，菜单暂停桥不重复发送指令。恢复提示与系统菜单共用浮层栈和焦点管理，置于画布层叠上下文之外。设备丢失时立即冻结模拟，重建画布前等待旧渲染器的编译队列结束，以免提前释放深度纹理。等待受舞台编译超时上限约束。WebGL 上下文丢失后由框架在恢复前卸载旧画布，外层舞台保留恢复监听。自动恢复和手动重建只执行一次。
-  - 发起 `exit-rise` 时立即停止 Worker，退场完成后卸载 `BattleSceneContent` 释放战场 GPU 资源；部署/重开必须先 `pauseBridge.onRestart()` 后 `resetClientState()`。
+  - 发起 `exit-rise` 时立即停止 Worker，退场完成后卸载 `BattleSceneContent` 释放战场 GPU 资源；部署/重开必须先 `pauseBridge.onRestart()` 后 `resetClientState()`。直接重开时保留上一帧，直到新对局的快照到达且战场图层全部挂载，避免提交空场景。
 
 ### 冷启与后台预热
 
@@ -64,7 +64,7 @@
 - **[地表散布实例](../../frontend/src/features/terrain/render/scatter-instances.ts)**：按地图与高度数据持有占地掩码和各批次的可见实例顺序。建筑类型及位置、道路、施工格和回收物位置决定占地，快照通道换引用不触发重建。矿晶按探索状态筛选，草花按实际镜头中心裁剪，草密度只影响草。战术视角隐藏的草花在首个可见帧按最新输入刷新。批次在实例顺序或数量变化、地形替换或网格重新挂载时提交，风动画与迷雾着色独立更新。
 - [战争迷雾](../../frontend/src/features/vision/render/fog-of-war.tsx)采用 RGBA 双模 `DataTexture`，同核帐篷滤波后的平滑通道供 3D 半影与地物轴心沉降，二值通道对齐 2D 战术格。硬件渲染的地图外框采用零外边界调和延拓，软件渲染无外框，地图边缘按实际视野写入。当前观察者的探索范围和可见范围分别决定对应通道是否更新，内容不变时复用纹理，相机混合与时间参数逐帧更新。
 - [贴地冷霭雾纱](../../frontend/src/features/vision/render/cold-mist.ts)使用预烘焙周期法线图集与 `maskNode` 前置 `discard`，动态剔除已探索区域的三角面。雾面仅在显示时同步最新探索场与当前网格。
-- 记忆通道中的 `visionLandmark` 地标在占地完全未探索时显示与建筑共用的战术徽记，重叠徽记在屏幕空间错开。已探索的建筑记忆按探索度显示低亮轮廓，周围地形仍受迷雾遮挡。
+- 记忆通道中的 `visionLandmark` 地标在占地完全未探索时显示与建筑共用的战术徽记，重叠徽记在屏幕空间错开，靠近上沿时反向调整相邻徽记，避免推出视口。已探索的建筑记忆按探索度显示低亮轮廓，周围地形仍受迷雾遮挡。
 - 3D 战术 FUI（`dash-ring.ts`、`LogisticsOverlay`、`command-route-shader.ts`）采用暗色外框衬底，HUD 浮空文字使用 `--surface-hud-scrim` 磨砂衬底并隔离浅底徽章字影。
 
 ### 编译与后端验证

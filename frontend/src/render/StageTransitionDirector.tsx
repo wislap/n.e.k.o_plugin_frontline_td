@@ -89,7 +89,7 @@ export function StageTransitionDirector({
   // by a frame during deploy-dive.
   useFrame(({ gl }, delta) => {
     const { transition } = useHubStageStore.getState();
-    stageDiveState.holdDirectFrame = false;
+    stageDiveState.holdFrame = false;
     const key =
       transition.kind === 'idle' ? 'idle' : `${transition.kind}:${transition.startedAtMs}`;
     const expectedMatchKey = transition.kind === 'deploy-dive' ? transition.matchKey : undefined;
@@ -171,7 +171,7 @@ export function StageTransitionDirector({
       }
       progressRef.current = step.progress;
       stageDiveState.progress = step.progress;
-      stageDiveState.holdDirectFrame = step.holdDirectFrame;
+      stageDiveState.holdFrame = step.holdDirectFrame;
       const rawP = step.progress;
       stageCameraOwnerState.owner = rawP >= DIVE_MIDPOINT_RATIO ? 'battle' : 'hub';
       // Zero dark curtain during deploy dive: true scale-matched single-take shot.
@@ -237,6 +237,9 @@ export function StageTransitionDirector({
       return;
     }
 
+    // Restart replaces the portal contents without a dive. Retain the last
+    // submitted frame until the new match has a snapshot and all its layers.
+    stageDiveState.holdFrame = battleVisible && !hasBattleLayers(gl, activeMatchKey);
     stageExitRiseState.progress = 0;
     stageCameraOwnerState.owner = battleVisible ? 'battle' : 'hub';
     stageMaterializeState.value = 1;

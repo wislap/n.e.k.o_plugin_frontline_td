@@ -45,12 +45,12 @@ export const stageMaterializeState = { value: 1 };
 
 export const stageDiveState: {
   progress: number;
-  holdDirectFrame: boolean;
+  holdFrame: boolean;
   matchKey: number;
   prewarm: Exclude<BattlePrewarmResult, 'cancelled'> | null;
 } = {
   progress: 0,
-  holdDirectFrame: false,
+  holdFrame: false,
   matchKey: -1,
   prewarm: null,
 };
@@ -128,7 +128,7 @@ function clamp01(v: number): number {
 
 export function resetStageDiveState(matchKey: number): void {
   stageDiveState.progress = 0;
-  stageDiveState.holdDirectFrame = false;
+  stageDiveState.holdFrame = false;
   stageDiveState.matchKey = matchKey;
   stageDiveState.prewarm = null;
 }
@@ -140,7 +140,7 @@ export function settleBattlePrewarm(matchKey: number, result: BattlePrewarmResul
 }
 
 export function invalidateBattlePrewarm(): void {
-  stageDiveState.holdDirectFrame = false;
+  stageDiveState.holdFrame = false;
   stageDiveState.matchKey = -1;
   stageDiveState.prewarm = null;
 }

@@ -30,6 +30,25 @@ describe('landmark memory', () => {
     }
   });
 
+  it('keeps a stack inside the top edge without shifting a separate column', () => {
+    vi.stubGlobal('document', { createElement: () => ({ getContext: () => null }) });
+    const markers = createLandmarkMarkers();
+    try {
+      const camera = new THREE.OrthographicCamera(0, 800, 600, 0, 0.1, 100);
+      for (const y of [599, 595, 588]) markers.add('fort_shield', 200, y, -10);
+      markers.add('bio_hazard', 400, 580, -10);
+      markers.layout(camera, 800, 600);
+      const centers = markers.group.children.map((sprite) => {
+        if (!(sprite instanceof THREE.Sprite)) throw new Error('missing badge');
+        return sprite.position.y + (0.5 - sprite.center.y) * sprite.scale.y;
+      });
+      expect(centers).toEqual([587, 561, 535, 580]);
+    } finally {
+      markers.dispose();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it.each([
     ['outpost', 'fort_shield'],
     ['hive', 'bio_hazard'],

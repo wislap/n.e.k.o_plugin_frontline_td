@@ -92,9 +92,12 @@ export async function expectBattlefieldRendered(page: Page): Promise<void> {
             off.width / 2,
             off.height / 2,
           );
+          // Ignore dithering on an otherwise empty sky or black frame.
           const colors = new Set<number>();
           for (let i = 0; i + 2 < data.length; i += 4 * 997) {
-            colors.add(((data[i] ?? 0) << 16) | ((data[i + 1] ?? 0) << 8) | (data[i + 2] ?? 0));
+            colors.add(
+              (((data[i] ?? 0) << 16) | ((data[i + 1] ?? 0) << 8) | (data[i + 2] ?? 0)) & 0xf0f0f0,
+            );
           }
           return colors.size;
         }, shot.toString('base64'));

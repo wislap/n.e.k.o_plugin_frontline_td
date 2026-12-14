@@ -539,7 +539,12 @@ async function runSingleBackend(
     await page.getByTestId('wt-planet-proto_01').click();
     await page.getByTestId('hub-deploy-btn').click();
     await page.waitForFunction(
-      'globalThis.__ftdPerfProbe.marks.simAttachedMs !== null',
+      // The observer runs before the RAF interval that contains HUD attachment ends.
+      // Quick start skips the steady-state window, so wait for that interval explicitly.
+      `(() => {
+        const { marks, frames } = globalThis.__ftdPerfProbe;
+        return marks.simAttachedMs !== null && frames.at(-1)?.atMs >= marks.simAttachedMs;
+      })()`,
       undefined,
       {
         timeout: STEP_TIMEOUT_MS,
