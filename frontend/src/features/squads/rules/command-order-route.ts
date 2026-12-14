@@ -4,6 +4,7 @@ import { readChannel, readLayer, TICKS_PER_SECOND, type Snapshot } from '../../.
 import { STATE_BLUEPRINT, STATE_WAITING, StructuresChannel } from '../../construction/protocol';
 import {
   buildKnownBlockerGrid,
+  collectKnownSpiralSlots,
   knownPassable,
   predictCorridorRoute,
   type CorridorSample,
@@ -30,6 +31,8 @@ export function createCommandRouteCache(): CommandRouteCache {
     routes: new Map(),
     committed: new Map(),
     looseGroups: new Map(),
+    destinations: new Map(),
+    loosePreview: null,
     frameSeq: 0,
   };
 }
@@ -83,6 +86,16 @@ function buildBlockerSignature(
   return `${map.id}:${map.grid.width}x${map.grid.height}:${observer}:${hash}:${draftSig}`;
 }
 
+// Snapshot layers are immutable on the client. Prediction reads only
+// isExplored(), so changes between remembered and visible keep the route.
+function explorationChanged(before: KnownGrid['fogLayer'], after: KnownGrid['fogLayer']): boolean {
+  if (before === null || after === null) return true;
+  for (let i = 0; i < before.length; i++) {
+    if ((before[i] === 0) !== (after[i] === 0)) return true;
+  }
+  return false;
+}
+
 export function getOrBuildKnownGrid(
   db: ContentDb,
   map: ResolvedMap,
@@ -93,14 +106,14 @@ export function getOrBuildKnownGrid(
 ): KnownGrid {
   const activeDrafts = pausedBuildPlacements.filter((p) => !p.flushed && !p.blueprint);
   const sig = buildBlockerSignature(map, snapshot, observer, activeDrafts);
-  const fogChanged =
-    snapshot?.changedLayers.includes(`${VISION_STATE_LAYER_ID}#${observer}`) === true;
   const fogLayer =
     snapshot === null ? null : readLayer(snapshot, `${VISION_STATE_LAYER_ID}#${observer}`);
   if (cache.grid !== null && cache.gridKey === sig && cache.heightsRef === map.grid.heights) {
-    if (fogChanged || cache.grid.fogLayer !== fogLayer) {
+    if (cache.grid.fogLayer !== fogLayer) {
+      if (cache.routes.size > 0 && explorationChanged(cache.grid.fogLayer, fogLayer)) {
+        cache.routes.clear();
+      }
       cache.grid = { ...cache.grid, fogLayer };
-      cache.routes.clear();
     }
     return cache.grid;
   }
@@ -261,17 +274,39 @@ export function selectRepresentativePreviewClass(
   return { cls };
 }
 
-export function selectionKey(selected: ReadonlySet<number>): string {
-  if (selected.size === 0) {
-    return '0';
+// Live loose-unit slots depend on target, movement class, passability and
+// member order. The blocker grid is replaced on map, observer, or obstacle
+// changes. Tint and interpolation never alter passability on their own.
+// Keep one preview, never the full history of cursor positions.
+export function previewLooseSlots(
+  cache: CommandRouteCache,
+  grid: KnownGrid,
+  targetX: number,
+  targetY: number,
+  cls: number,
+  members: readonly { readonly handle: number }[],
+) {
+  const x = clearanceAnchorCell(targetX, grid.width);
+  const y = clearanceAnchorCell(targetY, grid.height);
+  const previous = cache.loosePreview;
+  if (
+    previous !== null &&
+    previous.blocked === grid.blocked &&
+    previous.x === x &&
+    previous.y === y &&
+    previous.cls === cls &&
+    previous.slots.length === members.length &&
+    previous.slots.every((slot, i) => slot.handle === members[i]?.handle)
+  ) {
+    return previous.slots;
   }
-  let xor = 0;
-  let sum = 0;
-  let mix = 0;
-  for (const h of selected) {
-    xor ^= h;
-    sum = (sum + h) | 0;
-    mix ^= Math.imul((h + 1) | 0, 2654435761);
-  }
-  return `${selected.size}:${xor}:${sum}:${mix}`;
+  const slots = collectKnownSpiralSlots(
+    grid,
+    targetX,
+    targetY,
+    cls,
+    members.map((m) => m.handle),
+  );
+  cache.loosePreview = { blocked: grid.blocked, x, y, cls, slots };
+  return slots;
 }

@@ -1,8 +1,7 @@
-// Heightfield GPU texture baker & bounded LRU buffer cache for procedural
+// CPU heightfield baker for procedural
 // outskirts geology: upsamples band-limited macro relief, injects full-res
 // river banks & alpine erosion ribs, and computes 512x512 central-difference
 // normals, soft-penumbra sun self-shadows, and multi-radius valley concavity AO.
-import * as THREE from 'three';
 
 export interface OutskirtsBounds {
   readonly minX: number;
@@ -18,14 +17,14 @@ interface OutskirtsSample {
   readonly rock: number;
 }
 
-export interface OutskirtsTextures {
+export interface OutskirtsFields {
   // RGBA8: R=nx, G=nz, B=sunSelfShadow, A=valleyAO
-  readonly geoTex: THREE.DataTexture;
+  readonly geoBytes: Uint8Array;
   // RGBA8: R=waterMask, G=forestMask, B=rockExposure, A=normalizedElevation
-  readonly biomeTex: THREE.DataTexture;
+  readonly biomeBytes: Uint8Array;
   readonly bounds: OutskirtsBounds;
   readonly isOceanMap: boolean;
-  readonly dispose: () => void;
+  readonly size: number;
 }
 
 export interface BakeOutskirtsParams {
@@ -33,7 +32,6 @@ export interface BakeOutskirtsParams {
   readonly height: number;
   readonly bounds: OutskirtsBounds;
   readonly isOceanMap: boolean;
-  readonly perimHash: number;
   readonly sunDir: readonly [number, number, number];
   readonly texSize: number;
   readonly evalSample: (x: number, z: number) => OutskirtsSample;
@@ -41,13 +39,6 @@ export interface BakeOutskirtsParams {
   readonly evalFineErosion: (x: number, z: number, y: number) => number;
 }
 
-interface CachedBakeEntry {
-  readonly geoBytes: Uint8Array;
-  readonly biomeBytes: Uint8Array;
-}
-
-const BAKE_CACHE_LIMIT = 6;
-const bakedBufferCache = new Map<string, CachedBakeEntry>();
 const MARCH_DISTS = [2.6, 6.4, 12.0, 20.0, 31.5, 47.0, 68.0, 98.0, 146.0];
 
 function clamp01(v: number): number {
@@ -61,40 +52,6 @@ function clampByte(v: number): number {
 function smoothstep(edge0: number, edge1: number, x: number): number {
   const t = clamp01((x - edge0) / (edge1 - edge0));
   return t * t * (3 - 2 * t);
-}
-
-function createLinearDataTexture(data: Uint8Array, size: number): THREE.DataTexture {
-  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat, THREE.UnsignedByteType);
-  tex.colorSpace = THREE.NoColorSpace;
-  tex.magFilter = THREE.LinearFilter;
-  tex.minFilter = THREE.LinearFilter;
-  tex.wrapS = THREE.ClampToEdgeWrapping;
-  tex.wrapT = THREE.ClampToEdgeWrapping;
-  tex.generateMipmaps = false;
-  tex.unpackAlignment = 1;
-  tex.needsUpdate = true;
-  return tex;
-}
-
-function wrapTextures(
-  geoBytes: Uint8Array,
-  biomeBytes: Uint8Array,
-  size: number,
-  bounds: OutskirtsBounds,
-  isOceanMap: boolean,
-): OutskirtsTextures {
-  const geoTex = createLinearDataTexture(geoBytes, size);
-  const biomeTex = createLinearDataTexture(biomeBytes, size);
-  return {
-    geoTex,
-    biomeTex,
-    bounds,
-    isOceanMap,
-    dispose: () => {
-      geoTex.dispose();
-      biomeTex.dispose();
-    },
-  };
 }
 
 function bilerp(
@@ -214,16 +171,9 @@ function populateHeightAndBiome(
   }
 }
 
-export function bakeOutskirtsTextures(params: BakeOutskirtsParams): OutskirtsTextures {
-  const { width, height, bounds, isOceanMap, perimHash, sunDir } = params;
+export function bakeOutskirtsFields(params: BakeOutskirtsParams): OutskirtsFields {
+  const { width, height, bounds, isOceanMap, sunDir } = params;
   const N = Math.max(8, Math.floor(params.texSize));
-  const sunKey = `${Math.round(sunDir[0] * 1000)},${Math.round(sunDir[1] * 1000)},${Math.round(sunDir[2] * 1000)}`;
-  const cacheKey = `${perimHash}|${N}|${sunKey}`;
-  const cached = bakedBufferCache.get(cacheKey);
-  if (cached !== undefined) {
-    return wrapTextures(cached.geoBytes, cached.biomeBytes, N, bounds, isOceanMap);
-  }
-
   const count = N * N;
   const hGrid = new Float32Array(count);
   const biomeData = new Uint8Array(count * 4);
@@ -344,13 +294,5 @@ export function bakeOutskirtsTextures(params: BakeOutskirtsParams): OutskirtsTex
     }
   }
 
-  if (bakedBufferCache.size >= BAKE_CACHE_LIMIT) {
-    const oldestKey = bakedBufferCache.keys().next().value;
-    if (oldestKey !== undefined) {
-      bakedBufferCache.delete(oldestKey);
-    }
-  }
-  bakedBufferCache.set(cacheKey, { geoBytes: geoData, biomeBytes: biomeData });
-
-  return wrapTextures(geoData, biomeData, N, bounds, isOceanMap);
+  return { geoBytes: geoData, biomeBytes: biomeData, size: N, bounds, isOceanMap };
 }

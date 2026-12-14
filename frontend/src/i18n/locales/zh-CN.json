@@ -47,8 +47,6 @@
     "gpu": "GPU 分段",
     "gpu_total": "总计",
     "gpu_unavailable": "timer query 不可用",
-    "scene_breakdown": "场景明细",
-    "scene_breakdown_toggle": "逐对象采样",
     "scene_layers": "场景层",
     "renderer": "渲染器",
     "buffer": "缓冲尺寸",
@@ -217,6 +215,7 @@
       "bloom_label": "泛光 · Bloom",
       "smaa_label": "抗锯齿 · SMAA",
       "shadows_label": "实时阴影",
+      "bridge_reflection_label": "舰桥地面反射",
       "dpr_label": "分辨率上限"
     },
     "controls": {
@@ -1106,6 +1105,7 @@
     "aria_label": "战略小地图"
   },
   "loading": {
+    "deployment_wait": "仍在等待战场数据，可以继续等待或返回指挥中心。",
     "aria_label": "系统初始化界面",
     "boot_kicker": "高空轨道指挥部 // 冷启校准",
     "boot_title": "正在初始化轨道舰桥",

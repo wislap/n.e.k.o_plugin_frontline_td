@@ -5,8 +5,15 @@
 // updateRanges and setDrawRange, doubling capacity only when exceeded.
 import * as THREE from 'three';
 import { terrainY } from '../../../client/world';
+import { AttributeWriter } from '../../../render/attribute-writer';
+import {
+  createInstanceBatch,
+  ensureInstanceColor,
+  ensureInstancedAttr,
+} from '../../../render/instanced-mesh';
+import { InstanceWriter } from '../../../render/instance-writer';
 import { OVERLAY_Y } from '../../../render/overlay-elevation';
-import type { CommandHoloFillMesh, CommandRibbonPolyline } from '../rules/index';
+import type { CommandHoloFillMesh, CommandPipMarker, CommandRibbonPolyline } from '../rules/index';
 
 const DEFAULT_BOUNDING_CENTER = new THREE.Vector3(128, 0, 128);
 const DEFAULT_BOUNDING_RADIUS = 1024;
@@ -22,13 +29,12 @@ interface AttrSpec<K extends string> {
 
 interface IndexedMeshBufferBase {
   geometry: THREE.BufferGeometry;
-  idx: Uint32Array;
+  idx: AttributeWriter;
   vertCap: number;
   idxCap: number;
 }
 
-type FloatAttrs<K extends string> = Record<K, Float32Array>;
-type IndexedMeshBuffer<K extends string> = IndexedMeshBufferBase & FloatAttrs<K>;
+type IndexedMeshBuffer<K extends string> = IndexedMeshBufferBase & Record<K, AttributeWriter>;
 
 function swapMeshGeometry(mesh: THREE.Mesh, next: THREE.BufferGeometry): void {
   if (mesh.geometry !== next) {
@@ -41,17 +47,6 @@ function swapMeshGeometry(mesh: THREE.Mesh, next: THREE.BufferGeometry): void {
   }
 }
 
-function markAttrRange(
-  attr: THREE.BufferAttribute | THREE.InterleavedBufferAttribute | null,
-  count: number,
-): void {
-  if (attr instanceof THREE.BufferAttribute) {
-    attr.clearUpdateRanges();
-    attr.addUpdateRange(0, count);
-    attr.needsUpdate = true;
-  }
-}
-
 function allocateIndexedBuffer<K extends string>(
   buf: IndexedMeshBuffer<K>,
   specs: readonly AttrSpec<K>[],
@@ -59,13 +54,13 @@ function allocateIndexedBuffer<K extends string>(
   idxCap: number,
 ): void {
   const geo = new THREE.BufferGeometry();
-  const rec = buf as Record<K, Float32Array>;
+  const writers: Record<K, AttributeWriter> = buf;
   for (const s of specs) {
     const arr = new Float32Array(vertCap * s.itemSize);
-    rec[s.key] = arr;
     const attr = new THREE.BufferAttribute(arr, s.itemSize);
     attr.setUsage(THREE.StaticDrawUsage);
     geo.setAttribute(s.attrName, attr);
+    writers[s.key] = new AttributeWriter(attr);
   }
   const idx = new Uint32Array(idxCap);
   const idxAttr = new THREE.BufferAttribute(idx, 1);
@@ -75,7 +70,7 @@ function allocateIndexedBuffer<K extends string>(
   geo.setDrawRange(0, 0);
   geo.boundingSphere = new THREE.Sphere(DEFAULT_BOUNDING_CENTER.clone(), DEFAULT_BOUNDING_RADIUS);
   buf.geometry = geo;
-  buf.idx = idx;
+  buf.idx = new AttributeWriter(idxAttr);
   buf.vertCap = vertCap;
   buf.idxCap = idxCap;
 }
@@ -119,9 +114,9 @@ function commitIndexedUpload<K extends string>(
 ): void {
   buf.geometry.setDrawRange(0, idxTotal);
   for (const s of specs) {
-    markAttrRange(buf.geometry.getAttribute(s.attrName), vertTotal * s.itemSize);
+    buf[s.key].commit(vertTotal);
   }
-  markAttrRange(buf.geometry.getIndex(), idxTotal);
+  buf.idx.commit(idxTotal);
 }
 
 const RIBBON_SPECS = [
@@ -162,7 +157,7 @@ export function writeRibbonMeshBuffer(
     }
   }
   if (vertTotal === 0 || idxTotal === 0) {
-    buf.geometry.setDrawRange(0, 0);
+    commitIndexedUpload(buf, RIBBON_SPECS, 0, 0);
     return 0;
   }
   ensureIndexedCapacity(buf, RIBBON_SPECS, vertTotal, idxTotal);
@@ -196,41 +191,24 @@ export function writeRibbonMeshBuffer(
 
       const v0 = vCursor;
       const v1 = vCursor + 1;
-      pos[v0 * 3] = lx;
-      pos[v0 * 3 + 1] = ly;
-      pos[v0 * 3 + 2] = lz;
-      pos[v1 * 3] = rx;
-      pos[v1 * 3 + 1] = ry;
-      pos[v1 * 3 + 2] = rz;
-
-      uv[v0 * 2] = p.arc;
-      uv[v0 * 2 + 1] = -1;
-      uv[v1 * 2] = p.arc;
-      uv[v1 * 2 + 1] = 1;
-
-      col[v0 * 3] = cr;
-      col[v0 * 3 + 1] = cg;
-      col[v0 * 3 + 2] = cb;
-      col[v1 * 3] = cr;
-      col[v1 * 3 + 1] = cg;
-      col[v1 * 3 + 2] = cb;
-
-      style[v0 * 3] = r.opacity;
-      style[v0 * 3 + 1] = r.flowSpeed;
-      style[v0 * 3 + 2] = r.dashMode;
-      style[v1 * 3] = r.opacity;
-      style[v1 * 3 + 1] = r.flowSpeed;
-      style[v1 * 3 + 2] = r.dashMode;
+      pos.setXYZ(v0, lx, ly, lz);
+      pos.setXYZ(v1, rx, ry, rz);
+      uv.setXY(v0, p.arc, -1);
+      uv.setXY(v1, p.arc, 1);
+      col.setXYZ(v0, cr, cg, cb);
+      col.setXYZ(v1, cr, cg, cb);
+      style.setXYZ(v0, r.opacity, r.flowSpeed, r.dashMode);
+      style.setXYZ(v1, r.opacity, r.flowSpeed, r.dashMode);
 
       if (k > 0) {
         const p0 = baseVert + (k - 1) * 2;
         const p1 = p0 + 1;
-        idx[iCursor++] = p0;
-        idx[iCursor++] = p1;
-        idx[iCursor++] = v0;
-        idx[iCursor++] = p1;
-        idx[iCursor++] = v1;
-        idx[iCursor++] = v0;
+        idx.setX(iCursor++, p0);
+        idx.setX(iCursor++, p1);
+        idx.setX(iCursor++, v0);
+        idx.setX(iCursor++, p1);
+        idx.setX(iCursor++, v1);
+        idx.setX(iCursor++, v0);
       }
       vCursor += 2;
     }
@@ -278,7 +256,7 @@ export function writeHoloMeshBuffer(
     idxTotal += f.indices.length;
   }
   if (vertTotal === 0 || idxTotal === 0) {
-    buf.geometry.setDrawRange(0, 0);
+    commitIndexedUpload(buf, HOLO_SPECS, 0, 0);
     return 0;
   }
   ensureIndexedCapacity(buf, HOLO_SPECS, vertTotal, idxTotal);
@@ -294,24 +272,77 @@ export function writeHoloMeshBuffer(
     const baseVert = vCursor;
     for (const v of f.verts) {
       const y = terrainY(heights, mapWidth, mapHeight, v.x, v.y, ramps) + OVERLAY_Y.commandSwath;
-      pos[vCursor * 3] = v.x;
-      pos[vCursor * 3 + 1] = y;
-      pos[vCursor * 3 + 2] = v.y;
-      local[vCursor * 2] = v.localX;
-      local[vCursor * 2 + 1] = v.localY;
-      edge[vCursor] = v.edge;
-      col[vCursor * 3] = cr;
-      col[vCursor * 3 + 1] = cg;
-      col[vCursor * 3 + 2] = cb;
-      op[vCursor] = f.opacity;
-      mode[vCursor] = f.mode;
+      pos.setXYZ(vCursor, v.x, y, v.y);
+      local.setXY(vCursor, v.localX, v.localY);
+      edge.setX(vCursor, v.edge);
+      col.setXYZ(vCursor, cr, cg, cb);
+      op.setX(vCursor, f.opacity);
+      mode.setX(vCursor, f.mode);
       vCursor += 1;
     }
     for (const ii of f.indices) {
-      idx[iCursor++] = baseVert + ii;
+      idx.setX(iCursor++, baseVert + ii);
     }
   }
 
   commitIndexedUpload(buf, HOLO_SPECS, vertTotal, idxTotal);
   return idxTotal;
+}
+
+export function createCommandPipBuffer(mesh: THREE.InstancedMesh) {
+  const color = new AttributeWriter(ensureInstanceColor(mesh));
+  const style = new AttributeWriter(
+    ensureInstancedAttr(mesh, 'aStyle', mesh.instanceMatrix.count, undefined, { itemSize: 2 }),
+  );
+  const batch = createInstanceBatch(mesh, color, style);
+  const writer = new InstanceWriter();
+  const tint = new THREE.Color();
+  let lastColor: string | undefined;
+  let previous:
+    | {
+        pips: readonly CommandPipMarker[];
+        heights: ArrayLike<number>;
+        ramps: ArrayLike<number>;
+        mapWidth: number;
+        mapHeight: number;
+      }
+    | undefined;
+
+  return function writePips(
+    pips: readonly CommandPipMarker[],
+    heights: ArrayLike<number>,
+    ramps: ArrayLike<number>,
+    mapWidth: number,
+    mapHeight: number,
+  ): void {
+    // The overlay emits fresh immutable markers. Avoid recomputing matrices
+    // and testing all 16 components of each stationary destination marker.
+    const sameTerrain =
+      previous?.heights === heights &&
+      previous.ramps === ramps &&
+      previous.mapWidth === mapWidth &&
+      previous.mapHeight === mapHeight;
+    let i = 0;
+    for (const pip of pips) {
+      const prior = previous?.pips[i];
+      if (!sameTerrain || prior?.x !== pip.x || prior.y !== pip.y || prior.radius !== pip.radius) {
+        const y =
+          terrainY(heights, mapWidth, mapHeight, pip.x, pip.y, ramps) + OVERLAY_Y.commandNode;
+        writer.setFlat(batch.matrix, i, pip.x, y, pip.y, pip.radius * 2, pip.radius * 2);
+      }
+      if (prior?.color !== pip.color) {
+        if (pip.color !== lastColor) {
+          tint.set(pip.color);
+          lastColor = pip.color;
+        }
+        color.setXYZ(i, tint.r, tint.g, tint.b);
+      }
+      if (prior?.opacity !== pip.opacity || prior.diamond !== pip.diamond) {
+        style.setXY(i, pip.opacity, pip.diamond);
+      }
+      i++;
+    }
+    previous = { pips, heights, ramps, mapWidth, mapHeight };
+    batch.commit(i);
+  };
 }

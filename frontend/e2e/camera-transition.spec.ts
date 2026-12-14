@@ -243,3 +243,45 @@ test('2D -> 3D camera transition never flashes white and survives mid-transition
   await captureBaselineFrame(page, canvas, 'reversed 3D');
   assertNoPageFailures(failures);
 });
+
+test('the first Hub frame includes the room when a long frame skips the exit curtain', async ({
+  page,
+}) => {
+  const failures = collectFailures(page);
+  const canvas = await bootAndWaitForScene(page);
+  await canvas.evaluate((el) => {
+    el.setAttribute('data-camera-transition', '');
+  });
+  await page.keyboard.press('Tab');
+  await expect(canvas).toHaveAttribute('data-camera-transition', 'tactical:1');
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: '返回指挥中心' }).click();
+
+  // Jump the exit clock across both midpoint and completion in one RAF.
+  // Read the drawing buffer before a second frame can hide a missing room.
+  const first = await page
+    .getByRole('button', { name: /确认返回/ })
+    .evaluate(async (button, selector) => {
+      const stage = document.querySelector<HTMLCanvasElement>(selector);
+      if (!stage || !(button instanceof HTMLButtonElement))
+        throw new Error('Missing stage or exit button');
+      const now = performance.now.bind(performance);
+      button.click();
+      performance.now = () => now() + 800;
+      try {
+        return await new Promise<string>((resolve) => {
+          requestAnimationFrame(() => {
+            resolve(stage.toDataURL().split(',')[1] ?? '');
+          });
+        });
+      } finally {
+        performance.now = now;
+      }
+    }, MAIN_STAGE_CANVAS_SELECTOR);
+  await expect(page.getByTestId('hub-screen')).toBeVisible();
+  const [frame] = await analyzePngFrames(page, [Buffer.from(first, 'base64')]);
+  const settled = await captureBaselineFrame(page, canvas, 'Hub');
+  // The avatar alone occupies the bottom of the canvas. The top band sees only the room.
+  expect(frame?.topBandLuminance).toBeGreaterThan(settled.topBandLuminance * 0.4);
+  assertNoPageFailures(failures);
+});

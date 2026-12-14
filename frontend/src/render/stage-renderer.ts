@@ -24,6 +24,9 @@ export {
   schedulePassNodeDisposal,
   subscribeRendererError,
   subscribeRendererLoss,
+  usesSynchronousWebGLLinks,
+  waitForLostRendererCompiles,
+  type RendererDeviceLostEvent,
   type StageRenderer,
 } from './stage-renderer-lifecycle';
 

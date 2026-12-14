@@ -6,7 +6,9 @@ import {
   computeDeployArrivalOffsets,
   computeHubDiveHandoffPose,
   createBattlePortalGatedInternal,
-  markStageBattleCompiled,
+  settleBattlePrewarm,
+  getDiveReadiness,
+  invalidateBattlePrewarm,
   resetStageDiveState,
   resetStagePortalState,
   stageCameraOwnerState,
@@ -19,42 +21,99 @@ describe('stage-transition-state', () => {
   beforeEach(() => {
     resetStageDiveState(1);
     resetStagePortalState();
-    stageDiveState.compiledMatchKey = -1;
   });
 
+  it('rejects late results for an old match and discards pending work on device loss', () => {
+    settleBattlePrewarm(1, 'compiled');
+    resetStageDiveState(2);
+    settleBattlePrewarm(1, 'compiled');
+    settleBattlePrewarm(2, 'cancelled');
+    expect(stageDiveState.prewarm).toBeNull();
+    invalidateBattlePrewarm();
+    settleBattlePrewarm(2, 'compiled');
+    expect(stageDiveState.prewarm).toBeNull();
+  });
+
+  it.each(['compiled', 'skipped-webgl', 'skipped-software', 'degraded'] as const)(
+    'allows %s, waiting only for a supported portal',
+    (outcome) => {
+      expect(getDiveReadiness(1, false)).toBe('prewarm-pending');
+      settleBattlePrewarm(1, outcome);
+      expect(stageDiveState.prewarm).toBe(outcome);
+      expect(getDiveReadiness(2, false)).toBe('prewarm-pending');
+      expect(getDiveReadiness(1, false)).toBe('ready');
+      expect(getDiveReadiness(1, true)).toBe('snapshot-pending');
+      stagePortalState.captured = true;
+      expect(getDiveReadiness(1, true)).toBe('ready');
+    },
+  );
+
   it('advances smoothly past midpoint when battle shaders are compiled', () => {
-    markStageBattleCompiled(1);
-    const s1 = stepDeployDiveProgress(0.45, 0.016, 1000, true, 466, false);
+    settleBattlePrewarm(1, 'compiled');
+    const s1 = stepDeployDiveProgress(0.45, 0.016, 1000, 'ready', 466, false);
     expect(s1.progress).toBeCloseTo(0.466, 5);
     expect(s1.reachedMidpoint).toBe(false);
 
-    const s2 = stepDeployDiveProgress(0.49, 0.02, 1000, true, 510, false);
+    const s2 = stepDeployDiveProgress(0.49, 0.02, 1000, 'ready', 510, false);
     expect(s2.progress).toBeGreaterThanOrEqual(DIVE_MIDPOINT_RATIO);
     expect(s2.reachedMidpoint).toBe(true);
     expect(s2.completed).toBe(false);
 
-    const s3 = stepDeployDiveProgress(0.99, 0.02, 1000, true, 1010, false);
+    const s3 = stepDeployDiveProgress(0.99, 0.02, 1000, 'ready', 1010, false);
     expect(s3.progress).toBe(1);
     expect(s3.completed).toBe(true);
   });
 
   it('holds softly before midpoint until compiled or safety cap', () => {
-    const held = stepDeployDiveProgress(0.49, 0.02, 1000, false, 600, false);
+    const held = stepDeployDiveProgress(0.49, 0.02, 1000, 'prewarm-pending', 600, false);
     expect(held.progress).toBeLessThan(DIVE_MIDPOINT_RATIO);
     expect(held.reachedMidpoint).toBe(false);
 
-    const released = stepDeployDiveProgress(held.progress, 0.016, 1000, true, 616, false);
+    const released = stepDeployDiveProgress(held.progress, 0.016, 1000, 'ready', 616, false);
     expect(released.progress).toBeGreaterThanOrEqual(DIVE_MIDPOINT_RATIO);
     expect(released.reachedMidpoint).toBe(true);
 
-    const capReleased = stepDeployDiveProgress(held.progress, 0.016, 1000, false, 2600, false);
+    const capReleased = stepDeployDiveProgress(
+      held.progress,
+      0.016,
+      1000,
+      'prewarm-pending',
+      2600,
+      false,
+    );
     expect(capReleased.progress).toBeGreaterThanOrEqual(DIVE_MIDPOINT_RATIO);
     expect(capReleased.reachedMidpoint).toBe(true);
     expect(capReleased.completed).toBe(false);
   });
 
+  it('requires a mounted world even beyond both hardware deadlines', () => {
+    for (const elapsed of [2600, 4250]) {
+      const held = stepDeployDiveProgress(0.49, 0.05, 1400, 'layers-pending', elapsed, false);
+      expect(held.progress).toBeLessThan(DIVE_MIDPOINT_RATIO);
+      expect(held.reachedMidpoint).toBe(false);
+      expect(held.completed).toBe(false);
+      expect(held.holdDirectFrame).toBe(false);
+      const mounted = stepDeployDiveProgress(
+        held.progress,
+        0.05,
+        1400,
+        'snapshot-pending',
+        elapsed,
+        false,
+      );
+      expect(mounted.reachedMidpoint).toBe(true);
+    }
+  });
+
   it('completes via wall-clock safety cap after midpoint without skipping midpoint', () => {
-    const preMidpointCapped = stepDeployDiveProgress(0.2, 0.05, 1000, false, 3600, false);
+    const preMidpointCapped = stepDeployDiveProgress(
+      0.2,
+      0.05,
+      1000,
+      'prewarm-pending',
+      3600,
+      false,
+    );
     expect(preMidpointCapped.progress).toBe(DIVE_MIDPOINT_RATIO);
     expect(preMidpointCapped.reachedMidpoint).toBe(true);
     expect(preMidpointCapped.completed).toBe(false);
@@ -63,7 +122,7 @@ describe('stage-transition-state', () => {
       preMidpointCapped.progress,
       0.016,
       1000,
-      false,
+      'prewarm-pending',
       3616,
       false,
     );
@@ -72,23 +131,85 @@ describe('stage-transition-state', () => {
     expect(postMidpointCapped.completed).toBe(true);
   });
 
+  it.each([60, 144, 165])(
+    'recovers a hold without waiting for another long frame at %i Hz',
+    (hz) => {
+      const dt = 1 / hz;
+      let progress = 0;
+      let elapsed = 0;
+      while (progress < 1 && elapsed < 1900) {
+        elapsed += dt * 1000;
+        const next = stepDeployDiveProgress(
+          progress,
+          dt,
+          1400,
+          elapsed < 965 ? 'prewarm-pending' : 'ready',
+          elapsed,
+          false,
+        );
+        if (elapsed < 965) expect(next.reachedMidpoint).toBe(false);
+        expect(next.progress).toBeGreaterThanOrEqual(progress);
+        expect(next.progress - progress).toBeLessThanOrEqual((2 * dt) / 1.4 + 1e-8);
+        progress = next.progress;
+      }
+      expect(progress).toBe(1);
+      expect(elapsed).toBeGreaterThanOrEqual(1399);
+      expect(elapsed).toBeLessThanOrEqual(1400 + 1000 * dt + 1);
+    },
+  );
+
+  it.each([60, 144, 165])('spreads a late handoff over the remaining arrival at %i Hz', (hz) => {
+    const dt = 1 / hz;
+    const frameMs = dt * 1000;
+    // An early arrival should progress smoothly. A late one should still land on time.
+    for (const start of [900, 1140]) {
+      const frames = Math.ceil((1400 - start) / frameMs);
+      let progress = 0.5;
+      for (let i = 1; i <= frames; i++) {
+        const elapsed = start + i * frameMs;
+        const step = stepDeployDiveProgress(progress, dt, 1400, 'ready', elapsed, false);
+        expect(step.progress).toBeCloseTo(
+          Math.min(1, 0.5 + (0.5 * (elapsed - start)) / (1400 - start)),
+          5,
+        );
+        progress = step.progress;
+      }
+    }
+    const overrun = stepDeployDiveProgress(0.5, dt, 1400, 'ready', 1800, false);
+    expect(overrun.progress).toBeGreaterThan(0.5);
+    expect(overrun.progress).toBeLessThanOrEqual(0.5 + (3 * dt) / 1.4);
+  });
+
   it('catches up post-midpoint against wall-clock time when shader compile stalls dtSec', () => {
-    const partialCatchUp = stepDeployDiveProgress(0.51, 0.45, 1400, true, 1120, false);
+    const partialCatchUp = stepDeployDiveProgress(0.51, 0.45, 1400, 'ready', 1120, false);
     expect(partialCatchUp.progress).toBeCloseTo(0.8, 5);
     expect(partialCatchUp.reachedMidpoint).toBe(true);
     expect(partialCatchUp.completed).toBe(false);
 
-    const fullCatchUp = stepDeployDiveProgress(0.51, 1.2, 1400, true, 1920, false);
+    const fullCatchUp = stepDeployDiveProgress(0.51, 1.2, 1400, 'ready', 1920, false);
     expect(fullCatchUp.progress).toBe(1);
     expect(fullCatchUp.reachedMidpoint).toBe(true);
     expect(fullCatchUp.completed).toBe(true);
   });
 
-  it('uses direct wall-clock ratio in fast mode without holding', () => {
-    const step = stepDeployDiveProgress(0, 0.016, 160, false, 96, true);
+  it('uses direct wall-clock ratio when fast deployment is ready', () => {
+    const step = stepDeployDiveProgress(0, 0.016, 160, 'ready', 96, true);
     expect(step.progress).toBeCloseTo(0.6, 5);
     expect(step.reachedMidpoint).toBe(true);
     expect(step.completed).toBe(false);
+  });
+
+  it('holds the direct frame until the current battle mounts, even across a long frame', () => {
+    const before = stepDeployDiveProgress(0, 0.016, 160, 'layers-pending', 48, true);
+    expect(before.holdDirectFrame).toBe(false);
+    const held = stepDeployDiveProgress(before.progress, 3.4, 160, 'layers-pending', 3448, true);
+    expect(held.holdDirectFrame).toBe(true);
+    expect(held.reachedMidpoint).toBe(false);
+    expect(held.completed).toBe(false);
+    const ready = stepDeployDiveProgress(held.progress, 0.016, 160, 'ready', 3464, true);
+    expect(ready.holdDirectFrame).toBe(false);
+    expect(ready.reachedMidpoint).toBe(true);
+    expect(ready.completed).toBe(true);
   });
 
   it('computes HQ-elevation-aware War Table handoff pose and portal reset cleanly', () => {

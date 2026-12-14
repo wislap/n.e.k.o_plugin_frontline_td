@@ -68,7 +68,7 @@ export function RenderWatchdogBridge({
         subscribers: state.internal.subscribers.length,
         cameraMode: useCameraStore.getState().mode,
         blend: cameraTransitionState.blend,
-        composerPasses: getActivePassCount(),
+        composerPasses: getActivePassCount(activeRenderer),
         glContextLost:
           backendLost || contextLostRef.current || isRendererContextLost(activeRenderer),
         readGlError: () => readRendererErrorCode(activeRenderer) ?? 0,

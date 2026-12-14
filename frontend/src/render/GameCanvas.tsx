@@ -1,17 +1,11 @@
 // Battle scene content & shared canvas bridges (M2 C2 + M3 D):
 // exports the battle scene group (SceneLighting, ThemeBackground, feature
 // layers, MoveMarker, InputBridge, CameraRig) and shared Canvas probes/bridges
-// (CaptureProbe, PerfProbe, ContextLossBridge) consumed by PersistentStage.
+// (PerfProbe, ContextLossBridge) consumed by PersistentStage.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { useBoxStore } from '../client/box-store';
-import {
-  SPECTATE_FOV_DEG,
-  SPECTATE_PITCH_DEG,
-  orbitalCameraPose,
-  perspectiveClipPlanes,
-} from '../client/camera-math';
 import { isCaptureMode, renderNowMs } from '../client/capture-mode';
 import type { CanvasIntentHandlerDef } from '../client/canvas-input';
 import { useInteractionStore } from '../client/interaction-store';
@@ -27,9 +21,9 @@ import type { Snapshot } from '../core/index';
 import type { Intent } from '../input/intents';
 import type { PanTracker } from '../input/pan';
 import { installPointer } from '../input/pointer';
-import { prewarmBattleGroupAsync } from './battle-prewarm';
+import { useBattleLayers } from './use-battle-layers';
 import { CameraRig } from './camera/CameraRig';
-import { FRAME_PRIORITY, activeSceneCameraRef, getSceneCameras } from './composer-ref';
+import { FRAME_PRIORITY, getActiveSceneCamera } from './composer-ref';
 import { installGpuInstrumentation, type GpuInstrumentation } from './gpu-instrument';
 import { createCoverUniforms } from './cover-uniforms';
 import { OVERLAY_Y } from './overlay-elevation';
@@ -40,12 +34,13 @@ import {
   isWebGPURenderer,
   readRendererPerfSnapshot,
   subscribeRendererLoss,
+  type RendererDeviceLostEvent,
   type StageRenderer,
 } from './stage-renderer';
-import { makeDispatch } from './input-dispatch';
+import { createCanvasInput } from './input-dispatch';
 import { LookDevCalibrationRig } from './lookdev/LookDevCalibrationRig';
-import { markStageBattleCompiled } from './stage-transition-state';
-import { isSoftwareRenderer, SceneLighting, ThemeBackground, VISUAL } from './theme/index';
+import { stageCameraOwnerState } from './stage-transition-state';
+import { SceneLighting, ThemeBackground, VISUAL } from './theme/index';
 
 const MARKER_COLOR = VISUAL.markers.move;
 const lastSnapshotsByClient = new WeakMap<SimClient, SnapshotPair>();
@@ -96,7 +91,7 @@ export interface BattleSceneProps {
 // waits on a fixed frame count — SwiftShader renders only a few fps, so
 // a wall-clock wait catches partially-settled GPU state instead of the
 // converged scene.
-export function CaptureProbe() {
+function CaptureProbe() {
   const frames = useRef(0);
   useFrame(() => {
     frames.current += 1;
@@ -198,11 +193,7 @@ function InputBridge({
   onPointerCancelReady: (cancel: (() => void) | null) => void;
 }) {
   const gl = useThree((s) => s.gl);
-  const camera = useThree((s) => s.camera);
-  const cameraRef = useRef(camera);
-  useEffect(() => {
-    cameraRef.current = camera;
-  }, [camera]);
+  const getScene = useThree((s) => s.get);
   const isBlockedRef = useRef(isBlocked);
   useEffect(() => {
     isBlockedRef.current = isBlocked;
@@ -211,28 +202,27 @@ function InputBridge({
   useEffect(() => {
     onPointerCancelReadyRef.current = onPointerCancelReady;
   }, [onPointerCancelReady]);
-  const size = useThree((s) => s.size);
-  const sizeRef = useRef(size);
-  useEffect(() => {
-    sizeRef.current = size;
-  }, [size]);
+  const syncCursorRef = useRef<(() => void) | null>(null);
+  useFrame(() => {
+    syncCursorRef.current?.();
+  }, FRAME_PRIORITY.CURSOR_PICK);
   const { client, db, heights } = ctx;
   useEffect(() => {
     const el = gl.domElement;
-    const dispatch = makeDispatch(
+    const input = createCanvasInput(
       {
         client,
         db,
         map: ctx.map,
         heights,
         isHostile: ctx.isHostile,
-        camera: () => activeSceneCameraRef.current ?? cameraRef.current,
-        size: () => sizeRef.current,
+        camera: () => getActiveSceneCamera(gl) ?? getScene().camera,
+        size: () => getScene().size,
         rect: () => el.getBoundingClientRect(),
       },
       canvasIntents,
     );
-    router.setCanvasHandler(dispatch);
+    router.setCanvasHandler(input.dispatch);
     const pointer = installPointer(
       el,
       router.dispatch,
@@ -248,13 +238,23 @@ function InputBridge({
         isBlocked: () => isBlockedRef.current(),
       },
     );
+    syncCursorRef.current = () => {
+      const point = pointer.position();
+      input.syncCursor(
+        point !== null && stageCameraOwnerState.owner === 'battle' && !isBlockedRef.current()
+          ? point
+          : null,
+      );
+    };
     onPointerCancelReadyRef.current(pointer.cancel);
     return () => {
       onPointerCancelReadyRef.current(null);
+      syncCursorRef.current = null;
       pointer.detach();
+      input.syncCursor(null);
       router.setCanvasHandler(null);
     };
-  }, [gl, client, db, heights, ctx.map, ctx.isHostile, canvasIntents, router]);
+  }, [gl, getScene, client, db, heights, ctx.map, ctx.isHostile, canvasIntents, router]);
 
   return null;
 }
@@ -304,41 +304,25 @@ function MoveMarker({ ctx }: { ctx: SceneContext }) {
   );
 }
 
-// Unconditionally freeze an active match worker on renderer loss without
-// gating on stale runtime stats.paused (which lags behind async postMessage).
-export function pauseSimOnRendererLoss(
-  client: Pick<SimClient, 'isRunning' | 'setSpeedIndex'>,
-): void {
-  if (client.isRunning()) {
-    client.setSpeedIndex(0);
-  }
-}
-
-// Handles WebGPU device loss and WebGL context loss/restoration on the active
-// R3F canvas: pauses a running match on loss and triggers a clean Canvas remount
-// once restored or manually rebuilt.
+// The subscription lives outside the R3F root. WebGL can restore the
+// detached canvas after all resources from the lost context are gone.
 export function ContextLossBridge({
-  client,
+  renderer,
   onLost,
   onRestored,
 }: {
-  client: SimClient;
-  onLost: () => void;
+  renderer: StageRenderer;
+  onLost: (renderer: StageRenderer, event: RendererDeviceLostEvent) => void;
   onRestored: () => void;
 }) {
-  const gl = useThree((s) => s.gl);
   useEffect(() => {
-    const unsubLoss = subscribeRendererLoss(gl, {
-      onLost: () => {
-        pauseSimOnRendererLoss(client);
-        onLost();
+    const unsubLoss = subscribeRendererLoss(renderer, {
+      onLost: (event) => {
+        onLost(renderer, event);
       },
-      onRestored: () => {
-        onRestored();
-      },
+      onRestored,
     });
     const triggerLoss = (): void => {
-      const renderer: StageRenderer = gl;
       if (isWebGPURenderer(renderer)) {
         renderer.onDeviceLost({
           api: 'WebGPU',
@@ -356,7 +340,7 @@ export function ContextLossBridge({
       }
       unsubLoss();
     };
-  }, [gl, client, onLost, onRestored]);
+  }, [renderer, onLost, onRestored]);
   return null;
 }
 
@@ -375,9 +359,6 @@ export function BattleSceneContent({
   contextLost,
   matchKey = 0,
 }: BattleSceneProps) {
-  const gl = useThree((s) => s.gl);
-  const mountedScene = useThree((s) => s.scene);
-  const software = useMemo(() => !isCaptureMode() && isSoftwareRenderer(gl), [gl]);
   const router = useIntentRouter();
   const pointerCancelRef = useRef<(() => void) | null>(null);
   const contextLostRef = useRef(contextLost);
@@ -414,12 +395,12 @@ export function BattleSceneContent({
 
   // Wait for the first snapshot (terrain layers + observer) before
   // mounting the scene content.
-  const [ready, setReady] = useState(() => {
+  const [snapshotReady, setSnapshotReady] = useState(() => {
     const latest = client.snapshots().latest;
     return latest !== null && readHeights(latest) !== null;
   });
   useEffect(() => {
-    if (ready) {
+    if (snapshotReady) {
       return;
     }
     let cancelled = false;
@@ -432,7 +413,7 @@ export function BattleSceneContent({
       if (latest !== null && readHeights(latest) !== null) {
         unsub?.();
         unsub = null;
-        setReady(true);
+        setSnapshotReady(true);
       }
     };
     unsub = client.subscribe(check);
@@ -442,7 +423,7 @@ export function BattleSceneContent({
       unsub?.();
       unsub = null;
     };
-  }, [client, ready, readHeights]);
+  }, [client, snapshotReady, readHeights]);
 
   const grid = map.grid;
   useEffect(() => {
@@ -456,7 +437,7 @@ export function BattleSceneContent({
     return client.subscribe(captureLive);
   }, [client]);
   const ctxClient = useMemo(() => wrapExitFrozenClient(client), [client]);
-  const snapshot = ready ? ctxClient.snapshots().latest : null;
+  const snapshot = snapshotReady ? ctxClient.snapshots().latest : null;
   const heights = readHeights(snapshot) ?? grid.heights;
   const fogUniforms = useMemo(() => createFogUniforms(), []);
   const coverUniforms = useMemo(() => createCoverUniforms(), []);
@@ -474,120 +455,21 @@ export function BattleSceneContent({
     [ctxClient, db, map, heights, isHostile, fogUniforms, coverUniforms],
   );
 
-  const [mountedLayerCount, setMountedLayerCount] = useState(() =>
-    visible || isCaptureMode() ? layers.length : 0,
-  );
-  const activeLayerCount =
-    visible || isCaptureMode() ? layers.length : Math.min(layers.length, mountedLayerCount);
-  const visibleLayers = useMemo(
-    () => layers.slice(0, activeLayerCount),
-    [layers, activeLayerCount],
-  );
-
-  // Stagger hidden Battle layer mounts across frames during Deploy Dive so
-  // initial React/geometry construction stays well under a 16ms frame budget.
-  useEffect(() => {
-    if (!ready || visible || isCaptureMode() || mountedLayerCount >= layers.length) {
-      return;
-    }
-    const rafId = requestAnimationFrame(() => {
-      setMountedLayerCount((prev) => {
-        if (prev >= layers.length) return prev;
-        // Mount TerrainMesh first, then batch the remaining layers on the next frame.
-        return prev === 0 ? 1 : layers.length;
-      });
-    });
-    return () => {
-      cancelAnimationFrame(rafId);
-    };
-  }, [ready, visible, mountedLayerCount, layers.length]);
-
-  // Run full-battle async prewarm against the isolated battleScene after
-  // SceneLighting and all Battle layers mount (already visible inside the
-  // detached portal scene), then mark this match compiled so
-  // StageTransitionDirector clears midpoint cleanly.
-  useEffect(() => {
-    if (!ready || activeLayerCount < layers.length || contextLost) {
-      return;
-    }
-    if (visible || isCaptureMode()) {
-      markStageBattleCompiled(matchKey);
-      return;
-    }
-    const abort = new AbortController();
-    let raf2 = 0;
-    // Wait two RAF ticks so any tick-0 `n > capacity` InstancedMesh resize on
-    // seed frame 1 has remounted and populated its buffers on seed frame 2
-    // before `prewarmBattleGroupAsync` collects visible scene variants.
-    const raf1 = requestAnimationFrame(() => {
-      if (abort.signal.aborted) return;
-      raf2 = requestAnimationFrame(() => {
-        if (abort.signal.aborted) return;
-        if (software) {
-          markStageBattleCompiled(matchKey);
-          return;
-        }
-        const { persp } = getSceneCameras(gl);
-        const mapDist = Math.max(40, Math.hypot(grid.width, grid.height) * 0.9);
-        const clip = perspectiveClipPlanes(mapDist, grid.width, grid.height);
-        const prewarmCam = new THREE.PerspectiveCamera(
-          SPECTATE_FOV_DEG,
-          persp.aspect > 0 ? persp.aspect : 16 / 9,
-          clip.near,
-          clip.far,
-        );
-        prewarmCam.rotation.order = 'YXZ';
-        const pose = orbitalCameraPose(
-          { x: grid.width * 0.5, y: grid.height * 0.5 },
-          0,
-          mapDist,
-          0,
-          SPECTATE_PITCH_DEG,
-        );
-        prewarmCam.position.set(pose.position.x, pose.position.y, pose.position.z);
-        prewarmCam.rotation.set(pose.eulerYXZ.x, pose.eulerYXZ.y, 0);
-        prewarmCam.updateProjectionMatrix();
-        prewarmCam.updateMatrixWorld();
-        void prewarmBattleGroupAsync(gl, mountedScene, prewarmCam, {
-          software,
-          signal: abort.signal,
-        })
-          .catch(() => {
-            // Prewarm failure is non-fatal; pipelines still compile lazily on first draw.
-          })
-          .finally(() => {
-            if (!abort.signal.aborted) {
-              markStageBattleCompiled(matchKey);
-            }
-          });
-      });
-    });
-    return () => {
-      abort.abort();
-      cancelAnimationFrame(raf1);
-      if (raf2 !== 0) {
-        cancelAnimationFrame(raf2);
-      }
-    };
-  }, [
-    ready,
-    activeLayerCount,
-    layers.length,
+  const visibleLayers = useBattleLayers({
+    layers,
+    ctx,
+    snapshotReady,
+    matchKey,
     visible,
     contextLost,
-    gl,
-    grid.width,
-    grid.height,
-    mountedScene,
-    software,
-    matchKey,
-  ]);
+  });
+  const ready = visibleLayers !== null;
 
   return (
     <>
-      {ready && <SceneLighting ctx={ctx} />}
+      {snapshotReady && <SceneLighting ctx={ctx} />}
       <group>
-        {ready && <ThemeBackground ctx={ctx} />}
+        {snapshotReady && <ThemeBackground ctx={ctx} />}
         {ready && (
           <>
             {visibleLayers.map((layer) => (
@@ -613,6 +495,7 @@ export function BattleSceneContent({
           </>
         )}
       </group>
+      {isCaptureMode() && ready && <CaptureProbe />}
       {(!isCaptureMode() || ready) && <CameraRig ctx={ctx} panTracker={panTracker} />}
     </>
   );

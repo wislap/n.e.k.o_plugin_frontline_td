@@ -37,6 +37,7 @@ const LIGHTING_TOGGLES: readonly EffectSpec[] = [
   { key: 'bloom', labelKey: 'settings.graphics.bloom_label' },
   { key: 'smaa', labelKey: 'settings.graphics.smaa_label' },
   { key: 'shadows', labelKey: 'settings.graphics.shadows_label' },
+  { key: 'bridgeReflection', labelKey: 'settings.graphics.bridge_reflection_label' },
 ];
 
 const SCATTER_TOGGLE: EffectSpec = {

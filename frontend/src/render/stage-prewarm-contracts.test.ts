@@ -3,10 +3,28 @@ import { context, mrt, output, velocity } from 'three/tsl';
 import type { MRTNode, PassNode, RenderPipeline, WebGPURenderer } from 'three/webgpu';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { isBootPrewarmRenderGated, usePreloadStore } from '../client/preload-store';
+import { useHubStageStore } from '../client/hub-stage-store';
+import { contentId } from '../core/index';
+import {
+  hasBattleLayers,
+  mountBattleLayers,
+  isDeployingMatch,
+  startBattlePrewarm,
+} from './deploy-prewarm';
+import {
+  resetStageDiveState,
+  stageCameraOwnerState,
+  stageDiveState,
+} from './stage-transition-state';
 import { prewarmBattleGroupAsync } from './battle-prewarm';
 import { setRenderPipeline } from './composer-ref';
 import { prewarmHubSceneAsync } from './hub/hub-prewarm';
-import { compileWithPassNodeAsync, schedulePassNodeDisposal } from './stage-renderer-lifecycle';
+import {
+  compileWithPassNodeAsync,
+  drawWithIdlePassContext,
+  schedulePassNodeDisposal,
+  waitForLostRendererCompiles,
+} from './stage-renderer-lifecycle';
 import { HUB_TONE_EXPOSURE } from './theme/stage-tone';
 
 async function flushMicrotasks(rounds = 4): Promise<void> {
@@ -65,7 +83,6 @@ function makeContractRenderer(onCompile?: (scene: THREE.Object3D) => Promise<voi
 
 describe('stage prewarm cross-module invariants', () => {
   afterEach(() => {
-    setRenderPipeline(null);
     usePreloadStore.getState().reset();
   });
 
@@ -150,13 +167,15 @@ describe('stage prewarm cross-module invariants', () => {
       getMRT: () => null,
       setSize: vi.fn(),
     } as unknown as PassNode;
-    setRenderPipeline({
-      pipeline: {} as unknown as RenderPipeline,
-      scenePass,
-      passCount: 2,
-      setCamera: vi.fn(),
-      setScene: vi.fn(),
-    });
+    setRenderPipeline(
+      {
+        pipeline: {} as unknown as RenderPipeline,
+        scenePass,
+        passCount: 2,
+        setCamera: vi.fn(),
+      },
+      mock.gl,
+    );
 
     const battleScene = new THREE.Scene();
     battleScene.fog = new THREE.Fog('#112233', 10, 100);
@@ -200,14 +219,16 @@ describe('stage prewarm cross-module invariants', () => {
       return Promise.resolve();
     });
 
-    setRenderPipeline({
-      pipeline: {} as unknown as RenderPipeline,
-      scenePass,
-      passCount: 3,
-      setCamera: vi.fn(),
-      setScene: vi.fn(),
-      getPrewarmTargets: () => [scenePass, normalPre],
-    });
+    setRenderPipeline(
+      {
+        pipeline: {} as unknown as RenderPipeline,
+        scenePass,
+        passCount: 3,
+        setCamera: vi.fn(),
+        getPrewarmTargets: () => [scenePass, normalPre],
+      },
+      mock.gl,
+    );
 
     await prewarmBattleGroupAsync(mock.gl, new THREE.Scene(), new THREE.PerspectiveCamera(), {
       software: false,
@@ -391,13 +412,13 @@ describe('stage prewarm cross-module invariants', () => {
       getMRT: () => null,
       setSize: vi.fn(),
     } as unknown as PassNode;
-    setRenderPipeline({
+    const pipeline = {
       pipeline: {} as unknown as RenderPipeline,
       scenePass,
       passCount: 2,
       setCamera: vi.fn(),
       getPrewarmTargets: () => [scenePass, normalPre],
-    });
+    };
 
     const snapshotsPerPass: Array<{
       visibleMeshCulled: boolean;
@@ -446,6 +467,8 @@ describe('stage prewarm cross-module invariants', () => {
       };
       return Promise.resolve();
     });
+    setRenderPipeline(pipeline, mock.gl);
+    setRenderPipeline(pipeline, arrivalMock.gl);
     await prewarmBattleGroupAsync(arrivalMock.gl, battleScene, new THREE.PerspectiveCamera(), {
       software: false,
       includeHiddenLayers: false,
@@ -591,6 +614,8 @@ describe('stage prewarm cross-module invariants', () => {
     await flushMicrotasks();
     expect(busyMock.compileAsync).toHaveBeenCalledTimes(1);
 
+    const draw = vi.fn();
+    expect(drawWithIdlePassContext(busyMock.gl, nextPass, draw)).toBe(false);
     let busyDisposedCount = 0;
     schedulePassNodeDisposal(busyMock.gl, [busyPass], () => {
       busyDisposedCount += 1;
@@ -630,6 +655,137 @@ describe('stage prewarm cross-module invariants', () => {
     await flushMicrotasks();
 
     expect(busyDisposedCount).toBe(1);
+    expect(drawWithIdlePassContext(busyMock.gl, busyPass, draw)).toBe(false);
+    expect(drawWithIdlePassContext(busyMock.gl, nextPass, draw)).toBe(true);
+    expect(draw).toHaveBeenCalledOnce();
     nextRt.dispose();
   });
+});
+
+describe('deploy prewarm ownership', () => {
+  const sector = contentId('frontline_td:sector_proto_01');
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    useHubStageStore.getState().reset();
+    resetStageDiveState(-1);
+    stageCameraOwnerState.owner = 'hub';
+  });
+
+  it.each(['completed', 'rejected', 'stalled'] as const)(
+    'keeps the lost Canvas alive for a %s compile with a bounded wait',
+    async (mode) => {
+      vi.useFakeTimers();
+      try {
+        const running = makeDeferred();
+        const { gl } = makeContractRenderer(() => running.promise);
+        const work = compileWithPassNodeAsync(
+          gl,
+          new THREE.Scene(),
+          new THREE.PerspectiveCamera(),
+          null,
+          null,
+        );
+        await flushMicrotasks();
+        const rebuild = vi.fn();
+        const wait = waitForLostRendererCompiles(gl, 2500).then(rebuild);
+        await vi.advanceTimersByTimeAsync(100);
+        expect(rebuild).not.toHaveBeenCalled();
+        if (mode === 'completed') running.resolve();
+        if (mode === 'rejected') running.reject(new Error('device lost'));
+        if (mode === 'stalled') await vi.advanceTimersByTimeAsync(2400);
+        await wait;
+        expect(rebuild).toHaveBeenCalledTimes(1);
+        expect(vi.getTimerCount()).toBe(0);
+        running.resolve();
+        await work.catch(() => undefined);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it('rejects queued hidden hub work when deployment wins the renderer queue', async () => {
+    const running = makeDeferred();
+    const { gl, compileAsync } = makeContractRenderer(() => running.promise);
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera();
+    const live = compileWithPassNodeAsync(gl, scene, camera, null, null);
+    await flushMicrotasks();
+    const queued = prewarmHubSceneAsync(gl, scene, camera, {
+      software: false,
+      includeHiddenWarTable: true,
+    });
+    useHubStageStore.getState().beginDeployDive(sector, false, 3);
+    running.resolve();
+    expect(await live).toBe(true);
+    expect(await queued).toBe(false);
+    expect(compileAsync).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not start a second warmup on exit-rise or for a different match', () => {
+    const stage = useHubStageStore.getState();
+    stage.beginDeployDive(sector, false, 3);
+    expect(isDeployingMatch(useHubStageStore.getState(), 3)).toBe(true);
+    expect(isDeployingMatch(useHubStageStore.getState(), 2)).toBe(false);
+    stage.finishDeployDive();
+    stage.beginExitRise();
+    expect(isDeployingMatch(useHubStageStore.getState(), 3)).toBe(false);
+  });
+
+  it('isolates battle layer mounts from stale cleanup, renderer recovery and director reset', () => {
+    const renderer = {};
+    const old = mountBattleLayers(renderer, 1);
+    resetStageDiveState(1);
+    expect(hasBattleLayers(renderer, 1)).toBe(true);
+    expect(hasBattleLayers({}, 1)).toBe(false);
+    expect(hasBattleLayers(renderer, 2)).toBe(false);
+    const current = mountBattleLayers(renderer, 2);
+    old();
+    expect(hasBattleLayers(renderer, 2)).toBe(true);
+    current();
+    expect(hasBattleLayers(renderer, 2)).toBe(false);
+  });
+
+  it.each(['late', 'rejected', 'cancelled'] as const)(
+    'handles %s compilation after both instance seed frames',
+    async (mode) => {
+      const frames: FrameRequestCallback[] = [];
+      vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => frames.push(cb));
+      vi.stubGlobal('cancelAnimationFrame', vi.fn());
+      const running = makeDeferred();
+      const { gl, compileAsync } = makeContractRenderer(() => running.promise);
+      const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const stage = useHubStageStore.getState();
+      stage.beginDeployDive(sector, false, 3);
+      resetStageDiveState(3);
+      const cancel = startBattlePrewarm({
+        gl,
+        scene: new THREE.Scene(),
+        matchKey: 3,
+        width: 64,
+        height: 64,
+      });
+      frames.shift()?.(16);
+      await flushMicrotasks();
+      expect(compileAsync).not.toHaveBeenCalled();
+      expect(hasBattleLayers(gl, 3)).toBe(false);
+      frames.shift()?.(32);
+      await flushMicrotasks();
+      expect(hasBattleLayers(gl, 3)).toBe(true);
+      expect(compileAsync).toHaveBeenCalledTimes(1);
+      if (mode === 'cancelled') cancel();
+      if (mode === 'late') {
+        stage.beginDeployDive(sector, false, 4);
+        resetStageDiveState(4);
+      }
+      running.reject(new Error('shader failed'));
+      await flushMicrotasks(12);
+      expect(stageDiveState.prewarm).toBe(mode === 'rejected' ? 'degraded' : null);
+      expect(warning).toHaveBeenCalledTimes(mode === 'rejected' ? 1 : 0);
+      cancel();
+      expect(hasBattleLayers(gl, 3)).toBe(false);
+    },
+  );
 });

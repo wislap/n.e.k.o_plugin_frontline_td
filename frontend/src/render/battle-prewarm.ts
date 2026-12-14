@@ -2,8 +2,8 @@
 // compiles the real mounted `battleScene` (with its live SceneLighting lights,
 // shadow caster, Fog, and cached PMREM environment) against the active
 // RenderPipeline PassNodes (`scenePass` + half-res opaque `normalPre`) while
-// still detached during Deploy Dive — never running `compileAsync` concurrently
-// against an actively-rendered live `battleScene`.
+// still detached during Deploy Dive. The optional tactical warmup after handoff
+// only submits visible objects against the color pass.
 //
 // Temporarily reveals at most ONE representative mesh per unique unseen shader
 // pipeline signature across 0-count and mode-hidden layers (`GhostPreview`,
@@ -11,18 +11,26 @@
 // `CaptureLayer` arc variant, `MemoryLayer`, `RoadLayer`, `RoadWorksLayer`,
 // hidden roof glyphs) — exposing all unique variants on `scenePass` and only
 // opaque variants on `normalPre` so prewarm finishes well inside
-// `DIVE_COMPILE_SAFETY_CAP_MS` without first-use gameplay shader hitches.
-import type * as THREE from 'three';
-import { getPrewarmPassNodes } from './composer-ref';
+// `STAGE_COMPILE_SAFETY_CAP_MS` without first-use gameplay shader hitches.
+import * as THREE from 'three';
+import type { WebGPURenderer } from 'three/webgpu';
+import { waitForSceneFrame } from './scene';
+import { prewarmBattleShadows } from './battle-shadow-prewarm';
+import { stageCameraOwnerState, type BattlePrewarmResult } from './stage-transition-state';
+import { useCameraStore } from '../client/camera-store';
+import { useHubStageStore } from '../client/hub-stage-store';
+import { getPrewarmPassNodes, getRenderPipeline, getSceneCameras } from './composer-ref';
 import {
   compileWithPassNodeAsync,
   getRendererBackendKind,
   isRendererInitialized,
-  isWebGPURenderer,
+  isRendererContextLost,
+  usesSynchronousWebGLLinks,
   type StageRenderer,
 } from './stage-renderer';
 
 export interface PrewarmBattleOptions {
+  readonly canStart?: (() => boolean) | undefined;
   readonly software: boolean;
   readonly signal?: AbortSignal | undefined;
   readonly includeHiddenLayers?: boolean | undefined;
@@ -31,6 +39,7 @@ export interface PrewarmBattleOptions {
 interface VisibleMaterialLike {
   visible: boolean;
   readonly transparent?: boolean;
+  readonly map?: unknown;
 }
 
 function isObjectRecord(value: unknown): value is Record<string, unknown> {
@@ -196,7 +205,7 @@ function isHeavyHiddenPrewarmMaterial(mat: VisibleMaterialLike): boolean {
   return hasCustomTslNodes(mat) || mat['map'] != null;
 }
 
-function hasUnseenHeavyHiddenTargets(scene: THREE.Object3D, opaqueOnly: boolean): boolean {
+function selectHiddenVariants(scene: THREE.Object3D, opaqueOnly: boolean): THREE.Object3D[] {
   const seenVariants = new Set<string>();
   const collectVisible = (obj: THREE.Object3D): void => {
     if (!obj.visible || !hasPositionAttribute(obj)) {
@@ -213,69 +222,8 @@ function hasUnseenHeavyHiddenTargets(scene: THREE.Object3D, opaqueOnly: boolean)
   };
   collectVisible(scene);
 
-  const searchHidden = (obj: THREE.Object3D, ancestorHidden: boolean): boolean => {
-    if (obj.userData['sceneLayerId'] !== undefined && !obj.visible) {
-      return false;
-    }
-    if (!hasPositionAttribute(obj)) {
-      return false;
-    }
-    const selfHidden = ancestorHidden || !obj.visible;
-    for (const mat of readObjectMaterials(obj)) {
-      if (opaqueOnly && mat.transparent === true) {
-        continue;
-      }
-      if ((selfHidden || !mat.visible) && isHeavyHiddenPrewarmMaterial(mat)) {
-        if (!seenVariants.has(meshVariantKey(obj, mat))) {
-          return true;
-        }
-      }
-    }
-    for (const child of obj.children) {
-      if (searchHidden(child, selfHidden)) {
-        return true;
-      }
-    }
-    return false;
-  };
-  return searchHidden(scene, false);
-}
-
-function revealUniqueHiddenBattlePrewarmTargets(
-  scene: THREE.Object3D,
-  opaqueOnly = false,
-): () => void {
-  const seenVariants = new Set<string>();
-  const hiddenObjects: THREE.Object3D[] = [];
-  const hiddenObjectSet = new Set<THREE.Object3D>();
-  const suppressedSiblings: THREE.Object3D[] = [];
-  const culledObjects: THREE.Object3D[] = [];
-  const hiddenMaterials: VisibleMaterialLike[] = [];
-  const hiddenMaterialSet = new Set<VisibleMaterialLike>();
-
-  // 1. Disable frustum culling on already-visible tick-0 meshes and record their warm variants.
-  const collectVisible = (obj: THREE.Object3D): void => {
-    if (!obj.visible || !hasPositionAttribute(obj)) {
-      return;
-    }
-    if (obj.frustumCulled) {
-      culledObjects.push(obj);
-      obj.frustumCulled = false;
-    }
-    for (const mat of readObjectMaterials(obj)) {
-      if (mat.visible && (!opaqueOnly || mat.transparent !== true)) {
-        seenVariants.add(meshVariantKey(obj, mat));
-      }
-    }
-    for (const child of obj.children) {
-      collectVisible(child);
-    }
-  };
-  collectVisible(scene);
-
-  // 2. Select at most ONE representative hidden mesh per unseen heavy shader variant
-  //    (custom TSL NodeMaterial graphs and textured glyph materials), skipping trivial
-  //    flat unlit primitives, debug-hidden `sceneLayerId` layers, and empty geometries.
+  // Ignore empty geometry, debug-hidden layers and trivial unlit primitives.
+  // Only one hidden representative of each unseen program needs compiling.
   const selectedHiddenMeshes: THREE.Object3D[] = [];
   const collectCandidates = (obj: THREE.Object3D, ancestorHidden: boolean): void => {
     if (obj.userData['sceneLayerId'] !== undefined && !obj.visible) {
@@ -313,6 +261,21 @@ function revealUniqueHiddenBattlePrewarmTargets(
   };
   collectCandidates(scene, false);
 
+  return selectedHiddenMeshes;
+}
+
+function revealUniqueHiddenBattlePrewarmTargets(
+  scene: THREE.Object3D,
+  opaqueOnly: boolean,
+): () => void {
+  // Recheck visibility when this job reaches the renderer queue.
+  const selectedHiddenMeshes = selectHiddenVariants(scene, opaqueOnly);
+  const hiddenObjects: THREE.Object3D[] = [];
+  const hiddenObjectSet = new Set<THREE.Object3D>();
+  const suppressedSiblings: THREE.Object3D[] = [];
+  const hiddenMaterials: VisibleMaterialLike[] = [];
+  const hiddenMaterialSet = new Set<VisibleMaterialLike>();
+
   if (selectedHiddenMeshes.length > 0) {
     const allowedChain = new Set<THREE.Object3D>();
     for (const mesh of selectedHiddenMeshes) {
@@ -349,10 +312,6 @@ function revealUniqueHiddenBattlePrewarmTargets(
         hiddenObjects.push(mesh);
         mesh.visible = true;
       }
-      if (mesh.frustumCulled) {
-        culledObjects.push(mesh);
-        mesh.frustumCulled = false;
-      }
       for (const mat of readObjectMaterials(mesh)) {
         if (opaqueOnly && mat.transparent === true) {
           continue;
@@ -366,17 +325,13 @@ function revealUniqueHiddenBattlePrewarmTargets(
     }
   }
 
+  const restoreCulling = disableVisibleFrustumCulling(scene);
   return () => {
+    restoreCulling();
     for (let i = hiddenMaterials.length - 1; i >= 0; i -= 1) {
       const mat = hiddenMaterials[i];
       if (mat !== undefined) {
         mat.visible = false;
-      }
-    }
-    for (let i = culledObjects.length - 1; i >= 0; i -= 1) {
-      const obj = culledObjects[i];
-      if (obj !== undefined) {
-        obj.frustumCulled = true;
       }
     }
     for (let i = suppressedSiblings.length - 1; i >= 0; i -= 1) {
@@ -394,8 +349,9 @@ function revealUniqueHiddenBattlePrewarmTargets(
   };
 }
 
-function isSignalAborted(signal?: AbortSignal): boolean {
-  return signal?.aborted === true;
+function canWarmBattle(gl: StageRenderer): gl is WebGPURenderer {
+  const kind = getRendererBackendKind(gl);
+  return kind === 'webgpu' || (kind === 'webgl-fallback' && usesSynchronousWebGLLinks(gl));
 }
 
 export async function prewarmBattleGroupAsync(
@@ -403,77 +359,115 @@ export async function prewarmBattleGroupAsync(
   battleScene: THREE.Scene,
   camera: THREE.Camera,
   options: PrewarmBattleOptions,
-): Promise<void> {
-  if (options.software || isSignalAborted(options.signal)) {
-    return;
+): Promise<BattlePrewarmResult> {
+  const cancelled = (): boolean =>
+    options.signal?.aborted === true || options.canStart?.() === false || isRendererContextLost(gl);
+  if (cancelled()) return 'cancelled';
+  if (options.software) return 'skipped-software';
+  if (!canWarmBattle(gl)) return 'skipped-webgl';
+  if (!isRendererInitialized(gl)) return 'degraded';
+
+  const native = getRendererBackendKind(gl) === 'webgpu';
+  const includeHidden = native && options.includeHiddenLayers !== false;
+
+  // The bridge camera can hide every landmark while the battle is detached.
+  // Submit their canvas copies before the first shadow passes fill the queue.
+  const maps = new Set<THREE.Texture>();
+  battleScene.traverse((object) => {
+    if (object instanceof THREE.Sprite && object.material.map instanceof THREE.CanvasTexture) {
+      maps.add(object.material.map);
+    }
+  });
+  if (includeHidden) {
+    for (const mesh of selectHiddenVariants(battleScene, false)) {
+      for (const material of readObjectMaterials(mesh)) {
+        if (material.map instanceof THREE.CanvasTexture) maps.add(material.map);
+      }
+    }
   }
-  if (!isWebGPURenderer(gl)) {
-    return;
-  }
-  // WebGLBackend fallback compiles GLSL synchronously against a detached scene
-  // missing live prePass state, freezing Deploy Dive for >3s.
-  if (!isRendererInitialized(gl) || getRendererBackendKind(gl) === 'webgl-fallback') {
-    return;
-  }
+  for (const map of maps) gl.initTexture(map);
+  // A canvas copy can block on earlier submissions. Do not add the first
+  // synchronous shader build to the same frame as the landmark uploads.
+  if (native && maps.size > 0) await waitForSceneFrame(options.signal);
+  if (cancelled()) return 'cancelled';
 
   // Two-phase priority prewarm during Deploy Dive:
   // 1. Always compile all tick-0 arrival-critical visible meshes across BOTH
   //    `[scenePass, normalPre]` FIRST so `normalPre` (`ScatterStandard` / `FtdStandard`)
-  //    never gets starved behind hidden overlays or cut off by `DIVE_COMPILE_SAFETY_CAP_MS`.
-  // 2. When `includeHiddenLayers !== false` (default), compile one deduplicated
+  //    never gets starved behind hidden overlays or cut off by `STAGE_COMPILE_SAFETY_CAP_MS`.
+  // 2. On native WebGPU, unless disabled, compile one deduplicated
   //    representative per unseen heavy hidden variant (custom TSL `NodeMaterial`s and
   //    textured glyph materials across `GhostPreview`, `CommandOrderLayer`,
   //    `LogisticsOverlay`, `SelectionHighlightLayer`, `CaptureLayer` arc, `MemoryLayer`,
   //    `RoadLayer`, `RoadWorksLayer`, and roof glyphs).
-  const includeHidden = options.includeHiddenLayers !== false;
-  const targets = getPrewarmPassNodes();
+  // The r187 scheduler yields between programs, even on hardware WebGL2
+  // with synchronous links. Limit that path to visible arrival materials.
+  const scenePass = getRenderPipeline(gl)?.scenePass;
+  const targets = getPrewarmPassNodes(gl);
   const passes = targets.length > 0 ? targets : [null];
-  const restoreRef: { fn: (() => void) | null } = { fn: null };
-  const restoreNow = (): void => {
-    const fn = restoreRef.fn;
-    restoreRef.fn = null;
-    fn?.();
+  for (const hidden of includeHidden ? [false, true] : [false]) {
+    for (const passNode of passes) {
+      if (cancelled()) return 'cancelled';
+      const opaqueOnly = passNode !== null && !passNode.transparent;
+      if (hidden && selectHiddenVariants(battleScene, opaqueOnly).length === 0) continue;
+      let restore: (() => void) | undefined;
+      const compiled = await compileWithPassNodeAsync(gl, battleScene, camera, null, passNode, {
+        signal: options.signal,
+        canStart: options.canStart,
+        beforeSyncCompile: () => {
+          restore = hidden
+            ? revealUniqueHiddenBattlePrewarmTargets(battleScene, opaqueOnly)
+            : disableVisibleFrustumCulling(battleScene);
+        },
+        afterSyncCompile: () => restore?.(),
+      });
+      if (cancelled()) return 'cancelled';
+      if (!compiled) return 'degraded';
+    }
+    if (!hidden && native && scenePass) {
+      await prewarmBattleShadows(gl, battleScene, scenePass, cancelled, options.signal);
+      if (cancelled()) return 'cancelled';
+    }
+  }
+  return 'compiled';
+}
+
+// Tactical view skips the normal pre-pass. Compile its visible color variants
+// off the input path, without ever revealing hidden overlays in the live scene.
+export function scheduleTacticalPrewarm(
+  gl: StageRenderer,
+  scene: THREE.Scene,
+): (() => void) | undefined {
+  if (!canWarmBattle(gl) || typeof requestIdleCallback !== 'function') return;
+
+  const abort = new AbortController();
+  const canStart = (): boolean => {
+    const stage = useHubStageStore.getState();
+    const landed = stage.screen === 'match' && stage.transition.kind === 'idle';
+    const arriving =
+      stage.transition.kind === 'deploy-dive' && stageCameraOwnerState.owner === 'battle';
+    return (
+      !abort.signal.aborted && (landed || arriving) && useCameraStore.getState().mode === 'spectate'
+    );
   };
-
-  for (const passNode of passes) {
-    if (isSignalAborted(options.signal)) {
-      return;
-    }
-    try {
-      await compileWithPassNodeAsync(gl, battleScene, camera, null, passNode, {
-        signal: options.signal,
-        beforeSyncCompile: () => {
-          restoreRef.fn = disableVisibleFrustumCulling(battleScene);
-        },
-        afterSyncCompile: restoreNow,
-      });
-    } finally {
-      restoreNow();
-    }
-  }
-
-  if (!includeHidden) {
-    return;
-  }
-
-  for (const passNode of passes) {
-    if (isSignalAborted(options.signal)) {
-      return;
-    }
-    const opaqueOnly = passNode !== null && !passNode.transparent;
-    if (!hasUnseenHeavyHiddenTargets(battleScene, opaqueOnly)) {
-      continue;
-    }
-    try {
-      await compileWithPassNodeAsync(gl, battleScene, camera, null, passNode, {
-        signal: options.signal,
-        beforeSyncCompile: () => {
-          restoreRef.fn = revealUniqueHiddenBattlePrewarmTargets(battleScene, opaqueOnly);
-        },
-        afterSyncCompile: restoreNow,
-      });
-    } finally {
-      restoreNow();
-    }
-  }
+  const idle = requestIdleCallback(() => {
+    const pass = getRenderPipeline(gl)?.scenePass;
+    if (!canStart() || !pass || pass.scene !== scene) return;
+    let restore: (() => void) | undefined;
+    void compileWithPassNodeAsync(gl, scene, getSceneCameras(gl).ortho, null, pass, {
+      signal: abort.signal,
+      canStart: () =>
+        canStart() && getRenderPipeline(gl)?.scenePass === pass && pass.scene === scene,
+      beforeSyncCompile: () => {
+        restore = disableVisibleFrustumCulling(scene);
+      },
+      afterSyncCompile: () => restore?.(),
+    }).catch(() => {
+      // Optional variants can still compile on their first draw.
+    });
+  });
+  return () => {
+    abort.abort();
+    cancelIdleCallback(idle);
+  };
 }

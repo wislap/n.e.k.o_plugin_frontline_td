@@ -59,6 +59,7 @@ describe('battle hologram TSL materials', () => {
     expect(wgsl.vertex).not.toContain('vHoloLocal');
     expect(wgsl.fragment).toContain('@fragment');
     expect(wgsl.fragment).toContain('fwidth');
+    expect(wgsl.fragment).toContain('vFtdFoggedOut');
     mat.dispose();
   });
 });

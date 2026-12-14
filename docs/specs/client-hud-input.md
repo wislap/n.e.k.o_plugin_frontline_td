@@ -16,6 +16,7 @@
 
 - **局外**：深空 FUI 主题（`TitleOverlay` / `HubOverlay` / `WarTableFocusHud` / `HubModalShell`）。翼板、状态点、徽章、危险栏与焦点环通过 CSS Modules `composes` 复用 `ui/hub/HubShared.module.css`，War Table 交互控件保留 `:focus-visible`。
 - **局内**：晴野固定信号黄无框胶囊 HUD，由 `HudShell` 8 槽位、`RightRail` 和默认收起的 `KeyGuideRail` 组成。
+- [HUD 文字预热](../../frontend/src/ui/Hud.tsx)仅在出击转场中分帧排版本地化文字样本。样本不参与交互和可访问性树，转场结束或取消后卸载。战场面板及其快照订阅仍在着陆时启用。
 - **浮空文字**：`RightRail`、`StockPanel` 与默认 `surface="scrim"` 的 `SegmentedTabs` 复用 [tokens.css](../../frontend/src/ui/styles/tokens.css) 中的 `--surface-hud-scrim` 和 `--text-shadow-scrim`，保证强光下可读。面板内嵌倍速切页用 `surface="inline"` 避免嵌套毛玻璃。
 - **继承边界**：自带底色的组件在自身样式中重置 `text-shadow: none`，避免继承父级字影，见 [Kbd](../../frontend/src/ui/kit/Kbd.module.css) 和 [RateBadge](../../frontend/src/ui/kit/RateBadge.module.css)。
 - **模式快捷交互**：
@@ -35,5 +36,6 @@
 ## 4. 单一真源输入、镜头与纯 Node UI 测试
 
 - **输入与三槽位改键**：按键/鼠标 → 意图 → 命令。`input/keymap.ts` 为唯一真源（含 `WASD`/方向键/`Q`/`E` 镜头键、完整纳入冲突检测与原子 Swap 的 `build.category.1..9`，以及舰桥 `HUB_INTERACT_CHORD`）；`?` 跨键盘布局回退检查改绑后的镜头键，下游 `canvas-intents.ts` 补齐工具/模式守卫防止拖拽中途切模式误执行。
-- **镜头与三维拾取**：R2 全向 3D 轨道阻尼镜头（观战最低仰角放宽至 `SPECTATE_MIN_PITCH_DEG = 13°`），射线锚定平移/缩放与三维包围体优先拾取（`CanvasInputEnv.tacticalBlend` 注入连续 `cameraTransitionState.blend`，3D 模式下禁止空军被地面 2D 回落幽灵拾取；已移除旧 `info2d` 皮肤分支与偏好项）；`Tab` 触发 3D↔2D Dolly-Zoom 过渡，中远视距锁定基准高度水平滑翔，近距特写贴合平滑高程。
+- **指针与预览**：输入层记录画布内的指针位置，捕获拖动期间仍更新，离开、取消或输入受阻时清除预览。战斗镜头更新后、场景图层绘制前，指针、镜头矩阵或画布尺寸变化均通过同一套拾取处理刷新悬停与建造预览。建造、拆除和道路工具在画布外松开左键时取消该次操作，返回画布内松手则按释放位置和当前镜头拾取。
+- **镜头与三维拾取**：R2 全向 3D 轨道阻尼镜头（观战最低仰角放宽至 `SPECTATE_MIN_PITCH_DEG = 13°`），射线锚定平移/缩放与三维包围体优先拾取（`CanvasInputEnv.tacticalBlend` 注入连续 `cameraTransitionState.blend`，3D 模式下禁止空军被地面 2D 回落幽灵拾取；已移除旧 `info2d` 皮肤分支与偏好项）；`Tab` 触发 3D↔2D Dolly-Zoom 过渡。手动切换匹配地面视野，建造和物流自动切换时限制低仰角造成的视野过度扩大。两者均保留进入前的观战视距，战术视角平移和转向不改变返回视距，调整缩放或重置俯角后按新视野重新匹配。中远视距锁定基准高度水平滑翔，近距特写贴合平滑高程。
 - **纯 Node UI 测试纪律**：单元测试运行于纯 Node（不引入 `jsdom`/`happy-dom`，严禁 `vi.mock('react')` 替身），状态控制器抽离为纯 `.ts` 单测，静态结构用 `renderToStaticMarkup`，真实 DOM 与双后端交互交由 `frontend/e2e/` 7 套件验证。

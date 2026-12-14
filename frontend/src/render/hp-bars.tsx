@@ -6,16 +6,17 @@ import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import type { Snapshot } from '../core/index';
 import type { SnapshotPair, SimClient } from '../client/sim-client';
-import { activeSceneCameraRef } from './composer-ref';
+import { getActiveSceneCamera } from './composer-ref';
 import { commitInstancedMesh, ensureInstanceColor } from './instanced-mesh';
 import { InstanceWriter } from './instance-writer';
 import { interpAlpha } from '../client/interpolate';
-import { terrainY } from '../client/world';
+import { cameraTransitionState } from './camera-transition';
+import { airHoverOffset, terrainY } from '../client/world';
 import { renderNowMs } from '../client/capture-mode';
 
 export interface HpBarSink {
   reset(): void;
-  push(x: number, y: number, top: number, w: number, bp: number): void;
+  push(x: number, y: number, top: number, w: number, bp: number, airborne?: boolean): void;
 }
 
 export type HpBarCollector = (pair: SnapshotPair, alpha: number, sink: HpBarSink) => void;
@@ -26,6 +27,7 @@ interface HpBarItem {
   y: number;
   // Scene height above the terrain surface (top of the entity + offset).
   top: number;
+  airborne: boolean;
   // Bar width in cells.
   w: number;
   // hp fraction bp (0..10000).
@@ -35,23 +37,27 @@ interface HpBarItem {
 export class PooledHpBarSink implements HpBarSink {
   readonly items: HpBarItem[] = [];
   count = 0;
+  hasAir = false;
 
   reset(): void {
     this.count = 0;
+    this.hasAir = false;
   }
 
-  push(x: number, y: number, top: number, w: number, bp: number): void {
+  push(x: number, y: number, top: number, w: number, bp: number, airborne = false): void {
     if (bp >= 10000) {
       return;
     }
+    this.hasAir ||= airborne;
     let slot = this.items[this.count];
     if (slot === undefined) {
-      slot = { x, y, top, w, bp };
+      slot = { x, y, top, w, bp, airborne };
       this.items.push(slot);
     } else {
       slot.x = x;
       slot.y = y;
       slot.top = top;
+      slot.airborne = airborne;
       slot.w = w;
       slot.bp = bp;
     }
@@ -72,11 +78,11 @@ export interface HpBarsCache {
   ramps: ArrayLike<number> | undefined;
   capacity: number;
   collect: HpBarCollector | null;
+  hoverY: number;
   camQx: number;
   camQy: number;
   camQz: number;
   camQw: number;
-  count: number;
 }
 
 export function makeHpBarsCache(): HpBarsCache {
@@ -88,11 +94,11 @@ export function makeHpBarsCache(): HpBarsCache {
     ramps: undefined,
     capacity: 0,
     collect: null,
+    hoverY: NaN,
     camQx: NaN,
     camQy: NaN,
     camQz: NaN,
     camQw: NaN,
-    count: 0,
   };
 }
 
@@ -117,6 +123,8 @@ function writeHpBarInstances(
   writer: InstanceWriter,
   color: THREE.Color,
   offset: THREE.Vector3,
+  hoverY: number,
+  updateColor: boolean,
 ): void {
   const count = sink.count;
   for (let i = 0; i < count; i++) {
@@ -124,7 +132,11 @@ function writeHpBarInstances(
     if (item === undefined) {
       continue;
     }
-    const y = terrainY(heights, mapWidth, mapHeight, item.x, item.y, ramps) + item.top + BAR_OFFSET;
+    const y =
+      terrainY(heights, mapWidth, mapHeight, item.x, item.y, ramps) +
+      item.top +
+      (item.airborne ? hoverY : 0) +
+      BAR_OFFSET;
     // Background: full-width dark bar.
     writer.setQuat(bg, i, item.x, y, item.y, cameraQuat, item.w, 1, 1);
     // Foreground: width scaled by hp, left-aligned against the bg edge.
@@ -144,11 +156,13 @@ function writeHpBarInstances(
       1,
       1,
     );
-    color.setRGB(1 - bp, bp, 0.15);
-    fg.setColorAt(i, color);
+    if (updateColor) {
+      color.setRGB(1 - bp, bp, 0.15);
+      fg.setColorAt(i, color);
+    }
   }
   commitInstancedMesh(bg, count);
-  commitInstancedMesh(fg, count, { color: true });
+  commitInstancedMesh(fg, count, { color: updateColor });
 }
 
 export function stepHpBarsFrame(
@@ -177,7 +191,6 @@ export function stepHpBarsFrame(
       cache.latest = null;
       cache.prev = null;
       cache.alpha = -1;
-      cache.count = 0;
     }
     return;
   }
@@ -192,48 +205,26 @@ export function stepHpBarsFrame(
     cache.capacity === capacity &&
     cache.collect === collect;
 
-  if (sameWorld) {
-    if (cache.count === 0) {
+  // Cache the snapshot and the camera-dependent pose separately. A paused
+  // aircraft still changes altitude during tactical camera transitions.
+  if (!sameWorld) {
+    sink.reset();
+    collect(pair, alpha, sink);
+    if (sink.count > capacity) {
       bg.visible = false;
       fg.visible = false;
+      let next = capacity;
+      while (next < sink.count) next *= 2;
+      setCapacity(next);
       return;
     }
-    if (sameCameraQuat(cache, cameraQuat)) {
-      bg.visible = true;
-      fg.visible = true;
-      return;
-    }
-    // Paused world with rotated camera: re-orient cached sink items without re-scanning snapshots.
-    writeHpBarInstances(
-      bg,
-      fg,
-      sink,
-      heights,
-      ramps,
-      mapWidth,
-      mapHeight,
-      cameraQuat,
-      writer,
-      color,
-      offset,
-    );
-    cache.camQx = cameraQuat.x;
-    cache.camQy = cameraQuat.y;
-    cache.camQz = cameraQuat.z;
-    cache.camQw = cameraQuat.w;
-    return;
   }
-
-  sink.reset();
-  collect(pair, alpha, sink);
-  if (sink.count > capacity) {
-    bg.visible = false;
-    fg.visible = false;
-    let next = capacity;
-    while (next < sink.count) {
-      next *= 2;
-    }
-    setCapacity(next);
+  const hoverY = sink.hasAir ? airHoverOffset(cameraTransitionState.blend) : 0;
+  if (
+    sameWorld &&
+    (sink.count === 0 || (cache.hoverY === hoverY && sameCameraQuat(cache, cameraQuat)))
+  ) {
+    bg.visible = fg.visible = sink.count > 0;
     return;
   }
   writeHpBarInstances(
@@ -248,7 +239,10 @@ export function stepHpBarsFrame(
     writer,
     color,
     offset,
+    hoverY,
+    !sameWorld,
   );
+  cache.hoverY = hoverY;
   cache.latest = pair.latest;
   cache.prev = pair.previous;
   cache.alpha = alpha;
@@ -260,7 +254,6 @@ export function stepHpBarsFrame(
   cache.camQy = cameraQuat.y;
   cache.camQz = cameraQuat.z;
   cache.camQw = cameraQuat.w;
-  cache.count = sink.count;
 }
 
 export function HpBars({
@@ -302,7 +295,7 @@ export function HpBars({
     }
     const pair = client.snapshots();
     const alpha = interpAlpha(renderNowMs(), pair.receivedAt, pair.intervalMs);
-    const activeCamera = activeSceneCameraRef.current ?? state.camera;
+    const activeCamera = getActiveSceneCamera(state.gl) ?? state.camera;
     stepHpBarsFrame(
       bg,
       fg,

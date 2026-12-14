@@ -54,13 +54,14 @@ import {
   type FtdStandardNodeMaterialParameters,
 } from '../../../render/shaders';
 import type { RenderVisual } from '../../../render/theme/index';
-import { getTerrainPbrArrays, TERRAIN_LAYER } from './terrain-pbr-atlas';
+import { type TerrainPbrAtlas, TERRAIN_LAYER } from './terrain-pbr-atlas';
 import { buildTerrainOverlayPass } from './terrain-overlays';
 
 export const HEIGHT_RAMP_LEVELS = 3;
 export const BASE_TERRAIN_ROUGHNESS = 0.88;
 
 export interface ThemedTerrainParams {
+  readonly atlas: TerrainPbrAtlas;
   heightMin: number;
   heightMax: number;
   mapWidth: number;
@@ -196,7 +197,7 @@ export function createThemedTerrainMaterial(
   const rampTexNode = makeFlatTexNode(params.rampMap);
   const depositTexNode = makeFlatTexNode(params.depositMap);
 
-  const { albedoArray, nrhArray } = getTerrainPbrArrays();
+  const { albedoArray, nrhArray } = params.atlas;
   const albedoArrNode = texture(albedoArray);
   albedoArrNode.updateMatrix = false;
   const nrhArrNode = texture(nrhArray);

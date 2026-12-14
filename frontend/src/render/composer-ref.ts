@@ -16,6 +16,7 @@ export const FRAME_PRIORITY = {
   TRANSITION_DIRECTOR: -510,
   BATTLE_CAMERA: -500,
   HUB_CAMERA: -490,
+  CURSOR_PICK: -480,
   DEFAULT: 0,
   POST_RENDER: 1,
   PERF_END: 1000,
@@ -26,55 +27,30 @@ export interface SceneCameras {
   readonly ortho: THREE.OrthographicCamera;
 }
 
-export type StageAntialiasMode = 'smaa' | 'none';
-
 export interface StagePipelineHandle {
+  readonly supportsDeployPortal?: boolean;
   readonly pipeline: RenderPipeline;
   readonly scenePass: PassNode;
   readonly passCount: number;
   setCamera(camera: THREE.Camera): void;
-  setScene?(scene: THREE.Scene): void;
   getPrewarmTargets?(): readonly PassNode[];
-  dispose?(): void;
 }
 
 interface RendererStageSlot {
   pipeline: StagePipelineHandle | null;
   activeCamera: THREE.Camera | null;
-  lastSyncedPipeline: StagePipelineHandle | null;
-  lastSyncedPipelineCamera: THREE.Camera | null;
 }
 
-const DEFAULT_STAGE_KEY: object = {};
 const camerasByRenderer = new WeakMap<object, SceneCameras>();
 const stageSlotByRenderer = new WeakMap<object, RendererStageSlot>();
-let activeRendererKey: object = DEFAULT_STAGE_KEY;
 
-function createEmptySlot(): RendererStageSlot {
-  return {
-    pipeline: null,
-    activeCamera: null,
-    lastSyncedPipeline: null,
-    lastSyncedPipelineCamera: null,
-  };
-}
-
-function resolveStageSlot(rendererKey?: object | null): RendererStageSlot {
-  const key = rendererKey ?? activeRendererKey;
-  let slot = stageSlotByRenderer.get(key);
+function resolveStageSlot(renderer: object): RendererStageSlot {
+  let slot = stageSlotByRenderer.get(renderer);
   if (slot === undefined) {
-    slot = createEmptySlot();
-    stageSlotByRenderer.set(key, slot);
+    slot = { pipeline: null, activeCamera: null };
+    stageSlotByRenderer.set(renderer, slot);
   }
   return slot;
-}
-
-/**
- * Selects the active renderer key for `<Canvas>` lifecycle transitions so
- * remounted or concurrent canvases start with clean WeakMap-isolated state.
- */
-export function activateStageRenderer(rendererKey: object | null): void {
-  activeRendererKey = rendererKey ?? DEFAULT_STAGE_KEY;
 }
 
 export function getSceneCameras(rendererKey: object): SceneCameras {
@@ -96,104 +72,47 @@ export function getSceneCameras(rendererKey: object): SceneCameras {
   return pair;
 }
 
-export const renderPipelineRef: { current: StagePipelineHandle | null } = {
-  get current() {
-    return resolveStageSlot().pipeline;
-  },
-  set current(handle: StagePipelineHandle | null) {
-    resolveStageSlot().pipeline = handle;
-  },
-};
-
-export const activeSceneCameraRef: { current: THREE.Camera | null } = {
-  get current() {
-    return resolveStageSlot().activeCamera;
-  },
-  set current(camera: THREE.Camera | null) {
-    resolveStageSlot().activeCamera = camera;
-  },
-};
-
-function applyPipelineCamera(
-  slot: RendererStageSlot,
-  handle: StagePipelineHandle,
-  camera: THREE.Camera,
-): void {
-  handle.scenePass.camera = camera;
-  handle.setCamera(camera);
-  slot.lastSyncedPipeline = handle;
-  slot.lastSyncedPipelineCamera = camera;
+export function getRenderPipeline(renderer: object): StagePipelineHandle | null {
+  return stageSlotByRenderer.get(renderer)?.pipeline ?? null;
 }
 
-export function syncActiveSceneCamera(camera: THREE.Camera, rendererKey?: object | null): void {
-  const slot = resolveStageSlot(rendererKey);
+export function getActiveSceneCamera(renderer: object): THREE.Camera | null {
+  return stageSlotByRenderer.get(renderer)?.activeCamera ?? null;
+}
+
+// Each half of the pair binds on change, regardless of which mounts first.
+// Only the scene passes know how to update all the camera-dependent inputs.
+export function syncActiveSceneCamera(camera: THREE.Camera, renderer: object): void {
+  const slot = resolveStageSlot(renderer);
+  if (slot.activeCamera === camera) return;
   slot.activeCamera = camera;
-
-  const pipeline = slot.pipeline;
-  if (
-    pipeline !== null &&
-    (slot.lastSyncedPipeline !== pipeline || slot.lastSyncedPipelineCamera !== camera)
-  ) {
-    applyPipelineCamera(slot, pipeline, camera);
-  }
+  slot.pipeline?.setCamera(camera);
 }
 
-/**
- * Forces the attached RenderPipeline (and any newly rebuilt passes) to apply the
- * current active scene camera even when references match the previous sync.
- */
-export function resyncActiveSceneCamera(rendererKey?: object | null): void {
-  const slot = resolveStageSlot(rendererKey);
-  const camera = slot.activeCamera;
-  if (camera === null) return;
-
-  const pipeline = slot.pipeline;
-  if (pipeline !== null) {
-    applyPipelineCamera(slot, pipeline, camera);
-  }
+export function setRenderPipeline(handle: StagePipelineHandle, renderer: object): void {
+  const slot = resolveStageSlot(renderer);
+  if (slot.pipeline === handle) return;
+  slot.pipeline = handle;
+  if (slot.activeCamera !== null) handle.setCamera(slot.activeCamera);
 }
 
-export function setRenderPipeline(
-  handle: StagePipelineHandle | null | undefined,
-  rendererKey?: object | null,
-): void {
-  const slot = resolveStageSlot(rendererKey);
-  const resolved = handle ?? null;
-  slot.pipeline = resolved;
-  if (resolved === null) {
-    slot.lastSyncedPipeline = null;
-    slot.lastSyncedPipelineCamera = null;
-    return;
-  }
-  if (slot.activeCamera !== null) {
-    applyPipelineCamera(slot, resolved, slot.activeCamera);
-  }
+export function clearRenderPipelineIfMatch(handle: StagePipelineHandle, renderer: object): void {
+  const slot = stageSlotByRenderer.get(renderer);
+  if (slot?.pipeline === handle) slot.pipeline = null;
 }
 
-export function clearRenderPipelineIfMatch(
-  handle: StagePipelineHandle,
-  rendererKey?: object | null,
-): void {
-  const slot = resolveStageSlot(rendererKey);
-  if (slot.pipeline === handle) {
-    slot.pipeline = null;
-    slot.lastSyncedPipeline = null;
-    slot.lastSyncedPipelineCamera = null;
-  }
-}
-
-export function getPrewarmPassNodes(rendererKey?: object | null): readonly PassNode[] {
-  const handle = resolveStageSlot(rendererKey).pipeline;
+export function getPrewarmPassNodes(rendererKey: object): readonly PassNode[] {
+  const handle = getRenderPipeline(rendererKey);
   if (handle === null) return [];
   const explicit = handle.getPrewarmTargets?.();
   if (explicit !== undefined && explicit.length > 0) return explicit;
   return [handle.scenePass];
 }
 
-export function getActivePassCount(rendererKey?: object | null): number {
-  return resolveStageSlot(rendererKey).pipeline?.passCount ?? 0;
+export function getActivePassCount(rendererKey: object): number {
+  return getRenderPipeline(rendererKey)?.passCount ?? 0;
 }
 
-export function hasActivePostPipeline(rendererKey?: object | null): boolean {
-  return resolveStageSlot(rendererKey).pipeline !== null;
+export function hasActivePostPipeline(rendererKey: object): boolean {
+  return getRenderPipeline(rendererKey) !== null;
 }

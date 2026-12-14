@@ -7,7 +7,15 @@ describe('useUiStore', () => {
   beforeEach(() => {
     useUiStore.setState({
       grassDensity: 1,
-      renderCost: { n8ao: true, bloom: true, smaa: true, shadows: true, scatter: true, dprCap: 0 },
+      renderCost: {
+        n8ao: true,
+        bloom: true,
+        smaa: true,
+        shadows: true,
+        bridgeReflection: true,
+        scatter: true,
+        dprCap: 0,
+      },
     });
     useUiStore.getState().reset();
   });
@@ -18,7 +26,6 @@ describe('useUiStore', () => {
     store.toggleLogisticsOverlay();
     store.toggleKeymapHelp();
     store.toggleMinimap();
-    store.setGpuPerObject(true);
     store.setSceneLayerHidden('units', true);
     store.setRenderStats({
       fps: 120,
@@ -52,7 +59,6 @@ describe('useUiStore', () => {
     expect(after.logisticsOverlay).toBe(false);
     expect(after.keymapHelpOpen).toBe(false);
     expect(after.minimapOpen).toBe(true);
-    expect(after.gpuPerObject).toBe(false);
     expect(after.hiddenSceneLayers.size).toBe(0);
     expect(after.renderStats).toBeNull();
     expect(after.gpuStats).toBeNull();
@@ -64,6 +70,7 @@ describe('useUiStore', () => {
       bloom: false,
       smaa: true,
       shadows: true,
+      bridgeReflection: true,
       scatter: true,
       dprCap: 1.5,
     });

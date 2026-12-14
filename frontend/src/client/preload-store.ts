@@ -170,6 +170,17 @@ export function isBootPrewarmRenderGated(
   return status === undefined || !isFinishedStatus(status);
 }
 
+// finishExit clears mode. Only the completed task ledger distinguishes a
+// settled boot from the initial, dismissed or timed-out idle state.
+export function canPrewarmAfterBoot(state: PreloadState): boolean {
+  return (
+    state.phase === 'idle' &&
+    state.forcedReason === null &&
+    state.tasks['hub_shaders']?.status === 'done' &&
+    state.tasks['steady_frame']?.status === 'done'
+  );
+}
+
 export interface PreloadState {
   readonly mode: PreloadMode | null;
   readonly phase: PreloadPhase;
@@ -342,7 +353,6 @@ export const usePreloadStore = create<PreloadState>()((set, get) => ({
       mode: null,
       phase: 'idle',
       overlayVisible: false,
-      sessionId: 0,
       fast: false,
       startedAtMs: 0,
       order: [],
@@ -353,3 +363,16 @@ export const usePreloadStore = create<PreloadState>()((set, get) => ({
     });
   },
 }));
+
+// Called after the active Canvas actually draws. A global R3F after-effect
+// can also run when this Canvas skipped rendering or a different root drew.
+export function reportBootFrameRendered(): void {
+  const state = usePreloadStore.getState();
+  if (
+    state.phase === 'loading' &&
+    state.tasks['steady_frame']?.status === 'active' &&
+    !isBootPrewarmRenderGated(state)
+  ) {
+    state.completeTask('steady_frame', false, state.sessionId);
+  }
+}

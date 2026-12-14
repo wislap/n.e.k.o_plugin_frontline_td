@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { HEIGHT_STEP } from '../../../client/world';
 import { loadContent } from '../../../content/index';
 import { buildTerrainGeometry } from './geometry';
-import { buildSupersampledBiomeMaps, buildSurfaceRgba } from './surface-texture';
+import { buildSurfaceFields, buildSurfaceRgba } from './surface-fields';
 import { sculptTerrainFeatures } from './terrain-sculpt';
 
 const db = loadContent();
@@ -82,7 +82,13 @@ describe('sculptTerrainFeatures', () => {
     ramps[2 * width + 2] = 1;
 
     const waterMask = new Float32Array(width * height);
-    const superMaps = buildSupersampledBiomeMaps(surfaces, heights, ramps, width, height, db);
+    const { biome } = buildSurfaceFields({
+      width,
+      height,
+      heights,
+      ramps,
+      surfaceRgba: buildSurfaceRgba(surfaces, width, height, db),
+    });
     const base = buildTerrainGeometry(width, height, heights, ramps, waterMask, 0);
     const sculpted = sculptTerrainFeatures(
       base,
@@ -91,13 +97,10 @@ describe('sculptTerrainFeatures', () => {
       heights,
       ramps,
       waterMask,
-      superMaps.biomeData,
-      superMaps.superWidth,
-      superMaps.superHeight,
+      biome.data,
+      biome.width,
+      biome.height,
     );
-
-    superMaps.biomeTex.dispose();
-    superMaps.geoFieldTex.dispose();
 
     const triCount = sculpted.indices.length / 3;
     for (let t = 0; t < triCount; t++) {
@@ -160,7 +163,7 @@ describe('sculptTerrainFeatures', () => {
       waterMask[i] = (rgba[i * 4 + 1] ?? 0) / 255;
     }
 
-    const superMaps = buildSupersampledBiomeMaps(surfaces, heights, ramps, width, height, db);
+    const { biome } = buildSurfaceFields({ width, height, heights, ramps, surfaceRgba: rgba });
     const base = buildTerrainGeometry(width, height, heights, ramps, waterMask, 0);
     const sculpted = sculptTerrainFeatures(
       base,
@@ -169,13 +172,10 @@ describe('sculptTerrainFeatures', () => {
       heights,
       ramps,
       waterMask,
-      superMaps.biomeData,
-      superMaps.superWidth,
-      superMaps.superHeight,
+      biome.data,
+      biome.width,
+      biome.height,
     );
-
-    superMaps.biomeTex.dispose();
-    superMaps.geoFieldTex.dispose();
 
     // Interior deep-water cell (3,3) is sculpted into a 4x4 riverbed below -0.15m.
     expect(minYInCell(sculpted.positions, 3, 3)).toBeLessThan(-0.15);

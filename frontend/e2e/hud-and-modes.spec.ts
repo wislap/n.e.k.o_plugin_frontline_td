@@ -1,5 +1,10 @@
 import { expect, test, type Page } from '@playwright/test';
-import { collectFailures, openBattle, MAIN_STAGE_CANVAS_SELECTOR } from './helpers';
+import {
+  collectFailures,
+  openBattle,
+  MAIN_STAGE_CANVAS_SELECTOR,
+  waitForLayoutSettle,
+} from './helpers';
 
 test.use({ locale: 'zh-CN' });
 
@@ -11,19 +16,6 @@ async function parseSectorBadge(page: Page): Promise<{ x: number; y: number }> {
     throw new Error(`Unexpected sector attribute: ${text}`);
   }
   return { x: Number(match[1]), y: Number(match[2]) };
-}
-
-async function waitForLayoutSettle(page: Page): Promise<void> {
-  await page.evaluate(
-    () =>
-      new Promise<void>((resolve) => {
-        requestAnimationFrame(() => {
-          requestAnimationFrame(() => {
-            resolve();
-          });
-        });
-      }),
-  );
 }
 
 async function assertHudBoundsAndNonOverlap(page: Page, contextLabel: string): Promise<void> {

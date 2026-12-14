@@ -107,6 +107,89 @@ describe('preferences', () => {
     expect(sink.saved.length).toBe(2);
   });
 
+  it.each(['low', 'medium', 'high'] as const)(
+    'keeps %s reflection policy across unrelated edits and reloads',
+    async (preset) => {
+      const sink = memoryPrefsSink();
+      applyBootstrapPreferences(null, sink);
+      applyGraphicsPreset(preset);
+      const enabled = preset === 'high';
+      for (const patch of [
+        { grassDensity: 0.55 },
+        { renderCost: { smaa: false } },
+        { renderCost: { dprCap: 1 } },
+        { renderCost: { scatter: false } },
+        { renderCost: { shadows: false } },
+        { renderCost: { bloom: false } },
+      ]) {
+        patchGraphicsPreference(patch);
+        expect(useUiStore.getState().renderCost.bridgeReflection).toBe(enabled);
+      }
+      await flushPreferencesWrite();
+      applyBootstrapPreferences(sink.saved.at(-1), sink);
+      expect(useUiStore.getState().renderCost.bridgeReflection).toBe(enabled);
+      applyGraphicsPreset(preset);
+      patchGraphicsPreference({ renderCost: { bridgeReflection: !enabled } });
+      expect(detectGraphicsPreset(getPersistedGraphicsPreferences())).toBe('custom');
+      await flushPreferencesWrite();
+      applyBootstrapPreferences(sink.saved.at(-1), sink);
+      expect(useUiStore.getState().renderCost.bridgeReflection).toBe(!enabled);
+    },
+  );
+
+  // Frozen v1 values from before bridgeReflection existed. Medium used
+  // to enable reflections through shadows + bloom.
+  const legacyMedium = {
+    renderCost: { n8ao: false, bloom: true, smaa: true, shadows: true, scatter: true, dprCap: 1.5 },
+    grassDensity: 0.6,
+  };
+  it.each([
+    [
+      'low',
+      {
+        renderCost: {
+          n8ao: false,
+          bloom: false,
+          smaa: false,
+          shadows: false,
+          scatter: false,
+          dprCap: 1,
+        },
+        grassDensity: 0,
+      },
+    ],
+    ['medium', legacyMedium],
+    [
+      'high',
+      {
+        renderCost: {
+          n8ao: true,
+          bloom: true,
+          smaa: true,
+          shadows: true,
+          scatter: true,
+          dprCap: 0,
+        },
+        grassDensity: 1,
+      },
+    ],
+  ] as const)(
+    'migrates v1 %s graphics to the current preset reflection policy',
+    (preset, graphics) => {
+      expect(sanitizePreferences({ schemaVersion: 1, graphics }).graphics).toEqual(
+        GRAPHICS_PRESETS[preset],
+      );
+    },
+  );
+
+  it('inherits the shadows and bloom rule for custom v1 graphics', () => {
+    const renderCost = { ...legacyMedium.renderCost };
+    const graphics = { renderCost, grassDensity: 0.4 };
+    expect(sanitizePreferences({ graphics }).graphics.renderCost.bridgeReflection).toBe(true);
+    renderCost.bloom = false;
+    expect(sanitizePreferences({ graphics }).graphics.renderCost.bridgeReflection).toBe(false);
+  });
+
   it('preserves persisted graphics preferences across useUiStore.reset() while resetting per-match UI flags', () => {
     applyBootstrapPreferences(null, memoryPrefsSink());
     patchGraphicsPreference({ grassDensity: 0.4, renderCost: { bloom: false } });

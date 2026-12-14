@@ -10,32 +10,24 @@ import { isCaptureMode, renderNowMs } from '../../../client/capture-mode';
 import { cursorState } from '../../../client/cursor';
 import { useInspectorStore } from '../../../client/inspector-store';
 import { useInteractionStore } from '../../../client/interaction-store';
-import { ChannelPositionInterpolator, interpAlpha } from '../../../client/interpolate';
 import { usePauseCommandStore } from '../../../client/pause-command-store';
 import { usePausePlanStore } from '../../../client/pause-plan-store';
 import { useRuntimeStore } from '../../../client/runtime-store';
 import { useSelectionStore } from '../../../client/selection-store';
 import { terrainY } from '../../../client/world';
 import { SPEED_STEPS } from '../../../protocol/index';
-import {
-  commitInstancedAttr,
-  commitInstancedMesh,
-  ensureInstanceColor,
-} from '../../../render/instanced-mesh';
-import { InstanceWriter } from '../../../render/instance-writer';
-import { OVERLAY_Y } from '../../../render/overlay-elevation';
 import type { SceneLayerProps } from '../../../render/scene';
 import { useGpuResource } from '../../../render/use-gpu-resource';
-import { DenseUnitsChannel } from '../../units/protocol';
 import {
   collectCommandOverlay,
   createCommandRouteCache,
-  selectionKey,
   type CommandWorldLabel,
 } from '../rules/index';
+import { createCommandFrame } from './command-order-frame';
 import {
   bindHoloMeshBuffer,
   bindRibbonMeshBuffer,
+  createCommandPipBuffer,
   createHoloMeshBuffer,
   createRibbonMeshBuffer,
   writeHoloMeshBuffer,
@@ -124,15 +116,7 @@ export function CommandOrderLayer({ ctx }: SceneLayerProps) {
   const pipMat = useMemo(() => createCommandPipMaterial(), []);
   useGpuResource(pipMat);
 
-  const pipGeo = useMemo(() => {
-    const geo = new THREE.PlaneGeometry(1, 1);
-    const styleAttr = new THREE.InstancedBufferAttribute(new Float32Array(pipCap * 2), 2);
-    // StaticDrawUsage so WebGPURenderer r187 only uploads on needsUpdate (version bump),
-    // not every steady frame (Attributes.update unconditionally re-uploads DynamicDrawUsage).
-    styleAttr.setUsage(THREE.StaticDrawUsage);
-    geo.setAttribute('aStyle', styleAttr);
-    return geo;
-  }, [pipCap]);
+  const pipGeo = useMemo(() => new THREE.PlaneGeometry(1, 1), []);
   useGpuResource(pipGeo);
 
   const ribbonMatRef = useRef(ribbonMat);
@@ -146,14 +130,10 @@ export function CommandOrderLayer({ ctx }: SceneLayerProps) {
   const ribbonBufRef = useRef<RibbonMeshBuffer | null>(null);
   const labelsRef = useRef(new Map<string, LabelEntry>());
   const routeCacheRef = useRef(createCommandRouteCache());
-  const writerRef = useRef(new InstanceWriter());
+  const writePipsRef = useRef<ReturnType<typeof createCommandPipBuffer> | null>(null);
   const tempColorRef = useRef(new THREE.Color());
-  const unitInterpRef = useRef(new ChannelPositionInterpolator(DenseUnitsChannel));
-  const unitPosMapRef = useRef(new Map<number, { x: number; y: number }>());
+  const frame = useMemo(() => createCommandFrame(), []);
   const seenLabelsRef = useRef(new Set<string>());
-  const cacheKeyRef = useRef('');
-  const lastLatestRef = useRef<unknown>(null);
-  const lastHeightsRef = useRef<ArrayLike<number> | null>(null);
   const orderSigRef = useRef('');
   const lockStartMsRef = useRef(-1000);
   const marchSecRef = useRef(0);
@@ -169,9 +149,10 @@ export function CommandOrderLayer({ ctx }: SceneLayerProps) {
       bindRibbonMeshBuffer(ribbonMeshRef.current, ribbonBufRef.current);
     }
     if (pipsRef.current !== null) {
-      ensureInstanceColor(pipsRef.current);
+      writePipsRef.current = createCommandPipBuffer(pipsRef.current);
+      frame.invalidate();
     }
-  }, [pipCap]);
+  }, [frame, pipCap]);
 
   useEffect(() => {
     const group = groupRef.current;
@@ -228,7 +209,7 @@ export function CommandOrderLayer({ ctx }: SceneLayerProps) {
         gl.domElement.removeAttribute('data-route-preview');
         gl.domElement.setAttribute('data-route-nodes', '0');
       }
-      cacheKeyRef.current = '';
+      frame.invalidate();
       return;
     }
 
@@ -257,47 +238,22 @@ export function CommandOrderLayer({ ctx }: SceneLayerProps) {
     const hoveredId = hovered !== null && 'handle' in hovered ? hovered.handle : 0;
 
     const captureMode = isCaptureMode();
-    const alpha = interpAlpha(nowMs, pair.receivedAt, pair.intervalMs);
     const lockElapsed = nowMs - lockStartMsRef.current;
-    const lockStep =
-      !captureMode && lockElapsed >= 0 && lockElapsed < LOCK_DURATION_MS + 16
-        ? Math.floor(lockElapsed / 16)
-        : -1;
-    const dragKey = facingDrag.active
-      ? `${facingDrag.anchorX.toFixed(1)},${facingDrag.anchorY.toFixed(1)},${facingDrag.hx.toFixed(2)},${facingDrag.hy.toFixed(2)},${facingDrag.guard ? 1 : 0},${facingDrag.append ? 1 : 0}`
-      : '0';
-    const dirtyKey =
-      `${latest.tick}:${latest.observer}:${alpha.toFixed(2)}:${selectionKey(selected)}:${hovered?.kind ?? 'none'}:${hoveredId}:` +
-      `${cmdPlans.revision}:${buildPlan.revision}:${shiftHeld ? 1 : 0}:${hoverPreviewAllowed ? 1 : 0}:` +
-      `${cursorCellX},${cursorCellY}:${dragKey}:${i18n.language}:${pipCap}:${lockStep}`;
-
-    // Hoist dirty-gate before rebuilding unitPosMap so steady/paused frames do zero map churn.
-    if (
-      cacheKeyRef.current === dirtyKey &&
-      lastLatestRef.current === latest &&
-      lastHeightsRef.current === heights
-    ) {
-      return;
-    }
-
-    const dense = unitInterpRef.current.update(pair);
-    const unitPosMap = unitPosMapRef.current;
-    unitPosMap.clear();
-    if (dense !== null) {
-      for (let i = 0; i < dense.handles.length; i++) {
-        if ((dense.faction[i] ?? -1) !== latest.observer) {
-          continue;
-        }
-        const h = dense.handles[i] ?? 0;
-        const p = unitInterpRef.current.interpolated(dense, i, alpha);
-        unitPosMap.set(h, p);
-      }
-    }
-
     const lockProgress =
       !captureMode && lockElapsed >= 0 && lockElapsed < LOCK_DURATION_MS
         ? lockElapsed / LOCK_DURATION_MS
         : 1;
+    const dragKey = facingDrag.active
+      ? `${facingDrag.anchorX.toFixed(1)},${facingDrag.anchorY.toFixed(1)},${facingDrag.hx.toFixed(2)},${facingDrag.hy.toFixed(2)},${facingDrag.guard ? 1 : 0},${facingDrag.append ? 1 : 0}`
+      : '0';
+    const dirtyKey =
+      `${hovered?.kind ?? 'none'}:${hoveredId}:` +
+      `${cmdPlans.revision}:${buildPlan.revision}:${shiftHeld ? 1 : 0}:${hoverPreviewAllowed ? 1 : 0}:` +
+      `${cursorCellX},${cursorCellY}:${dragKey}:${i18n.language}:${lockProgress}`;
+
+    const unitPosMap = frame.update(pair, nowMs, selected, heights, dirtyKey);
+    if (unitPosMap === null) return;
+
     const collectInput = {
       db,
       map: ctx.map,
@@ -335,7 +291,7 @@ export function CommandOrderLayer({ ctx }: SceneLayerProps) {
       pipsMesh.count = 0;
       pipsMesh.visible = false;
       setPipCap(Math.max(pipCap * 2, out.pips.length));
-      cacheKeyRef.current = '';
+      frame.invalidate();
       return;
     }
 
@@ -372,25 +328,7 @@ export function CommandOrderLayer({ ctx }: SceneLayerProps) {
     ribbonMesh.visible = ribbonIdxCount > 0;
 
     // 3. Instanced micro-echelon density constellation pips
-    const aPipStyle = pipsMesh.geometry.getAttribute('aStyle');
-    if (out.pips.length > 0 && aPipStyle instanceof THREE.InstancedBufferAttribute) {
-      const writer = writerRef.current;
-      for (let i = 0; i < out.pips.length; i++) {
-        const p = out.pips[i];
-        if (p === undefined) {
-          continue;
-        }
-        const y = terrainY(heights, mapWidth, mapHeight, p.x, p.y, ramps) + OVERLAY_Y.commandNode;
-        writer.setFlat(pipsMesh, i, p.x, y, p.y, p.radius * 2, p.radius * 2);
-        tempColor.set(p.color);
-        pipsMesh.setColorAt(i, tempColor);
-        aPipStyle.setXY(i, p.opacity, p.diamond);
-      }
-      commitInstancedMesh(pipsMesh, out.pips.length, { color: true });
-      commitInstancedAttr(aPipStyle, out.pips.length);
-    } else {
-      commitInstancedMesh(pipsMesh, 0);
-    }
+    writePipsRef.current?.(out.pips, heights, ramps, mapWidth, mapHeight);
 
     // 4. Offset waypoint number & ETA micro-badges
     const seen = seenLabelsRef.current;
@@ -436,9 +374,6 @@ export function CommandOrderLayer({ ctx }: SceneLayerProps) {
       if (preview) gl.domElement.setAttribute('data-route-preview', `${preview.x},${preview.y}`);
       else gl.domElement.removeAttribute('data-route-preview');
     }
-    cacheKeyRef.current = dirtyKey;
-    lastLatestRef.current = latest;
-    lastHeightsRef.current = heights;
   });
 
   return (

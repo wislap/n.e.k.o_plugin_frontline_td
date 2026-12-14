@@ -26,10 +26,55 @@ export interface SceneLayerProps {
   readonly ctx: SceneContext;
 }
 
-export interface SceneLayerDef {
+interface LayerIdentity {
   readonly id: string;
   readonly order: number;
+}
+
+export interface PreparedSceneLayer extends LayerIdentity {
   readonly Component: ComponentType<SceneLayerProps>;
+}
+
+// A layer may bind static match data before it mounts. Dynamic frame inputs
+// still arrive through SceneLayerProps. Resolve in registration order.
+export type SceneLayerDef =
+  | PreparedSceneLayer
+  | (LayerIdentity & {
+      readonly prepare: (
+        ctx: SceneContext,
+        software: boolean,
+        signal: AbortSignal,
+      ) => Promise<ComponentType<SceneLayerProps>>;
+    });
+
+// Yield scene preparation until the next display frame or cancellation.
+// The caller owns cancellation and rechecks its match before doing work.
+export function waitForSceneFrame(signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const frame = requestAnimationFrame(finish);
+    signal?.addEventListener('abort', finish, { once: true });
+    function finish() {
+      cancelAnimationFrame(frame);
+      signal?.removeEventListener('abort', finish);
+      resolve();
+    }
+  });
+}
+
+export function prepareSceneLayers(
+  layers: readonly SceneLayerDef[],
+  ctx: SceneContext,
+  software: boolean,
+  signal: AbortSignal,
+): Promise<PreparedSceneLayer[]> {
+  return Promise.all(
+    layers.map(async (layer) => {
+      if ('Component' in layer) return layer;
+      const Component = await layer.prepare(ctx, software, signal);
+      return { id: layer.id, order: layer.order, Component };
+    }),
+  );
 }
 
 // Named order segments (ADR 0062 §4). Transparent-layer draw order

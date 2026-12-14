@@ -52,7 +52,9 @@ export function installOverlayPauseBridge({
     const pauseLock = state.hasSimPauseLock();
     if (!prevPauseLock && pauseLock) {
       prevPauseLock = pauseLock;
-      if (!isMatchActive()) {
+      // Renderer loss forces a pause in match lifecycle, even before stats arrive.
+      // It must never acquire the menu's automatic resume behavior.
+      if (state.topOverlay()?.id === 'context-lost' || !isMatchActive()) {
         savedSpeedIndex = null;
         state.setWillResumeOnClose(false);
         return;

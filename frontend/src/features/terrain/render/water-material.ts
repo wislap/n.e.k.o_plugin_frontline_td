@@ -26,7 +26,6 @@ import {
 } from 'three/tsl';
 import type { UniformNode } from 'three/webgpu';
 import { getAovMode } from '../../../render/lookdev/aov-debug';
-import { getWaterWaveAtlasTexture } from '../../../render/micro-detail-atlas';
 import {
   applyFtdFog,
   FtdStandardNodeMaterial,
@@ -34,9 +33,10 @@ import {
   sampleFogExpBlended,
   type FogUniforms,
 } from '../../../render/shaders';
-import { getTerrainPbrArrays, TERRAIN_LAYER } from './terrain-pbr-atlas';
+import { type TerrainPbrAtlas, TERRAIN_LAYER } from './terrain-pbr-atlas';
 
 export interface WaterMaterialParams {
+  readonly atlas: TerrainPbrAtlas;
   readonly mapWidth: number;
   readonly mapHeight: number;
   readonly biomeMap: THREE.DataTexture;
@@ -55,8 +55,8 @@ export function createWaterMaterial(params: WaterMaterialParams): WaterMaterialB
   const uMapSize = uniform(new THREE.Vector2(params.mapWidth, params.mapHeight));
 
   const biomeTexNode = texture(params.biomeMap);
-  const waveTexNode = texture(getWaterWaveAtlasTexture());
-  const { albedoArray } = getTerrainPbrArrays();
+  const waveTexNode = texture(params.atlas.waveTexture);
+  const { albedoArray } = params.atlas;
   const albedoArrNode = texture(albedoArray);
 
   const terP = positionWorld.xz;

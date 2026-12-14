@@ -27,15 +27,18 @@ export interface DispatchEnv {
   heights: ArrayLike<number>;
   isHostile?: (observer: number, faction: number) => boolean;
   camera: THREE.Camera | (() => THREE.Camera);
-  size: { height: number } | (() => { height: number });
+  // R3F replaces the size snapshot on resize, including same-aspect resizes.
+  size: () => Readonly<{ width: number; height: number }>;
   // Canvas element bounds for screen → NDC/box projection.
   rect: () => { left: number; top: number; width: number; height: number };
 }
 
-export function makeDispatch(
+type CursorPoint = Readonly<{ x: number; y: number }>;
+
+export function createCanvasInput(
   env: DispatchEnv,
   canvasIntents: ReadonlyMap<Intent['kind'], CanvasIntentHandlerDef>,
-): (intent: Intent) => void {
+): { dispatch: (intent: Intent) => void; syncCursor: (point: CursorPoint | null) => void } {
   const { client, db, map, heights } = env;
   const { width: mapWidth, height: mapHeight, ramps } = map.grid;
   const raycaster = new THREE.Raycaster();
@@ -101,7 +104,13 @@ export function makeDispatch(
     tacticalBlend: () => cameraTransitionState.blend,
   };
 
-  return (intent: Intent): void => {
+  // Pointer events can arrive between frames. Remember the actual camera used
+  // by the last pick, including intermediate poses during damping and zoom.
+  const world = new THREE.Matrix4();
+  const projection = new THREE.Matrix4();
+  let lastSize: ReturnType<DispatchEnv['size']> | null = null;
+  let lastPoint: CursorPoint | null = null;
+  const dispatch = (intent: Intent): void => {
     const now = renderNowMs();
     switch (intent.kind) {
       case 'camera.zoom': {
@@ -176,7 +185,7 @@ export function makeDispatch(
           }
         } else {
           const rectH = env.rect().height;
-          const fallbackH = typeof env.size === 'function' ? env.size().height : env.size.height;
+          const fallbackH = env.size().height;
           const cpp = extent / Math.max(1, rectH > 0 ? rectH : fallbackH);
           const fallback = rotatePanVector(
             { x: (intent.prevX - intent.x) * cpp, y: (intent.prevY - intent.y) * cpp },
@@ -191,9 +200,37 @@ export function makeDispatch(
         return;
       }
       default: {
+        if (intent.kind === 'cursor.move') {
+          const camera = getCamera();
+          world.copy(camera.matrixWorld);
+          projection.copy(camera.projectionMatrix);
+          lastSize = env.size();
+          lastPoint = intent;
+        } else if (intent.kind === 'cursor.leave') {
+          lastPoint = null;
+        }
         canvasIntents.get(intent.kind)?.handle(intent, inputEnv, now);
         return;
       }
     }
   };
+
+  const syncCursor = (point: CursorPoint | null): void => {
+    if (point === null) {
+      if (lastPoint !== null) dispatch({ kind: 'cursor.leave' });
+      return;
+    }
+    const camera = getCamera();
+    if (
+      lastPoint?.x === point.x &&
+      lastPoint.y === point.y &&
+      lastSize === env.size() &&
+      world.equals(camera.matrixWorld) &&
+      projection.equals(camera.projectionMatrix)
+    ) {
+      return;
+    }
+    dispatch({ kind: 'cursor.move', x: point.x, y: point.y });
+  };
+  return { dispatch, syncCursor };
 }

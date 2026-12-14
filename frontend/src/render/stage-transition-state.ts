@@ -2,6 +2,8 @@
 // dual-buffer GPU portal state, & battle shader-compile readiness state:
 // keeps StageTransitionDirector, HubAvatarRig, CameraRig, PostEffects,
 // TerrainMesh, and ThemeBackground synchronized without import cycles.
+export type BattlePrewarmResult =
+  'compiled' | 'skipped-software' | 'skipped-webgl' | 'degraded' | 'cancelled';
 
 export const DIVE_MIDPOINT_RATIO = 0.5;
 export const EXIT_RISE_MIDPOINT = 0.45;
@@ -21,9 +23,11 @@ export const HUB_SURFACE_ROCK = 4;
 export const HUB_SURFACE_ORE = 5;
 
 const DIVE_MIDPOINT_HOLD_EPSILON = 0.001;
-const DIVE_COMPILE_SAFETY_CAP_MS = 2500;
-const FAST_TRANSITION_THRESHOLD_MS = 250;
+export const STAGE_COMPILE_SAFETY_CAP_MS = 2500;
 const MAX_DIVE_STEP_SEC = 0.05;
+// Preserve at least a third of the normal arrival arc after a very late
+// handoff, subject to the wall-clock safety cap.
+const MAX_ARRIVAL_RATE = 3;
 
 export type StageCameraOwner = 'hub' | 'battle';
 
@@ -39,10 +43,16 @@ export const stageExitRiseState = { progress: 0 };
 
 export const stageMaterializeState = { value: 1 };
 
-export const stageDiveState = {
+export const stageDiveState: {
+  progress: number;
+  holdFrame: boolean;
+  matchKey: number;
+  prewarm: Exclude<BattlePrewarmResult, 'cancelled'> | null;
+} = {
   progress: 0,
+  holdFrame: false,
   matchKey: -1,
-  compiledMatchKey: -1,
+  prewarm: null,
 };
 
 export const stagePortalState = {
@@ -118,21 +128,34 @@ function clamp01(v: number): number {
 
 export function resetStageDiveState(matchKey: number): void {
   stageDiveState.progress = 0;
+  stageDiveState.holdFrame = false;
   stageDiveState.matchKey = matchKey;
+  stageDiveState.prewarm = null;
 }
 
-export function markStageBattleCompiled(matchKey: number): void {
-  if (matchKey >= 0) {
-    stageDiveState.compiledMatchKey = matchKey;
+export function settleBattlePrewarm(matchKey: number, result: BattlePrewarmResult): void {
+  if (matchKey >= 0 && matchKey === stageDiveState.matchKey && result !== 'cancelled') {
+    stageDiveState.prewarm = result;
   }
 }
 
-export function invalidateStageBattleCompiled(): void {
-  stageDiveState.compiledMatchKey = -1;
+export function invalidateBattlePrewarm(): void {
+  stageDiveState.holdFrame = false;
+  stageDiveState.matchKey = -1;
+  stageDiveState.prewarm = null;
+}
+
+export type DiveReadiness = 'layers-pending' | 'prewarm-pending' | 'snapshot-pending' | 'ready';
+
+export function getDiveReadiness(matchKey: number, needsSnapshot: boolean): DiveReadiness {
+  if (stageDiveState.matchKey !== matchKey || stageDiveState.prewarm === null)
+    return 'prewarm-pending';
+  return needsSnapshot && !stagePortalState.captured ? 'snapshot-pending' : 'ready';
 }
 
 export interface DeployDiveStepResult {
   readonly progress: number;
+  readonly holdDirectFrame: boolean;
   readonly reachedMidpoint: boolean;
   readonly completed: boolean;
 }
@@ -177,13 +200,18 @@ export function stepDeployDiveProgress(
   currentProgress: number,
   dtSec: number,
   durationMs: number,
-  battleCompiled: boolean,
+  readiness: DiveReadiness,
   elapsedWallMs: number,
   fastMode: boolean,
 ): DeployDiveStepResult {
-  if (fastMode || durationMs <= FAST_TRANSITION_THRESHOLD_MS) {
-    const p = clamp01(elapsedWallMs / Math.max(1, durationMs));
+  const readyToCross = readiness === 'ready';
+  if (fastMode) {
+    const wall = clamp01(elapsedWallMs / Math.max(1, durationMs));
+    const holdDirectFrame =
+      currentProgress < DIVE_MIDPOINT_RATIO && wall >= DIVE_MIDPOINT_RATIO && !readyToCross;
+    const p = holdDirectFrame ? DIVE_MIDPOINT_RATIO - DIVE_MIDPOINT_HOLD_EPSILON : wall;
     return {
+      holdDirectFrame,
       progress: p,
       reachedMidpoint: p >= DIVE_MIDPOINT_RATIO,
       completed: p >= 1,
@@ -195,20 +223,33 @@ export function stepDeployDiveProgress(
   const step = clampedDt / durationSec;
   let next = currentProgress + step;
 
-  // Catch up cleanly against wall-clock time if a GPU shader compile stalled
-  // a frame after crossing midpoint, instead of stretching the remainder across
-  // clamped 50ms increments.
-  if (currentProgress >= DIVE_MIDPOINT_RATIO && dtSec > MAX_DIVE_STEP_SEC) {
+  // Distribute any prewarm hold over the time left in the arrival. Catch
+  // up at a uniform pace instead of jumping to the wall clock after a stall.
+  if (currentProgress >= DIVE_MIDPOINT_RATIO && dtSec > 0) {
     const wallProgress = clamp01(elapsedWallMs / Math.max(1, durationMs));
-    next = Math.max(next, wallProgress);
+    const elapsedStep = dtSec / durationSec;
+    const share = elapsedStep / (1 - wallProgress + elapsedStep);
+    const advance = Math.min((1 - currentProgress) * share, MAX_ARRIVAL_RATE * elapsedStep);
+    next = Math.max(next, Math.min(wallProgress, currentProgress + advance));
+  }
+
+  // A missing world cannot be made drawable by a shader deadline. Once
+  // ownership has switched, cleanup of the detached scene must not rewind it.
+  if (currentProgress < DIVE_MIDPOINT_RATIO && readiness === 'layers-pending') {
+    return {
+      holdDirectFrame: false,
+      progress: Math.min(next, DIVE_MIDPOINT_RATIO - DIVE_MIDPOINT_HOLD_EPSILON),
+      reachedMidpoint: false,
+      completed: false,
+    };
   }
 
   // Hold softly just before midpoint so the War Table diorama bridges
   // any remaining background async shader pre-compilation work cleanly.
   if (
     currentProgress < DIVE_MIDPOINT_RATIO &&
-    !battleCompiled &&
-    elapsedWallMs < DIVE_COMPILE_SAFETY_CAP_MS &&
+    !readyToCross &&
+    elapsedWallMs < STAGE_COMPILE_SAFETY_CAP_MS &&
     next >= DIVE_MIDPOINT_RATIO
   ) {
     next = DIVE_MIDPOINT_RATIO - DIVE_MIDPOINT_HOLD_EPSILON;
@@ -217,12 +258,13 @@ export function stepDeployDiveProgress(
   // Wall-clock completion cap: if GPU shader compile stalled past the safety
   // window + dive duration, guarantee midpoint fires first before completing so
   // multi-second stalls never stretch post-midpoint across clamped 50ms steps.
-  if (elapsedWallMs >= DIVE_COMPILE_SAFETY_CAP_MS + Math.max(1, durationMs)) {
+  if (elapsedWallMs >= STAGE_COMPILE_SAFETY_CAP_MS + Math.max(1, durationMs)) {
     next = currentProgress < DIVE_MIDPOINT_RATIO ? Math.max(next, DIVE_MIDPOINT_RATIO) : 1;
   }
 
   next = clamp01(next);
   return {
+    holdDirectFrame: false,
     progress: next,
     reachedMidpoint: next >= DIVE_MIDPOINT_RATIO,
     completed: next >= 1,

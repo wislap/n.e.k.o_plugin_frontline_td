@@ -52,6 +52,87 @@ export function collectFailures(
   return failures;
 }
 
+export async function waitForLayoutSettle(page: Page): Promise<void> {
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            resolve();
+          });
+        });
+      }),
+  );
+}
+
+export async function expectBattlefieldRendered(page: Page): Promise<void> {
+  const canvas = page.locator(MAIN_STAGE_CANVAS_SELECTOR).first();
+  await expect(canvas).toBeVisible();
+
+  await expect
+    .poll(
+      async () => {
+        const shot = await canvas.screenshot();
+        return page.evaluate(async (b64) => {
+          const image = new Image();
+          image.src = `data:image/png;base64,${b64}`;
+          await image.decode();
+          const off = document.createElement('canvas');
+          off.width = image.width;
+          off.height = image.height;
+          const ctx = off.getContext('2d');
+          if (ctx === null) {
+            return -1;
+          }
+          ctx.drawImage(image, 0, 0);
+          // HUD elements can still draw over a black battlefield.
+          const { data } = ctx.getImageData(
+            off.width / 4,
+            off.height / 4,
+            off.width / 2,
+            off.height / 2,
+          );
+          // Ignore dithering on an otherwise empty sky or black frame.
+          const colors = new Set<number>();
+          for (let i = 0; i + 2 < data.length; i += 4 * 997) {
+            colors.add(
+              (((data[i] ?? 0) << 16) | ((data[i + 1] ?? 0) << 8) | (data[i + 2] ?? 0)) & 0xf0f0f0,
+            );
+          }
+          return colors.size;
+        }, shot.toString('base64'));
+      },
+      { timeout: 15_000 },
+    )
+    .toBeGreaterThan(4);
+}
+
+export async function readSimTick(page: Page): Promise<number> {
+  return Number((await page.locator('[data-sim-tick]').getAttribute('data-sim-tick')) ?? '-1');
+}
+
+export async function expectSimulationPaused(page: Page): Promise<number> {
+  // The HUD shows pause optimistically. The worker can still report a final tick
+  // when it acknowledges the command. Sample across its 250ms stats interval.
+  let previous = -1;
+  await expect
+    .poll(
+      async () => {
+        const tick = await readSimTick(page);
+        const stable = tick === previous;
+        previous = tick;
+        return stable ? tick : -1;
+      },
+      { timeout: 10_000, intervals: [300] },
+    )
+    .toBeGreaterThan(0);
+
+  // Once stable, any subsequent advance must fail, even if it stops again.
+  await page.waitForTimeout(1500);
+  expect(await readSimTick(page)).toBe(previous);
+  return previous;
+}
+
 // Only non-visual UI tests opt in. Keep the production frame loop, input,
 // worker and camera updates active even when software drawing is expensive.
 export async function openBattle(page: Page, drawing: 'interactive' | 'full'): Promise<void> {
@@ -65,12 +146,7 @@ export async function openBattle(page: Page, drawing: 'interactive' | 'full'): P
   });
   await deployFromHub(page);
   await test.step('First simulation tick', async () => {
-    const tick = page.locator('[data-sim-tick]');
-    await expect
-      .poll(async () => Number(await tick.getAttribute('data-sim-tick')), {
-        timeout: 15_000,
-      })
-      .toBeGreaterThan(0);
+    await expect.poll(() => readSimTick(page), { timeout: 15_000 }).toBeGreaterThan(0);
   });
 }
 
@@ -90,6 +166,15 @@ export async function deployFromHub(
   page: Page,
   sectorLocalName: string = 'proto_01',
 ): Promise<void> {
+  await beginDeployment(page, sectorLocalName);
+  // Allow cold WebGPURenderer/WebGLBackend TSL->GLSL compile margin under 4-worker ANGLE D3D11 runs.
+  await expect(page.locator('[data-sim-tick]')).toBeAttached({ timeout: SIM_READY_TIMEOUT_MS });
+  await expect(page.locator(MAIN_STAGE_CANVAS_SELECTOR).first()).toBeVisible({
+    timeout: DEFAULT_READY_TIMEOUT_MS,
+  });
+}
+
+export async function beginDeployment(page: Page, sectorLocalName = 'proto_01'): Promise<void> {
   await test.step('Enter Hub', () => enterHubFromTitle(page));
   await test.step('Select sector and deploy', () => deploySector(page, sectorLocalName));
 }
@@ -117,11 +202,6 @@ async function deploySector(page: Page, sectorLocalName: string): Promise<void> 
   await expect(page.getByTestId('hub-screen')).toHaveCount(0, {
     timeout: DEFAULT_READY_TIMEOUT_MS,
   });
-  // Allow cold WebGPURenderer/WebGLBackend TSL->GLSL compile margin under 4-worker ANGLE D3D11 runs.
-  await expect(page.locator('[data-sim-tick]')).toBeAttached({ timeout: SIM_READY_TIMEOUT_MS });
-  await expect(page.locator(MAIN_STAGE_CANVAS_SELECTOR).first()).toBeVisible({
-    timeout: DEFAULT_READY_TIMEOUT_MS,
-  });
 }
 
 export interface E2eGpuPipelineSummary {
@@ -130,6 +210,8 @@ export interface E2eGpuPipelineSummary {
   readonly syncPipelines: number;
   readonly asyncPipelines: number;
   readonly shaderModules: number;
+  readonly bloomTargets: number;
+  readonly gtaoTargets: number;
   readonly webglLinks: number;
   readonly deployHubRecompiles: readonly string[];
   readonly uncapturedErrors: readonly string[];
@@ -143,6 +225,8 @@ const E2E_GPU_PROBE_INIT = `(() => {
   let syncPipelines = 0;
   let asyncPipelines = 0;
   let shaderModules = 0;
+  let bloomTargets = 0;
+  let gtaoTargets = 0;
   let webglLinks = 0;
   const deployHubRecompiles = [];
   const uncapturedErrors = [];
@@ -180,6 +264,17 @@ const E2E_GPU_PROBE_INIT = `(() => {
   if (typeof GPUDevice !== 'undefined' && GPUDevice.prototype) {
     const proto = GPUDevice.prototype;
     const readLabel = (d) => (d && typeof d.label === 'string' && d.label !== '' ? d.label : 'unnamed');
+    // Watch specific r187 targets to distinguish scene and output rebuilds.
+    // Other textures (e.g. shadow maps) have independent lifetimes.
+    if (typeof proto.createTexture === 'function') {
+      const orig = proto.createTexture;
+      proto.createTexture = function(d) {
+        const label = readLabel(d);
+        if (label === 'UnrealBloomPass.bright') bloomTargets += 1;
+        if (label === 'GTAONode.AO') gtaoTargets += 1;
+        return orig.call(this, d);
+      };
+    }
     if (typeof proto.createShaderModule === 'function') {
       const orig = proto.createShaderModule;
       proto.createShaderModule = function(d) {
@@ -235,6 +330,8 @@ const E2E_GPU_PROBE_INIT = `(() => {
         syncPipelines,
         asyncPipelines,
         shaderModules,
+        bloomTargets,
+        gtaoTargets,
         webglLinks,
         deployHubRecompiles: [...deployHubRecompiles],
         uncapturedErrors: [...uncapturedErrors],
@@ -267,6 +364,8 @@ export async function readGpuPipelineSummary(page: Page): Promise<E2eGpuPipeline
         syncPipelines: 0,
         asyncPipelines: 0,
         shaderModules: 0,
+        bloomTargets: 0,
+        gtaoTargets: 0,
         webglLinks: 0,
         deployHubRecompiles: [],
         uncapturedErrors: [],

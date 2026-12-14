@@ -17,7 +17,7 @@ interface WebGLContextLike {
   readonly RENDERER?: number;
 }
 
-interface RendererDeviceLostEvent {
+export interface RendererDeviceLostEvent {
   readonly api: 'WebGPU' | 'WebGL';
   readonly message: string;
   readonly reason: string | null;
@@ -55,7 +55,7 @@ interface RendererErrorHub {
   readonly dispatchOnError: WebGPURenderer['onError'];
 }
 
-const compileQueueByRenderer = new WeakMap<WebGPURenderer, Promise<void>>();
+const compileQueueByRenderer = new WeakMap<WebGPURenderer, Promise<boolean>>();
 const inFlightCompileCountByRenderer = new WeakMap<WebGPURenderer, number>();
 const disposedPassNodes = new WeakSet<PassNode>();
 const baseContextNodeByRenderer = new WeakMap<WebGPURenderer, WebGPURenderer['contextNode']>();
@@ -95,6 +95,14 @@ function safeGetContext(renderer: StageRenderer): unknown {
   } catch {
     return null;
   }
+}
+
+// In r187 only synchronous WebGL links report progress inline, after
+// _finishPreCompile. KHR parallel links poll from separate frame callbacks,
+// which cannot safely be interrupted by the compilation owner.
+export function usesSynchronousWebGLLinks(renderer: StageRenderer): boolean {
+  const gl = safeGetContext(renderer);
+  return isWebGLContextLike(gl) && gl.getExtension('KHR_parallel_shader_compile') === null;
 }
 
 function isEventTargetLike(value: object): value is EventTargetLike {
@@ -149,6 +157,8 @@ function resolvePassContextNode(
 }
 
 export interface CompileWithPassNodeOptions {
+  // Recheck ownership when the job reaches the front of the queue.
+  readonly canStart?: (() => boolean) | undefined;
   readonly signal?: AbortSignal | undefined;
   readonly beforeSyncCompile?: (() => void) | undefined;
   readonly afterSyncCompile?: (() => void) | undefined;
@@ -161,13 +171,14 @@ async function runCompileWithPassNodeOnce(
   targetScene: THREE.Scene | null,
   passNode: PassNode | null,
   options?: CompileWithPassNodeOptions,
-): Promise<void> {
+): Promise<boolean> {
   if (
     options?.signal?.aborted === true ||
+    options?.canStart?.() === false ||
     isRendererContextLost(renderer) ||
     (passNode !== null && disposedPassNodes.has(passNode))
   ) {
-    return;
+    return false;
   }
 
   let hasValidSize = true;
@@ -178,7 +189,7 @@ async function runCompileWithPassNodeOnce(
     }
   }
   if (!hasValidSize) {
-    return;
+    return false;
   }
 
   // Temporarily reveal a hidden subtree ONLY synchronously across the initial
@@ -193,6 +204,15 @@ async function runCompileWithPassNodeOnce(
     }
     try {
       options?.beforeSyncCompile?.();
+      if (usesSynchronousWebGLLinks(renderer)) {
+        // Break the r187 work loop only between completed programs. Otherwise
+        // it can keep old handles alive beyond webglcontextrestored.
+        return renderer.compileAsync(scene, camera, targetScene, () => {
+          if (isRendererContextLost(renderer)) {
+            throw new DOMException('WebGL context lost during compilation', 'AbortError');
+          }
+        });
+      }
       return renderer.compileAsync(scene, camera, targetScene);
     } finally {
       try {
@@ -207,7 +227,7 @@ async function runCompileWithPassNodeOnce(
 
   if (passNode === null) {
     await startCompile();
-    return;
+    return true;
   }
 
   const prevRt = renderer.getRenderTarget();
@@ -274,6 +294,7 @@ async function runCompileWithPassNodeOnce(
 
   try {
     await compilePromise;
+    return true;
   } finally {
     restorePassRenderState();
     renderer.contextNode = prevContextNode;
@@ -286,6 +307,31 @@ export function getBaseRendererContextNode(
   return baseContextNodeByRenderer.get(renderer);
 }
 
+// A synchronous offscreen draw can borrow an idle pass between compile
+// jobs. Never change the renderer context underneath a suspended compile.
+export function drawWithIdlePassContext(
+  renderer: WebGPURenderer,
+  pass: PassNode,
+  draw: () => void,
+): boolean {
+  if (
+    disposedPassNodes.has(pass) ||
+    inFlightCompileCountByRenderer.has(renderer) ||
+    isRendererContextLost(renderer)
+  ) {
+    return false;
+  }
+  const previous = renderer.contextNode;
+  try {
+    renderer.contextNode = resolvePassContextNode(renderer, pass, previous);
+    draw();
+    return true;
+  } finally {
+    renderer.contextNode = previous;
+  }
+}
+
+/** False means the queue skipped the pass without ever calling compileAsync. */
 export function compileWithPassNodeAsync(
   renderer: WebGPURenderer,
   scene: THREE.Object3D,
@@ -293,13 +339,13 @@ export function compileWithPassNodeAsync(
   targetScene: THREE.Scene | null,
   passNode: PassNode | null,
   options?: CompileWithPassNodeOptions,
-): Promise<void> {
+): Promise<boolean> {
   if (
     options?.signal?.aborted === true ||
     isRendererContextLost(renderer) ||
     (passNode !== null && disposedPassNodes.has(passNode))
   ) {
-    return Promise.resolve();
+    return Promise.resolve(false);
   }
   // Serialize compileAsync per renderer so overlapping prewarms never clobber
   // shared RT/MRT/contextNode state or Three.js's non-reentrant _precompilationState.
@@ -321,6 +367,29 @@ export function compileWithPassNodeAsync(
     });
   compileQueueByRenderer.set(renderer, next);
   return next;
+}
+
+// Device loss blocks new compile requests. The existing queue can still be
+// reading depth textures owned by the old Canvas. Keep them alive until that
+// queue settles, bounded because a lost device may never resolve its promises.
+export async function waitForLostRendererCompiles(
+  renderer: StageRenderer,
+  timeoutMs: number,
+): Promise<void> {
+  if (!isWebGPURenderer(renderer)) return;
+  const pending = compileQueueByRenderer.get(renderer);
+  if (pending === undefined || !inFlightCompileCountByRenderer.has(renderer)) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      pending.catch(() => undefined),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, timeoutMs);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**

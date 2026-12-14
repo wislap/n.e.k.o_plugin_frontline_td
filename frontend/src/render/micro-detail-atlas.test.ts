@@ -4,11 +4,14 @@ import { texture } from 'three/tsl';
 import { describe, expect, it } from 'vitest';
 import {
   getIndustrialMicroDetailTexture,
+  getCloudNoiseAtlasTexture,
+  getColdMistAtlasTexture,
+  prepareBattleDetails,
   getTerrainMicroDetailTexture,
-  getWaterWaveAtlasTexture,
-  MICRO_DETAIL_SIZE,
+  createMicroDetailTexture,
   sampleTriplanarMicroDetail,
 } from './micro-detail-atlas';
+import { bakeWaterWaves, MICRO_DETAIL_SIZE } from './micro-detail-data';
 
 function assertValidAtlasTexture(tex: THREE.DataTexture, expectedAniso = 4): void {
   expect(tex).toBeInstanceOf(THREE.DataTexture);
@@ -54,6 +57,27 @@ function assertValidAtlasTexture(tex: THREE.DataTexture, expectedAniso = 4): voi
 }
 
 describe('micro-detail-atlas', () => {
+  it('shares one bake and keeps cloud, mist and industrial sampling independent', async () => {
+    const pending = prepareBattleDetails();
+    expect(prepareBattleDetails()).toBe(pending);
+    await pending;
+    const clouds = getCloudNoiseAtlasTexture();
+    const mist = getColdMistAtlasTexture();
+    const industrial = getIndustrialMicroDetailTexture();
+    expect(clouds).not.toBe(industrial);
+    expect(clouds.image.width).toBe(256);
+    expect(clouds.anisotropy).toBe(8);
+    expect(clouds.minFilter).toBe(THREE.LinearMipmapLinearFilter);
+    expect(mist.image.width).toBe(128);
+    expect(mist.minFilter).toBe(THREE.LinearFilter);
+    expect(mist.generateMipmaps).toBe(false);
+    expect(mist.image.data?.byteLength).toBe(128 * 128 * 4);
+    await prepareBattleDetails();
+    expect(getCloudNoiseAtlasTexture()).toBe(clouds);
+    expect(getColdMistAtlasTexture()).toBe(mist);
+    expect(getIndustrialMicroDetailTexture()).toBe(industrial);
+  });
+
   it('caches and returns deterministic 256x256 seamless industrial and terrain atlases', () => {
     const indA = getIndustrialMicroDetailTexture();
     const indB = getIndustrialMicroDetailTexture();
@@ -67,10 +91,8 @@ describe('micro-detail-atlas', () => {
     assertValidAtlasTexture(terA);
   });
 
-  it('caches and returns an isotropic 256x256 water-wave and crag atlas without horizontal banding', () => {
-    const waveA = getWaterWaveAtlasTexture();
-    const waveB = getWaterWaveAtlasTexture();
-    expect(waveB).toBe(waveA);
+  it('bakes isotropic 256x256 water waves and crags without horizontal banding', () => {
+    const waveA = createMicroDetailTexture(bakeWaterWaves(), 8);
     assertValidAtlasTexture(waveA, 8);
 
     const data = waveA.image.data as Uint8Array;
@@ -86,6 +108,7 @@ describe('micro-detail-atlas', () => {
     const ratio = varX / Math.max(varY, 1e-6);
     expect(ratio).toBeGreaterThan(0.65);
     expect(ratio).toBeLessThan(1.55);
+    waveA.dispose();
   });
 
   it('builds a valid triplanar TSL micro-detail node bundle', () => {

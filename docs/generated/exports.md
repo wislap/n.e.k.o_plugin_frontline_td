@@ -579,6 +579,7 @@
 | `bannerThreat` | function | Banner summary while any gather is visible: biggest gathering squad's member count and the soonest launch. |
 | `collectCommandOverlay` | function |  |
 | `CommandHoloFillMesh` | interface |  |
+| `CommandPipMarker` | interface |  |
 | `CommandRibbonPolyline` | interface |  |
 | `CommandWorldLabel` | interface |  |
 | `computeFormationLayout` | function | Compute role-ordered local formation offsets (fwd, right) and total formation halfWidth. |
@@ -586,7 +587,6 @@
 | `FORMATION_PAD` | const | Shared pure squad formation layout math (ADR 0054 / ADR 0073). |
 | `gatheringThreats` | function | Hostile squads currently gathering (visible marker + countdown). |
 | `routedThreats` | function | Hostile squads with a stored route — gathering waves plus launched waves still en route (order advance until they arrive). |
-| `selectionKey` | function |  |
 | `sortFormationMembers` | function |  |
 
 ## src/features/squads/sim/index.ts
@@ -961,10 +961,13 @@
 
 | 名称 | 种类 | 说明 |
 |---|---|---|
+| `PreparedSceneLayer` | interface |  |
+| `prepareSceneLayers` | function |  |
 | `SCENE_ORDER` | const | Named order segments (ADR 0062 §4). |
 | `SceneContext` | interface | Shared read-only dependencies every scene layer may need. |
-| `SceneLayerDef` | interface |  |
+| `SceneLayerDef` | type | A layer may bind static match data before it mounts. |
 | `SceneLayerProps` | interface |  |
+| `waitForSceneFrame` | function | Yield scene preparation until the next display frame or cancellation. |
 
 ## src/render/theme/index.ts
 
@@ -1053,6 +1056,7 @@
 
 | 名称 | 种类 | 说明 |
 |---|---|---|
+| `DeploymentWait` | function | Only shown if the deployment is still waiting after its normal deadline. |
 | `LoadingOverlay` | function |  |
 
 ## src/ui/minimap/index.tsx

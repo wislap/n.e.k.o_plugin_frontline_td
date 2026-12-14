@@ -9,7 +9,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { cameraTransitionState } from '../../../render/camera-transition';
-import { activeSceneCameraRef } from '../../../render/composer-ref';
+import { getActiveSceneCamera } from '../../../render/composer-ref';
 import type { SceneLayerProps } from '../../../render/scene';
 import { VISUAL } from '../../../render/theme/index';
 import { useGpuResource } from '../../../render/use-gpu-resource';
@@ -146,7 +146,7 @@ export function StructuresLayer({ ctx }: SceneLayerProps) {
     };
   }, []);
 
-  useFrame(({ camera }) => {
+  useFrame(({ gl, camera }) => {
     const bpMesh = blueprintRef.current;
     const waitMesh = waitingRef.current;
     const crates = crateRef.current;
@@ -226,7 +226,7 @@ export function StructuresLayer({ ctx }: SceneLayerProps) {
       ramps,
     );
 
-    const activeCamera = activeSceneCameraRef.current ?? camera;
+    const activeCamera = getActiveSceneCamera(gl) ?? camera;
     const glyphYawRot = activeCamera.rotation.y;
     if (
       channel !== structCache.channel ||

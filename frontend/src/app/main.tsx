@@ -420,7 +420,8 @@ async function boot(): Promise<void> {
 
   useHubStageStore.getState().returnToTitle();
   useHubStageStore.getState().setAvatarPref(loadVrmAvatarPref());
-  warmTerrainPbrAtlas();
+  // Start the page-wide bake in parallel with Hub initialization.
+  void warmTerrainPbrAtlas();
   usePreloadStore.getState().completeTask('storage', false, bootSessionId);
 
   // Why Not <StrictMode>: React 19 dev double-mount re-runs useEffect cleanups

@@ -30,7 +30,7 @@ import {
   vec4,
 } from 'three/tsl';
 import type { Node, UniformNode } from 'three/webgpu';
-import { getWaterWaveAtlasTexture } from '../../../render/micro-detail-atlas';
+import type { TerrainPbrAtlas } from './terrain-pbr-atlas';
 import {
   applyFtdFog,
   ftdValueNoise,
@@ -38,7 +38,7 @@ import {
   type FtdStandardNodeMaterial,
 } from '../../../render/shaders';
 import type { RenderVisual } from '../../../render/theme/index';
-import type { OutskirtsTextures } from './outskirts-field';
+import type { OutskirtsTextures } from './surface-texture';
 import {
   BASE_TERRAIN_ROUGHNESS,
   instantiateTerrainStandardMaterial,
@@ -46,6 +46,7 @@ import {
 } from './themed-material';
 
 export interface OutskirtsTerrainParams {
+  readonly atlas: TerrainPbrAtlas;
   readonly heightMin: number;
   readonly heightMax: number;
   readonly mapWidth: number;
@@ -107,7 +108,7 @@ export function createOutskirtsTerrainMaterial(
   outGeoTexNode.updateMatrix = false;
   const outBiomeTexNode = texture(params.outskirts.biomeTex);
   outBiomeTexNode.updateMatrix = false;
-  const waterWaveTexNode = texture(getWaterWaveAtlasTexture());
+  const waterWaveTexNode = texture(params.atlas.waveTexture);
   waterWaveTexNode.updateMatrix = false;
 
   const terP = positionWorld.xz;

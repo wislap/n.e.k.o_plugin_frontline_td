@@ -111,7 +111,7 @@ export function createMemoryHoloMaterial(fog: FogUniforms): MemoryHoloMaterial {
   const coreCol = vec3(0.18, 0.56, 0.78).mul(scanBand);
   const wireCol = vec3(0.52, 0.9, 1.0);
   const colorNode = mix(coreCol, wireCol, clamp(edgeLine.add(fresSq.mul(0.42)), 0.0, 1.0));
-  const opacityNode = clamp(float(0.14).add(fresSq.mul(0.32)).add(edgeLine.mul(0.66)), 0.0, 0.88);
+  const opacityNode = clamp(float(0.065).add(fresSq.mul(0.16)).add(edgeLine.mul(0.43)), 0.0, 0.6);
 
   const mat = createUnlitHoloBase(colorNode, opacityNode);
   mat.customProgramCacheKey = () => 'ftd-holo-memory';

@@ -1,14 +1,12 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
 import type { PassNode, RenderPipeline } from 'three/webgpu';
 import {
-  activateStageRenderer,
-  activeSceneCameraRef,
+  getActiveSceneCamera,
   clearRenderPipelineIfMatch,
   getActivePassCount,
   hasActivePostPipeline,
-  renderPipelineRef,
-  resyncActiveSceneCamera,
+  getRenderPipeline,
   setRenderPipeline,
   syncActiveSceneCamera,
   type StagePipelineHandle,
@@ -27,61 +25,64 @@ function makeMockPipelineHandle(opts?: { readonly passCount?: number }) {
     passCount: opts?.passCount ?? 4,
     setCamera,
   };
-  return { handle, scenePass, renderTarget, setCamera };
+  return { handle, renderTarget, setCamera };
 }
 
 describe('composer-ref', () => {
-  afterEach(() => {
-    activateStageRenderer(null);
-    setRenderPipeline(null);
-    activeSceneCameraRef.current = null;
-  });
-
   it('syncs once per camera or pipeline change and skips redundant calls', () => {
-    const { handle, scenePass, renderTarget, setCamera } = makeMockPipelineHandle();
+    const renderer = {};
+    const { handle, renderTarget, setCamera } = makeMockPipelineHandle();
     const camA = new THREE.PerspectiveCamera();
     const camB = new THREE.OrthographicCamera();
 
-    setRenderPipeline(handle);
-    syncActiveSceneCamera(camA);
-    syncActiveSceneCamera(camA);
+    setRenderPipeline(handle, renderer);
+    syncActiveSceneCamera(camA, renderer);
+    syncActiveSceneCamera(camA, renderer);
     expect(setCamera).toHaveBeenCalledTimes(1);
     expect(setCamera).toHaveBeenLastCalledWith(camA);
-    expect(scenePass.camera).toBe(camA);
+    expect(getActiveSceneCamera(renderer)).toBe(camA);
 
-    syncActiveSceneCamera(camB);
+    syncActiveSceneCamera(camB, renderer);
     expect(setCamera).toHaveBeenCalledTimes(2);
     expect(setCamera).toHaveBeenLastCalledWith(camB);
-    expect(scenePass.camera).toBe(camB);
+    expect(getActiveSceneCamera(renderer)).toBe(camB);
     renderTarget.dispose();
   });
 
   it('applies already active camera when RenderPipeline attaches later', () => {
     const cam = new THREE.OrthographicCamera();
-    const { handle, scenePass, renderTarget, setCamera } = makeMockPipelineHandle();
+    const renderer = {};
+    const { handle, renderTarget, setCamera } = makeMockPipelineHandle();
 
-    syncActiveSceneCamera(cam);
+    syncActiveSceneCamera(cam, renderer);
     expect(setCamera).not.toHaveBeenCalled();
 
-    setRenderPipeline(handle);
+    setRenderPipeline(handle, renderer);
     expect(setCamera).toHaveBeenCalledTimes(1);
     expect(setCamera).toHaveBeenLastCalledWith(cam);
-    expect(scenePass.camera).toBe(cam);
+    expect(getActiveSceneCamera(renderer)).toBe(cam);
     renderTarget.dispose();
   });
 
-  it('forces setCamera on resyncActiveSceneCamera even when references did not change', () => {
-    const { handle, renderTarget, setCamera } = makeMockPipelineHandle();
-    const ortho = new THREE.OrthographicCamera();
-
-    setRenderPipeline(handle);
-    syncActiveSceneCamera(ortho);
-    expect(setCamera).toHaveBeenCalledTimes(1);
-
-    resyncActiveSceneCamera();
-    expect(setCamera).toHaveBeenCalledTimes(2);
-    expect(setCamera).toHaveBeenLastCalledWith(ortho);
-    renderTarget.dispose();
+  it('rebinds on reattach and ignores stale pipeline cleanup', () => {
+    const renderer = {};
+    const camera = new THREE.OrthographicCamera();
+    const first = makeMockPipelineHandle();
+    const next = makeMockPipelineHandle();
+    syncActiveSceneCamera(camera, renderer);
+    setRenderPipeline(first.handle, renderer);
+    setRenderPipeline(first.handle, renderer);
+    expect(first.setCamera).toHaveBeenCalledTimes(1);
+    clearRenderPipelineIfMatch(first.handle, renderer);
+    expect(getRenderPipeline(renderer)).toBeNull();
+    setRenderPipeline(first.handle, renderer);
+    expect(first.setCamera).toHaveBeenCalledTimes(2);
+    setRenderPipeline(next.handle, renderer);
+    clearRenderPipelineIfMatch(first.handle, renderer);
+    expect(getRenderPipeline(renderer)).toBe(next.handle);
+    expect(next.setCamera).toHaveBeenCalledWith(camera);
+    first.renderTarget.dispose();
+    next.renderTarget.dispose();
   });
 
   it('tracks pass count and scenePass renderTarget and isolates state per renderer key in WeakMap', () => {
@@ -92,23 +93,21 @@ describe('composer-ref', () => {
     const { handle: handleA, renderTarget: rtA } = makeMockPipelineHandle({ passCount: 5 });
     const { handle: handleB, renderTarget: rtB } = makeMockPipelineHandle({ passCount: 3 });
 
-    activateStageRenderer(rendererA);
-    expect(hasActivePostPipeline()).toBe(false);
-    expect(getActivePassCount()).toBe(0);
+    expect(hasActivePostPipeline(rendererA)).toBe(false);
+    expect(getActivePassCount(rendererA)).toBe(0);
     setRenderPipeline(handleA, rendererA);
     syncActiveSceneCamera(camA, rendererA);
-    expect(renderPipelineRef.current).toBe(handleA);
-    expect(activeSceneCameraRef.current).toBe(camA);
-    expect(getActivePassCount()).toBe(5);
+    expect(getRenderPipeline(rendererA)).toBe(handleA);
+    expect(getActiveSceneCamera(rendererA)).toBe(camA);
+    expect(getActivePassCount(rendererA)).toBe(5);
 
     // Switching to a fresh Canvas/renderer starts completely isolated without leaking A's handles.
-    activateStageRenderer(rendererB);
-    expect(hasActivePostPipeline()).toBe(false);
-    expect(activeSceneCameraRef.current).toBeNull();
+    expect(hasActivePostPipeline(rendererB)).toBe(false);
+    expect(getActiveSceneCamera(rendererB)).toBeNull();
     setRenderPipeline(handleB, rendererB);
     syncActiveSceneCamera(camB, rendererB);
-    expect(renderPipelineRef.current).toBe(handleB);
-    expect(activeSceneCameraRef.current).toBe(camB);
+    expect(getRenderPipeline(rendererB)).toBe(handleB);
+    expect(getActiveSceneCamera(rendererB)).toBe(camB);
     expect(getActivePassCount(rendererA)).toBe(5);
     expect(getActivePassCount(rendererB)).toBe(3);
 

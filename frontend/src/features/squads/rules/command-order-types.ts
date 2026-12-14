@@ -164,6 +164,24 @@ export interface CommittedLooseGroup {
   lastSeenFrame: number;
 }
 
+export interface DestinationPlacement {
+  readonly cls: number;
+  readonly centerX: number;
+  readonly centerY: number;
+  readonly hx: number;
+  readonly hy: number;
+  readonly slots: readonly Pt2D[];
+}
+
+interface DestinationHologram {
+  readonly blocked: KnownGrid['blocked'];
+  readonly placement: DestinationPlacement;
+  readonly ribbons: readonly CommandRibbonPolyline[];
+  readonly fills: readonly CommandHoloFillMesh[];
+  readonly label: { readonly labelX: number; readonly labelY: number };
+  lastSeenFrame: number;
+}
+
 export interface CommandRouteCache {
   gridKey: string;
   heightsRef: ArrayLike<number> | null;
@@ -172,6 +190,14 @@ export interface CommandRouteCache {
   routes: Map<string, PredictedCorridorRoute>;
   committed: Map<string, CommittedRouteEntry>;
   looseGroups: Map<string, CommittedLooseGroup>;
+  destinations: Map<string, DestinationHologram>;
+  loosePreview: {
+    readonly blocked: KnownGrid['blocked'];
+    readonly x: number;
+    readonly y: number;
+    readonly cls: number;
+    readonly slots: readonly { readonly handle: number; readonly x: number; readonly y: number }[];
+  } | null;
   frameSeq: number;
 }
 

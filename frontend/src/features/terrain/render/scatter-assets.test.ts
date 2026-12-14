@@ -2,20 +2,21 @@ import * as THREE from 'three';
 import { WebGPURenderer, WGSLNodeBuilder } from 'three/webgpu';
 import { describe, expect, it } from 'vitest';
 import { loadContent } from '../../../content/index';
-import { InstanceWriter } from '../../../render/instance-writer';
+import { toFactionId, toTick, type Snapshot } from '../../../core/index';
+import { ROAD_LAYER_ID } from '../../logistics/protocol';
+import { VISION_STATE_LAYER_ID } from '../../vision/protocol';
 import { createCoverUniforms } from '../../../render/cover-uniforms';
 import { createFogUniforms, FtdStandardNodeMaterial } from '../../../render/shaders';
 import {
-  applyScatter,
   computeProps,
   createGrassMaterial,
   createPropMaterials,
   createScatterTransitionUniforms,
-  ensureScatterInstanceColors,
   propPalette,
-  SCATTER_MESH_PREFIX,
   type PropKind,
 } from './scatter-assets';
+import { createScatterInstances, SCATTER_MESH_PREFIX } from './scatter-instances';
+import { getTerrainPbrAtlas } from './terrain-pbr-atlas';
 import { createThemedTerrainMaterial } from './themed-material';
 import { VISUAL } from '../../../render/theme/index';
 import {
@@ -34,6 +35,17 @@ function surfIdx(id: string): number {
   return s.index;
 }
 
+function terrainSnapshot(road: Uint8Array, vision: Uint8Array): Snapshot {
+  return {
+    tick: toTick(1),
+    observer: toFactionId(1),
+    events: [],
+    channels: {},
+    changedLayers: [],
+    layers: { [ROAD_LAYER_ID]: road, [VISION_STATE_LAYER_ID + '#1']: vision.slice() },
+  };
+}
+
 describe('createScatterTransitionUniforms', () => {
   it('initializes scatter transition uniforms to visible 3D state', () => {
     const uniforms = createScatterTransitionUniforms();
@@ -42,7 +54,7 @@ describe('createScatterTransitionUniforms', () => {
   });
 });
 
-describe('computeProps & applyScatter across surfaces', () => {
+describe('scatter across surfaces', () => {
   it('places surface-matched props and suppresses grass/flowers on ore, water, and rock', () => {
     const grid = {
       width: 10,
@@ -116,21 +128,18 @@ describe('computeProps & applyScatter across surfaces', () => {
     const occupied = new Uint8Array([1, 0]);
     const vision = new Uint8Array([2, 2]);
     const heights = new Uint8Array([0, 0]);
-    applyScatter(
-      group,
+    const instances = createScatterInstances({
+      db,
       props,
-      occupied,
-      vision,
       heights,
-      2,
-      1,
-      new InstanceWriter(),
-      new THREE.Color(),
-      1,
-      null,
-      0,
-      0,
-    );
+      grid: { ...grid, ramps: new Uint8Array(2) },
+      meadowTint: null,
+    });
+    instances.bind(group);
+    const frame = () => {
+      instances.update(terrainSnapshot(occupied, vision), { x: 0, y: 0 }, 1, true);
+    };
+    frame();
 
     const oreMesh = group.getObjectByName(`${SCATTER_MESH_PREFIX}ore`) as THREE.InstancedMesh;
     const stoneMesh = group.getObjectByName(`${SCATTER_MESH_PREFIX}stone`) as THREE.InstancedMesh;
@@ -140,21 +149,7 @@ describe('computeProps & applyScatter across surfaces', () => {
 
     // Unexplored vision hides tactical ore while preserving ambient stone scatter
     vision[1] = 0;
-    applyScatter(
-      group,
-      props,
-      occupied,
-      vision,
-      heights,
-      2,
-      1,
-      new InstanceWriter(),
-      new THREE.Color(),
-      1,
-      null,
-      0,
-      0,
-    );
+    frame();
     expect(oreMesh.count).toBe(0);
     expect(oreMesh.visible).toBe(false);
     expect(stoneMesh.count).toBe(expectedCell1StoneCount);
@@ -163,41 +158,13 @@ describe('computeProps & applyScatter across surfaces', () => {
 
     // Explored gray-fog cells retain full CPU instance tint (fog dimming runs in TSL)
     vision[1] = 2;
-    applyScatter(
-      group,
-      props,
-      occupied,
-      vision,
-      heights,
-      2,
-      1,
-      new InstanceWriter(),
-      new THREE.Color(),
-      1,
-      null,
-      0,
-      0,
-    );
+    frame();
     const visColor = new THREE.Color();
     const seenColor = new THREE.Color();
     oreMesh.getColorAt(0, visColor);
 
     vision[1] = 1;
-    applyScatter(
-      group,
-      props,
-      occupied,
-      vision,
-      heights,
-      2,
-      1,
-      new InstanceWriter(),
-      new THREE.Color(),
-      1,
-      null,
-      0,
-      0,
-    );
+    frame();
     expect(oreMesh.count).toBe(expectedCell1OreCount);
     oreMesh.getColorAt(0, seenColor);
     expect(seenColor.r).toBeCloseTo(visColor.r, 5);
@@ -236,22 +203,16 @@ describe('computeProps & applyScatter across surfaces', () => {
     const heights = new Uint8Array([0, 0, 2]);
     const ramps = new Uint8Array([0, 1, 0]);
 
-    applyScatter(
-      group,
+    const instances = createScatterInstances({
+      db,
       props,
-      occupied,
-      vision,
       heights,
-      3,
-      1,
-      new InstanceWriter(),
-      new THREE.Color(),
-      1,
-      null,
-      1.5,
-      0.5,
-      { ramps },
-    );
+      grid: { ...grid, ramps },
+      meadowTint: null,
+    });
+    instances.bind(group);
+    const snapshot = terrainSnapshot(occupied, vision);
+    instances.update(snapshot, { x: 1.5, y: 0.5 }, 1, true);
 
     const oreMesh = group.getObjectByName(`${SCATTER_MESH_PREFIX}ore`) as THREE.InstancedMesh;
     const m = new THREE.Matrix4();
@@ -263,22 +224,7 @@ describe('computeProps & applyScatter across surfaces', () => {
 
     // Meadow-only camera-pan refresh must NOT bump static landmark (ore/stone/shrub) versions.
     const oreVerBefore = oreMesh.instanceMatrix.version;
-    applyScatter(
-      group,
-      props,
-      occupied,
-      vision,
-      heights,
-      3,
-      1,
-      new InstanceWriter(),
-      new THREE.Color(),
-      1,
-      null,
-      10,
-      0.5,
-      { ramps, kinds: ['grass', 'flower'] },
-    );
+    instances.update(snapshot, { x: 10, y: 0.5 }, 1, true);
     expect(oreMesh.instanceMatrix.version).toBe(oreVerBefore);
 
     geo.dispose();
@@ -445,8 +391,9 @@ describe('createGrassMaterial & TSL terrain/prop materials', () => {
     }
   });
 
-  it('builds themed terrain TSL material with normalNode, roughnessNode, preFogOutput, and post-fog outputNode', () => {
+  it('builds themed terrain TSL material with normalNode, roughnessNode, preFogOutput, and post-fog outputNode', async () => {
     const { material, uniforms } = createThemedTerrainMaterial(VISUAL, {
+      atlas: await getTerrainPbrAtlas(),
       heightMin: 0,
       heightMax: 3,
       mapWidth: 16,
@@ -467,10 +414,11 @@ describe('createGrassMaterial & TSL terrain/prop materials', () => {
     material.dispose();
   });
 
-  it('builds themed terrain TSL material with surfaceMap and depositMap', () => {
+  it('builds themed terrain TSL material with surfaceMap and depositMap', async () => {
     const surfaceMap = new THREE.DataTexture(new Uint8Array(4 * 4), 2, 2);
     const depositMap = new THREE.DataTexture(new Uint8Array(4), 2, 2, THREE.RedFormat);
     const { material } = createThemedTerrainMaterial(VISUAL, {
+      atlas: await getTerrainPbrAtlas(),
       heightMin: 0,
       heightMax: 3,
       mapWidth: 2,
@@ -538,7 +486,14 @@ describe('createGrassMaterial & TSL terrain/prop materials', () => {
     oreMesh.name = `${SCATTER_MESH_PREFIX}ore`;
     group.add(oreMesh);
     expect(oreMesh.instanceColor).toBeNull();
-    ensureScatterInstanceColors(group);
+    const grid = { width: 1, height: 1, ramps: new Uint8Array(1) };
+    createScatterInstances({
+      db,
+      grid,
+      heights: new Uint8Array(1),
+      props: { ore: [], grass: [], flower: [], stone: [], shrub: [] },
+      meadowTint: null,
+    }).bind(group);
     expect(oreMesh.instanceColor).not.toBeNull();
     expect(oreMesh.instanceColor?.count).toBe(4);
 

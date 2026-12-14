@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { context, mrt, output, velocity } from 'three/tsl';
 import type { MRTNode, PassNode, RenderPipeline, WebGPURenderer } from 'three/webgpu';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { setRenderPipeline, type StagePipelineHandle } from '../composer-ref';
 import { prewarmHubSceneAsync } from './hub-prewarm';
 
@@ -37,10 +37,6 @@ function makeMockRenderer(opts?: {
 }
 
 describe('hub-prewarm', () => {
-  afterEach(() => {
-    setRenderPipeline(null);
-  });
-
   it('skips compilation on software renderers, aborted signals, or uninitialized WebGPURenderer', async () => {
     const { gl, compileAsync, compile } = makeMockRenderer();
     await prewarmHubSceneAsync(gl, new THREE.Scene(), new THREE.PerspectiveCamera(), {
@@ -93,7 +89,6 @@ describe('hub-prewarm', () => {
       passCount: 4,
       setCamera: vi.fn(),
     };
-    setRenderPipeline(pipelineHandle);
 
     const observedTargets: Array<THREE.WebGLRenderTarget | null> = [];
     const { gl, compileAsync } = makeMockRenderer({
@@ -102,6 +97,7 @@ describe('hub-prewarm', () => {
       },
     });
 
+    setRenderPipeline(pipelineHandle, gl);
     await prewarmHubSceneAsync(gl, new THREE.Scene(), new THREE.PerspectiveCamera(), {
       software: false,
     });
@@ -143,12 +139,12 @@ describe('hub-prewarm', () => {
       setSize: vi.fn(),
       compileAsync: passCompileAsync,
     } as unknown as PassNode;
-    setRenderPipeline({
+    const handle = {
       pipeline: {} as unknown as RenderPipeline,
       scenePass: passNode,
       passCount: 4,
       setCamera: vi.fn(),
-    });
+    };
 
     let activeRt: THREE.RenderTarget | null = null;
     let activeMrt: MRTNode | null = null;
@@ -181,6 +177,7 @@ describe('hub-prewarm', () => {
       }),
       compileAsync: rendererCompileAsync,
     } as unknown as WebGPURenderer;
+    setRenderPipeline(handle, gpu);
 
     // Default prewarm leaves hidden War Table holograms hidden during cold boot.
     await prewarmHubSceneAsync(gpu, hubScene, callerCamera, {
@@ -227,12 +224,12 @@ describe('hub-prewarm', () => {
       getMRT: () => null,
       setSize: vi.fn(),
     } as unknown as PassNode;
-    setRenderPipeline({
+    const handle = {
       pipeline: {} as unknown as RenderPipeline,
       scenePass: passNode,
       passCount: 4,
       setCamera: vi.fn(),
-    });
+    };
 
     let activeRt: THREE.RenderTarget | null = null;
     const gpu = {
@@ -249,6 +246,7 @@ describe('hub-prewarm', () => {
       setMRT: vi.fn(),
       compileAsync: vi.fn(() => Promise.reject(new Error('shader error'))),
     } as unknown as WebGPURenderer;
+    setRenderPipeline(handle, gpu);
 
     await expect(
       prewarmHubSceneAsync(gpu, hubScene, new THREE.PerspectiveCamera(), {
@@ -275,12 +273,12 @@ describe('hub-prewarm', () => {
       getMRT: () => passMrt,
       setSize: vi.fn(),
     } as unknown as PassNode;
-    setRenderPipeline({
+    const handle = {
       pipeline: {} as unknown as RenderPipeline,
       scenePass: passNode,
       passCount: 4,
       setCamera: vi.fn(),
-    });
+    };
 
     let activeRt: THREE.RenderTarget | null = null;
     let activeMrt: MRTNode | null = null;
@@ -305,6 +303,7 @@ describe('hub-prewarm', () => {
         return Promise.resolve();
       }),
     } as unknown as WebGPURenderer;
+    setRenderPipeline(handle, gpu);
 
     await prewarmHubSceneAsync(gpu, new THREE.Scene(), new THREE.PerspectiveCamera(), {
       software: false,

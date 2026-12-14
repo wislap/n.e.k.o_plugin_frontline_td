@@ -48,6 +48,7 @@ export const GRAPHICS_PRESETS: Readonly<
       bloom: false,
       smaa: false,
       shadows: false,
+      bridgeReflection: false,
       scatter: false,
       dprCap: 1,
     },
@@ -59,6 +60,7 @@ export const GRAPHICS_PRESETS: Readonly<
       bloom: true,
       smaa: true,
       shadows: true,
+      bridgeReflection: false,
       scatter: true,
       dprCap: 1.5,
     },
@@ -70,6 +72,7 @@ export const GRAPHICS_PRESETS: Readonly<
       bloom: true,
       smaa: true,
       shadows: true,
+      bridgeReflection: true,
       scatter: true,
       dprCap: 0,
     },
@@ -87,6 +90,7 @@ export function detectGraphicsPreset(g: GraphicsPreferences): GraphicsPresetId {
       g.renderCost.bloom === p.renderCost.bloom &&
       g.renderCost.smaa === p.renderCost.smaa &&
       g.renderCost.shadows === p.renderCost.shadows &&
+      g.renderCost.bridgeReflection === p.renderCost.bridgeReflection &&
       g.renderCost.scatter === p.renderCost.scatter &&
       g.renderCost.dprCap === p.renderCost.dprCap &&
       Math.abs(g.grassDensity - p.grassDensity) < 0.01
@@ -118,17 +122,25 @@ function sanitizeGraphicsPreferences(raw: unknown): GraphicsPreferences {
   }
   const rc = isRecord(raw['renderCost']) ? raw['renderCost'] : {};
   const d = DEFAULT_GRAPHICS.renderCost;
-  return {
-    renderCost: {
-      n8ao: typeof rc['n8ao'] === 'boolean' ? rc['n8ao'] : d.n8ao,
-      bloom: typeof rc['bloom'] === 'boolean' ? rc['bloom'] : d.bloom,
-      smaa: typeof rc['smaa'] === 'boolean' ? rc['smaa'] : d.smaa,
-      shadows: typeof rc['shadows'] === 'boolean' ? rc['shadows'] : d.shadows,
-      scatter: typeof rc['scatter'] === 'boolean' ? rc['scatter'] : d.scatter,
-      dprCap: sanitizeDprCap(rc['dprCap'], d.dprCap),
-    },
-    grassDensity: sanitizeGrassDensity(raw['grassDensity'], DEFAULT_GRAPHICS.grassDensity),
+  const renderCost = {
+    n8ao: typeof rc['n8ao'] === 'boolean' ? rc['n8ao'] : d.n8ao,
+    bloom: typeof rc['bloom'] === 'boolean' ? rc['bloom'] : d.bloom,
+    smaa: typeof rc['smaa'] === 'boolean' ? rc['smaa'] : d.smaa,
+    shadows: typeof rc['shadows'] === 'boolean' ? rc['shadows'] : d.shadows,
+    scatter: typeof rc['scatter'] === 'boolean' ? rc['scatter'] : d.scatter,
+    dprCap: sanitizeDprCap(rc['dprCap'], d.dprCap),
+    bridgeReflection: false,
   };
+  const grassDensity = sanitizeGrassDensity(raw['grassDensity'], DEFAULT_GRAPHICS.grassDensity);
+  // Older v1 saves had no dedicated toggle. Apply the new medium preset policy;
+  // other legacy configurations inherit the old shadows + bloom rule.
+  renderCost.bridgeReflection =
+    typeof rc['bridgeReflection'] === 'boolean'
+      ? rc['bridgeReflection']
+      : renderCost.shadows &&
+        renderCost.bloom &&
+        detectGraphicsPreset({ renderCost, grassDensity }) !== 'medium';
+  return { renderCost, grassDensity };
 }
 
 export function sanitizePreferences(raw: unknown): UserPreferencesV1 {
@@ -250,6 +262,7 @@ export function patchDebugGraphicsOverride(patch: GraphicsDebugOverrides): void 
     if (rc.bloom !== undefined) merged.bloom = rc.bloom;
     if (rc.smaa !== undefined) merged.smaa = rc.smaa;
     if (rc.shadows !== undefined) merged.shadows = rc.shadows;
+    if (rc.bridgeReflection !== undefined) merged.bridgeReflection = rc.bridgeReflection;
     if (rc.scatter !== undefined) merged.scatter = rc.scatter;
     if (rc.dprCap !== undefined) {
       merged.dprCap = sanitizeDprCap(rc.dprCap, currentPrefs.graphics.renderCost.dprCap);

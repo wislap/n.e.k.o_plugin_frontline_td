@@ -2,7 +2,7 @@
 // renders real weighted progress, localized stage telemetry, subsystem chips,
 // focus isolation while active, and an automatic failsafe timeout so software
 // rendering or slow networks never hang.
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useOverlayStore } from '../../client/overlay-store';
 import {
@@ -11,7 +11,7 @@ import {
   type PreloadTaskId,
   type PreloadTaskStatus,
 } from '../../client/preload-store';
-import { cx } from '../kit/index';
+import { ActionButton, TacticalPanel, cx } from '../kit/index';
 import { useModalFocusTrap } from '../use-modal-focus-trap';
 import styles from './LoadingOverlay.module.css';
 
@@ -207,6 +207,35 @@ export function LoadingOverlay() {
           })}
         </div>
       </div>
+    </div>
+  );
+}
+
+// Only shown if the deployment is still waiting after its normal deadline.
+export function DeploymentWait({
+  delayMs,
+  onCancel,
+}: {
+  readonly delayMs: number;
+  readonly onCancel: () => void;
+}) {
+  const { t } = useTranslation();
+  const [waiting, setWaiting] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setWaiting(true);
+    }, delayMs);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [delayMs]);
+  if (!waiting) return null;
+  return (
+    <div className={styles['deploymentWait']} data-testid="deployment-wait">
+      <TacticalPanel compact tone="neutral" bodyClassName={styles['deploymentBody']}>
+        <span role="status">{t('loading.deployment_wait')}</span>
+        <ActionButton onClick={onCancel}>{t('menu.exit_to_hub')}</ActionButton>
+      </TacticalPanel>
     </div>
   );
 }

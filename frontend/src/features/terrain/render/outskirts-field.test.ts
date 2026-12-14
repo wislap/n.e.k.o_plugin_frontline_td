@@ -6,7 +6,9 @@ import { createFogUniforms } from '../../../render/shaders';
 import { VISUAL } from '../../../render/theme/index';
 import { createOutskirtsField, OUTSKIRTS_TEX_SIZE, OUTSKIRTS_WATER_LEVEL } from './outskirts-field';
 import { createOutskirtsTerrainMaterial } from './outskirts-shading';
-import { buildMacroFieldTexture } from './surface-texture';
+import { createOutskirtsTextures, createSurfaceTextures } from './surface-texture';
+import { buildSurfaceFields } from './surface-fields';
+import { getTerrainPbrAtlas } from './terrain-pbr-atlas';
 import { createThemedTerrainMaterial } from './themed-material';
 
 function makeFlatMap(width: number, height: number) {
@@ -50,7 +52,12 @@ describe('createOutskirtsField', () => {
     expect(Math.abs(field.sampleHeight(w * 0.5, -15) - OUTSKIRTS_WATER_LEVEL)).toBeLessThan(0.05);
     expect(Math.abs(field.sampleHeight(-20, h * 0.5) - OUTSKIRTS_WATER_LEVEL)).toBeLessThan(0.05);
 
-    const baked = field.bakeTextures([-0.58, 0.54, -0.44], 128);
+    const fields = field.bakeFields([-0.58, 0.54, -0.44], 128);
+    const initial = createOutskirtsTextures(fields);
+    initial.dispose();
+    const baked = createOutskirtsTextures(fields);
+    expect(baked.geoTex).not.toBe(initial.geoTex);
+    expect(baked.biomeTex.image.data).toBe(initial.biomeTex.image.data);
     try {
       expect(baked.isOceanMap).toBe(true);
       expect(baked.geoTex.image.width).toBe(128);
@@ -87,7 +94,7 @@ describe('createOutskirtsField', () => {
     expect(field.sampleWater(16, -0.5)).toBeGreaterThan(0.8);
     expect(field.sampleWater(4, -8)).toBeLessThan(0.05);
 
-    const baked = field.bakeTextures([-0.58, 0.54, -0.44], 256);
+    const baked = createOutskirtsTextures(field.bakeFields([-0.58, 0.54, -0.44], 256));
     try {
       const biome = baked.biomeTex.image.data as Uint8Array;
       const u = (16 - baked.bounds.minX) / baked.bounds.spanX;
@@ -113,7 +120,7 @@ describe('createOutskirtsField', () => {
     const { heights, ramps } = makeFlatMap(w, h);
 
     const field = createOutskirtsField(w, h, heights, ramps, 240);
-    const baked = field.bakeTextures([-0.58, 0.54, -0.44]);
+    const baked = createOutskirtsTextures(field.bakeFields([-0.58, 0.54, -0.44]));
     try {
       const geo = baked.geoTex.image.data as Uint8Array;
       const total = OUTSKIRTS_TEX_SIZE * OUTSKIRTS_TEX_SIZE;
@@ -150,7 +157,7 @@ describe('createOutskirtsField', () => {
     const { heights, ramps } = makeFlatMap(w, h);
     const field = createOutskirtsField(w, h, heights, ramps, 0);
     expect(Number.isFinite(field.sampleHeight(4, 4))).toBe(true);
-    const degBaked = field.bakeTextures([0, 0, 0], 64);
+    const degBaked = createOutskirtsTextures(field.bakeFields([0, 0, 0], 64));
     try {
       const geo = degBaked.geoTex.image.data as Uint8Array;
       expect(geo[0]).toBeGreaterThanOrEqual(0);
@@ -160,15 +167,23 @@ describe('createOutskirtsField', () => {
     }
   });
 
-  it('compiles playfield and outskirts materials within WebGPU 16-location and 16-texture caps', () => {
+  it('compiles playfield and outskirts materials within WebGPU 16-location and 16-texture caps', async () => {
     const w = 16;
     const h = 16;
     const { heights, ramps } = makeFlatMap(w, h);
-    const surfaceTex = new THREE.DataTexture(new Uint8Array(w * h * 4), w, h);
-    surfaceTex.needsUpdate = true;
-    const geoTex = new THREE.DataTexture(new Uint8Array(w * h * 4), w, h);
-    geoTex.needsUpdate = true;
-    const macroTex = buildMacroFieldTexture(w, h);
+    const {
+      biomeTex: surfaceTex,
+      geoFieldTex: geoTex,
+      macroFieldTex: macroTex,
+    } = createSurfaceTextures(
+      buildSurfaceFields({
+        width: w,
+        height: h,
+        heights,
+        ramps,
+        surfaceRgba: new Uint8Array(w * h * 4),
+      }),
+    );
     const rampTex = new THREE.DataTexture(
       new Uint8Array(w * h),
       w,
@@ -187,10 +202,12 @@ describe('createOutskirtsField', () => {
     depositTex.needsUpdate = true;
 
     const field = createOutskirtsField(w, h, heights, ramps, 120);
-    const outskirts = field.bakeTextures(VISUAL.lighting.sunDir, 64);
+    const outskirts = createOutskirtsTextures(field.bakeFields(VISUAL.lighting.sunDir, 64));
     const fog = createFogUniforms();
     const cover = createCoverUniforms();
+    const atlas = await getTerrainPbrAtlas();
     const playfieldMat = createThemedTerrainMaterial(VISUAL, {
+      atlas,
       heightMin: 0,
       heightMax: 1.5,
       mapWidth: w,
@@ -204,6 +221,7 @@ describe('createOutskirtsField', () => {
       depositMap: depositTex,
     }).material;
     const outskirtsMat = createOutskirtsTerrainMaterial(VISUAL, {
+      atlas,
       heightMin: 0,
       heightMax: 1.5,
       mapWidth: w,

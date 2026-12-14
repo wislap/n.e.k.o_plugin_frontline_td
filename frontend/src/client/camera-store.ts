@@ -33,6 +33,9 @@ export interface CameraState {
   mode: CameraMode;
   center: { x: number; y: number };
   zoom: number;
+  // Tactical height alone cannot identify the source distance at low pitch
+  // or at the ortho zoom limits. Keep the exact return pose until zoom changes.
+  returnDistance: number | null;
   yaw: number;
   pitchOffsetDeg: number;
   // True when the current tactical view was entered automatically by
@@ -55,10 +58,25 @@ export interface CameraState {
   reset(): void;
 }
 
+export function spectateDistance(state: CameraState): number {
+  return state.returnDistance ?? state.zoom;
+}
+
+function tacticalZoom(state: CameraState, height: number) {
+  return {
+    zoom: height,
+    returnDistance:
+      height === state.zoom
+        ? state.returnDistance
+        : matchZoomForMode('spectate', height, state.pitchOffsetDeg),
+  };
+}
+
 export const useCameraStore = create<CameraState>((set, get) => ({
   mode: 'spectate',
   center: { x: 0, y: 0 },
   zoom: SPECTATE_DEFAULT_DIST,
+  returnDistance: null,
   yaw: 0,
   pitchOffsetDeg: 0,
   autoSwitch: false,
@@ -81,13 +99,17 @@ export const useCameraStore = create<CameraState>((set, get) => ({
   resetOrientation: () => {
     set((state) => ({
       yaw: nearestNorthYaw(state.yaw),
+      returnDistance:
+        state.mode === 'tactical' && state.pitchOffsetDeg !== 0
+          ? matchZoomForMode('spectate', state.zoom)
+          : state.returnDistance,
       pitchOffsetDeg: 0,
     }));
   },
   setZoom: (zoom) => {
     set((state) => {
       if (state.mode === 'tactical') {
-        return { zoom: clampTacticalHeight(zoom) };
+        return tacticalZoom(state, clampTacticalHeight(zoom));
       }
       const next = clampSpectateDist(zoom);
       return {
@@ -101,12 +123,11 @@ export const useCameraStore = create<CameraState>((set, get) => ({
       const oldZoom = state.zoom;
       if (state.mode === 'tactical') {
         const next = clampTacticalHeight(oldZoom * (1 + delta));
-        if (ground === null || next === oldZoom) {
-          return { zoom: next };
-        }
+        const updated = tacticalZoom(state, next);
+        if (ground === null || next === oldZoom) return updated;
         const k = 1 - next / oldZoom;
         return {
-          zoom: next,
+          ...updated,
           center: {
             x: state.center.x + (ground.x - state.center.x) * k,
             y: state.center.y + (ground.y - state.center.y) * k,
@@ -184,13 +205,19 @@ export const useCameraStore = create<CameraState>((set, get) => ({
       if (mode === state.mode) {
         return { autoSwitch: auto };
       }
-      // Keep the viewed ground extent across the swap (no visible jump);
-      // auto-switch and manual toggle share this conversion while preserving yaw.
-      return {
-        mode,
-        zoom: matchZoomForMode(mode, state.zoom, state.pitchOffsetDeg),
-        autoSwitch: auto,
-      };
+      if (mode === 'spectate') {
+        return { mode, zoom: spectateDistance(state), returnDistance: null, autoSwitch: auto };
+      }
+      // A grazing angle exaggerates ground extent. Auto-entry caps that
+      // expansion at the un-tilted overview for the player's chosen distance.
+      const extent = matchZoomForMode('tactical', state.zoom, state.pitchOffsetDeg);
+      const zoom = auto
+        ? Math.min(
+            extent,
+            matchZoomForMode('tactical', Math.max(SPECTATE_DEFAULT_DIST, state.zoom)),
+          )
+        : extent;
+      return { mode, zoom, returnDistance: state.zoom, autoSwitch: auto };
     });
   },
   toggleLocked: () => {
@@ -219,6 +246,7 @@ export const useCameraStore = create<CameraState>((set, get) => ({
       mode: 'spectate',
       center: { x: 0, y: 0 },
       zoom: SPECTATE_DEFAULT_DIST,
+      returnDistance: null,
       yaw: 0,
       pitchOffsetDeg: 0,
       autoSwitch: false,

@@ -6,7 +6,7 @@
 //    that tapers smoothly into ramps with zero 1m grid seam creases.
 import { HEIGHT_STEP } from '../../../client/world';
 import type { TerrainGeometryData } from './geometry';
-import { valueNoise2d } from './surface-texture';
+import { valueNoise2d } from './surface-fields';
 
 const WATER_BED_RECESS = -0.34;
 const WATER_SUBDIV = 4;

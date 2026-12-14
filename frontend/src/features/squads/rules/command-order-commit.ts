@@ -45,14 +45,9 @@ export function beginCommandOverlayFrame(cache: CommandRouteCache): void {
 
 export function pruneStaleCommitted(cache: CommandRouteCache): void {
   const curFrame = cache.frameSeq;
-  for (const [k, v] of cache.committed) {
-    if (v.lastSeenFrame !== curFrame) {
-      cache.committed.delete(k);
-    }
-  }
-  for (const [k, v] of cache.looseGroups) {
-    if (v.lastSeenFrame !== curFrame) {
-      cache.looseGroups.delete(k);
+  for (const entries of [cache.committed, cache.looseGroups, cache.destinations]) {
+    for (const [key, entry] of entries) {
+      if (entry.lastSeenFrame !== curFrame) entries.delete(key);
     }
   }
 }

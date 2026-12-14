@@ -1,5 +1,6 @@
 // Loose-unit cluster grouping, arrival slot reconciliation, and command-subject
 // normalization shared with squad orders (ADR 0073).
+import type { Snapshot } from '../../../core/index';
 import type { UnitMoveOrderView } from '../../movement/protocol';
 import {
   collectKnownSpiralSlots,
@@ -28,7 +29,8 @@ import {
 import { computeFormationLayout, sortFormationMembers } from './formation-layout';
 
 export const DEFAULT_UNIT_SPEED = 0.125; // cells/tick = 2.5 cells/s
-const LOOSE_CLUSTER_DIST_SQ = 11 * 11;
+const CLUSTER_RADIUS = 11;
+const LOOSE_CLUSTER_DIST_SQ = CLUSTER_RADIUS * CLUSTER_RADIUS;
 const ARRIVED_SLOT_HOLD_DIST_SQ = 3.0 * 3.0;
 
 interface ReconciledLooseGroup {
@@ -107,7 +109,6 @@ export function summarizeUnitGroup(
   fallbackCentroid?: Pt2D,
 ): UnitGroupSummary {
   const { cls } = selectRepresentativePreviewClass(grid, activeInfos);
-  const memberInfos: KnownFormationMember[] = [];
   let cx = 0;
   let cy = 0;
   let speedSum = 0;
@@ -119,12 +120,6 @@ export function summarizeUnitGroup(
     if (info.radius > maxRadius) {
       maxRadius = info.radius;
     }
-    memberInfos.push({
-      handle: info.handle,
-      radius: info.radius,
-      range: info.range,
-      cls: info.cls,
-    });
   }
   if (activeInfos.length > 0) {
     cx /= activeInfos.length;
@@ -133,10 +128,9 @@ export function summarizeUnitGroup(
     cx = fallbackCentroid.x;
     cy = fallbackCentroid.y;
   }
-  if (memberInfos.length === 0) {
-    memberInfos.push({ handle: 0, radius: 0.35, range: 4, cls });
-  }
-  const orderedMembers = sortFormationMembers(memberInfos);
+  const orderedMembers = sortFormationMembers<KnownFormationMember>(
+    activeInfos.length ? activeInfos : [{ handle: 0, radius: 0.35, range: 4, cls }],
+  );
   const layout = computeFormationLayout(orderedMembers);
   const halfW = useGroupHalfW
     ? Math.max(0.75, layout.halfWidth)
@@ -153,36 +147,83 @@ export function summarizeUnitGroup(
   };
 }
 
-function clusterHandlesSpatially(
+interface ClusterPoint {
+  readonly handle: number;
+  readonly position: Pt2D;
+  readonly index: number;
+  readonly cellX: number;
+  readonly cellY: number;
+  visited: boolean;
+}
+
+// Cells are one connection radius wide, so a breadth-first step only needs
+// the surrounding 3x3 cells. Restore input order across cells: the first
+// member determines the shared goal, and downstream slot order is observable.
+export function clusterHandlesSpatially(
   handles: readonly number[],
-  unitInfoByHandle: ReadonlyMap<number, UnitDenseInfo>,
+  unitInfoByHandle: ReadonlyMap<number, Pt2D>,
 ): number[][] {
-  const visited = new Set<number>();
+  const rows = new Map<number, Map<number, ClusterPoint[]>>();
+  const points: ClusterPoint[] = [];
   const clusters: number[][] = [];
-  for (const seed of handles) {
-    if (visited.has(seed)) continue;
-    visited.add(seed);
-    const cluster: number[] = [seed];
-    const queue: number[] = [seed];
-    while (queue.length > 0) {
-      const curH = queue.shift();
-      if (curH === undefined) continue;
-      const curInfo = unitInfoByHandle.get(curH);
-      if (curInfo === undefined) continue;
-      for (const other of handles) {
-        if (visited.has(other)) continue;
-        const oInfo = unitInfoByHandle.get(other);
-        if (oInfo === undefined) continue;
-        const dx = curInfo.x - oInfo.x;
-        const dy = curInfo.y - oInfo.y;
-        if (dx * dx + dy * dy <= LOOSE_CLUSTER_DIST_SQ) {
-          visited.add(other);
-          cluster.push(other);
-          queue.push(other);
+  for (const handle of new Set(handles)) {
+    const position = unitInfoByHandle.get(handle);
+    if (!position) {
+      clusters.push([handle]);
+      continue;
+    }
+    const cellX = Math.floor(position.x / CLUSTER_RADIUS);
+    const cellY = Math.floor(position.y / CLUSTER_RADIUS);
+    let row = rows.get(cellY);
+    if (!row) {
+      row = new Map();
+      rows.set(cellY, row);
+    }
+    let cell = row.get(cellX);
+    if (!cell) {
+      cell = [];
+      row.set(cellX, cell);
+    }
+    const point = { handle, position, index: points.length, cellX, cellY, visited: false };
+    cell.push(point);
+    points.push(point);
+  }
+
+  let remaining = points.length;
+  const found: ClusterPoint[] = [];
+  for (const seed of points) {
+    if (seed.visited) continue;
+    seed.visited = true;
+    const queue = [seed];
+    for (const current of queue) {
+      if (!remaining) break;
+      found.length = 0;
+      for (let y = current.cellY - 1; y <= current.cellY + 1; y++) {
+        const row = rows.get(y);
+        if (!row) continue;
+        for (let x = current.cellX - 1; x <= current.cellX + 1; x++) {
+          const cell = row.get(x);
+          if (!cell?.length) continue;
+          // Compact each bucket in place so no later step rescans discovered members.
+          let kept = 0;
+          for (const candidate of cell) {
+            if (candidate.visited) continue;
+            const dx = current.position.x - candidate.position.x;
+            const dy = current.position.y - candidate.position.y;
+            if (dx * dx + dy * dy <= LOOSE_CLUSTER_DIST_SQ) {
+              candidate.visited = true;
+              found.push(candidate);
+            } else {
+              cell[kept++] = candidate;
+            }
+          }
+          remaining -= cell.length - kept;
+          cell.length = kept;
         }
       }
+      if (found.length > 0) queue.push(...found.sort((a, b) => a.index - b.index));
     }
-    clusters.push(cluster);
+    clusters.push(queue.map((point) => point.handle));
   }
   clusters.sort((a, b) => Math.min(...a) - Math.min(...b));
   return clusters;
@@ -232,7 +273,6 @@ function reconcileCommittedLooseGroup(
     const seen = new Set<number>();
     const activeSlots: { handle: number; x: number; y: number }[] = [];
     const centroidHandles: number[] = [...clusterHandles];
-    const centroidSet = new Set(clusterHandles);
 
     for (const s of matched.lockedSlots) {
       if (clusterSet.has(s.handle)) {
@@ -247,10 +287,7 @@ function reconcileCommittedLooseGroup(
         if (dx * dx + dy * dy <= ARRIVED_SLOT_HOLD_DIST_SQ) {
           activeSlots.push(s);
           seen.add(s.handle);
-          if (!centroidSet.has(s.handle)) {
-            centroidHandles.push(s.handle);
-            centroidSet.add(s.handle);
-          }
+          centroidHandles.push(s.handle);
         }
       }
     }
@@ -350,7 +387,9 @@ function looseGroupSig(legs: readonly EffectiveLeg[], sharedGoalId: number | nul
     .join('|');
 }
 
-export function collectLooseOrderSubjects(opts: {
+interface LooseOrderInput {
+  readonly snapshot: Snapshot;
+  readonly observer: number;
   readonly ctx: OverlayEmitContext;
   readonly moveOrders: readonly UnitMoveOrderView[];
   readonly squaddedHandles: ReadonlySet<number>;
@@ -359,18 +398,12 @@ export function collectLooseOrderSubjects(opts: {
   readonly facingDrag: FacingDragInput | null;
   readonly cursorGround: Pt2D | null;
   readonly liveHoverCursor: Pt2D | null;
-}): void {
-  const {
-    ctx,
-    moveOrders,
-    squaddedHandles,
-    pausedUnitMap,
-    shiftHeld,
-    facingDrag,
-    cursorGround,
-    liveHoverCursor,
-  } = opts;
-  const { grid, serviceLayer, cache, unitInfoByHandle, selected, hoveredHandle, ribbons } = ctx;
+}
+
+function groupLooseOrders(opts: LooseOrderInput) {
+  const { ctx, moveOrders, squaddedHandles, pausedUnitMap, shiftHeld, facingDrag, cursorGround } =
+    opts;
+  const { grid, unitInfoByHandle, selected } = ctx;
 
   const unitOrderByHandle = new Map<number, UnitMoveOrderView>();
   for (const o of moveOrders) {
@@ -382,12 +415,9 @@ export function collectLooseOrderSubjects(opts: {
     ...unitOrderByHandle.keys(),
     ...[...pausedUnitMap.keys()].filter((h) => !squaddedHandles.has(h)),
   ]);
-  for (const h of selected) {
-    if (squaddedHandles.has(h) || !unitInfoByHandle.has(h)) {
-      continue;
-    }
-    if ((shiftHeld && cursorGround !== null) || facingDrag !== null) {
-      looseHandles.add(h);
+  if ((shiftHeld && cursorGround !== null) || facingDrag !== null) {
+    for (const h of selected) {
+      if (!squaddedHandles.has(h) && unitInfoByHandle.has(h)) looseHandles.add(h);
     }
   }
 
@@ -480,7 +510,6 @@ export function collectLooseOrderSubjects(opts: {
     group.handles.push(h);
   }
 
-  const claimedLooseGroupKeys = new Set<string>();
   // Reconcile committed (non-preview) loose groups before preview-augmented
   // subsets so partial Shift/hover selection never steals or splits sibling cache entries.
   const orderedLooseGroups = [...looseGroups.values()].sort((a, b) => {
@@ -488,6 +517,54 @@ export function collectLooseOrderSubjects(opts: {
     const bPrev = b.legs.some((l) => l.isPreview) ? 1 : 0;
     return aPrev - bPrev;
   });
+  return { observer: opts.observer, unitOrderByHandle, realSlotByHandle, orderedLooseGroups };
+}
+
+// Without drafts or appended previews, membership and orders are fixed by the
+// observer snapshot. Interpolated positions, battery status, selection and
+// hover are evaluated below on every frame, never retained by this index.
+const ordersBySnapshot = new WeakMap<Snapshot, ReturnType<typeof groupLooseOrders>>();
+
+function resolveLooseOrders(opts: LooseOrderInput) {
+  if (opts.pausedUnitMap.size || opts.shiftHeld || opts.facingDrag) return groupLooseOrders(opts);
+  const previous = ordersBySnapshot.get(opts.snapshot);
+  if (previous?.observer === opts.observer) return previous;
+  const orders = groupLooseOrders(opts);
+  ordersBySnapshot.set(opts.snapshot, orders);
+  return orders;
+}
+
+function summarizeCluster(ctx: OverlayEmitContext, handles: readonly number[], asGroup: boolean) {
+  const infos: UnitDenseInfo[] = [];
+  for (const handle of handles) {
+    const info = ctx.unitInfoByHandle.get(handle);
+    if (info) infos.push(info);
+  }
+  return summarizeUnitGroup(ctx.grid, infos, asGroup);
+}
+
+export function collectLooseOrderSubjects(opts: LooseOrderInput): void {
+  const { ctx, squaddedHandles, pausedUnitMap, liveHoverCursor } = opts;
+  const { grid, serviceLayer, cache, unitInfoByHandle, selected, hoveredHandle, ribbons } = ctx;
+  const { unitOrderByHandle, realSlotByHandle, orderedLooseGroups } = resolveLooseOrders(opts);
+  const claimedLooseGroupKeys = new Set<string>();
+
+  const hoverLooseHandles: number[] = [];
+  let hoverClusters: number[][] | undefined;
+  const summaries = new Map<readonly number[], UnitGroupSummary>();
+  if (liveHoverCursor !== null) {
+    for (const h of selected) {
+      if (squaddedHandles.has(h)) continue;
+      const info = unitInfoByHandle.get(h);
+      if (
+        info !== undefined &&
+        !isStrandedBlackoutUnit(info, serviceLayer, grid.width, grid.height)
+      ) {
+        hoverLooseHandles.push(h);
+      }
+    }
+  }
+
   for (const group of orderedLooseGroups) {
     const isEphemeralPreview = group.legs.some((l) => l.isPreview);
     const mobileHandles: number[] = [];
@@ -510,6 +587,14 @@ export function collectLooseOrderSubjects(opts: {
     }
 
     const clusters = clusterHandlesSpatially(mobileHandles, unitInfoByHandle);
+    // A full selection often previews the same marching group. Only reuse
+    // the search when the ordered inputs coincide in this very frame.
+    if (
+      hoverLooseHandles.length === mobileHandles.length &&
+      mobileHandles.every((h, i) => hoverLooseHandles[i] === h)
+    ) {
+      hoverClusters = clusters;
+    }
     for (const clusterHandles of clusters) {
       if (clusterHandles.length === 0) continue;
       const firstOrder = unitOrderByHandle.get(clusterHandles[0] ?? 0);
@@ -538,16 +623,16 @@ export function collectLooseOrderSubjects(opts: {
           ? Math.max(clusterHandles.length, lockedSlots.length)
           : clusterHandles.length;
 
-      const clusterInfos: UnitDenseInfo[] = [];
-      for (const h of effectiveHandles) {
-        const info = unitInfoByHandle.get(h);
-        if (info !== undefined) {
-          clusterInfos.push(info);
-        }
+      const summary = summarizeCluster(ctx, effectiveHandles, n >= 2);
+      // Reconciliation can append arrived members to the centroid. Never
+      // include these unselected peers in a live hover preview.
+      if (
+        hoverClusters === clusters &&
+        n === clusterHandles.length &&
+        effectiveHandles.length === n
+      ) {
+        summaries.set(clusterHandles, summary);
       }
-      if (clusterInfos.length === 0) continue;
-
-      const summary = summarizeUnitGroup(grid, clusterInfos, n >= 2);
       const clusterGoal0: Pt2D | null =
         reconciled !== null && n >= 2
           ? { x: reconciled.lockedGoalX, y: reconciled.lockedGoalY }
@@ -578,7 +663,7 @@ export function collectLooseOrderSubjects(opts: {
             lockedSlots !== null &&
             lockedSlots.length > 0;
           if (useLockedSlots) {
-            return [...lockedSlots];
+            return lockedSlots;
           }
           const useExactLiveSlots =
             group.legs.length === 1 &&
@@ -615,35 +700,16 @@ export function collectLooseOrderSubjects(opts: {
   // mobile non-squad units (matching routeMoveSelection), never unselected peers in a
   // shared-goalId cluster, and covers idle + moving loose units in one unified pass.
   if (liveHoverCursor !== null) {
-    const hoverLooseHandles: number[] = [];
-    for (const h of selected) {
-      if (squaddedHandles.has(h)) continue;
-      const info = unitInfoByHandle.get(h);
-      if (
-        info !== undefined &&
-        !isStrandedBlackoutUnit(info, serviceLayer, grid.width, grid.height)
-      ) {
-        hoverLooseHandles.push(h);
-      }
-    }
-    for (const cluster of clusterHandlesSpatially(hoverLooseHandles, unitInfoByHandle)) {
-      if (cluster.length === 0) continue;
-      const infos: UnitDenseInfo[] = [];
-      for (const h of cluster) {
-        const info = unitInfoByHandle.get(h);
-        if (info !== undefined) {
-          infos.push(info);
-        }
-      }
-      if (infos.length === 0) continue;
-      const summary = summarizeUnitGroup(grid, infos, infos.length >= 2);
+    for (const cluster of hoverClusters ??
+      clusterHandlesSpatially(hoverLooseHandles, unitInfoByHandle)) {
+      const summary = summaries.get(cluster) ?? summarizeCluster(ctx, cluster, cluster.length >= 2);
       emitLiveHoverGhostPreview(ctx, {
         ownerKey: `lu:h:${Math.min(...cluster)}`,
         summary,
         avgSpeed: summary.avgSpeed,
         targetX: liveHoverCursor.x,
         targetY: liveHoverCursor.y,
-        isGroup: infos.length >= 2,
+        isGroup: cluster.length >= 2,
         destinationKind: 'loose',
       });
     }

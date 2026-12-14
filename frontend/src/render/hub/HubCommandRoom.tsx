@@ -122,7 +122,6 @@ export function HubCommandRoom({
   const hasBlockingOverlay = useOverlayStore((s) => s.stack.some((e) => e.blocksInput));
   const renderCost = useUiStore((s) => s.renderCost);
   const hubShadowsEnabled = !software && renderCost.shadows;
-  const hubReflectionAllowed = renderCost.shadows && renderCost.bloom;
 
   const vista = useMemo(() => createOrbitalSpaceVista(software), [software]);
   const furnitureMats = useMemo(
@@ -392,7 +391,7 @@ export function HubCommandRoom({
     // static Title screen, behind blocking Hub modals, during transitions, and on War Table.
     bridgeShell.setReflectionActive(
       active &&
-        hubReflectionAllowed &&
+        renderCost.bridgeReflection &&
         stageScreen === 'hub' &&
         !hasBlockingOverlay &&
         activeStation !== 'war-table' &&
@@ -403,7 +402,7 @@ export function HubCommandRoom({
     activeStation,
     bridgeShell,
     hasBlockingOverlay,
-    hubReflectionAllowed,
+    renderCost.bridgeReflection,
     stageScreen,
     transitionKind,
   ]);
@@ -437,7 +436,7 @@ export function HubCommandRoom({
   }, [active, avatarStatus, dynamicHubShadow, gl, hubShadowsEnabled, warTableGlb]);
 
   useFrame((state) => {
-    if (!active || stageCameraOwnerState.owner !== 'hub') {
+    if (stageCameraOwnerState.owner !== 'hub') {
       return;
     }
     cameraRef.current = state.camera;
@@ -475,7 +474,7 @@ export function HubCommandRoom({
   const hasUnread = unreadMailCount > 0;
 
   return (
-    <group visible={active}>
+    <group>
       {/* Exterior deep-space terminator planet & escort frigates */}
       <primitive object={vista.group} />
 

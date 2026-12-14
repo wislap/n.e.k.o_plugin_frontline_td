@@ -29,7 +29,6 @@ describe('resetClientState', () => {
       useInteractionStore.getState().armDemolishConfirm([1, 2], 500);
       useBoxStore.getState().setBox({ x0: 0, y0: 0, x1: 9, y1: 9 });
       useUiStore.getState().toggleDebugPanel();
-      useUiStore.getState().setGpuPerObject(true);
       useUiStore.getState().setRenderStats({
         fps: 60,
         frameMs: 16.6,
@@ -57,7 +56,6 @@ describe('resetClientState', () => {
       useUiStore.getState().toggleKeymapHelp();
       useUiStore.getState().toggleMinimap();
       expect(useUiStore.getState().debugPanelOpen).toBe(true);
-      expect(useUiStore.getState().gpuPerObject).toBe(true);
       expect(useUiStore.getState().renderStats).not.toBeNull();
       expect(useUiStore.getState().gpuStats).not.toBeNull();
       expect(useUiStore.getState().renderCost.bloom).toBe(false);
@@ -86,7 +84,6 @@ describe('resetClientState', () => {
       expect(useBoxStore.getState().box).toBeNull();
       const ui = useUiStore.getState();
       expect(ui.debugPanelOpen).toBe(false);
-      expect(ui.gpuPerObject).toBe(false);
       expect(ui.renderStats).toBeNull();
       expect(ui.gpuStats).toBeNull();
       // Persisted user preferences (renderCost, grassDensity) survive match restarts.

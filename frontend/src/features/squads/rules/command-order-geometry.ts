@@ -286,6 +286,8 @@ export function collectCommandOverlay(input: CollectCommandOverlayInput): Comman
   }
 
   collectLooseOrderSubjects({
+    snapshot,
+    observer,
     ctx,
     moveOrders,
     squaddedHandles,
