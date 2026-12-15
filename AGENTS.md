@@ -6,7 +6,8 @@
 - NEKO 插件。插件系统只负责启动；游戏本体是 `frontend/` 下的网页游戏，构建产物在 `static/`，由 static 面板加载。
 - Python（`__init__.py`）只是薄壳，不写游戏逻辑。
 - 架构总览：[docs/design/architecture.md](docs/design/architecture.md)。
-- 现行规约：`docs/specs/`（[寻路与运动](docs/specs/locomotion.md)、[客户端与 HUD](docs/specs/client-hud-input.md)、[舞台与渲染](docs/specs/stage-and-render.md)、[局外与存档](docs/specs/meta-and-saves.md)）和各功能 `README.md`。
+- 现行规约：`docs/specs/`（[寻路与运动](docs/specs/locomotion.md)、[客户端与 HUD](docs/specs/client-hud-input.md)、[舞台与渲染](docs/specs/stage-and-render.md)、
+  [音频管线](docs/specs/audio.md)、[局外与存档](docs/specs/meta-and-saves.md)）和各功能 `README.md`。
 - 架构决策：[docs/adr/](docs/adr/)（索引见 [adr-index.md](docs/generated/adr-index.md)）；`game_design.md` 仅作早期概念归档，无直接约束力（[ADR 0064](docs/adr/0064-downgrade-game-design-doc-to-historical-draft.md)）。
 
 ## 动手前的阅读顺序
@@ -26,6 +27,7 @@
 | 舞台、加载、转场 | 舞台与渲染 §1 → `render/PersistentStage.tsx`、`app/useMatchLifecycle.ts` | 部署与恢复 E2E、`perf:probe` |
 | 光照、材质、资源 | 舞台与渲染 §3–4 → `render/theme/`、对应功能的 `render/` | 对应视角截图、`perf:probe` |
 | HUD、输入 | 客户端与 HUD §1–4 → `ui/styles/`、`ui/kit/`、`input/` | 样式检查、对应交互 E2E |
+| 音频、混音 | 音频管线 §1–4 → `audio/`、`client/audio-contributions.ts`、各功能 `ui/audio.ts`、`app/audio-runtime.ts` | 音频单测、设置面板 E2E |
 | 局外、存档 | 局外与存档 §1–3 → 持久化 `host/storage.ts`、调度 `app/hub-save-controller.ts`、纯规则 `meta/` | 存储、控制器与 Hub 测试 |
 | 工具、CI | [前端开发](README.md#前端开发) → `frontend/tooling/`、`frontend/package.json`、工作流 | 工具单测、对应命令 |
 
@@ -40,13 +42,13 @@
 - 评审与优化核实：须基于最新 `main` 与运行验证，逐条核实为“已修 / 属实 / 不实 / 需负责人定”；问题属实不等于值得改，优先统一原语与架构整洁。
 - 交付前通读一遍自己的 diff，并如实报告跑了哪些检查及真实结果。
 
-## 分层与依赖（`dependency-cruiser` 强制，见 ADR 0007、0062、0082）
+## 分层与依赖（`dependency-cruiser` 强制，见 ADR 0007、0062、0082、0085）
 - 模拟层（`core/`、`kernel/`、`features/*/sim/`、`features/*/rules/`）是无头核心，只通过命令、快照、事件与外界交互。
 - `src/meta/` 仅可被 `app/`、`meta/` 自身与 `eval/` 引用；`sim-worker` 与 `content/index.ts` 禁止传递触达局外数据，局外内容经 `content/meta.ts` 导出。
-- 客户端层（`features/*/render`、`features/*/ui`、`modes/*/ui`、`client/`、`input/`、`render/`、`ui/`、`host/`、`i18n/`、`dev/`）**禁止 import 任何 `sim/`、`kernel/`、`runtime/`**。
-- 共享纯规则下沉到 `features/*/rules/`；`ui/` 与 `render/`（含 `features/*/{ui,render}`）双向互禁依赖；`@pixiv/three-vrm*` 仅限 `render/hub/**`。
+- 客户端层（`features/*/render`、`features/*/ui`、`modes/*/ui`、`audio/`、`client/`、`input/`、`render/`、`ui/`、`host/`、`i18n/`、`dev/`）**禁止 import 任何 `sim/`、`kernel/`、`runtime/`**。
+- 共享纯规则下沉到 `features/*/rules/`；`ui/` 与 `render/`（含 `features/*/{ui,render}`）双向互禁依赖；`@pixiv/three-vrm*` 仅限 `render/hub/**`；`src/audio/` 仅允许 `audio/`、`app/`、`client/`、`ui/` 经 `index.ts` 导入。
 - 跨功能引用及 `app/ -> features/*` 只能走公共入口（`sim/index.ts`、`rules/index.ts`、`render/index.ts(x)`、`ui/index.ts(x)`、`protocol.ts`、`content.ts`），禁止循环依赖。
-- 客户端壳层（`render/`、`ui/`、`client/`、`input/`、`dev/`、`host/`、`i18n/`）**禁止 import 任何 `features/*`**（含类型导入与测试），各功能由 `app/` 装配。
+- 客户端壳层（`audio/`、`render/`、`ui/`、`client/`、`input/`、`dev/`、`host/`、`i18n/`）**禁止 import 任何 `features/*`**（含类型导入与测试），各功能由 `app/` 装配。
 - 玩法专属代码放在 `modes/<mode>/`，只有 `app/` 可以引用它；通用模块禁止按玩法 ID 写特判（ADR 0019）。
 - 违反依赖规则时修改设计，不要修改规则。
 

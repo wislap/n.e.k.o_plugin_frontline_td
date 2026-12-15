@@ -15,7 +15,7 @@ const CROSS_FEATURE_PUBLIC =
 
 // Client-side directories that must never reach the simulation layer.
 const CLIENT_SIDE =
-  'src/(features/[^/]+/(render|ui)|modes/[^/]+/ui|client|input|render|ui|host|i18n|dev)/';
+  'src/(features/[^/]+/(render|ui)|modes/[^/]+/ui|audio|client|input|render|ui|host|i18n|dev)/';
 
 const config: IConfiguration = {
   forbidden: [
@@ -106,6 +106,39 @@ const config: IConfiguration = {
         path: '^src/',
         pathNot: '^src/(runtime/|core/index[.]ts$|kernel/index[.]ts$|protocol/index[.]ts$)',
       },
+    },
+    {
+      name: 'audio-deps',
+      severity: 'error',
+      comment:
+        'src/audio is a pure leaf shell and may only import src/audio and src/core/index.ts.',
+      from: { path: '^src/audio/' },
+      to: {
+        path: '^src/',
+        pathNot: '^src/(audio/|core/index[.]ts$)',
+      },
+    },
+    {
+      name: 'no-npm-in-audio',
+      severity: 'error',
+      comment: 'src/audio must stay dependency-free and never import runtime npm libraries.',
+      from: { path: '^src/audio/' },
+      to: { dependencyTypes: ['npm'] },
+    },
+    {
+      name: 'audio-public-only',
+      severity: 'error',
+      comment: 'External consumers of src/audio/ must import through src/audio/index.ts.',
+      from: { path: '^src/', pathNot: '^src/audio/' },
+      to: { path: '^src/audio/', pathNot: '^src/audio/index[.]ts$' },
+    },
+    {
+      name: 'audio-consumers',
+      severity: 'error',
+      comment:
+        'Only src/audio, src/app, src/client, and src/ui may import src/audio/; render, features, modes, sim, and other shells must not (ADR 0085).',
+      from: { path: '^src/', pathNot: '^src/(audio|app|client|ui)/' },
+      to: { path: '^src/audio/' },
     },
     {
       name: 'host-deps',
@@ -226,10 +259,10 @@ const config: IConfiguration = {
       name: 'shell-not-to-features',
       severity: 'error',
       comment:
-        'R13: the client shell (render/, ui/, client/, input/, dev/, host/, i18n/) must not import' +
+        'R13: the client shell (audio/, render/, ui/, client/, input/, dev/, host/, i18n/) must not import' +
         ' features/* — type-only imports and tests included; feature wiring' +
         ' happens in src/app (ADR 0062).',
-      from: { path: '^src/(render|ui|client|input|dev|host|i18n)/' },
+      from: { path: '^src/(audio|render|ui|client|input|dev|host|i18n)/' },
       to: { path: '^src/features/' },
     },
     {
@@ -389,9 +422,9 @@ const config: IConfiguration = {
       name: 'modes-sim-not-to-client',
       severity: 'error',
       comment:
-        'Non-UI mode modules belong to the simulation layer and must not import client/, ui/, host/, input/, runtime/, i18n/, dev/, or render/.',
+        'Non-UI mode modules belong to the simulation layer and must not import audio/, client/, ui/, host/, input/, runtime/, i18n/, dev/, or render/.',
       from: { path: '^src/modes/[^/]+/(?!ui/)' },
-      to: { path: '^src/(client|ui|host|input|runtime|i18n|dev|render)/' },
+      to: { path: '^src/(audio|client|ui|host|input|runtime|i18n|dev|render)/' },
     },
     {
       name: 'modes-public-only',

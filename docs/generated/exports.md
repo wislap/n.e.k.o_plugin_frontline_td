@@ -2,6 +2,38 @@
 
 # 公共导出清单
 
+## src/audio/index.ts
+
+| 名称 | 种类 | 说明 |
+|---|---|---|
+| `AudioBackend` | interface | Low-level audio playback port implemented by WebAudioBackend and NoopAudioBackend. |
+| `AudioCueId` | type | Canonical procedural one-shot sound cue identifiers across UI, Hub, tactical orders, combat, alerts, and match flow. |
+| `AudioDirector` | interface | High-level procedural audio coordinator managing silence gates, buses, quotas, and spatialization. |
+| `AudioListenerPose` | interface | Camera-aligned 2D listener pose used for stereo panning and distance culling. |
+| `AudioLoopId` | type | Continuous spatialized loop sound identifiers. |
+| `AudioPreferences` | interface | Persisted user audio mute and per-bus volume preferences. |
+| `createAudioDirector` | function | Creates a pure three-bus audio director bound to an AudioBackend and monotonic clock. |
+| `createNoopAudioBackend` | function | Creates a zero-overhead silent AudioBackend used in ?capture= screenshot mode and headless tests. |
+| `createWebAudioBackend` | function | Creates a lazy native Web Audio backend with offline recipe pre-baking and three-bus routing. |
+| `DEFAULT_AUDIO_PREFERENCES` | const | Default muted until the user opts in via Settings -> Audio. |
+| `OneShotRequest` | interface | Spatialized one-shot playback request dispatched from AudioDirector to AudioBackend. |
+
+## src/client/audio-contributions.ts
+
+| 名称 | 种类 | 说明 |
+|---|---|---|
+| `AudioContributionDef` | interface | Declarative client audio contribution registered by a feature or game mode. |
+| `AudioCueId` | type | Canonical procedural one-shot sound cue identifiers across UI, Hub, tactical orders, combat, alerts, and match flow. |
+| `AudioTickContext` | interface | Per-tick Fog-of-War gated audio context passed to feature and mode AudioContributionDefs. |
+| `createAudioTickContext` | function | Builds an AudioTickContext that enforces Fog-of-War visibility on world SFX and loops. |
+
+## src/client/audio-events.ts
+
+| 名称 | 种类 | 说明 |
+|---|---|---|
+| `emitUiAudioCue` | function | Broadcasts a semantic UI or stage audio cue to active runtime subscribers. |
+| `subscribeUiAudioCues` | function | Subscribes a runtime listener to semantic UI audio cue broadcasts. |
+
 ## src/client/canvas-input.ts
 
 | 名称 | 种类 | 说明 |
@@ -158,12 +190,14 @@
 |---|---|---|
 | `captureInspectorSubjects` | const |  |
 | `captureMinimapMarks` | const |  |
+| `createCaptureAudioContribution` | function | Creates the capture client audio contribution for capture completions and contested loops. |
 
 ## src/features/combat/content.ts
 
 | 名称 | 种类 | 说明 |
 |---|---|---|
-| `weaponSchema` | const |  |
+| `WeaponFireSound` | type | Weapon fire sound identifier consumed by combat UI audio. |
+| `weaponSchema` | const | Content schema for unit and structure weapons (ADR 0011, ADR 0074, ADR 0085). |
 
 ## src/features/combat/protocol.ts
 
@@ -172,6 +206,7 @@
 | `AttackDamage` | stat def | Outgoing shot damage in milli hp (linear response, floor-quantized, min 0, max 2e9). |
 | `COMBAT_INSPECTOR_ID` | const | Inspector section id for combat entities. |
 | `CombatDied` | event def | Event emitted once when an entity's hp reaches <= 0 (visible to all observers). |
+| `CombatImpacted` | event def | Event emitted when a scheduled projectile impact resolves (visible to all observers). |
 | `CombatInspection` | type | Inspector section payload emitted by frontline_td:combat. |
 | `CombatShot` | event def | Event emitted when a weapon fires (visible to all observers). |
 | `DamageIntent` | intent def | Damage intent emitted by fire systems and resolved in combat.resolve. |
@@ -191,6 +226,7 @@
 | `FireRate` | stat def | Weapon fire rate in basis points (10000 = 1.0x; linear response, floor-quantized, min 0, max 1_000_000). |
 | `HealIntent` | intent def | Bounded proportional HP gain over [fromBp, toBp] (preserves prior combat damage). |
 | `HealPayload` | type | Heal/progress-hp gain intent emitted by construction and resolved in combat.heal. |
+| `ImpactPayload` | type | Resolved projectile impact payload emitted when a scheduled homing/ballistic impact fires. |
 | `MaxHealth` | stat def | Entity maximum health in milli hp (linear response, floor-quantized, min 1, max 2e9). |
 | `ShotPayload` | type | Shot tracer endpoints, entity handles, and optional delivery metadata. |
 | `SITE_START_HP_BP` | const | Fraction of max HP a construction site starts with before build progress heals the rest. |
@@ -226,6 +262,7 @@
 | 名称 | 种类 | 说明 |
 |---|---|---|
 | `CombatSection` | function |  |
+| `createCombatAudioContribution` | function | Creates the combat client audio contribution mapping shots, impacts, and entity deaths. |
 
 ## src/features/construction/content.ts
 
@@ -328,6 +365,7 @@
 | `constructionCanvasIntents` | const |  |
 | `constructionInspectorSubjects` | const |  |
 | `constructionMinimapMarks` | const |  |
+| `createConstructionAudioContribution` | function | Creates the construction client audio contribution for completions and own-faction structure under-attack alerts. |
 | `createConstructionHudPanels` | function |  |
 | `deactivateSelectedBlueprints` | function |  |
 | `findOwnStructureAt` | function | Own structure whose footprint contains (x, y) — also used by selection's pickAt through the ui index. |
@@ -444,6 +482,7 @@
 
 | 名称 | 种类 | 说明 |
 |---|---|---|
+| `createLogisticsAudioContribution` | function | Creates the logistics client audio contribution for own-faction power blackout alerts. |
 | `logisticsCanvasIntents` | const |  |
 | `logisticsHudPanels` | const |  |
 | `logisticsMinimapRasters` | const |  |
@@ -603,6 +642,7 @@
 | `DigitPress` | interface |  |
 | `playerSquadTag` | function |  |
 | `squadForDigit` | function | The observer's squad bound to a digit; undefined when none is bound. |
+| `squadsAudioContributions` | const | Squads client audio contributions for hostile wave launches and own squad sorties. |
 | `squadsCanvasIntents` | const |  |
 | `squadsHudPanels` | const |  |
 | `squadsMinimapMarks` | const |  |
@@ -720,6 +760,7 @@
 
 | 名称 | 种类 | 说明 |
 |---|---|---|
+| `createUnitsAudioContribution` | function | Creates the units client audio contribution for own-faction unit fabrication rollouts. |
 | `unitsInspectorSubjects` | const |  |
 | `unitsMinimapMarks` | const |  |
 
@@ -941,6 +982,12 @@
 | `AssaultState` | interface | Per-observer assault match state payload. |
 | `DirectorBreather` | stat def | Breather delay in ticks between assault waves (hyperbolic diminishing returns, floor-quantized, min 20, max 72_000). |
 | `DirectorWaveCap` | stat def | Maximum monster count per assault wave squad (linear response, floor-quantized, min 1, max 64). |
+
+## src/modes/assault/ui/index.ts
+
+| 名称 | 种类 | 说明 |
+|---|---|---|
+| `assaultAudioContributions` | const | Assault mode client audio contributions for match outcomes and core eliminations. |
 
 ## src/protocol/index.ts
 

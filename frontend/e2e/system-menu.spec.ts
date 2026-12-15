@@ -135,7 +135,7 @@ test('ControlsSection cancels capture on backdrop click without closing Settings
   expect(failures).toEqual([]);
 });
 
-test('800x600 Settings drawer keeps nav rail anchored with 0px shift and zero overflow across all 3 tabs', async ({
+test('800x600 Settings drawer keeps nav rail anchored with 0px shift and zero overflow across all 4 tabs', async ({
   page,
 }) => {
   const failures = collectFailures(page);
@@ -153,7 +153,7 @@ test('800x600 Settings drawer keeps nav rail anchored with 0px shift and zero ov
   const baseNavBox = await nav.boundingBox();
   expect(baseNavBox).not.toBeNull();
 
-  for (const tabName of ['常规与显示', '画面与性能', '键位与操控'] as const) {
+  for (const tabName of ['常规与显示', '画面与性能', '音频', '键位与操控'] as const) {
     await page.getByRole('tab', { name: tabName }).click();
     const curNavBox = await nav.boundingBox();
     expect(curNavBox?.x).toBe(baseNavBox?.x);
@@ -369,10 +369,41 @@ test('Restart confirmation resets the match while preserving toggled Bloom prefe
   expect(failures).toEqual([]);
 });
 
+test('Audio tab defaults to muted, toggles unmuted, and persists across reload', async ({
+  page,
+}) => {
+  test.setTimeout(180_000);
+  const failures = collectFailures(page);
+  await openBattle(page, 'interactive');
+
+  await page.getByTestId('system-menu-trigger').click();
+  await page.getByRole('button', { name: '系统设置' }).click();
+  await page.getByRole('tab', { name: '音频' }).click();
+
+  const muteSwitch = page.getByRole('switch', { name: '全局静音' });
+  await expect(muteSwitch).toHaveAttribute('aria-checked', 'true');
+  await muteSwitch.click();
+  await expect(muteSwitch).toHaveAttribute('aria-checked', 'false');
+
+  await page.reload();
+  await deployFromHub(page);
+  await expect.poll(() => readSimTick(page), { timeout: 15_000 }).toBeGreaterThan(0);
+
+  await page.getByTestId('system-menu-trigger').click();
+  await page.getByRole('button', { name: '系统设置' }).click();
+  await page.getByRole('tab', { name: '音频' }).click();
+  await expect(page.getByRole('switch', { name: '全局静音' })).toHaveAttribute(
+    'aria-checked',
+    'false',
+  );
+
+  expect(failures).toEqual([]);
+});
+
 test.describe('English (en-US) 800x600 Settings layout', () => {
   test.use({ locale: 'en-US' });
 
-  test('keeps nav rail anchored with 0px shift and zero overflow across all 3 English tabs', async ({
+  test('keeps nav rail anchored with 0px shift and zero overflow across all 4 English tabs', async ({
     page,
   }) => {
     const failures = collectFailures(page);
@@ -393,6 +424,7 @@ test.describe('English (en-US) 800x600 Settings layout', () => {
     for (const tabName of [
       'General & Display',
       'Graphics & Performance',
+      'Audio',
       'Controls & Keys',
     ] as const) {
       await page.getByRole('tab', { name: tabName }).click();

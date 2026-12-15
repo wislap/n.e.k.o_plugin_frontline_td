@@ -1,4 +1,6 @@
 // Serialized save-slot controller & slot creation helpers for AppRoot (ADR 0071 / ARCH-02).
+import type { AudioCueId } from '../audio/index';
+import { emitUiAudioCue } from '../client/audio-events';
 import type { ContentDb } from '../content/index';
 import type { MetaCatalog } from '../content/meta';
 import {
@@ -119,6 +121,9 @@ export function createHubSaveController(
   initialBindings?: HubSaveBindings,
 ) {
   const { storage, simDb, metaCatalog, captureMode } = deps;
+  const emitSlotCue = (cue: AudioCueId): void => {
+    if (!captureMode) emitUiAudioCue(cue);
+  };
   const now = deps.now ?? (() => new Date().toISOString());
   let bindings: HubSaveBindings | null = initialBindings ?? null;
   const getB = (): HubSaveBindings => {
@@ -505,19 +510,27 @@ export function createHubSaveController(
           now(),
           preset,
         );
-        if (!created.ok) return created.errorKey;
+        if (!created.ok) {
+          emitSlotCue('ui.reject');
+          return created.errorKey;
+        }
         slotEpoch += 1;
         revisionsBySaveId.set(saveId, created.slot.revision);
         lastCommittedProfileBySaveId.set(saveId, created.slot.profile);
         await storage.setActiveSave(saveId);
         b.commitSlot(created.slot, created.saves);
+        emitSlotCue('ui.confirm');
         return null;
       });
     },
     switchSave: (saveId: string) => {
       cancelPendingPersist();
       slotEpoch += 1;
-      return run((b) => loadAndApply(b, saveId));
+      return run(async (b) => {
+        const err = await loadAndApply(b, saveId);
+        emitSlotCue(err === null ? 'ui.confirm' : 'ui.reject');
+        return err;
+      });
     },
     renameSave: (saveId: string, displayName: string) =>
       run(async (b) => {
@@ -533,19 +546,26 @@ export function createHubSaveController(
               revisionsBySaveId.set(saveId, res.currentRevision);
               await syncSlot(b, saveId, false);
             }
+            emitSlotCue('ui.reject');
             return errKey;
           }
+          emitSlotCue('ui.reject');
           return saveWriteErrorKey(res.reason);
         }
         revisionsBySaveId.set(saveId, res.meta.revision);
         await syncSlot(b, saveId, false);
+        emitSlotCue('ui.confirm');
         return null;
       }),
     createBackup: (saveId: string) =>
       run(async (b) => {
         const rec = await storage.createBackup(saveId, 'manual');
-        if (rec === null) return saveWriteErrorKey('unavailable');
+        if (rec === null) {
+          emitSlotCue('ui.reject');
+          return saveWriteErrorKey('unavailable');
+        }
         await syncSlot(b, saveId, true);
+        emitSlotCue('ui.confirm');
         return null;
       }),
     restoreBackup: (saveId: string, backupId: string) => {
@@ -555,8 +575,14 @@ export function createHubSaveController(
       }
       return run(async (b) => {
         const restored = await storage.restoreBackup(saveId, backupId);
-        if (restored.error !== undefined) return saveWriteErrorKey(restored.error);
-        if (!restored.exists) return saveWriteErrorKey('unavailable');
+        if (restored.error !== undefined) {
+          emitSlotCue('ui.reject');
+          return saveWriteErrorKey(restored.error);
+        }
+        if (!restored.exists) {
+          emitSlotCue('ui.reject');
+          return saveWriteErrorKey('unavailable');
+        }
         if (saveId === b.getHub().activeSaveId) {
           cancelPendingPersist(saveId);
           slotEpoch += 1;
@@ -574,6 +600,7 @@ export function createHubSaveController(
           if (restored.meta !== null) revisionsBySaveId.set(saveId, restored.meta.revision);
           await syncSlot(b, saveId, true, restored.backups);
         }
+        emitSlotCue('ui.confirm');
         return null;
       });
     },
@@ -625,6 +652,7 @@ export function createHubSaveController(
               needsPreMigrateBackup: false,
               storageError: created.errorKey,
             }));
+            emitSlotCue('ui.reject');
             return created.errorKey;
           }
           slotEpoch += 1;
@@ -649,11 +677,14 @@ export function createHubSaveController(
                 needsPreMigrateBackup: false,
                 storageError: err,
               }));
+              emitSlotCue('ui.reject');
               return err;
             }
+            emitSlotCue('build.demolish');
             return null;
           }
         }
+        emitSlotCue('build.demolish');
         return null;
       });
     },

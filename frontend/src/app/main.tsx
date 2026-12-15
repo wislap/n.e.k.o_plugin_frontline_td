@@ -27,6 +27,7 @@ import { createDefaultProfile } from '../meta/index';
 import { installDevWebGpuPipelineWatch } from '../dev/webgpu-pipeline-watch';
 import { defaultSetup } from '../modes/assault/index';
 import { LoadingOverlay } from '../ui/loading/index';
+import { installAudioRuntime } from './audio-runtime';
 import { AppRoot, type InitialHubState } from './AppRoot';
 import { createIntentRouter } from './dispatch';
 import { createDefaultSaveSlot } from './hub-save-controller';
@@ -221,6 +222,14 @@ async function boot(): Promise<void> {
     },
   });
 
+  const audioRuntime = installAudioRuntime({
+    db,
+    client,
+    captureMode: capture !== null,
+    doc: document,
+    rootElement: container,
+  });
+
   const dispatchKeyIntent = (intent: Intent): void => {
     if (intent.kind === 'hub.interact') {
       if (!canDispatchHubInteract()) {
@@ -330,6 +339,7 @@ async function boot(): Promise<void> {
         captureMode
         initialHub={emptyHub}
         initialMatch={{ setup, map }}
+        onActiveMatchAudioChange={audioRuntime.setActiveMatch}
       />,
     );
     return;
@@ -441,6 +451,7 @@ async function boot(): Promise<void> {
         isInputBlocked={isInputBlocked}
         captureMode={false}
         initialHub={initialHub}
+        onActiveMatchAudioChange={audioRuntime.setActiveMatch}
       />
       <LoadingOverlay />
     </>,

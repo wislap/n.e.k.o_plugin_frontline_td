@@ -16,7 +16,7 @@
   战略屋顶徽章、蓝图、HP、RoadWorks、Ghost、禁建圈 ExclusionLayer、拆除覆盖与爆环 `DemolishOverlayCache`）、
   `acquireSharedSilhouetteGeometries`（按 `bevel` 引用计数共享几何）、`renderStructureThumbnails`（纯 2D `<canvas>` 2× SSAA Z-buffer + `AgX` 4 槽位+底座烘焙，零离屏 `WebGLRenderer`）。
 - `ui/index.tsx`：`createConstructionHudPanels`、`constructionInspectorSubjects`、`constructionCanvasIntents`、
-  `constructionMinimapMarks`、`usePausePlanStore`/`findPausedPlacementAt`、`subscribeGhostSync`（保留 3D 拆除悬停，ADR 0081）。
+  `constructionMinimapMarks`、`createConstructionAudioContribution`、`usePausePlanStore`/`findPausedPlacementAt`、`subscribeGhostSync`（保留 3D 拆除悬停，ADR 0081）。
 - 导出全表见 [exports.md](../../../../docs/generated/exports.md) 与 [contracts.md](../../../../docs/generated/contracts.md)。
 
 ## 拥有的组件
@@ -44,7 +44,9 @@
   [ADR 0069](../../../../docs/adr/0069-construction-lifecycle-pause-plan-rebuild-and-capture.md)、
   [ADR 0074](../../../../docs/adr/0074-combat-elevation-domain-grants-and-kpi-telemetry.md)、
   [ADR 0075](../../../../docs/adr/0075-air-movement-layer-visuals-and-tactical-content-pack.md)、
-  [ADR 0081](../../../../docs/adr/0081-sim-flow-rates-power-offline-fow-combat-and-p1-errata.md)。
+  [ADR 0081](../../../../docs/adr/0081-sim-flow-rates-power-offline-fow-combat-and-p1-errata.md)、
+  [ADR 0085](../../../../docs/adr/0085-procedural-web-audio-pipeline-and-contributions.md)。
 - [stage-and-render.md](../../../../docs/specs/stage-and-render.md)（4 槽位工业 PBR、接地裙边与缩略图特例）、
+  [audio.md](../../../../docs/specs/audio.md)（建造竣工、铺路与己方建筑受击警报音频贡献）、
   [client-hud-input.md](../../../../docs/specs/client-hud-input.md)（`F2` 建造预览与暂停规划草案 `usePausePlanStore`）、
   [architecture.md §6.10](../../../../docs/design/architecture.md#610-建造)。

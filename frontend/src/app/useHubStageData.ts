@@ -2,6 +2,7 @@
 // stabilized 3D stage memos, directive-offer overlay sync, and VRM avatar prefs.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { emitUiAudioCue } from '../client/audio-events';
 import { useHubStageStore } from '../client/hub-stage-store';
 import { useOverlayStore } from '../client/overlay-store';
 import { useWarTableStore } from '../client/war-table-store';
@@ -122,21 +123,29 @@ export function useHubStageData({
   const updateProfile = useCallback(
     (
       updater: (prev: PlayerProfileV1) => PlayerProfileV1,
-      persistOpts?: { readonly preWriteBackupReason?: BackupReason },
+      persistOpts?: {
+        readonly preWriteBackupReason?: BackupReason;
+        readonly onApplied?: (next: PlayerProfileV1) => void;
+      },
     ): void => {
       const current = hubRef.current;
       if (current.readOnlyReason !== null) return;
       const next = updater(current.profile);
       if (next === current.profile) return;
+      if (!captureMode) {
+        persistOpts?.onApplied?.(next);
+      }
       applyHubUpdate((prev) =>
         prev.readOnlyReason !== null ? prev : { ...prev, profile: next, storageError: null },
       );
       void saveController.persistProfile(next, {
-        ...persistOpts,
+        ...(persistOpts?.preWriteBackupReason !== undefined
+          ? { preWriteBackupReason: persistOpts.preWriteBackupReason }
+          : {}),
         rollbackProfile: current.profile,
       });
     },
-    [applyHubUpdate, saveController],
+    [applyHubUpdate, captureMode, saveController],
   );
 
   const hubModel = useMemo(
@@ -246,8 +255,13 @@ export function useHubStageData({
 
   const handleStartProject = useCallback((): void => {
     useWarTableStore.getState().reset({ preserveBindings: true });
-    updateProfile((prev) =>
-      startDefaultCampaign(prev, metaCatalog, new Date().toISOString(), Date.now() >>> 0),
+    updateProfile(
+      (prev) => startDefaultCampaign(prev, metaCatalog, new Date().toISOString(), Date.now() >>> 0),
+      {
+        onApplied: () => {
+          emitUiAudioCue('hub.unlock');
+        },
+      },
     );
   }, [metaCatalog, updateProfile]);
 
@@ -264,7 +278,12 @@ export function useHubStageData({
             new Date().toISOString(),
             Date.now() >>> 0,
           ),
-        hasPrev ? { preWriteBackupReason: 'campaign_end' } : undefined,
+        {
+          ...(hasPrev ? { preWriteBackupReason: 'campaign_end' as const } : {}),
+          onApplied: () => {
+            emitUiAudioCue('hub.unlock');
+          },
+        },
       );
     },
     [metaCatalog, updateProfile],
@@ -272,40 +291,67 @@ export function useHubStageData({
 
   const handleAbandonProject = useCallback((): void => {
     useWarTableStore.getState().reset({ preserveBindings: true });
-    updateProfile((prev) => abandonCampaign(prev), { preWriteBackupReason: 'campaign_end' });
+    updateProfile((prev) => abandonCampaign(prev), {
+      preWriteBackupReason: 'campaign_end',
+      onApplied: () => {
+        emitUiAudioCue('build.demolish');
+      },
+    });
   }, [updateProfile]);
 
   const handleEquipDoctrine = useCallback(
     (id: ContentId): void => {
-      updateProfile((prev) => equipDoctrine(prev, metaCatalog, id, { toggle: true }));
+      updateProfile((prev) => equipDoctrine(prev, metaCatalog, id, { toggle: true }), {
+        onApplied: (next) => {
+          emitUiAudioCue(
+            next.permanent.equippedDoctrines.includes(id) ? 'ui.toggle_on' : 'ui.toggle_off',
+          );
+        },
+      });
     },
     [metaCatalog, updateProfile],
   );
 
   const handleUnlockDoctrine = useCallback(
     (id: ContentId): void => {
-      updateProfile((prev) => unlockAcademyDoctrine(prev, metaCatalog, id));
+      updateProfile((prev) => unlockAcademyDoctrine(prev, metaCatalog, id), {
+        onApplied: () => {
+          emitUiAudioCue('hub.unlock');
+        },
+      });
     },
     [metaCatalog, updateProfile],
   );
 
   const handleUnlockFoundryNode = useCallback(
     (nodeId: ContentId): void => {
-      updateProfile((prev) => unlockFoundryNode(prev, metaCatalog, nodeId));
+      updateProfile((prev) => unlockFoundryNode(prev, metaCatalog, nodeId), {
+        onApplied: () => {
+          emitUiAudioCue('hub.unlock');
+        },
+      });
     },
     [metaCatalog, updateProfile],
   );
 
   const handleChooseDirective = useCallback(
     (id: ContentId): void => {
-      updateProfile((prev) => chooseDirective(prev, metaCatalog, id));
+      updateProfile((prev) => chooseDirective(prev, metaCatalog, id), {
+        onApplied: () => {
+          emitUiAudioCue('hub.unlock');
+        },
+      });
     },
     [metaCatalog, updateProfile],
   );
 
   const handleMarkMailRead = useCallback(
     (instanceId: string): void => {
-      updateProfile((prev) => markMailRead(prev, instanceId));
+      updateProfile((prev) => markMailRead(prev, instanceId), {
+        onApplied: () => {
+          emitUiAudioCue('ui.select');
+        },
+      });
     },
     [updateProfile],
   );
@@ -324,12 +370,16 @@ export function useHubStageData({
     useOverlayStore.getState().openSettings(undefined, { standalone: true });
   }, []);
 
-  const applyAvatarPref = useCallback((pref: Parameters<typeof saveVrmAvatarPref>[0]): void => {
-    saveVrmAvatarPref(pref);
-    const stage = useHubStageStore.getState();
-    stage.setAvatarPref(pref);
-    stage.bumpAvatarVersion();
-  }, []);
+  const applyAvatarPref = useCallback(
+    (pref: Parameters<typeof saveVrmAvatarPref>[0]): void => {
+      saveVrmAvatarPref(pref);
+      const stage = useHubStageStore.getState();
+      stage.setAvatarPref(pref);
+      stage.bumpAvatarVersion();
+      if (!captureMode) emitUiAudioCue('ui.confirm');
+    },
+    [captureMode],
+  );
 
   const handleSelectBuiltinVrm = useCallback(
     (builtinId: BuiltinVrmId): void => {
@@ -342,6 +392,7 @@ export function useHubStageData({
     async (file: File): Promise<void> => {
       const bytes = await file.arrayBuffer();
       if (!(await saveCustomVrm(file.name, bytes))) {
+        if (!captureMode) emitUiAudioCue('ui.reject');
         throw new Error(
           t('hub.wardrobe.error_upload', { defaultValue: 'Failed to store VRM in IndexedDB' }),
         );
@@ -349,7 +400,7 @@ export function useHubStageData({
       const { builtinId } = useHubStageStore.getState().avatarPref;
       applyAvatarPref({ source: 'custom', builtinId, customName: file.name });
     },
-    [applyAvatarPref, t],
+    [applyAvatarPref, captureMode, t],
   );
 
   const handleClearCustomVrm = useCallback(async (): Promise<void> => {

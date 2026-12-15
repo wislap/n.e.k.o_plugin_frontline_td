@@ -191,7 +191,16 @@
     "tab": {
       "general": "常规与显示",
       "graphics": "画面与性能",
+      "audio": "音频",
       "controls": "键位与操控"
+    },
+    "audio": {
+      "title": "音频",
+      "mute": "全局静音",
+      "group_levels": "混音音量",
+      "master_volume": "主音量",
+      "sfx_volume": "战场音效",
+      "ui_volume": "界面反馈"
     },
     "general": {
       "title": "常规与显示",

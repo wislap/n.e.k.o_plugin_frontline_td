@@ -8,6 +8,7 @@ const config: KnipConfig = {
     'src/content/meta.ts',
     'src/protocol/index.ts',
     'src/meta/index.ts',
+    'src/audio/index.ts',
     'eval/run.ts',
     'eval/perf/*.ts',
     'eval/balance/matches.ts',

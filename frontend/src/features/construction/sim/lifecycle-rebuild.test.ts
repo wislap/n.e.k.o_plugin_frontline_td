@@ -1115,7 +1115,15 @@ describe('3-tier vision placement validation & fog-sanitized waitingReason (ADR 
           emits: [CombatDied],
           run(ctx) {
             if (killTarget !== null && ctx.tick === killAtTick) {
-              ctx.emit(CombatDied, { handle: Number(killTarget), faction: 1 });
+              ctx.emit(CombatDied, {
+                handle: Number(killTarget),
+                faction: 1,
+                x: 0,
+                y: 0,
+                domain: 0,
+                maxHp: 1000,
+                isStructure: true,
+              });
             }
           },
         });

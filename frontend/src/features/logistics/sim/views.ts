@@ -2,7 +2,7 @@
 // logistics network snapshot channel.
 import type { EntityHandle, EntityId, Serializable } from '../../../core/index';
 import type { SystemContext } from '../../../kernel/index';
-import { Faction } from '../../../kernel/index';
+import { Faction, InWorld, OPERATIONAL_EXCLUDE } from '../../../kernel/index';
 import { Position } from '../../movement/sim/index';
 import type { LogisticsInspection, LogisticsNetwork, LogisticsSlotInspection } from '../protocol';
 import {
@@ -17,7 +17,14 @@ import {
 } from '../protocol';
 import { isLiveOperationalNode } from './attach';
 import { candidateAttaches, nodeCanSupplyEnergy } from './cascade';
-import { CARGO_SLOTS, CargoStore, EMPTY_CARGO, LogisticsNode } from './components';
+import {
+  CARGO_SLOTS,
+  CargoStore,
+  EMPTY_CARGO,
+  EnergyEmptyModifier,
+  LogisticsNode,
+  PowerOffline,
+} from './components';
 import type { LogisticsEnv } from './env';
 import { computeEconomicRates } from './flow-rates';
 import { sget } from './slots';
@@ -108,6 +115,21 @@ export function inspectLogistics(
   } satisfies LogisticsInspection;
 }
 
+function countPowerOffline(ctx: SystemContext, observer: number): number {
+  const fac = ctx.read(Faction);
+  let count = 0;
+  for (const id of ctx.query([Faction, InWorld], OPERATIONAL_EXCLUDE)) {
+    const eid = id as EntityId;
+    if ((fac.id[id] ?? 0) !== observer || ctx.isPendingDespawn(eid)) {
+      continue;
+    }
+    if (ctx.has(PowerOffline, eid) || ctx.has(EnergyEmptyModifier, eid)) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
 export function networkSnapshot(
   env: LogisticsEnv,
   ctx: SystemContext,
@@ -116,6 +138,7 @@ export function networkSnapshot(
   env.ensureToposHydrated(ctx);
   const state = env.peekState(observer);
   const topo = env.cycleTopo(observer);
+  const powerOfflineCount = countPowerOffline(ctx, observer);
   const { prodRate, consRate, netRate } = computeEconomicRates(
     {
       cargoCount: env.db.cargos.list.length,
@@ -162,6 +185,7 @@ export function networkSnapshot(
       unmet: [...state.unmet],
       unmetExport: [...state.unmetExport],
       priorities,
+      powerOfflineCount,
     };
   }
   const nodes = {
@@ -224,5 +248,6 @@ export function networkSnapshot(
     unmet: [...state.unmet],
     unmetExport: [...state.unmetExport],
     priorities,
+    powerOfflineCount,
   };
 }

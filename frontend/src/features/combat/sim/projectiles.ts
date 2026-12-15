@@ -6,10 +6,12 @@ import type { SystemContext } from '../../../kernel/index';
 import { Faction, InWorld } from '../../../kernel/index';
 import { Position } from '../../movement/sim/index';
 import {
+  CombatImpacted,
   CombatShot,
   DELIVERY_BALLISTIC,
   DELIVERY_HOMING,
   DELIVERY_INSTANT,
+  DOMAIN_AIR,
   DOMAIN_GROUND,
   DamageIntent,
   type DamagePayload,
@@ -250,17 +252,28 @@ export function handleImpactEffect(
       return;
     }
     const pos = ctx.read(Position);
+    const tar = ctx.read(Targetable);
+    const ix = pos.x[tid] ?? p.x1;
+    const iy = pos.y[tid] ?? p.y1;
     emitImpactDamage(
       ctx,
       bucketGrid,
       shooterFaction,
-      pos.x[tid] ?? p.x1,
-      pos.y[tid] ?? p.y1,
+      ix,
+      iy,
       p.aoeRadius,
       p.targetDomains,
       targetHandle,
       spec,
     );
+    ctx.emit(CombatImpacted, {
+      x: ix,
+      y: iy,
+      delivery: p.delivery,
+      ...(p.aoeRadius > 0 ? { aoeRadius: p.aoeRadius } : {}),
+      ...(p.statusKind > 0 ? { statusKind: p.statusKind } : {}),
+      ...((tar.domain[tid] ?? DOMAIN_GROUND) === DOMAIN_AIR ? { dstAir: true } : {}),
+    });
     return;
   }
 
@@ -288,6 +301,15 @@ export function handleImpactEffect(
       primaryTarget,
       spec,
     );
+    if (p.aoeRadius > 0 || primaryTarget !== null) {
+      ctx.emit(CombatImpacted, {
+        x: p.x1,
+        y: p.y1,
+        delivery: p.delivery,
+        ...(p.aoeRadius > 0 ? { aoeRadius: p.aoeRadius } : {}),
+        ...(p.statusKind > 0 ? { statusKind: p.statusKind } : {}),
+      });
+    }
   }
 }
 
@@ -335,6 +357,7 @@ export function dispatchWeaponShot(a: DispatchShotArgs): void {
       x1,
       y1,
       ...(a.aoeRadius > 0 ? { aoeRadius: a.aoeRadius } : {}),
+      ...(a.statusKind > 0 ? { statusKind: a.statusKind } : {}),
       ...(a.srcAir === true ? { srcAir: true } : {}),
       ...(a.dstAir === true ? { dstAir: true } : {}),
     };
@@ -369,6 +392,7 @@ export function dispatchWeaponShot(a: DispatchShotArgs): void {
     delivery: a.delivery,
     flightTicks,
     ...(a.aoeRadius > 0 ? { aoeRadius: a.aoeRadius } : {}),
+    ...(a.statusKind > 0 ? { statusKind: a.statusKind } : {}),
     ...(a.srcAir === true ? { srcAir: true } : {}),
     ...(a.dstAir === true ? { dstAir: true } : {}),
   };

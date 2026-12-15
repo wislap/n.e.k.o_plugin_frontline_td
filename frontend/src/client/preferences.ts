@@ -5,6 +5,7 @@
 // through SaveStorage, and skips reads/writes in ?capture= mode.
 import { useSyncExternalStore } from 'react';
 import i18n from 'i18next';
+import { DEFAULT_AUDIO_PREFERENCES, type AudioPreferences } from '../audio/index';
 import type { SaveStorage } from '../host/storage';
 import {
   DEFAULT_VRM_AVATAR_PREF,
@@ -37,6 +38,7 @@ export interface UserPreferencesV1 {
   readonly graphics: GraphicsPreferences;
   readonly keybindings: KeybindingOverrides;
   readonly vrmAvatar?: StoredVrmAvatarPref;
+  readonly audio?: AudioPreferences;
 }
 
 export const GRAPHICS_PRESETS: Readonly<
@@ -143,6 +145,25 @@ function sanitizeGraphicsPreferences(raw: unknown): GraphicsPreferences {
   return { renderCost, grassDensity };
 }
 
+function sanitizeAudioVolume(raw: unknown, fallback: number): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+    return fallback;
+  }
+  return Math.max(0, Math.min(1, Math.round(raw * 100) / 100));
+}
+
+function sanitizeAudioPreferences(raw: unknown): AudioPreferences {
+  if (!isRecord(raw)) {
+    return DEFAULT_AUDIO_PREFERENCES;
+  }
+  return {
+    muted: typeof raw['muted'] === 'boolean' ? raw['muted'] : DEFAULT_AUDIO_PREFERENCES.muted,
+    masterVolume: sanitizeAudioVolume(raw['masterVolume'], DEFAULT_AUDIO_PREFERENCES.masterVolume),
+    sfxVolume: sanitizeAudioVolume(raw['sfxVolume'], DEFAULT_AUDIO_PREFERENCES.sfxVolume),
+    uiVolume: sanitizeAudioVolume(raw['uiVolume'], DEFAULT_AUDIO_PREFERENCES.uiVolume),
+  };
+}
+
 export function sanitizePreferences(raw: unknown): UserPreferencesV1 {
   if (!isRecord(raw)) {
     return {
@@ -155,12 +176,14 @@ export function sanitizePreferences(raw: unknown): UserPreferencesV1 {
     raw['language'] === 'zh-CN' || raw['language'] === 'en' ? raw['language'] : undefined;
   const vrmAvatar =
     raw['vrmAvatar'] !== undefined ? sanitizeVrmAvatarPref(raw['vrmAvatar']) : undefined;
+  const audio = raw['audio'] !== undefined ? sanitizeAudioPreferences(raw['audio']) : undefined;
   return {
     schemaVersion: 1,
     ...(language !== undefined ? { language } : {}),
     graphics: sanitizeGraphicsPreferences(raw['graphics']),
     keybindings: sanitizeOverrides(raw['keybindings']),
     ...(vrmAvatar !== undefined ? { vrmAvatar } : {}),
+    ...(audio !== undefined ? { audio } : {}),
   };
 }
 
@@ -185,6 +208,30 @@ let currentPrefs: UserPreferencesV1 = {
 let debugGraphicsOverride: GraphicsDebugOverrides = {};
 
 const persistedGraphicsListeners = new Set<() => void>();
+const audioPrefsListeners = new Set<() => void>();
+
+function notifyAudioPrefsListeners(): void {
+  for (const listener of [...audioPrefsListeners]) {
+    if (audioPrefsListeners.has(listener)) {
+      listener();
+    }
+  }
+}
+
+export function subscribeAudioPreferences(listener: () => void): () => void {
+  audioPrefsListeners.add(listener);
+  return () => {
+    audioPrefsListeners.delete(listener);
+  };
+}
+
+export function getAudioPreferences(): AudioPreferences {
+  return currentPrefs.audio ?? DEFAULT_AUDIO_PREFERENCES;
+}
+
+export function usePersistedAudioPreferences(): AudioPreferences {
+  return useSyncExternalStore(subscribeAudioPreferences, getAudioPreferences, getAudioPreferences);
+}
 
 function notifyPersistedGraphicsListeners(): void {
   for (const listener of [...persistedGraphicsListeners]) {
@@ -423,6 +470,7 @@ export function applyBootstrapPreferences(
       write: () => false,
     });
     notifyPersistedGraphicsListeners();
+    notifyAudioPrefsListeners();
     applyEffectiveGraphicsToUiStore();
     onKeybindings?.(DEFAULT_OVERRIDES);
     return currentPrefs;
@@ -456,6 +504,7 @@ export function applyBootstrapPreferences(
     void i18n.changeLanguage(currentPrefs.language);
   }
   notifyPersistedGraphicsListeners();
+  notifyAudioPrefsListeners();
   applyEffectiveGraphicsToUiStore();
   onKeybindings?.(currentPrefs.keybindings);
   return currentPrefs;
@@ -517,5 +566,19 @@ export function resetGraphicsPreferences(): void {
 
 export function setKeybindingsPreference(overrides: KeybindingOverrides): void {
   currentPrefs = { ...currentPrefs, keybindings: overrides };
+  persistCurrent();
+}
+
+export function patchAudioPreference(patch: Partial<AudioPreferences>): void {
+  const prev = getAudioPreferences();
+  const next = sanitizeAudioPreferences({ ...prev, ...patch });
+  currentPrefs = { ...currentPrefs, audio: next };
+  notifyAudioPrefsListeners();
+  persistCurrent();
+}
+
+export function resetAudioPreferences(): void {
+  currentPrefs = { ...currentPrefs, audio: { ...DEFAULT_AUDIO_PREFERENCES } };
+  notifyAudioPrefsListeners();
   persistCurrent();
 }

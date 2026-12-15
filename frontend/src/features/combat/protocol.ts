@@ -128,16 +128,37 @@ export type ShotPayload = {
   delivery?: number;
   flightTicks?: number;
   aoeRadius?: number;
+  statusKind?: number;
   srcAir?: boolean;
   dstAir?: boolean;
 };
 // Event emitted when a weapon fires (visible to all observers).
 export const CombatShot = defineEvent<ShotPayload>('frontline_td:combat.shot', 'all');
 
+// Resolved projectile impact payload emitted when a scheduled homing/ballistic impact fires.
+export type ImpactPayload = {
+  x: number;
+  y: number;
+  delivery: number;
+  aoeRadius?: number;
+  statusKind?: number;
+  dstAir?: boolean;
+};
+// Event emitted when a scheduled projectile impact resolves (visible to all observers).
+export const CombatImpacted = defineEvent<ImpactPayload>('frontline_td:combat.impacted', 'all');
+
 // Emitted once per entity when its hp drops to 0; cleanup-phase readers
 // (movement, construction) release per-entity resources before combat's
 // own despawn runs.
-export type DiedPayload = { handle: number; faction: number };
+export type DiedPayload = {
+  handle: number;
+  faction: number;
+  x: number;
+  y: number;
+  domain: number;
+  maxHp: number;
+  isStructure: boolean;
+};
 // Event emitted once when an entity's hp reaches <= 0 (visible to all observers).
 export const CombatDied = defineEvent<DiedPayload>('frontline_td:combat.died', 'all');
 

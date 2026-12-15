@@ -11,7 +11,7 @@
 - `content.ts`：结构的 `capture` 档案 schema（半径、占领秒数 `seconds` 与重建秒数 `rebuildSeconds`——装载时换算为 tick，可选 `rebuildStartHpBp` 默认 5000、`rebuildCostBp` 默认 0）。导出全表见
   [exports.md](../../../../docs/generated/exports.md) 与 [contracts.md](../../../../docs/generated/contracts.md)。
 - `render/`：`captureSceneLayers`（CaptureLayer：占领点半径环，ADR 0062）。
-- `ui/`：`captureInspectorSubjects`、`captureMinimapMarks`。
+- `ui/`：`captureInspectorSubjects`、`captureMinimapMarks`、`createCaptureAudioContribution`。
 
 ## 拥有的组件
 - `Capture { owner, progress, done, kind, x, y, leader, contested }`（本模块 `claimWriter` 拥有并写入）。
@@ -33,3 +33,4 @@
 - [ADR 0067](../../../../docs/adr/0067-global-stat-curves-modifier-and-unlock-domains.md)（全局数值管线与按结构标签缩放的 `CaptureSpeed`）。
 - [ADR 0069](../../../../docs/adr/0069-construction-lifecycle-pause-plan-rebuild-and-capture.md)（开局中立废墟、可配置重建起始血量与成本比例）。
 - [ADR 0074](../../../../docs/adr/0074-combat-elevation-domain-grants-and-kpi-telemetry.md)（`options.canCapture` 空中单位占领排除）。
+- [ADR 0085](../../../../docs/adr/0085-procedural-web-audio-pipeline-and-contributions.md) 与 [audio.md](../../../../docs/specs/audio.md)（按占地中心迷雾门控的争夺持续环与占领完成音效）。

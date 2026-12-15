@@ -133,6 +133,9 @@ export type ConstructionCompletedPayload = {
   kind: number;
   // Owning faction; required for 'issuer' visibility filtering.
   issuer: number;
+  // Structure footprint centre in world cells.
+  x: number;
+  y: number;
 };
 
 // Event emitted when a construction site completes (visible to the owning issuer).

@@ -52,6 +52,7 @@ export const units: readonly UnitContent[] = [
       delivery: 'instant',
       targetDomains: 'both',
       cost: { cargo: contentId('frontline_td:energy'), amount: 0.2 },
+      audio: { fire: 'drone' },
     },
     visual: { shape: 'cone', scale: 0.85 },
   },
@@ -80,6 +81,7 @@ export const units: readonly UnitContent[] = [
       targetDomains: 'ground',
       armorPierceBp: 5000,
       cost: { cargo: contentId('frontline_td:energy'), amount: 0.4 },
+      audio: { fire: 'heavy' },
     },
     visual: { shape: 'box', scale: 1.25 },
   },
@@ -91,7 +93,14 @@ export const units: readonly UnitContent[] = [
     hp: 40,
     vision: 6,
     // Melee: free weapon, no battery (monster).
-    weapon: { range: 0.6, damage: 6, cooldown: 1.0, delivery: 'instant', targetDomains: 'ground' },
+    weapon: {
+      range: 0.6,
+      damage: 6,
+      cooldown: 1.0,
+      delivery: 'instant',
+      targetDomains: 'ground',
+      audio: { fire: 'bio' },
+    },
     // Low box — the skittering mass.
     visual: { shape: 'box', scale: 0.55 },
   },
@@ -102,7 +111,14 @@ export const units: readonly UnitContent[] = [
     movementClass: contentId('frontline_td:ground'),
     hp: 25,
     vision: 8,
-    weapon: { range: 5, damage: 3, cooldown: 1.2, delivery: 'instant', targetDomains: 'both' },
+    weapon: {
+      range: 5,
+      damage: 3,
+      cooldown: 1.2,
+      delivery: 'instant',
+      targetDomains: 'both',
+      audio: { fire: 'bio' },
+    },
     visual: { shape: 'cone', scale: 0.9 },
   },
   {
@@ -114,7 +130,14 @@ export const units: readonly UnitContent[] = [
     vision: 7,
     // Monster raider: free weapon, no battery. Keeps its published id
     // and the logistics interceptor role (ADR 0030).
-    weapon: { range: 0.6, damage: 4, cooldown: 0.8, delivery: 'instant', targetDomains: 'ground' },
+    weapon: {
+      range: 0.6,
+      damage: 4,
+      cooldown: 0.8,
+      delivery: 'instant',
+      targetDomains: 'ground',
+      audio: { fire: 'bio' },
+    },
     interceptor: { strength: 5000 },
     // Small sphere — the fast infiltrator.
     visual: { shape: 'sphere', scale: 0.75 },
@@ -127,7 +150,14 @@ export const units: readonly UnitContent[] = [
     domain: 'air',
     hp: 30,
     vision: 8,
-    weapon: { range: 4.5, damage: 4, cooldown: 0.9, delivery: 'instant', targetDomains: 'both' },
+    weapon: {
+      range: 4.5,
+      damage: 4,
+      cooldown: 0.9,
+      delivery: 'instant',
+      targetDomains: 'both',
+      audio: { fire: 'drone' },
+    },
     visual: { shape: 'cone', scale: 0.75 },
   },
   {
@@ -139,7 +169,14 @@ export const units: readonly UnitContent[] = [
     hp: 110,
     armor: 2,
     vision: 6,
-    weapon: { range: 0.7, damage: 12, cooldown: 1.2, delivery: 'instant', targetDomains: 'ground' },
+    weapon: {
+      range: 0.7,
+      damage: 12,
+      cooldown: 1.2,
+      delivery: 'instant',
+      targetDomains: 'ground',
+      audio: { fire: 'heavy' },
+    },
     visual: { shape: 'box', scale: 1.2 },
   },
 ];
