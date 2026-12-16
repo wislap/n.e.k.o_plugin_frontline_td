@@ -22,15 +22,15 @@
 | [0044](../adr/0044-adr-implementation-field.md) | ADR 实现状态字段 | 已采纳 | 已实现 | wislap | 治理 | 2026-11-18 |
 | [0046](../adr/0046-doc-consistency-conventions.md) | 文档一致性约定 | 已采纳 | 已实现 | wislap | 治理 | 2026-11-20 |
 | [0061](../adr/0061-doc-abstraction-and-tuning-records.md) | 文档抽象层级与调参记录约定 | 已采纳；部分被 0083 取代（移除 `architecture.md §1.4` 形式化人工验收签字表；`AGENTS.md` 增设单行 220 字符防压缩检查） | 已实现 | wislap | 治理 | 2026-11-22 |
-| [0062](../adr/0062-client-contribution-registry.md) | 客户端贡献点注册：场景层、HUD 面板、检视器与小地图由功能声明、app 装配 | 已采纳；部分被 0063 取代 | 已实现 | wislap | 前端重构 P3 | 2026-11-24 |
+| [0062](../adr/0062-client-contribution-registry.md) | 客户端贡献点注册：场景层、HUD 面板、检视器与小地图由功能声明、app 装配 | 已采纳；部分被 0063 取代、部分被 0085 取代（客户端贡献点扩展 AudioContributionDef 与统一战争迷雾空间门控） | 已实现 | wislap | 前端重构 P3 | 2026-11-24 |
 | [0064](../adr/0064-downgrade-game-design-doc-to-historical-draft.md) | 将 `game_design.md` 降级为无约束力的早期概念讨论归档 | 已采纳 | 已实现 | wislap | 文档治理收口 | 2026-11-28 |
 | [0083](../adr/0083-living-specs-adr-archival-and-ratchet-guidance.md) | 现行规约层、历史 ADR 归档、去形式主义与 Rust 式门禁引导 | 已采纳 | 已实现 | wislap | 治理减负与活规约体系 | 2026-12-07 |
 
 ### 架构
 | 编号 | 标题 | 状态 | 实现 | 决策者 | 批次 | 日期 |
 |---|---|---|---|---|---|---|
-| [0004](../adr/0004-headless-sim-worker-protocol.md) | 无头模拟核心、Worker 与命令 / 快照 / 事件协议 | 已采纳 | 部分（事件流仅 3 项建造/拒单事件按 issuer 过滤与 1 项 logistics.burst_consumed 按 predicate 过滤，其余 8 项战斗/单位/移动/攻占事件仍以 all 下发；除终局前省略的 MatchSummaryChannel 与按 epoch 差量投递的阵营修饰/解锁通道外，物流/攻占/小队摘要通道仍每步重发；全局道路网格层 logistics.road 未按迷雾裁剪，原全局阻挡层已改为私有模块状态不再随快照下发） | wislap | M0 架构基线 | 2026-11-14 |
-| [0007](../adr/0007-feature-first-layout-dependency-rules.md) | 功能优先目录与依赖规则 | 已采纳；部分被 0062 取代（新增 shell-not-to-features 禁止客户端壳层引用 features/*）、部分被 0063 取代、部分被 0071 取代、部分被 0078 取代、部分被 0082 取代 | 已实现 | wislap | M0 架构基线 | 2026-11-14 |
+| [0004](../adr/0004-headless-sim-worker-protocol.md) | 无头模拟核心、Worker 与命令 / 快照 / 事件协议 | 已采纳 | 部分（事件流仅 3 项建造/拒单事件按 issuer 过滤与 1 项 logistics.burst_consumed 按 predicate 过滤，其余 9 项战斗/单位/移动/攻占事件仍以 all 下发；除终局前省略的 MatchSummaryChannel 与按 epoch 差量投递的阵营修饰/解锁通道外，物流/攻占/小队摘要通道仍每步重发；全局道路网格层 logistics.road 未按迷雾裁剪，原全局阻挡层已改为私有模块状态不再随快照下发） | wislap | M0 架构基线 | 2026-11-14 |
+| [0007](../adr/0007-feature-first-layout-dependency-rules.md) | 功能优先目录与依赖规则 | 已采纳；部分被 0062 取代（新增 shell-not-to-features 禁止客户端壳层引用 features/*）、部分被 0063 取代、部分被 0071 取代、部分被 0078 取代、部分被 0082 取代、部分被 0085 取代（新增 src/audio 纯叶子合成引擎包，以及 depcruise 零外部依赖、公共入口与 audio-consumers 入向消费边界规则） | 已实现 | wislap | M0 架构基线 | 2026-11-14 |
 | [0008](../adr/0008-module-collaboration.md) | 模块协作模式 | 已采纳；部分被 0074 取代（伤害管线接入定额护甲与破甲下限、受击状态修饰符与能源消耗意图） | 部分（护盾阶段与声明式阶段插入未做，格子占用走同步 setBlocked 而非意图结算；伤害管线已接入修饰值、定额护甲/破甲下限、抗性曲线、受击状态与能源消耗意图，见 ADR 0074/0081） | wislap | M0 架构基线 | 2026-11-14 |
 | [0009](../adr/0009-partial-ecs-boundary.md) | 部分 ECS 的边界 | 已采纳 | 已实现 | wislap | M0 架构基线 | 2026-11-14 |
 | [0014](../adr/0014-data-driven-boundaries.md) | 数据驱动的边界 | 已采纳；部分被 0067 取代（开放 `ContentId` 原型能力标签与 `requiresUnlock`，以内核单写者 `FactionUnlocks` 域原语替代外部回调/待定解锁口，在不越界脚本化的前提下支撑科技/词条/事件定向作用域）、部分被 0074 取代（新增运营建筑 `factionGrant` 声明式阵营解锁与修饰符授予，由 `construction` 单一写者聚合进 kernel 阵营域） | 部分（占领模块写入局内解锁与小队读取尚未接入；开放能力标签、requiresUnlock、carryIn.unlocks、运营建筑 factionGrant 声明式授予及建造/生产/UI 消费已实现，见 ADR 0074） | wislap | M0 架构基线 | 2026-11-14 |
@@ -38,6 +38,7 @@
 | [0023](../adr/0023-grid-layers-groups-commands-rng-runtime-limits.md) | 网格图层、编组、命令 schema、RNG 登记与运行时限制 | 已采纳；部分被 0034 取代、部分被 0067 取代（内核新增 `SubjectTags` 驻留契约组件、`claimModifierDomain`/`claimUnlockDomain` 单写者域与快照通道）、部分被 0071 取代、部分被 0080 取代 | 部分（经济收入来源注册接口；MatchSetup 开局修正值与解锁、局外进度底座与本地分槽存档已分别于 ADR 0067、0071 实现） | wislap | M1 前置 | 2026-11-15 |
 | [0047](../adr/0047-component-ownership-manifest.md) | 组件归属声明与契约清单 | 已采纳；部分被 0067 取代（内核契约组件清单新增 `SubjectTags`，由内核定义归属、实体 spawn 时附带并禁止功能模块 `claimWriter` 改写） | 已实现 | wislap | 治理 | 2026-11-20 |
 | [0067](../adr/0067-global-stat-curves-modifier-and-unlock-domains.md) | 全局数值管线、非线性响应曲线、开放标签与阵营修饰/解锁域 | 已采纳；部分被 0069 取代（主动暂停期建造/激活/休眠/取消操作改在客户端 `usePausePlanStore` 缓冲并于恢复运行时按序刷至 `tick + 2`，不再直接入 Worker 命令队列） | 已实现 | wislap | 玩法深化 | 2026-11-29 |
+| [0085](../adr/0085-procedural-web-audio-pipeline-and-contributions.md) | 纯程序化 Web Audio 离线预烘焙管线与客户端音频贡献点 | 已采纳 | 已实现 | wislap | 音频底座与前端表现收口 | 2026-12-14 |
 
 ### 模拟
 | 编号 | 标题 | 状态 | 实现 | 决策者 | 批次 | 日期 |
@@ -292,3 +293,6 @@
 
 ### 统一 HDR 工业战场视觉与去噪俯视重构（2026-12-08）
 - [0084 统一 HDR 工业战场渲染、去噪正交俯视与单调双通道战争迷雾](../adr/0084-unified-hdr-industrial-battle-rendering-and-denoised-topdown.md)
+
+### 音频底座与前端表现收口（2026-12-14）
+- [0085 纯程序化 Web Audio 离线预烘焙管线与客户端音频贡献点](../adr/0085-procedural-web-audio-pipeline-and-contributions.md)

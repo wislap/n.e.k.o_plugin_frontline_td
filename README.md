@@ -6,7 +6,7 @@ NEKO 插件。游戏本体是 `frontend/` 下的网页游戏，构建产物在 `
 
 ## 状态
 
-原型开发中（里程碑 M5 玩法底座已完成，并已落地 F1–F5 战术 HUD、R1/R2 3D 轨道镜头、P1–P5 Eikonal/孔径运动、空地双域与高地战斗、设施授予光环、双货币研发所/指挥学院与四战区合同 KPI、低轨 3D 指挥舰桥与 VRM/全息战术沙盘、三层常驻单 `<Canvas>` 舞台与 WebGPU/TSL 统一 HDR 工业渲染及物理大气/地质界外区，见 `ADR 0062`–`0084` 与 `docs/specs/`）。玩法与架构还会频繁变化，公开接口未冻结。
+原型开发中（里程碑 M5 玩法底座已完成，并已落地 F1–F5 战术 HUD、R1/R2 3D 轨道镜头、P1–P5 Eikonal/孔径运动、空地双域与高地战斗、设施授予光环、双货币研发所/指挥学院与四战区合同 KPI、低轨 3D 指挥舰桥与 VRM/全息战术沙盘、三层常驻单 `<Canvas>` 舞台、WebGPU/TSL 统一 HDR 工业渲染及物理大气/地质界外区，以及零依赖程序化 Web Audio 离线预烘焙音效管线，见 `ADR 0062`–`0085` 与 `docs/specs/`）。玩法与架构还会频繁变化，公开接口未冻结。
 
 ## 操作
 
@@ -16,13 +16,13 @@ NEKO 插件。游戏本体是 `frontend/` 下的网页游戏，构建产物在 `
 - **指挥与小队**：左键点选/框选己方单位（`Shift`+左键/框选加选或反选），右键下令推进、`Ctrl`+右键驻守、`Shift`+右键追加路径点；`Ctrl`+`1–9` 编队、`1–9` 选队（双击居中镜头，仅 `F1`）；悬停或左键固定后右下检视面板显示详情。
 - **建造与暂停规划**：`F2` 下在底部建造台按分类选建筑或直接按 `1–9` 快选当前分类第 1–9 项（左下同步显示属性预览），左键放置、`Shift`+左键链式排队；暂停态下的放置/调整会暂存为可悬停固定检视、原地切换休眠/即建并 `Ctrl+Z` 撤销的规划草稿；`G` 激活蓝图、`C`/`Delete` 拆除（运转建筑需二次确认，未选中时进入拆除工具）；右键或 `Esc` 退出工具。
 - **物流与道路**：`F3` 下 `R` 进道路工具，点击路段延伸、`Shift`+点击切换、`Enter` 或再点确认；右上资源面板看存量、收支速率并切优先级；`L` 随时开关物流覆盖层（`F3` 与放置预览时常开）。
-- **系统与辅助**：`Space` 暂停，`-`/`=` 变速；小地图（左上）左键点/拖跳转、滚轮缩放，`F1` 下右键推进 / `Ctrl`+右键驻守；`K`/`?` 开关左中快捷键栏（默认收起）；`` ` `` 开关左上调试面板；`Esc` 逐级退回并在顶层打开系统暂停菜单（支持语言/显示、画质与三槽位可改键、重开或退回指挥中心）。
+- **系统与辅助**：`Space` 暂停，`-`/`=` 变速；小地图（左上）左键点/拖跳转、滚轮缩放，`F1` 下右键推进 / `Ctrl`+右键驻守；`K`/`?` 开关左中快捷键栏（默认收起）；`` ` `` 开关左上调试面板；`Esc` 逐级退回并在顶层打开系统暂停菜单（支持语言/显示、画质、音频与三槽位可改键，以及重开或退回指挥中心）。
 
 ## 文档入口
 
 - [CONTRIBUTING.md](CONTRIBUTING.md) — 参与反馈、Issue 讨论与 PR 贡献指南（外部参与请先读）
 - [AGENTS.md](AGENTS.md) — 开发守则，动手前必读（`CLAUDE.md` 等只有一行指向它）
-- `docs/specs/` — 现行跨模块规约（[寻路与运动](docs/specs/locomotion.md) · [客户端与 HUD](docs/specs/client-hud-input.md) · [舞台与渲染](docs/specs/stage-and-render.md) · [局外与存档](docs/specs/meta-and-saves.md)）
+- `docs/specs/` — 现行跨模块规约（[寻路与运动](docs/specs/locomotion.md) · [客户端与 HUD](docs/specs/client-hud-input.md) · [舞台与渲染](docs/specs/stage-and-render.md) · [音频管线](docs/specs/audio.md) · [局外与存档](docs/specs/meta-and-saves.md)）
 - [docs/design/architecture.md](docs/design/architecture.md) — 架构总览
 - [docs/design/game_design.md](docs/design/game_design.md) — 早期玩法概念讨论归档（背景参考与选题池，不具直接约束力；现行规则以现行规约与 ADR 为准）
 - [docs/adr/](docs/adr/) — 架构决策记录，索引见 [docs/generated/adr-index.md](docs/generated/adr-index.md)
@@ -57,7 +57,7 @@ npm run --silent context -- symbol computeApertureProfile --precise
 npm run --silent context -- diff
 ```
 
-- 领域可用功能目录名、`src/` 下一级目录名或 `render`、`hud`、`saves`、`locomotion`、`tooling`。`file` 接受相对插件或前端目录的路径。
+- 领域可用功能目录名、`src/` 下一级目录名或 `render`、`hud`、`audio`、`saves`、`locomotion`、`tooling`。`file` 接受相对插件或前端目录的路径。
 - 每次读取工作区前端源码、测试、工具和现行文档。`task` 按连续汉字对、英文词和文档链接排序，建议核对源码行号及测试。`symbol` 默认查文本，支持 CSS 变量。生成索引可能落后于本地改动。
 - `symbol --precise` 从识别到的声明候选出发，按两个 TypeScript 工程查引用，可跟踪导出别名。同名声明合并展示，动态调用和未识别的声明仍需手查。
 - `diff` 按相对 HEAD 的工作区路径和未跟踪文件推荐检查，包含删除路径，不运行测试。默认、`--brief`、`--deep` 的正文上限分别为 4800、1600、12000 个 UTF-16 代码单元，省略数量按各组去重后计。

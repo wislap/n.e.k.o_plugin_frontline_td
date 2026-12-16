@@ -14,7 +14,7 @@
   按 `domain` 分流：地面绘制 `buildRobotGeometry`、空中绘制悬停 `buildDroneGeometry` 并附地面投影圈；
   与 `selection` 共享 `airHoverOffset(tacticalBlend)`；`UnitHpBars` 同步读取 `cameraTransitionState.blend`
   抬升空中血条；ADR 0062 / ADR 0075）。阵营配色在 `render/faction-colors`，插值器在 `client/interpolate`。
-- `ui/`：`unitsInspectorSubjects`（`own_unit`/`hostile_unit`/`multi_own`）、`unitsMinimapMarks`。导出全表见
+- `ui/`：`createUnitsAudioContribution`、`unitsInspectorSubjects`（`own_unit`/`hostile_unit`/`multi_own`）、`unitsMinimapMarks`。导出全表见
   [exports.md](../../../../docs/generated/exports.md) 与 [contracts.md](../../../../docs/generated/contracts.md)。
 
 ## 拥有的组件

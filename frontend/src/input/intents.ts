@@ -8,7 +8,7 @@ export type SecondaryTool =
   | { kind: 'demolish' }
   | { kind: 'road' };
 
-export type SettingsTabId = 'general' | 'graphics' | 'controls';
+export type SettingsTabId = 'general' | 'graphics' | 'audio' | 'controls';
 
 export type Intent =
   | { kind: 'runtime.toggle_pause' }

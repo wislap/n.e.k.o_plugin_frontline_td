@@ -20,6 +20,7 @@ import { DeploymentWait } from '../ui/loading/index';
 import { HudTextPrewarm } from '../ui/Hud';
 import { ContextLossOverlay } from '../ui/ContextLossOverlay';
 import { SystemMenu } from '../ui/system-menu/SystemMenu';
+import type { AudioMatchContext } from './audio-runtime';
 import { App } from './App';
 import { CANVAS_INTENTS } from './canvas-intents';
 import type { AppIntentRouter } from './dispatch';
@@ -48,6 +49,7 @@ interface AppRootProps {
   readonly captureMode: boolean;
   readonly initialHub: InitialHubState;
   readonly initialMatch?: InitialMatchState | undefined;
+  readonly onActiveMatchAudioChange?: ((match: AudioMatchContext | null) => void) | undefined;
 }
 
 export function AppRoot({
@@ -64,6 +66,7 @@ export function AppRoot({
   captureMode,
   initialHub,
   initialMatch,
+  onActiveMatchAudioChange,
 }: AppRootProps) {
   const { t } = useTranslation();
   const stageScreen = useHubStageStore((s) => s.screen);
@@ -102,6 +105,24 @@ export function AppRoot({
     applyHubUpdate: hubData.applyHubUpdate,
     saveController: hubData.saveController,
   });
+
+  const activeAudioMatch = match.activeMatch;
+  useEffect(() => {
+    if (onActiveMatchAudioChange === undefined) {
+      return undefined;
+    }
+    onActiveMatchAudioChange(
+      activeAudioMatch === null
+        ? null
+        : {
+            mapWidth: activeAudioMatch.map.width,
+            isHostile: activeAudioMatch.isHostile,
+          },
+    );
+    return () => {
+      onActiveMatchAudioChange(null);
+    };
+  }, [activeAudioMatch, onActiveMatchAudioChange]);
 
   const effectiveScreen =
     initialMatch !== undefined &&

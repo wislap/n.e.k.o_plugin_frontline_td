@@ -170,6 +170,8 @@ export interface LogisticsNetwork {
   unmetExport: number[];
   // Full class order names, best-first (lifeline always first).
   priorities: string[];
+  // Live operational own-faction entities currently in lifeline power blackout.
+  powerOfflineCount?: number;
 }
 
 export const LogisticsNetworkChannel = defineSnapshotChannel<LogisticsNetwork>(

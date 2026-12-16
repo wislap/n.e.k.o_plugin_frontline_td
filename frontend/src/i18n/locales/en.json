@@ -191,7 +191,16 @@
     "tab": {
       "general": "General & Display",
       "graphics": "Graphics & Performance",
+      "audio": "Audio",
       "controls": "Controls & Keys"
+    },
+    "audio": {
+      "title": "Audio",
+      "mute": "Mute All",
+      "group_levels": "Volume Levels",
+      "master_volume": "Master Volume",
+      "sfx_volume": "Battle SFX",
+      "ui_volume": "Interface UI"
     },
     "general": {
       "title": "General & Display",

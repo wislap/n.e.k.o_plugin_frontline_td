@@ -49,6 +49,7 @@ function makeHeavyVanguardModule(
       energyDrainMilli: 0,
       costCargo: -1,
       costMilli: 0,
+      audio: { fire: 'kinetic' },
     },
     visual: { shape: 'box', scale: 1 },
     vision: 6,

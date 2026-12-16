@@ -15,12 +15,16 @@ import {
   detectGraphicsPreset,
   flushPreferencesOnPageHide,
   flushPreferencesWrite,
+  getAudioPreferences,
   getPersistedGraphicsPreferences,
   GRAPHICS_PRESETS,
+  patchAudioPreference,
   patchDebugGraphicsOverride,
   patchGraphicsPreference,
+  resetAudioPreferences,
   resetGraphicsPreferences,
   sanitizePreferences,
+  subscribeAudioPreferences,
 } from './preferences';
 import { useUiStore } from './ui-store';
 
@@ -651,6 +655,7 @@ describe('preferences', () => {
     );
 
     expect(hydrated.graphics).toEqual(prefsMod.DEFAULT_GRAPHICS);
+    expect(prefsMod.getAudioPreferences().muted).toBe(true);
     expect(vrmMod.loadVrmAvatarPref()).toEqual({ source: 'builtin', builtinId: 'sensei' });
     expect(
       vrmMod.saveVrmAvatarPref({ source: 'custom', builtinId: 'sensei', customName: 'x.vrm' }),
@@ -659,11 +664,73 @@ describe('preferences', () => {
     prefsMod.applyGraphicsPreset('low');
     prefsMod.patchGraphicsPreference({ grassDensity: 0.5 });
     prefsMod.resetGraphicsPreferences();
+    prefsMod.patchAudioPreference({ muted: false, masterVolume: 0.9 });
+    prefsMod.resetAudioPreferences();
     prefsMod.setLanguagePreference('en');
     prefsMod.setKeybindingsPreference({ 'global.pause': [{ code: 'KeyP' }] });
     prefsMod.flushPreferencesOnPageHide();
     await prefsMod.flushPreferencesWrite();
     expect(writeSpy).not.toHaveBeenCalled();
     vi.resetModules();
+  });
+
+  it('defaults audio preferences to muted, sanitizes bounds, persists patches, and resets cleanly', async () => {
+    expect(getAudioPreferences()).toEqual({
+      muted: true,
+      masterVolume: 0.6,
+      sfxVolume: 0.85,
+      uiVolume: 0.8,
+    });
+
+    const sanitized = sanitizePreferences({
+      schemaVersion: 1,
+      graphics: DEFAULT_GRAPHICS,
+      keybindings: {},
+      audio: {
+        muted: 'no',
+        masterVolume: 2.5,
+        sfxVolume: -0.4,
+        uiVolume: 0.333,
+      },
+    });
+    expect(sanitized.audio).toEqual({
+      muted: true,
+      masterVolume: 1,
+      sfxVolume: 0,
+      uiVolume: 0.33,
+    });
+
+    const sink = memoryPrefsSink();
+    applyBootstrapPreferences(null, sink);
+    const notify = vi.fn();
+    const unsub = subscribeAudioPreferences(notify);
+
+    patchAudioPreference({ muted: false, masterVolume: 0.75 });
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(getAudioPreferences()).toEqual({
+      muted: false,
+      masterVolume: 0.75,
+      sfxVolume: 0.85,
+      uiVolume: 0.8,
+    });
+
+    await flushPreferencesWrite();
+    applyBootstrapPreferences(sink.saved.at(-1), sink);
+    expect(getAudioPreferences()).toEqual({
+      muted: false,
+      masterVolume: 0.75,
+      sfxVolume: 0.85,
+      uiVolume: 0.8,
+    });
+
+    resetAudioPreferences();
+    expect(notify).toHaveBeenCalledTimes(3);
+    expect(getAudioPreferences()).toEqual({
+      muted: true,
+      masterVolume: 0.6,
+      sfxVolume: 0.85,
+      uiVolume: 0.8,
+    });
+    unsub();
   });
 });

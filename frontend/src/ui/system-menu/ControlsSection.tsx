@@ -5,6 +5,7 @@
 // - Conflict highlight + scroll + one-click atomic Swap + conflict-safe reset
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { emitUiAudioCue } from '../../client/audio-events';
 import { useKeybindingStore } from '../../client/keybinding-store';
 import { isOverlayTopMost, useOverlayStore } from '../../client/overlay-store';
 import type { PrimaryMode } from '../../input/intents';
@@ -242,11 +243,13 @@ export function ControlsSection() {
         .bindSlot(activeCapture.actionId, activeCapture.slotIndex, chord);
 
       if (res.status === 'ok') {
+        emitUiAudioCue('ui.confirm');
         setCapturing(null);
         setNotice(null);
         return;
       }
       if (res.status === 'rejected') {
+        emitUiAudioCue('ui.reject');
         const keyLabel = formatChord(chord);
         const msg =
           res.reason === 'held_requires_bare'
@@ -256,6 +259,7 @@ export function ControlsSection() {
         setNotice({ message: msg });
         return;
       }
+      emitUiAudioCue('ui.reject');
       const other = actionById(res.conflict.actionId);
       if (other !== undefined && isSquadDigitAction(other)) {
         setSquadsExpanded(true);
@@ -378,6 +382,7 @@ export function ControlsSection() {
                 className={styles['higBtnDanger']}
                 onClick={() => {
                   useKeybindingStore.getState().resetAll();
+                  emitUiAudioCue('ui.confirm');
                   setConfirmResetAll(false);
                   setCapturing(null);
                   setNotice(null);
@@ -453,6 +458,7 @@ export function ControlsSection() {
                 onClick={() => {
                   if (notice.swapOverrides !== undefined) {
                     useKeybindingStore.getState().commitOverrides(notice.swapOverrides);
+                    emitUiAudioCue('ui.confirm');
                   }
                   setCapturing(null);
                   setNotice(null);
@@ -468,6 +474,7 @@ export function ControlsSection() {
                 onClick={() => {
                   if (notice.forceResetOverrides !== undefined) {
                     useKeybindingStore.getState().commitOverrides(notice.forceResetOverrides);
+                    emitUiAudioCue('ui.confirm');
                   }
                   setNotice(null);
                 }}
@@ -560,11 +567,12 @@ export function ControlsSection() {
                                   aria-label={changeAria}
                                   title={slotCapturing ? t('keybindings.press') : chordText}
                                   onClick={() => {
-                                    setCapturing(
-                                      slotCapturing
-                                        ? null
-                                        : { actionId: action.id, slotIndex: idx },
-                                    );
+                                    if (slotCapturing) {
+                                      setCapturing(null);
+                                    } else {
+                                      setCapturing({ actionId: action.id, slotIndex: idx });
+                                      emitUiAudioCue('ui.select');
+                                    }
                                     setNotice(null);
                                   }}
                                 >
@@ -577,6 +585,7 @@ export function ControlsSection() {
                                     aria-label={clearAria}
                                     onClick={() => {
                                       useKeybindingStore.getState().clearSlot(action.id, idx);
+                                      emitUiAudioCue('ui.confirm');
                                       setCapturing(null);
                                       setNotice(null);
                                     }}
@@ -602,11 +611,12 @@ export function ControlsSection() {
                                   : t('keybindings.add_slot_aria', { action: label })
                               }
                               onClick={() => {
-                                setCapturing(
-                                  addCapturing
-                                    ? null
-                                    : { actionId: action.id, slotIndex: chords.length },
-                                );
+                                if (addCapturing) {
+                                  setCapturing(null);
+                                } else {
+                                  setCapturing({ actionId: action.id, slotIndex: chords.length });
+                                  emitUiAudioCue('ui.select');
+                                }
                                 setNotice(null);
                               }}
                             >
@@ -626,6 +636,7 @@ export function ControlsSection() {
                           onClick={() => {
                             const res = useKeybindingStore.getState().resetAction(action.id);
                             if (res.status === 'conflict') {
+                              emitUiAudioCue('ui.reject');
                               const affectedLabels = res.affectedActionIds.map((id) => {
                                 const entry = actionById(id);
                                 if (entry !== undefined && isSquadDigitAction(entry)) {
@@ -653,6 +664,7 @@ export function ControlsSection() {
                                 forceResetOverrides: res.forceOverrides,
                               });
                             } else {
+                              emitUiAudioCue('ui.confirm');
                               setNotice(null);
                             }
                           }}

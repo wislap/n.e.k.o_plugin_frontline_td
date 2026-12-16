@@ -10,14 +10,22 @@ import type {
   SystemContext,
   VisibilityQuery,
 } from '../../../kernel/index';
-import { Faction, InWorld, OPERATIONAL_EXCLUDE, UnderConstruction } from '../../../kernel/index';
+import {
+  Faction,
+  InWorld,
+  OPERATIONAL_EXCLUDE,
+  SubjectTags,
+  UnderConstruction,
+} from '../../../kernel/index';
+import { ROAD_SEGMENT_TAGS } from '../../construction/protocol';
 import { ConsumeIntent, SLOT_EXPORT, SLOT_SITE } from '../../logistics/protocol';
 import { CARGO_SLOTS, CargoStore, readLiveSlot, sget } from '../../logistics/sim/index';
-import { Position } from '../../movement/sim/index';
+import { Mover, Position } from '../../movement/sim/index';
 import {
   AttackDamage,
   COMBAT_INSPECTOR_ID,
   CombatDied,
+  CombatImpacted,
   CombatShot,
   DOMAIN_AIR,
   DOMAIN_GROUND,
@@ -203,7 +211,7 @@ export function createCombatModule(options: CombatOptions = {}): CombatModule {
         (ctx, params, handles) => {
           handleImpactEffect(ctx, bucketGrid, params, handles);
         },
-        { emits: [DamageIntent] },
+        { emits: [DamageIntent, CombatImpacted] },
       );
 
       builder.effect(STATUS_EXPIRE_EFFECT, 'resolve', (ctx, params, handles) => {
@@ -482,6 +490,7 @@ export function createCombatModule(options: CombatOptions = {}): CombatModule {
           const hpR = ctx.read(Health);
           const tarR = ctx.read(Targetable);
           const fac = ctx.read(Faction);
+          const posR = ctx.read(Position);
           const died = new Set<number>();
           const deferredEffects: DeferredHitEffect[] = [];
           for (const e of ordered) {
@@ -505,11 +514,21 @@ export function createCombatModule(options: CombatOptions = {}): CombatModule {
             const handle = ctx.handleOf(e.id);
             if (after <= 0 && !died.has(e.id)) {
               died.add(e.id);
+              const hasPos = ctx.has(Position, e.id);
               // Why not guard ctx.has(Faction, e.id): Faction is kernel-mandatory on all living
               // combat entities.
               ctx.emit(CombatDied, {
                 handle: Number(handle ?? 0),
                 faction: fac.id[e.id] ?? 0,
+                x: hasPos ? (posR.x[e.id] ?? 0) : 0,
+                y: hasPos ? (posR.y[e.id] ?? 0) : 0,
+                domain: ctx.has(Targetable, e.id)
+                  ? (tarR.domain[e.id] ?? DOMAIN_GROUND)
+                  : DOMAIN_GROUND,
+                maxHp: hpR.max[e.id] ?? before,
+                isStructure:
+                  !ctx.has(Mover, e.id) &&
+                  !(ctx.has(SubjectTags, e.id) && ctx.tagsOf(e.id).includes(ROAD_SEGMENT_TAGS[0])),
               });
             } else if (
               after > 0 &&

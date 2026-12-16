@@ -7,7 +7,7 @@ import { splitLines } from './ratchet.ts';
 
 const ROOT = path.resolve(import.meta.dirname, '../..');
 const HELP = `npm run context -- <领域 | module 领域 | task 需求 | file 路径 | symbol 标识符 | diff>
-领域：功能目录名、render、hud、saves、tooling 等。路径相对插件或 frontend。
+领域：功能目录名、render、hud、audio、saves、tooling 等。路径相对插件或 frontend。
 --brief / --deep 调整输出上限。symbol --precise 用 TypeScript 解析引用。
 diff 包括已暂存、未暂存、未跟踪的路径。仅给出验证建议，不运行检查。`;
 
@@ -72,6 +72,13 @@ const domains = [
     paths: /\/(?:ui|input|client)\/|\/e2e\/(?:hud-and-modes|system-menu)/,
     spec: 'client-hud-input',
     checks: ['npm run check:styles', 'E2E hud-and-modes / system-menu'],
+  },
+  {
+    name: 'audio',
+    paths:
+      /\/audio\/|\/(?:app|client)\/audio-|\/ui\/audio\.|\/ui\/system-menu\/AudioSection\.tsx$|\/client\/preferences|\/e2e\/system-menu/,
+    spec: 'audio',
+    checks: ['音频引擎与贡献点单测', 'E2E system-menu（音频设置与静音持久化）'],
   },
   {
     name: 'saves',

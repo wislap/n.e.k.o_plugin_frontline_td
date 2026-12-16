@@ -192,6 +192,11 @@ describe('construction.upgrade_links', () => {
               ctx.emit(CombatDied, {
                 handle: Number(handle),
                 faction: ctx.read(Faction).id[id] ?? 0,
+                x: 0,
+                y: 0,
+                domain: 0,
+                maxHp: 1000,
+                isStructure: true,
               });
               // Combat despawns the dead entity at tick end, like its
               // real cleanup system would.

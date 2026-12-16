@@ -15,7 +15,7 @@ import '../features/movement/protocol';
 import '../features/production/protocol';
 import '../features/vision/protocol';
 import { captureProfileSchema } from '../features/capture/content';
-import { weaponSchema } from '../features/combat/content';
+import { weaponSchema, type WeaponFireSound } from '../features/combat/content';
 import {
   type BuildCategory,
   type StructureGlyph,
@@ -80,6 +80,9 @@ export interface ResolvedWeapon {
   energyDrainMilli: number;
   costCargo: number;
   costMilli: number;
+  readonly audio: {
+    readonly fire: WeaponFireSound;
+  };
 }
 
 interface ResolvedFactionGrantModifier {
@@ -288,6 +291,14 @@ export function resolveWeapon(
       costMilli = Math.round(entry.cost.amount * MILLI);
     }
   }
+  const defaultFire: WeaponFireSound =
+    entry.delivery === 'ballistic'
+      ? 'mortar'
+      : entry.delivery === 'homing'
+        ? 'missile'
+        : entry.status?.kind === 'slow'
+          ? 'cryo'
+          : 'kinetic';
   return {
     range: entry.range,
     minRange,
@@ -311,6 +322,9 @@ export function resolveWeapon(
     energyDrainMilli: entry.energyDrain !== undefined ? Math.round(entry.energyDrain * MILLI) : 0,
     costCargo,
     costMilli,
+    audio: {
+      fire: entry.audio?.fire ?? defaultFire,
+    },
   };
 }
 

@@ -328,9 +328,102 @@ describe('dependency rules on the fixture tree', () => {
     }
   });
 
+  it('flags audio-deps, no-npm-in-audio, audio-public-only, and audio-consumers while allowing app/client/ui imports of src/audio/index.ts', async () => {
+    const tmp = mkdtempSync(path.join(tmpdir(), 'depcruise-audio-'));
+    try {
+      writeFileSync(
+        path.join(tmp, 'package.json'),
+        '{"name":"fixture","dependencies":{"fake-pkg":"1.0.0"}}\n',
+      );
+      mkdirSync(path.join(tmp, 'node_modules', 'fake-pkg'), { recursive: true });
+      writeFileSync(
+        path.join(tmp, 'node_modules', 'fake-pkg', 'package.json'),
+        '{"name":"fake-pkg","main":"index.js"}\n',
+      );
+      writeFileSync(
+        path.join(tmp, 'node_modules', 'fake-pkg', 'index.js'),
+        'export const fakePkg = 1;\n',
+      );
+
+      mkdirSync(path.join(tmp, 'src', 'core'), { recursive: true });
+      mkdirSync(path.join(tmp, 'src', 'client'), { recursive: true });
+      mkdirSync(path.join(tmp, 'src', 'ui'), { recursive: true });
+      mkdirSync(path.join(tmp, 'src', 'render'), { recursive: true });
+      mkdirSync(path.join(tmp, 'src', 'features', 'f1', 'ui'), { recursive: true });
+      mkdirSync(path.join(tmp, 'src', 'audio'), { recursive: true });
+
+      writeFileSync(path.join(tmp, 'src', 'core', 'index.ts'), 'export const coreSym = 1;\n');
+      writeFileSync(path.join(tmp, 'src', 'client', 'other.ts'), 'export const clientSym = 1;\n');
+      writeFileSync(
+        path.join(tmp, 'src', 'audio', 'internal.ts'),
+        'export const audioInternal = 1;\n',
+      );
+      writeFileSync(
+        path.join(tmp, 'src', 'audio', 'index.ts'),
+        "export { audioInternal as audioPub } from './internal';\n",
+      );
+      writeFileSync(
+        path.join(tmp, 'src', 'audio', 'ok.ts'),
+        "import { coreSym } from '../core/index';\nimport { audioInternal } from './internal';\nexport const ok = [coreSym, audioInternal];\n",
+      );
+      writeFileSync(
+        path.join(tmp, 'src', 'audio', 'bad_deps.ts'),
+        "import { clientSym } from '../client/other';\nexport const bad = clientSym;\n",
+      );
+      writeFileSync(
+        path.join(tmp, 'src', 'audio', 'bad_npm.ts'),
+        "import { fakePkg } from 'fake-pkg';\nexport const bad = fakePkg;\n",
+      );
+      writeFileSync(
+        path.join(tmp, 'src', 'client', 'bad_audio_internal.ts'),
+        "import { audioInternal } from '../audio/internal';\nexport const bad = audioInternal;\n",
+      );
+      writeFileSync(
+        path.join(tmp, 'src', 'client', 'ok_audio_public.ts'),
+        "import { audioPub } from '../audio/index';\nexport const ok = audioPub;\n",
+      );
+      writeFileSync(
+        path.join(tmp, 'src', 'ui', 'ok_audio_public.ts'),
+        "import { audioPub } from '../audio/index';\nexport const ok = audioPub;\n",
+      );
+      writeFileSync(
+        path.join(tmp, 'src', 'render', 'bad_audio.ts'),
+        "import { audioPub } from '../audio/index';\nexport const bad = audioPub;\n",
+      );
+      writeFileSync(
+        path.join(tmp, 'src', 'features', 'f1', 'ui', 'bad_audio.ts'),
+        "import { audioPub } from '../../../audio/index';\nexport const bad = audioPub;\n",
+      );
+
+      const { cruise } = await import('dependency-cruiser');
+      const result = await cruise(['src'], {
+        ruleSet: loadedConfig,
+        validate: true,
+        baseDir: tmp,
+      });
+      const all = (result.output as ICruiseResult).summary.violations;
+      const rulesFor = (file: string) => all.filter((v) => v.from === file).map((v) => v.rule.name);
+
+      expect(rulesFor('src/audio/ok.ts')).toEqual([]);
+      expect(rulesFor('src/client/ok_audio_public.ts')).toEqual([]);
+      expect(rulesFor('src/ui/ok_audio_public.ts')).toEqual([]);
+      expect(rulesFor('src/audio/bad_deps.ts')).toContain('audio-deps');
+      expect(rulesFor('src/audio/bad_npm.ts')).toContain('no-npm-in-audio');
+      expect(rulesFor('src/client/bad_audio_internal.ts')).toContain('audio-public-only');
+      expect(rulesFor('src/render/bad_audio.ts')).toContain('audio-consumers');
+      expect(rulesFor('src/features/f1/ui/bad_audio.ts')).toContain('audio-consumers');
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
   it('exercises every declared forbidden rule in dependency-cruiser.config.ts', () => {
     const tested = new Set([
       ...FIXTURE_RULE_CASES.map(([ruleName]) => ruleName),
+      'audio-deps',
+      'no-npm-in-audio',
+      'audio-public-only',
+      'audio-consumers',
       'content-index-not-to-meta',
       'vrm-only-in-render-hub',
       'no-vrm-reachable-outside-render-hub',

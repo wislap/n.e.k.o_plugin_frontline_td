@@ -200,7 +200,8 @@ frontend/src/
 ├── meta/        局外进度纯域（纯度区）：档案清洗与未来版本/损坏只读隔离、`simUnlocks`/`metaUnlocks` 与双货币（`research`/`practice`）解锁、研发所 DAG 拓扑排序、排他学说/有向战区/边境加成/KPI 考核规则、开局装配 `composeMatchSetup` 与战后结算状态机
 ├── protocol/    拼装各功能通道（含终局 `MatchSummaryChannel` 与 `sessionId` 消息令牌）+ 编解码
 ├── runtime/     Worker 入口（含 `idle` 空闲态、`sessionId` 过滤与终局统计省略）、时钟与变速、快照缓冲与图层/epoch 通道差量投递
-├── client/      快照读取/插值/差量重组/事件驱动订阅（use-snapshot.ts）、叠加层栈（overlay-store.ts 含 `hub-wardrobe`/`context-lost`/`end-screen` 与 `hasEscapeInterceptors`）、三层舞台状态（hub-stage-store.ts）、WarTable 状态与非响应式 60Hz `warTableOrbitState`（war-table-store.ts）、冷启预加载门控（preload-store.ts）、地形高程采样（world.ts）、拾取数学（picking.ts）、画布输入状态（canvas-input.ts）、贡献点注册表协议（contributions.ts）、截图模式（capture-mode.ts）、小地图底图与几何（minimap-model.ts）、跨局偏好防抖协调（preferences.ts）、客户端交互/选择/检视/镜头状态与集中会话重置
+├── audio/       零依赖纯程序化 Web Audio 叶子引擎：三总线混音、立体声空间衰减、优先级节流与 OfflineAudioContext 离线预烘焙（audio.md）
+├── client/      快照读取/插值/差量重组/事件驱动订阅（use-snapshot.ts）、叠加层栈（overlay-store.ts 含 `hub-wardrobe`/`context-lost`/`end-screen` 与 `hasEscapeInterceptors`）、三层舞台状态（hub-stage-store.ts）、WarTable 状态与非响应式 60Hz `warTableOrbitState`（war-table-store.ts）、冷启预加载门控（preload-store.ts）、地形高程采样（world.ts）、拾取数学（picking.ts）、画布输入状态（canvas-input.ts）、贡献点注册表协议（contributions.ts / audio-contributions.ts）、截图模式（capture-mode.ts）、小地图底图与几何（minimap-model.ts）、跨局偏好防抖协调（preferences.ts）、客户端交互/选择/检视/镜头状态与集中会话重置
 ├── render/      渲染公共设施：三层常驻画布（PersistentStage、StageTransitionDirector）、战场场景内容（GameCanvas `BattleSceneContent`）、WebGPU/WebGL2 双后端与生命周期订阅中心（stage-renderer.ts、stage-renderer-lifecycle.ts）、低轨指挥舰桥与 VRM/WarTable 全息（hub/）、轨道镜头与 Dolly-Zoom 过渡（camera/、camera-transition.ts）、主题与原生 `RenderPipeline`（theme/、PostEffects、DeployPortalNode）、LookDev AOV/校准球（lookdev/）、共享工业材质与微细节图集（slot-pbr-material.ts、micro-detail-atlas.ts、ground-skirt-material.ts、holo-material.ts、battle-prewarm.ts）、TSL 着色器与覆盖层 uniforms（cover-uniforms.ts、shaders.ts）、线缓冲（line-buffer.ts）、渲染看门狗（render-watchdog.ts）与 GPU 性能探针
 ├── ui/          8 槽位战术 HUD 外壳（HudShell）、右侧工具栏（RightRail）、快捷键引导栏（KeyGuideRail）、战略小地图（Minimap）、结算弹窗（EndScreen）、战情检视器（inspector/）、系统菜单（system-menu/）、冷启加载遮罩（loading/）、3D 舰桥覆盖层与共享 FUI 弹窗壳（hub/：`TitleOverlay`/`HubOverlay`/`WarTableFocusHud`/`HubModalShell`）与离线原语组件库（kit/）
 ├── input/       键鼠 → 意图 → 命令（含 `HUB_INTERACT_CHORD` 舰桥交互）
@@ -208,7 +209,7 @@ frontend/src/
 ├── host/        NEKO 桥接（异步缓存显示模式 `display.ts`）、页面可见性暂停（visibility.ts）、异步 `SaveStorage` 本地分槽存档/滚动备份端口（`storage.ts` + `storage-backups.ts`）、VRM 本地 IndexedDB 存储与 GLB 校验（`vrm-storage.ts`）及舰桥资产加载（`hub-assets.ts`）
 ├── dev/         调试面板与 WebGPU 管线监控（webgpu-pipeline-watch.ts）
 ├── testing/     共享测试辅助（仅测试代码可引用，ADR 0043）
-└── app/         装配入口：main + 轻量 AppRoot + useHubStageData + useMatchLifecycle + hub-save-controller + hub-slot-helpers + hub-view-model + war-table-intel + lookdev-setup（三层常驻舞台生命周期、并发安全槽位控制器、星桌情资与 LookDev）、App（对局内装配）、sim-registry + sim-worker（Worker 端，隔离 meta）、scene-layers.ts / hud-panels.tsx / inspector-subjects.ts / minimap-contributions.ts / canvas-intents.ts / modes.ts / selection-pruning.ts（客户端贡献点装配，ADR 0062）、dispatch（意图路由）、resolve-setup、assault 场景测试
+└── app/         装配入口：main + 轻量 AppRoot + useHubStageData + useMatchLifecycle + hub-save-controller + hub-slot-helpers + hub-view-model + war-table-intel + lookdev-setup（三层常驻舞台生命周期、并发安全槽位控制器、星桌情资与 LookDev）、App（对局内装配）、audio-runtime.ts + audio-contributions.ts（Web Audio 生命周期与 FoW 门控装配）、sim-registry + sim-worker（Worker 端，隔离 meta）、scene-layers.ts / hud-panels.tsx / inspector-subjects.ts / minimap-contributions.ts / canvas-intents.ts / modes.ts / selection-pruning.ts（客户端贡献点装配，ADR 0062）、dispatch（意图路由）、resolve-setup、assault 场景测试
 ```
 
 ### 6.4 依赖规则（dependency-cruiser 强制）
@@ -216,8 +217,8 @@ frontend/src/
 - `meta` / `content` / `protocol` / `sim-worker`（`meta-deps`、`content-deps`、`protocol-deps`、`not-to-meta`、`sim-worker-not-to-meta`、`content-index-not-to-meta`、`meta-public-only`、`ui-hub-public-only`、`no-npm-in-sim-layer`）：`src/meta/` 只可依赖 `src/meta/`、`core/index.ts`、`content/(index|meta).ts` 与 `protocol/index.ts`（纳入纯度区并禁止 npm 依赖）；`src/content/` 与 `src/protocol/` 严守下层边界，`content/index.ts` 禁止传递触达局外模块；除 `src/app/` 与 `src/meta/` 自身外，任何模块（含 `ui/`、`client/`、`features/`、`modes/`）禁止依赖 `src/meta/`；`sim-worker`、`resolve-setup` 与 `sim-registry` 禁止传递引用 `src/meta/`、`content/meta.ts`、`meta-schema.ts`、`meta-catalog.ts` 与 `compose-setup.ts`；ESLint `networkGlobalsBlock` 禁止在 `src/host/` 以外直接访问 `localStorage` / `sessionStorage` / `indexedDB` 及网络全局（`fetch` / `WebSocket` 等，[ADR 0071](../adr/0071-meta-foundation-hub-lifecycle-and-local-saves.md)）。
 - `features/*/sim`（`sim-deps`）可依赖 `core`、`kernel`、`content`、`testing/`、本功能 `sim/` / `rules/` / `content.ts` / `protocol.ts`，以及**其他功能 `sim/index.ts`、`rules/index.ts`、`protocol.ts`、`content.ts`**。
 - `features/*/rules`（`rules-deps`）只依赖 `core`、`content`（不含根 `protocol/`）、本功能 `rules/`，以及各功能的 `rules/index.ts`、`protocol.ts`、`content.ts`。这是"客户端不得依赖模拟层"的**有意例外**：用于消除 UI 与 sim 重复实现同一规则（例如可否建造、是否买得起）。
-- 客户端层（`client-not-to-sim` / `client-test-not-to-sim`：`features/*/render`、`features/*/ui`、`modes/*/ui`、`client/`、`input/`、`render/`、`ui/`、`host/`、`i18n/`、`dev/`）**禁止依赖任何 `features/*/sim/`、`kernel/`、`runtime/` 及非 UI `modes/*/`**。
-- 跨功能引用及 `app/ -> features/*`（`cross-feature-public-only`、`app-features-public-only`）只能经由公共文件（`sim/index.ts`、`rules/index.ts`、`render/index.ts(x)`、`ui/index.ts(x)`、`protocol.ts`、`content.ts`）；禁止循环依赖；只有 `app/` 可以装配全部模块；客户端壳层（`shell-not-to-features`：`render/`、`ui/`、`client/`、`input/`、`dev/`、`host/`、`i18n/`）禁止依赖 `features/*`（含类型导入与测试，ADR 0062、0063、0082）。
+- 客户端层（`client-not-to-sim` / `client-test-not-to-sim`：`features/*/render`、`features/*/ui`、`modes/*/ui`、`audio/`、`client/`、`input/`、`render/`、`ui/`、`host/`、`i18n/`、`dev/`）**禁止依赖任何 `features/*/sim/`、`kernel/`、`runtime/` 及非 UI `modes/*/`**；`src/audio/`（`audio-deps`、`no-npm-in-audio`、`audio-public-only`）为无外部 npm 依赖的纯叶子包，外部仅可经 `src/audio/index.ts` 导入（[ADR 0085](../adr/0085-procedural-web-audio-pipeline-and-contributions.md)）。
+- 跨功能引用及 `app/ -> features/*`（`cross-feature-public-only`、`app-features-public-only`）只能经由公共文件（`sim/index.ts`、`rules/index.ts`、`render/index.ts(x)`、`ui/index.ts(x)`、`protocol.ts`、`content.ts`）；禁止循环依赖；只有 `app/` 可以装配全部模块；客户端壳层（`shell-not-to-features`：`audio/`、`render/`、`ui/`、`client/`、`input/`、`dev/`、`host/`、`i18n/`）禁止依赖 `features/*`（含类型导入与测试，ADR 0062、0063、0082、0085）。
 - 渲染与 UI 分离（`ui-not-to-render`、`render-not-to-ui`、`no-cross-feature-render`、`three-only-in-render`、`no-three-reachable-outside-render`、`vrm-only-in-render-hub`、`no-vrm-reachable-outside-render-hub`）：`ui/`、`features/*/ui/`、`modes/` 与 `render/`、`features/*/render/` 双向互禁依赖；跨功能 `render/` 间互禁；只有 `render/`、`features/*/render/` 与 `app/` 可直接或传递依赖 `three` / `@react-three` / `@pixiv/three-vrm*`，且 `@pixiv/three-vrm*` 仅限 `render/hub/**` 及舞台根节点（`PersistentStage`/`AppRoot`/`main`）传递可达（[ADR 0082](../adr/0082-webgpu-tsl-render-pipeline-and-tooling-guardrails.md)）。
 - 玩法隔离（`not-to-modes`、`modes-public-only`、`modes-sim-not-to-client`、`modes-ui-public-only`）：`modes/*` 仅可通过模拟公共文件消费 `features/*`，其模拟侧禁止引用客户端层，`modes/*/ui/` 仅可消费公共规则与 UI；除 `app/` 与 `modes/` 自身外，任何模块禁止依赖 `modes/`（§6.15）。
 - 输入与运行时壳层隔离（`input-not-to-client`、`runtime-deps`、`host-deps`、`no-npm-in-host`）：`src/input/` 禁止引用 `src/client/`（ADR 0070）；`runtime/` 与 `host/`（含禁外部 npm）严守壳层边界；`frontend/eval/`（`eval-src-public-only`）仅可引用公共入口（[ADR 0078](../adr/0078-multi-sector-balance-eval-and-kpi-calibration.md)）；`src/` 禁止引用 `eval/` 与 `tooling/`。
@@ -280,6 +281,7 @@ Rogue 奖励、前哨加成、相邻加成、补给不足减益、驻防加成�
 - **快照与渲染隔离**：渲染层在 `useFrame` 中直接读快照缓冲（不经过 React state 或 zustand），UI 经事件驱动的 `useSnapshotValue` 订阅快照（暂停零轮询），功能贡献点由各功能声明、在 `app/` 统一装配（[ADR 0062](../adr/0062-client-contribution-registry.md)）。
 - **交互、HUD、输入与叠加层**：三态分离（`interaction` / `selection` / `inspector`）、双域视觉（局内 8 槽位晴野胶囊 HUD vs 局外深空 FUI）、主动暂停草稿、系统菜单与三槽位改键现行细则见 [client-hud-input.md](../specs/client-hud-input.md)。
 - **常驻舞台、3D 舰桥与 WebGPU/TSL 管线**：`PersistentStage` 三层常驻单 `<Canvas>`、`WebGPURenderer` + WebGL2 回退与原生 `RenderPipeline`、3D 轨道舰桥 / VRM / WarTable、以及 GPU 资源 `.dispose()` 与双端恢复契约见 [stage-and-render.md](../specs/stage-and-render.md)。
+- **纯程序化音频管线**：零二进制资产 `OfflineAudioContext` 离线预烘焙引擎、默认静音懒初始化、三总线拓扑与统一迷雾门控的音频贡献点契约见 [audio.md](../specs/audio.md) 与 [ADR 0085](../adr/0085-procedural-web-audio-pipeline-and-contributions.md)。
 - **局外成长与分槽存档**：`src/meta/` 纯域、研发所/指挥学院双货币、四战区合同 KPI 与 `SaveStorage` 现行契约见 [meta-and-saves.md](../specs/meta-and-saves.md)。
 
 ### 6.14 Python 薄壳
@@ -442,7 +444,7 @@ TS strict、ESLint、Prettier、Vitest、dependency-cruiser、knip、Playwright�
 | 车辆生产：每节点车数目前固定写在内容里 | 以后 |
 | 道路预览的排队量字段：快照暂无逐链排队量，预览暂以实载量代替 | 以后 |
 | PVP 联机（锁步、透视作弊风险）、对称 AI、感染模式 | 可能的方向；做的时候另写 ADR |
-| 事件可见性过滤未全覆盖 | 已知限制（[ADR 0039](../adr/0039-vision-fog-of-war.md)）：目前 3 项事件（`construction.completed`、`construction.road_completed`、`kernel.command_rejected`）按 `issuer` 过滤、1 项事件（`logistics.burst_consumed`）按 `predicate`（`faction === observer`）过滤，其余 8 项战斗/单位/移动/攻占/终局事件仍以 `all` 下发由客户端表现层隐藏；如需按观察者全量过滤再定 |
+| 事件可见性过滤未全覆盖 | 已知限制（[ADR 0039](../adr/0039-vision-fog-of-war.md)）：目前 3 项事件（`construction.completed`、`construction.road_completed`、`kernel.command_rejected`）按 `issuer` 过滤、1 项事件（`logistics.burst_consumed`）按 `predicate`（`faction === observer`）过滤，其余 9 项战斗/单位/移动/攻占/终局事件（含 `combat.impacted`）仍以 `all` 下发并在客户端表现层与音频层受迷雾门控拦截；如需按观察者全量过滤再定 |
 | 视野重算成本 | 以后；proto_01 实测约占系统时间 9.8%（ADR 0039），更大规模需重测 |
 | Rogue 奖励改变规则而不只是数值（奖励 = 给实体加组件或具名行为） | M4 未涉及，顺延；定时需与 ADR 0014 对齐 |
 | 通知与事件聚合：事件 → 聚合 → 通知，NEKO 解说读同一份 | 暂缓：当前 `ui/shell-panels.tsx` 的 `ToastsPanel` 已承接命令拒绝（`COMMAND_REJECTED`）与 Worker 致命报错展示，另有集结警告横幅与结束画面，尚无跨源聚合管线需求；引入 NEKO 解说等新消费者时再定 |
@@ -456,7 +458,7 @@ TS strict、ESLint、Prettier、Vitest、dependency-cruiser、knip、Playwright�
 | 模组与非程序员编辑数据：JSON / 表格导入 + schema 校验 | 以后 |
 | 团队流程：插件版本号与 changelog、发布节奏、契约改动评审（CODEOWNERS）、翻译贡献 | 以后 |
 | NEKO 解说 / 语音 | 事件流已预留，以后接入 |
-| 音频管线 | 以后再说（可改键与系统设置在 [ADR 0070](../adr/0070-system-pause-menu-overlay-stack-and-preferences.md) 落地；程序化 GLB、冷启加载门控与供应商分包已在 [ADR 0079](../adr/0079-persistent-stage-deploy-portal-and-render-watchdog.md)、[ADR 0080](../adr/0080-orbital-bridge-vrm-glb-and-war-table-hologram.md)、[ADR 0082](../adr/0082-webgpu-tsl-render-pipeline-and-tooling-guardrails.md) 落地） |
+| 背景音乐与环境声床（Hub / Battle BGM） | UI、SFX 与占领争夺环已通过零资产程序化 Web Audio 管线落地（见 [ADR 0085](../adr/0085-procedural-web-audio-pipeline-and-contributions.md) 与 [audio.md](../specs/audio.md)）；舰桥与战局背景音乐 / 环境声床暂不实施 |
 
 ---
 

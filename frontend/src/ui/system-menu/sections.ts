@@ -2,6 +2,7 @@
 // so new setting pages (e.g. Audio) plug in via one array entry.
 import type { ComponentType } from 'react';
 import type { SettingsTabId } from '../../input/intents';
+import { AudioSection } from './AudioSection';
 import { ControlsSection } from './ControlsSection';
 import { GeneralSection } from './GeneralSection';
 import { GraphicsSection } from './GraphicsSection';
@@ -22,6 +23,11 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
     id: 'graphics',
     labelKey: 'settings.tab.graphics',
     Component: GraphicsSection,
+  },
+  {
+    id: 'audio',
+    labelKey: 'settings.tab.audio',
+    Component: AudioSection,
   },
   {
     id: 'controls',

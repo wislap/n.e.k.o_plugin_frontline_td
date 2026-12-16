@@ -3,6 +3,7 @@
 // squads, demolish confirmation, selection commands) are handled here;
 // everything else is forwarded to the canvas handler while mounted.
 import i18n from 'i18next';
+import { emitUiAudioCue } from '../client/audio-events';
 import { useCameraStore } from '../client/camera-store';
 import { useInspectorStore } from '../client/inspector-store';
 import { useInteractionStore } from '../client/interaction-store';
@@ -156,6 +157,7 @@ export function createIntentRouter(deps: {
         lastDigit = press.last;
         if (press.action === 'center') {
           useCameraStore.getState().setCenter(bound.centroid);
+          emitUiAudioCue('hub.holo_focus');
         } else {
           useSelectionStore.getState().setSelection(new Set(bound.members), false);
           const inspector = useInspectorStore.getState();
@@ -189,6 +191,7 @@ export function createIntentRouter(deps: {
         return;
       case 'camera.reset_orientation':
         useCameraStore.getState().resetOrientation();
+        emitUiAudioCue('ui.tab');
         return;
       case 'ui.toggle_keymap_help':
         useUiStore.getState().toggleKeymapHelp();

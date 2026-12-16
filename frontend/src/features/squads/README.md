@@ -12,7 +12,7 @@
   以及迷雾安全全息轨迹/走廊/凹包阵地/电量预警编译器（`collectCommandOverlay` / `createCommandRouteCache`）。
 - `render/`：`squadsSceneLayers`（ThreatsLayer 敌方预警与 CommandOrderLayer 己方全息轨迹缓冲与着色器渲染，卸载释放
   GPU 资源）；
-- `ui/`：`squadsHudPanels`、`squadsCanvasIntents`、`usePauseCommandStore`（含单调 `revision`）、`squadsMinimapMarks`。导出全表见
+- `ui/`：`squadsHudPanels`、`squadsCanvasIntents`、`usePauseCommandStore`（含单调 `revision`）、`squadsMinimapMarks`、`squadsAudioContributions`。导出全表见
   [exports.md](../../../../docs/generated/exports.md) 与 [contracts.md](../../../../docs/generated/contracts.md)。
 
 ## 拥有的组件
@@ -43,4 +43,6 @@
   [ADR 0068](../../../../docs/adr/0068-energy-blackout-hard-stop-and-stranded-squad-isolation.md)、
   [ADR 0074](../../../../docs/adr/0074-combat-elevation-domain-grants-and-kpi-telemetry.md)、
   [ADR 0075](../../../../docs/adr/0075-air-movement-layer-visuals-and-tactical-content-pack.md)、
-  [ADR 0081](../../../../docs/adr/0081-sim-flow-rates-power-offline-fow-combat-and-p1-errata.md)。
+  [ADR 0081](../../../../docs/adr/0081-sim-flow-rates-power-offline-fow-combat-and-p1-errata.md)、
+  [ADR 0085](../../../../docs/adr/0085-procedural-web-audio-pipeline-and-contributions.md) 与
+  [audio.md](../../../../docs/specs/audio.md)。

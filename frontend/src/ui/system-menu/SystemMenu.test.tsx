@@ -24,8 +24,13 @@ vi.mock('zustand', async () => {
 await import('../../i18n');
 const { useKeybindingStore } = await import('../../client/keybinding-store');
 const { useOverlayStore } = await import('../../client/overlay-store');
-const { applyBootstrapPreferences, patchDebugGraphicsOverride, patchGraphicsPreference } =
-  await import('../../client/preferences');
+const {
+  applyBootstrapPreferences,
+  patchAudioPreference,
+  patchDebugGraphicsOverride,
+  patchGraphicsPreference,
+  resetAudioPreferences,
+} = await import('../../client/preferences');
 const { resetClientState } = await import('../../client/session');
 const { HudShell } = await import('../HudShell');
 const { SystemMenu } = await import('./SystemMenu');
@@ -70,7 +75,7 @@ describe('SystemMenu markup', () => {
     expect(pausedHtml).not.toBe(runningHtml);
   });
 
-  it('renders unified left-anchored Settings drawer with accessible ARIA across all 3 tabs', () => {
+  it('renders unified left-anchored Settings drawer with accessible ARIA across all 4 tabs', () => {
     useOverlayStore.getState().openSettings('general');
     const generalHtml = renderToStaticMarkup(<SystemMenu onRestart={vi.fn()} mapName="proto_01" />);
     expect(generalHtml).toContain('data-system-overlay="settings"');
@@ -105,6 +110,31 @@ describe('SystemMenu markup', () => {
       <SystemMenu onRestart={vi.fn()} mapName="proto_01" />,
     );
     expect(dirtyGraphicsHtml).toContain('dirtyDot');
+
+    useOverlayStore.getState().openSettings('audio');
+    const audioHtml = renderToStaticMarkup(<SystemMenu onRestart={vi.fn()} mapName="proto_01" />);
+    expect(audioHtml).toContain('data-system-overlay="settings"');
+    expect(audioHtml).toContain('data-audio="none"');
+    expect(audioHtml).toContain('role="switch"');
+    expect(audioHtml).toContain('aria-checked="true"');
+    expect(audioHtml).toContain('aria-valuetext="60%"');
+    expect(audioHtml).toContain('aria-valuetext="85%"');
+    expect(audioHtml).toContain('aria-valuetext="80%"');
+    expect(audioHtml).not.toContain('dirtyDot');
+
+    patchAudioPreference({ muted: false });
+    const dirtyAudioHtml = renderToStaticMarkup(
+      <SystemMenu onRestart={vi.fn()} mapName="proto_01" />,
+    );
+    expect(dirtyAudioHtml).toContain('aria-checked="false"');
+    expect(dirtyAudioHtml).toContain('dirtyDot');
+
+    resetAudioPreferences();
+    const resetAudioHtml = renderToStaticMarkup(
+      <SystemMenu onRestart={vi.fn()} mapName="proto_01" />,
+    );
+    expect(resetAudioHtml).toContain('aria-checked="true"');
+    expect(resetAudioHtml).not.toContain('dirtyDot');
 
     useOverlayStore.getState().openSettings('controls');
     const controlsHtml = renderToStaticMarkup(

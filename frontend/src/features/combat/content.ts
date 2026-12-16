@@ -13,6 +13,19 @@ const weaponStatusSchema = s.object({
   valueBp: s.int({ min: 1, max: 10000 }),
 });
 
+const WEAPON_FIRE_SOUNDS = [
+  'kinetic',
+  'heavy',
+  'drone',
+  'bio',
+  'cryo',
+  'missile',
+  'mortar',
+] as const;
+// Weapon fire sound identifier consumed by combat UI audio.
+export type WeaponFireSound = (typeof WEAPON_FIRE_SOUNDS)[number];
+
+// Content schema for unit and structure weapons (ADR 0011, ADR 0074, ADR 0085).
 export const weaponSchema = s.object({
   range: s.number({ min: 0.5, max: 64 }),
   minRange: s.optional(s.number({ min: 0, max: 64 })),
@@ -29,6 +42,12 @@ export const weaponSchema = s.object({
     s.object({
       cargo: s.contentId(),
       amount: s.number({ min: 0, max: 2_000_000 }),
+    }),
+  ),
+  // Client-only audio fire hint; sim never reads it.
+  audio: s.optional(
+    s.object({
+      fire: s.optional(s.enumOf(WEAPON_FIRE_SOUNDS)),
     }),
   ),
 });

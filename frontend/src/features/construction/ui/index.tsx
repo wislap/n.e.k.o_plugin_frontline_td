@@ -1,3 +1,4 @@
+export { createConstructionAudioContribution } from './audio';
 export { selectBuildDigitSlot, useBuildMenuStore } from './build-menu-store';
 export { constructionCanvasIntents } from './canvas-intents';
 export { findOwnStructureAt, pickDemolishableByRay } from './demolish-pick';

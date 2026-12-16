@@ -10,7 +10,7 @@
   - **Hub 域**：`useHubStageStore`（纯数据 store，`useStationOverlaySync` 归位 `ui/hub/useStationOverlaySync.ts`）、`useWarTableStore` 与 `'hub-*'` 弹窗；
   - **Match 域**：`interactionStore`（一级模式 `command`/`build`/`logistics` 与互斥二级工具，拆除确认按需订阅选区无导入期副作用）、`selectionStore`（仅己方可控实体）、`inspectorStore`（`hovered` / `pinned`）、`cameraStore`、`uiStore` 单局遥测瞬态（`renderStats`/`gpuStats`）及对局弹窗（`'pause'`/`'settings'`/`'end-screen'`），由 `client/session.ts` 的 `resetClientState()` 调用 `resetMatchOverlays()` 统一重置而不误伤 App/Hub 状态。
 - **零轮询快照与事件流订阅**：逐 tick 实体状态绝不进 React/Zustand（渲染在 `useFrame` 直接读快照缓冲）；`sim-client.ts` 钳制 `MAX_INTERP_INTERVAL_MS = 250` 防止暂停恢复漂移，并提供 O(1) 快路径与顺序切片的 `eventsSince(cursor)`。UI 面板（`StockPanel`/`RoadPanel`/`SquadPanel`/检视器）在收起或非激活态门控卸载快照订阅，小地图经 `MinimapRasterDef.subscribe` / `MinimapMarkDef.subscribe` 响应暂停态 `Ctrl+Z` 变更。
-- **贡献点装配**：场景层、HUD 面板、检视器主体、小地图贡献与画布意图由各功能声明并在 `src/app/` 统一装配；客户端壳层严禁导入 `features/*`。
+- **贡献点装配**：场景层、HUD 面板、检视器主体、小地图贡献、音频贡献（[audio.md](audio.md)）与画布意图由各功能声明并在 `src/app/` 统一装配；客户端壳层严禁导入 `features/*`。
 
 ## 2. 双视觉域、8 槽位 HUD 与模式流
 
@@ -28,7 +28,7 @@
 
 - **Active Pause 与暂停草稿**：暂停态下建造/激活/休眠/取消缓冲于 `usePausePlanStore`（批量激活/停用写入单条原子批历史，一步 `Ctrl+Z` 全量撤回），右键指令队列缓冲于 `usePauseCommandStore`（`flushed` 条目与未冲刷 `history` 彻底隔离，撤销不复活已执行轨迹），`Ctrl+Z` 按 `client/pause-undo.ts` 单调 `seq` 跨队列按时间序撤销；解除暂停时确定性冲刷进模拟层。
 - **叠加层栈（`useOverlayStore`）与 `ownerOverlayId` 归属**：
-  - 统一托管系统暂停枢纽、三分页设置工作台（常规与显示 / 画面与性能 / 键位与操控）、`EndScreen`、不可关闭顶层 `'context-lost'`，以及 Hub 各弹窗；`resolveOverlayLayer(stack, id)` 为唯一层级派生真源（集中于 `HubModalShell`，消除 7 个弹窗重复计算与透传）；
+  - 统一托管系统暂停枢纽、四分页设置工作台（常规与显示 / 画面与性能 / 音频 / 键位与操控）、`EndScreen`、不可关闭顶层 `'context-lost'`，以及 Hub 各弹窗；`resolveOverlayLayer(stack, id)` 为唯一层级派生真源（集中于 `HubModalShell`，消除 7 个弹窗重复计算与透传）；
   - `registerEscapeInterceptor(fn, ownerOverlayId?)` 显式声明归属：`null` 仅在底台（`stack.length === 0`）生效，指定 ID 仅在栈顶为该弹窗时生效；`WarTableFocusHud`、`PauseHubCard` 与 `ControlsSection` 在失去栈顶/处于 `inert` 时停用全局键盘监听并取消确认/录键态，彻底阻断底层抢键；
   - 暂停归属桥区分「菜单触发的临时暂停（关闭恢复原倍速）」与「玩家主动 `Space` 暂停（关闭保持暂停并保留草稿）」；切换/失焦/重开/上下文丢失时清除恢复标记。
 - **`Esc` 逐层回退阶梯**：`'context-lost'` 置顶拦截 → 栈顶归属拦截器（改键捕获 / 二次确认 / 搜索清空）→ 关闭栈顶可关闭弹窗 → 取消运转中拆除确认 → 退出二级工具 → 取消固定检视 → 打开系统暂停枢纽。

@@ -7,13 +7,13 @@
 - `sim/index.ts`：`createLogisticsModule(db, terrain, opts)`（可选 `healthBp` / `hasWeapon` / `producerFlow`）；`PowerOffline` /
   `isEntityPowerOffline`；`unitParts`/`structureParts`/`roadSegmentParts`/`exportStoreInit`；`LogisticsModule`。
 - `protocol.ts`：三项 `StatDef`——`LogisticsLoad`、`SupplyUpkeep`、`CargoCapacity`（ADR 0067）；`CARGO_SURPLUS`、
-  `SetPrioritiesCommand`、`ConsumeIntent`/`DepositIntent`、unmet 原因码、`LogisticsNetworkChannel`（稳态 `prodRate`/`consRate`/`netRate`）、
+  `SetPrioritiesCommand`、`ConsumeIntent`/`DepositIntent`、unmet 原因码、`LogisticsNetworkChannel`（稳态 `prodRate`/`consRate`/`netRate` 与己方在世断电计数 `powerOfflineCount`）、
   `LogisticsBurstConsumedEvent`、`SERVICE_LAYER_ID`/`ROAD_LAYER_ID`、`LOGISTICS_INSPECTOR_ID`。
 - `content.ts`：货物、store、node 与全局配置 schema（含 `emptySpeedBp`、`roadLevels`、`'surplus'` 档位）、`lowestBuildableRoadLevel`。
 - `rules/index.ts`：纯道路选路与链路键归一辅助（`extendRoute` / `nearestLink` / `linkKey` / `sameKey` / `linkIndices`）。
 - `render/`：`logisticsSceneLayers`（RoadLayer、LogisticsOverlay、RoadToolLayer）。
 - `ui/`：`logisticsHudPanels`（StockPanel 经内部 `burst-rates.ts` 叠加客户端 5s 突发流率 / RoadPanel）、
-  `logisticsCanvasIntents`、`logisticsMinimapRasters`、`LogisticsSection`、道路选路辅助（`useRoadToolStore` / `submitRoadOrder` / `nearestLink`）。
+  `logisticsCanvasIntents`、`logisticsMinimapRasters`、`createLogisticsAudioContribution`、`LogisticsSection`、道路选路辅助（`useRoadToolStore` / `submitRoadOrder` / `nearestLink`）。
 - 导出全表见 [exports.md](../../../../docs/generated/exports.md) 与 [contracts.md](../../../../docs/generated/contracts.md)。
 
 ## 拥有的组件
@@ -43,7 +43,9 @@
   [ADR 0066](../../../../docs/adr/0066-supply-triage-cascading-coverage-and-power-blackout.md)、
   [ADR 0067](../../../../docs/adr/0067-global-stat-curves-modifier-and-unlock-domains.md)、
   [ADR 0068](../../../../docs/adr/0068-energy-blackout-hard-stop-and-stranded-squad-isolation.md)、
-  [ADR 0081](../../../../docs/adr/0081-sim-flow-rates-power-offline-fow-combat-and-p1-errata.md)。
+  [ADR 0081](../../../../docs/adr/0081-sim-flow-rates-power-offline-fow-combat-and-p1-errata.md)、
+  [ADR 0085](../../../../docs/adr/0085-procedural-web-audio-pipeline-and-contributions.md)。
 - [client-hud-input.md](../../../../docs/specs/client-hud-input.md)（`F3` 物流模式与 `StockPanel` 5s 突发流率平滑）、
+  [audio.md](../../../../docs/specs/audio.md)（阵营断电上升沿警报音频贡献）、
   [stage-and-render.md](../../../../docs/specs/stage-and-render.md)（`LogisticsOverlay` 三层暗边 3D FUI）、
   [architecture.md §6.11](../../../../docs/design/architecture.md#611-修正值管线)。

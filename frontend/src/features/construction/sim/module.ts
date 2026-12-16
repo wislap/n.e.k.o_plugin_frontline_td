@@ -218,10 +218,14 @@ export function createConstructionModule(
                 if (coreKind?.core === true) {
                   ctx.addComponent(env.coreW, handle);
                 }
+                const w = coreKind?.footprint.w ?? 1;
+                const h = coreKind?.footprint.h ?? 1;
                 ctx.emit(ConstructionCompleted, {
                   handle: Number(handle),
                   kind: st.kind[id] ?? 0,
                   issuer: ctx.read(Faction).id[id] ?? 0,
+                  x: (st.x[id] ?? 0) + w * 0.5,
+                  y: (st.y[id] ?? 0) + h * 0.5,
                 });
               }
             } else {

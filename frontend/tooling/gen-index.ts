@@ -408,6 +408,7 @@ function leadingComment(decl: ts.Declaration): string {
 }
 
 const REQUIRED_SURFACE_FILES = [
+  'src/audio/index.ts',
   'src/core/index.ts',
   'src/kernel/index.ts',
   'src/content/index.ts',
@@ -423,6 +424,8 @@ const REQUIRED_SURFACE_FILES = [
   'src/ui/minimap/index.tsx',
   'src/render/scene.ts',
   'src/render/theme/index.ts',
+  'src/client/audio-contributions.ts',
+  'src/client/audio-events.ts',
   'src/client/contributions.ts',
   'src/client/canvas-input.ts',
   'src/host/storage.ts',

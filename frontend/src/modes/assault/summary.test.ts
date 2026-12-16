@@ -154,7 +154,13 @@ function makeObjectiveEmitter(atTick = 0): SimModule {
           if (ctx.tick === atTick) {
             ctx.emit(SquadsLaunched, { squad: 1, faction: F2, x: 10, y: 8 });
             ctx.emit(SquadsLaunched, { squad: 2, faction: F2, x: 10, y: 8 });
-            ctx.emit(ConstructionCompleted, { handle: 1, kind: BASE.index, issuer: F1 });
+            ctx.emit(ConstructionCompleted, {
+              handle: 1,
+              kind: BASE.index,
+              issuer: F1,
+              x: 4,
+              y: 4,
+            });
             ctx.emit(RoadSegmentCompleted, { issuer: F1, level: 1, cells: 8 });
             ctx.emit(RoadSegmentCompleted, { issuer: F1, level: 1, cells: 4 });
           }

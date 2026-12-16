@@ -712,7 +712,15 @@ describe('construction stats and milli-work', () => {
             killUpstream = false;
             const target = w.handles[0];
             if (target !== undefined) {
-              ctx.emit(CombatDied, { handle: Number(target), faction: 1 });
+              ctx.emit(CombatDied, {
+                handle: Number(target),
+                faction: 1,
+                x: 2,
+                y: 2,
+                domain: 0,
+                maxHp: 1000,
+                isStructure: true,
+              });
               ctx.despawn(target);
             }
           },
